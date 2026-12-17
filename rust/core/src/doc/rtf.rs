@@ -1,0 +1,1250 @@
+//! Rich Text Format reader / writer (port of `Rtf.kt`): paragraphs, character formatting (font, size, colour, highlight,
+//! strike, underline kinds, character spacing, small caps, super/subscript, links), alignment, lists, tables, PNG / JPEG
+//! pictures and unicode escapes. There is no stylesheet mapping: heading styles are not read from or written to one.
+//!
+//! The file is read as Latin-1 text (one char per byte), as the Kotlin reader did.
+
+use super::kt;
+use super::{lists, runs, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, Table};
+use std::collections::HashMap;
+
+const SKIP_DEST: [&str; 24] = [
+    "fonttbl", "colortbl", "stylesheet", "info", "pict", "header", "footer", "headerl", "headerr", "footerl", "footerr", "footnote",
+    "generator", "listtable", "listoverridetable", "rsidtbl", "revtbl", "themedata", "colorschememapping", "datastore", "xmlnstbl",
+    "latentstyles", "fldinst", "object",
+];
+
+#[derive(Clone)]
+struct St {
+    b: bool,
+    i: bool,
+    u: bool,
+    /// Underline kind of `Run::u_style` (0 single, 1 double, 2 dotted, 3 wavy, 4 dashed).
+    u_style: i32,
+    /// Character spacing in points (`\expndtw` twentieths of a point, `\expnd` quarter points).
+    spacing: f32,
+    small_caps: bool,
+    skip: bool,
+    uc: i32,
+    fs: i32,
+    list_text: bool,
+    f: i32,
+    cf: i32,
+    strike: bool,
+    pict: bool,
+    hl: i32,
+    va: i32,
+    link: Option<String>,
+    inst: bool,
+}
+
+impl Default for St {
+    fn default() -> Self {
+        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, pict: false, hl: 0, va: 0, link: None, inst: false }
+    }
+}
+
+fn damaged() -> DocError {
+    DocError("This RTF file is damaged".into())
+}
+
+/// `toInt()` of a digit string: an error (as Kotlin's NumberFormatException) when it does not fit.
+fn int(s: &[char]) -> Result<i32, DocError> {
+    s.iter().collect::<String>().parse::<i32>().map_err(|_| damaged())
+}
+
+fn is_letter(c: char) -> bool {
+    c.is_alphabetic()
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit()
+}
+
+/// Java's `\s`.
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r')
+}
+
+fn find(src: &[char], pat: &str, from: usize) -> Option<usize> {
+    let p: Vec<char> = pat.chars().collect();
+    if p.len() > src.len() {
+        return None;
+    }
+    (from..=src.len() - p.len()).find(|&i| src[i..i + p.len()] == p[..])
+}
+
+fn starts(src: &[char], at: usize, pat: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    at + p.len() <= src.len() && src[at..at + p.len()] == p[..]
+}
+
+/// The first `\word` followed by a number (regex `\\word(-?\d+)`, or `\\word(\d+)` without `neg`), as its text.
+fn word_num(src: &[char], word: &str, neg: bool) -> Option<Vec<char>> {
+    let pat = format!("\\{word}");
+    let mut from = 0;
+    while let Some(at) = find(src, &pat, from) {
+        let mut e = at + pat.chars().count();
+        let s = e;
+        if neg && e < src.len() && src[e] == '-' {
+            e += 1;
+        }
+        let ds = e;
+        while e < src.len() && is_digit(src[e]) {
+            e += 1;
+        }
+        if e > ds {
+            return Some(src[s..e].to_vec());
+        }
+        from = at + 1;
+    }
+    None
+}
+
+/// Removes every match of `\{[^}]*\}`, then of `\\[a-z*]+-?\d*\s?`.
+fn clean_font_name(s: &[char]) -> String {
+    let mut a: Vec<char> = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == '{' {
+            if let Some(e) = s[i + 1..].iter().position(|&c| c == '}') {
+                i += e + 2;
+                continue;
+            }
+        }
+        a.push(s[i]);
+        i += 1;
+    }
+    let mut b: Vec<char> = Vec::new();
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] == '\\' {
+            let mut e = i + 1;
+            while e < a.len() && (a[e].is_ascii_lowercase() || a[e] == '*') {
+                e += 1;
+            }
+            if e > i + 1 {
+                if e < a.len() && a[e] == '-' {
+                    e += 1;
+                }
+                while e < a.len() && is_digit(a[e]) {
+                    e += 1;
+                }
+                if e < a.len() && is_space(a[e]) {
+                    e += 1;
+                }
+                i = e;
+                continue;
+            }
+        }
+        b.push(a[i]);
+        i += 1;
+    }
+    kt::trim(&b.iter().collect::<String>()).to_string()
+}
+
+/// Font names by number from {\fonttbl ...}.
+fn font_table(src: &[char]) -> Result<HashMap<i32, String>, DocError> {
+    let mut out = HashMap::new();
+    let Some(start) = find(src, "{\\fonttbl", 0) else { return Ok(out) };
+    let mut depth = 0i32;
+    let mut end = start;
+    while end < src.len() {
+        if src[end] == '{' {
+            depth += 1;
+        } else if src[end] == '}' {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        end += 1;
+    }
+    let from = (start + 9).min(end);
+    let s = &src[from..end];
+    // Regex `\{\\f(\d+)([^;]*);`, matches taken left to right without overlap.
+    let mut i = 0;
+    while i < s.len() {
+        if starts(s, i, "{\\f") {
+            let ds = i + 3;
+            let mut e = ds;
+            while e < s.len() && is_digit(s[e]) {
+                e += 1;
+            }
+            if e > ds {
+                if let Some(semi) = s[e..].iter().position(|&c| c == ';') {
+                    let name = clean_font_name(&s[e..e + semi]);
+                    let n = int(&s[ds..e])?;
+                    if !name.is_empty() {
+                        out.insert(n, name);
+                    }
+                    i = e + semi + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Colours from {\colortbl;...}: index 0 is "automatic" (0).
+fn color_table(src: &[char]) -> Result<Vec<i32>, DocError> {
+    let Some(start) = find(src, "{\\colortbl", 0) else { return Ok(vec![0]) };
+    let Some(end) = src[start..].iter().position(|&c| c == '}').map(|p| p + start) else { return Ok(vec![0]) };
+    let body: String = src[(start + 10).min(end)..end].iter().collect();
+    let mut parts: Vec<&str> = body.split(';').collect();
+    parts.pop();
+    let mut out = Vec::new();
+    for e in parts {
+        let ec: Vec<char> = e.chars().collect();
+        let c = |n: &str| -> Result<i32, DocError> {
+            let pat = format!("\\{n}");
+            let mut from = 0;
+            while let Some(at) = find(&ec, &pat, from) {
+                let ds = at + pat.len();
+                let mut k = ds;
+                while k < ec.len() && is_digit(ec[k]) {
+                    k += 1;
+                }
+                if k > ds {
+                    return int(&ec[ds..k]);
+                }
+                from = at + 1;
+            }
+            Ok(-1)
+        };
+        let red = c("red")?;
+        out.push(if red < 0 { 0 } else { (0xFF << 24) | (red << 16) | (c("green")? << 8) | c("blue")? });
+    }
+    Ok(out)
+}
+
+/// Windows-1252 as Java decodes it (the five undefined bytes become U+FFFD).
+fn cp1252(b: u8) -> char {
+    const HI: [u16; 32] = [
+        0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD, 0x017D, 0xFFFD,
+        0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178,
+    ];
+    if (0x80..0xA0).contains(&b) {
+        char::from_u32(HI[(b - 0x80) as usize] as u32).unwrap()
+    } else {
+        b as char
+    }
+}
+
+/// The link of a field instruction: `HYPERLINK\s+(?:\\l\s+)?"([^"]+)"`, "#name" for a bookmark.
+fn hyperlink(inst: &str) -> Option<String> {
+    let c: Vec<char> = inst.chars().collect();
+    let mut from = 0;
+    while let Some(at) = find(&c, "HYPERLINK", from) {
+        from = at + 1;
+        let mut k = at + 9;
+        let ws = k;
+        while k < c.len() && is_space(c[k]) {
+            k += 1;
+        }
+        if k == ws {
+            continue;
+        }
+        let try_quote = |mut k: usize| -> Option<String> {
+            if k < c.len() && c[k] == '"' {
+                k += 1;
+                let s = k;
+                while k < c.len() && c[k] != '"' {
+                    k += 1;
+                }
+                if k < c.len() && k > s {
+                    return Some(c[s..k].iter().collect());
+                }
+            }
+            None
+        };
+        // The optional `\l` switch first (the regex tries it before skipping it).
+        let mut got = None;
+        if starts(&c, k, "\\l") {
+            let mut j = k + 2;
+            let s = j;
+            while j < c.len() && is_space(c[j]) {
+                j += 1;
+            }
+            if j > s {
+                got = try_quote(j);
+            }
+        }
+        if got.is_none() {
+            got = try_quote(k);
+        }
+        if let Some(u) = got {
+            return Some(if inst.contains("\\l ") { format!("#{u}") } else { u });
+        }
+    }
+    None
+}
+
+/// Reads an RTF file.
+pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
+    let src: Vec<char> = bytes.iter().map(|&b| b as char).collect();
+    let n = src.len();
+    if !src.iter().collect::<String>().trim_start_matches(kt::ws).starts_with("{\\rtf") {
+        return Err(DocError("Not an RTF file".into()));
+    }
+    let fonts = font_table(&src)?;
+    let colors = color_table(&src)?;
+    let deff = match word_num(&src[..n.min(400)], "deff", false) {
+        Some(d) => int(&d)?,
+        None => 0,
+    };
+    let tw = |word: &str| -> Option<f32> { word_num(&src, word, true).and_then(|d| d.iter().collect::<String>().parse::<f32>().ok()).map(|v| v / 20.0) };
+    let d = PageSetup::default();
+    let page = PageSetup {
+        w: tw("paperw").unwrap_or(d.w),
+        h: tw("paperh").unwrap_or(d.h),
+        left: tw("margl").unwrap_or(d.left),
+        right: tw("margr").unwrap_or(d.right),
+        top: tw("margt").unwrap_or(d.top),
+        bottom: tw("margb").unwrap_or(d.bottom),
+        ..d
+    };
+
+    let mut r = Reader {
+        paras: Vec::new(),
+        runs: Vec::new(),
+        sb: String::new(),
+        fonts,
+        colors,
+        deff,
+        sb0: None,
+        sa0: None,
+        sl0: None,
+        li0: 0.0,
+        fi0: 0.0,
+        page_next: false,
+        cur: St::default(),
+        align: 0,
+        max_fs: 0,
+        pending_pics: Vec::new(),
+        list_label: String::new(),
+        list_kind: None,
+        in_tbl: false,
+        cell: String::new(),
+        row_cells: Vec::new(),
+        table_rows: Vec::new(),
+        table_edges: None,
+        table_lines: false,
+        inst: String::new(),
+        high: None,
+    };
+    let mut stack: Vec<St> = Vec::new();
+    let mut pict_hex = String::new();
+    let mut pict_kind = "";
+    let mut pict_w = 0f32;
+    let mut pict_scale = 100f32;
+    let mut pict_depth: i64 = -1;
+    let mut row_edges: Vec<i32> = Vec::new();
+    let mut cell_border = false;
+    let text_width = page.text_width();
+
+    let mut k = 0usize;
+    while k < n {
+        let ch = src[k];
+        match ch {
+            '{' => {
+                stack.push(r.cur.clone());
+                k += 1;
+            }
+            '}' => {
+                if r.cur.pict && stack.last().map_or(true, |s| !s.pict) {
+                    if pict_kind == "png" || pict_kind == "jpeg" {
+                        let hb = pict_hex.as_bytes();
+                        let bytes: Vec<u8> = (0..hb.len() / 2)
+                            .map(|j| (((hex(hb[2 * j]) << 4) | hex(hb[2 * j + 1])) & 0xFF) as u8)
+                            .collect();
+                        let frac = if pict_w > 0.0 { (pict_w * pict_scale / 100.0 / text_width).clamp(0.1, 1.0) } else { 0.6 };
+                        if let Some(im) = Image::from_raw(bytes, frac) {
+                            r.pending_pics.push(im);
+                        }
+                    }
+                    pict_hex.clear();
+                    pict_kind = "";
+                    pict_w = 0.0;
+                    pict_scale = 100.0;
+                    pict_depth = -1;
+                }
+                if r.cur.list_text && stack.last().map_or(true, |s| !s.list_text) {
+                    r.list_kind = Some(if r.list_label.chars().any(|c| c.is_numeric() || c.is_alphabetic()) {
+                        PStyle::Number
+                    } else {
+                        PStyle::Bullet
+                    });
+                    r.list_label.clear();
+                } else {
+                    r.flush();
+                }
+                if let Some(s) = stack.pop() {
+                    r.cur = s;
+                }
+                k += 1;
+            }
+            '\r' | '\n' => k += 1,
+            '\\' => {
+                k += 1;
+                if k >= n {
+                    break;
+                }
+                let c = src[k];
+                if c == '\\' || c == '{' || c == '}' {
+                    r.put(&c.to_string());
+                    k += 1;
+                } else if c == '\'' {
+                    let h: String = src[k + 1..(k + 3).min(n)].iter().collect();
+                    if let Ok(v) = i32::from_str_radix(&h, 16) {
+                        r.put(&cp1252(v as u8).to_string());
+                    }
+                    k += 3;
+                } else if c == '~' {
+                    r.put(" ");
+                    k += 1;
+                } else if c == '*' {
+                    r.cur.skip = true;
+                    k += 1;
+                } else if c == '-' || c == '_' || c == '|' || c == ':' {
+                    k += 1;
+                } else if is_letter(c) {
+                    let mut e = k;
+                    while e < n && is_letter(src[e]) {
+                        e += 1;
+                    }
+                    let word: String = src[k..e].iter().collect();
+                    let mut neg = false;
+                    if e < n && src[e] == '-' {
+                        neg = true;
+                        e += 1;
+                    }
+                    let ds = e;
+                    while e < n && is_digit(src[e]) {
+                        e += 1;
+                    }
+                    let num = if e > ds { Some(int(&src[ds..e])? * if neg { -1 } else { 1 }) } else { None };
+                    if e < n && src[e] == ' ' {
+                        e += 1;
+                    }
+                    k = e;
+                    let lt = r.cur.list_text;
+                    match word.as_str() {
+                        "par" | "sect" => {
+                            if !r.cur.skip && !lt {
+                                r.end_para();
+                            }
+                        }
+                        "pard" => {
+                            r.align = 0;
+                            r.sb0 = None;
+                            r.sa0 = None;
+                            r.sl0 = None;
+                            r.li0 = 0.0;
+                            r.fi0 = 0.0;
+                            if !lt {
+                                r.in_tbl = false;
+                            }
+                        }
+                        "sb" => {
+                            if !lt {
+                                r.sb0 = Some(num.unwrap_or(0) as f32 / 20.0)
+                            }
+                        }
+                        "sa" => {
+                            if !lt {
+                                r.sa0 = Some(num.unwrap_or(0) as f32 / 20.0)
+                            }
+                        }
+                        "sl" => {
+                            if !lt {
+                                r.sl0 = num.filter(|&v| v > 0).map(|v| (v as f32 / 240.0).clamp(0.8, 3.0))
+                            }
+                        }
+                        "li" => {
+                            if !lt {
+                                r.li0 = num.unwrap_or(0) as f32 / 20.0
+                            }
+                        }
+                        "fi" => {
+                            if !lt {
+                                r.fi0 = num.unwrap_or(0) as f32 / 20.0
+                            }
+                        }
+                        "page" => {
+                            if !r.cur.skip {
+                                r.page_next = true
+                            }
+                        }
+                        "pagebb" => {
+                            if !lt {
+                                r.page_next = true
+                            }
+                        }
+                        "pict" => {
+                            r.cur.pict = true;
+                            r.cur.skip = true;
+                            pict_hex.clear();
+                            pict_kind = "";
+                            pict_w = 0.0;
+                            pict_scale = 100.0;
+                            pict_depth = stack.len() as i64;
+                        }
+                        "picscalex" => {
+                            if r.cur.pict {
+                                pict_scale = num.unwrap_or(100) as f32
+                            }
+                        }
+                        "pngblip" => {
+                            if r.cur.pict {
+                                pict_kind = "png"
+                            }
+                        }
+                        "jpegblip" => {
+                            if r.cur.pict {
+                                pict_kind = "jpeg"
+                            }
+                        }
+                        "emfblip" | "wmetafile" => {
+                            if r.cur.pict {
+                                pict_kind = "meta"
+                            }
+                        }
+                        "picwgoal" => {
+                            if r.cur.pict {
+                                pict_w = num.unwrap_or(0) as f32 / 20.0
+                            }
+                        }
+                        "f" => {
+                            r.flush();
+                            r.cur.f = num.unwrap_or(r.deff);
+                        }
+                        "cf" => {
+                            r.flush();
+                            r.cur.cf = num.unwrap_or(0);
+                        }
+                        "strike" => {
+                            r.flush();
+                            r.cur.strike = num != Some(0);
+                        }
+                        "highlight" | "cb" | "chcbpat" => {
+                            r.flush();
+                            r.cur.hl = num.unwrap_or(0);
+                        }
+                        "super" => {
+                            r.flush();
+                            r.cur.va = 1;
+                        }
+                        "sub" => {
+                            r.flush();
+                            r.cur.va = 2;
+                        }
+                        "nosupersub" => {
+                            r.flush();
+                            r.cur.va = 0;
+                        }
+                        "up" => {
+                            r.flush();
+                            r.cur.va = if num.unwrap_or(6) > 0 { 1 } else { 0 };
+                        }
+                        "dn" => {
+                            r.flush();
+                            r.cur.va = if num.unwrap_or(6) > 0 { 2 } else { 0 };
+                        }
+                        "fldinst" => {
+                            r.cur.inst = true;
+                            r.cur.skip = true;
+                            r.inst.clear();
+                        }
+                        "fldrslt" => {
+                            r.flush();
+                            r.cur.link = hyperlink(&r.inst);
+                        }
+                        "listtext" | "pntext" => {
+                            r.cur.list_text = true;
+                            r.list_label.clear();
+                        }
+                        "intbl" => r.in_tbl = true,
+                        "trowd" => {
+                            row_edges.clear();
+                            cell_border = false;
+                        }
+                        "cellx" => {
+                            row_edges.push(num.unwrap_or(0));
+                            if r.table_edges.as_ref().map_or(true, |t| t.len() < row_edges.len()) {
+                                r.table_edges = Some(row_edges.clone());
+                            }
+                        }
+                        "clbrdrt" | "clbrdrl" | "clbrdrb" | "clbrdrr" => cell_border = true,
+                        "brdrs" | "brdrth" | "brdrdb" | "brdrdot" | "brdrdash" | "brdrsh" | "brdrtriple" | "brdrhair" => {
+                            if cell_border {
+                                r.table_lines = true;
+                                cell_border = false;
+                            }
+                        }
+                        "brdrnone" | "brdrnil" => cell_border = false,
+                        "cell" => {
+                            if !r.cur.skip {
+                                r.take_cell_text();
+                                let c = std::mem::take(&mut r.cell);
+                                r.row_cells.push(c);
+                            }
+                        }
+                        "row" => {
+                            if !r.cur.skip {
+                                if !r.row_cells.is_empty() {
+                                    let row = std::mem::take(&mut r.row_cells);
+                                    r.table_rows.push(row);
+                                }
+                                r.row_cells = Vec::new();
+                                r.in_tbl = false;
+                            }
+                        }
+                        "line" => r.put(" "),
+                        "tab" => r.put("\t"),
+                        "b" => {
+                            r.flush();
+                            r.cur.b = num != Some(0);
+                        }
+                        "i" => {
+                            r.flush();
+                            r.cur.i = num != Some(0);
+                        }
+                        "ul" | "ulw" | "ulth" => {
+                            r.flush();
+                            r.cur.u = num != Some(0);
+                            r.cur.u_style = 0;
+                        }
+                        "ulnone" => {
+                            r.flush();
+                            r.cur.u = false;
+                            r.cur.u_style = 0;
+                        }
+                        // Underline kinds; the thick / dash-dot variants keep the nearest kind the model has.
+                        "uldb" | "ululdbwave" => {
+                            r.flush();
+                            r.cur.u = num != Some(0);
+                            r.cur.u_style = 1;
+                        }
+                        "uld" | "ulthd" => {
+                            r.flush();
+                            r.cur.u = num != Some(0);
+                            r.cur.u_style = 2;
+                        }
+                        "ulwave" | "ulhwave" => {
+                            r.flush();
+                            r.cur.u = num != Some(0);
+                            r.cur.u_style = 3;
+                        }
+                        "uldash" | "ulldash" | "ulthdash" | "ulthldash" | "uldashd" | "uldashdd" | "ulthdashd" | "ulthdashdd" => {
+                            r.flush();
+                            r.cur.u = num != Some(0);
+                            r.cur.u_style = 4;
+                        }
+                        "expndtw" => {
+                            r.flush();
+                            r.cur.spacing = num.unwrap_or(0) as f32 / 20.0;
+                        }
+                        "expnd" => {
+                            r.flush();
+                            r.cur.spacing = num.unwrap_or(0) as f32 / 4.0;
+                        }
+                        "scaps" => {
+                            r.flush();
+                            r.cur.small_caps = num != Some(0);
+                        }
+                        "plain" => {
+                            r.flush();
+                            let c = &mut r.cur;
+                            c.b = false;
+                            c.i = false;
+                            c.u = false;
+                            c.u_style = 0;
+                            c.spacing = 0.0;
+                            c.small_caps = false;
+                            c.f = r.deff;
+                            c.fs = 24;
+                            c.cf = 0;
+                            c.strike = false;
+                            c.hl = 0;
+                            c.va = 0;
+                        }
+                        "qc" => r.align = 1,
+                        "qr" => r.align = 2,
+                        "qj" => r.align = 3,
+                        "ql" => r.align = 0,
+                        "fs" => r.cur.fs = num.unwrap_or(0),
+                        "uc" => r.cur.uc = num.unwrap_or(1),
+                        "emdash" => r.put("—"),
+                        "endash" => r.put("–"),
+                        "bullet" => r.put("•"),
+                        "lquote" => r.put("‘"),
+                        "rquote" => r.put("’"),
+                        "ldblquote" => r.put("“"),
+                        "rdblquote" => r.put("”"),
+                        "u" => {
+                            let v = num.unwrap_or(63);
+                            let code = if v < 0 { v + 65536 } else { v };
+                            r.put_unit(code as u32 & 0xFFFF);
+                            for _ in 0..r.cur.uc.max(0) {
+                                if k < n {
+                                    if starts(&src, k, "\\'") {
+                                        k += 4
+                                    } else {
+                                        k += 1
+                                    }
+                                }
+                            }
+                        }
+                        w => {
+                            if SKIP_DEST.contains(&w) {
+                                r.cur.skip = true
+                            }
+                        }
+                    }
+                } else {
+                    k += 1;
+                }
+            }
+            _ => {
+                if r.cur.pict {
+                    if stack.len() as i64 == pict_depth && ch.is_ascii_hexdigit() {
+                        pict_hex.push(ch);
+                    }
+                } else {
+                    r.put(&ch.to_string());
+                }
+                k += 1;
+            }
+        }
+    }
+    r.in_tbl = false;
+    if !r.runs.is_empty() || !r.sb.is_empty() {
+        r.end_para();
+    }
+    r.emit_table();
+    let mut paras = r.paras;
+    while paras.len() > 1 && paras.last().map_or(false, |p| p.text().is_empty() && !p.is_block()) {
+        paras.pop();
+    }
+    let body = Look { font: r.fonts.get(&r.deff).cloned().unwrap_or_else(|| "Times New Roman".into()), size_pt: 12.0, after: 0.0, line: 1.0, ..Look::default() };
+    let heading = Look { bold: true, before: 6.0, after: 3.0, ..body.clone() };
+    let by_style = vec![
+        (PStyle::Body, body.clone()),
+        (PStyle::Title, Look { size_pt: 22.0, bold: false, ..heading.clone() }),
+        (PStyle::H1, Look { size_pt: 18.0, ..heading.clone() }),
+        (PStyle::H2, Look { size_pt: 15.0, ..heading.clone() }),
+        (PStyle::H3, Look { size_pt: 13.0, ..heading.clone() }),
+        (PStyle::Quote, Look { italic: true, ..body.clone() }),
+        (PStyle::H4, Look { size_pt: 12.0, italic: true, ..heading.clone() }),
+        (PStyle::H5, Look { size_pt: 11.0, italic: true, ..heading.clone() }),
+        (PStyle::H6, Look { size_pt: 11.0, color: 0xFF595959u32 as i32, ..heading }),
+        (PStyle::Subtitle, Look { color: 0xFF5A5A5Au32 as i32, ..body.clone() }),
+        (PStyle::Code, Look { font: "Courier New".into(), size_pt: 10.0, ..body.clone() }),
+        (PStyle::Bullet, body.clone()),
+        (PStyle::Number, body),
+    ];
+    Ok(Doc::new(paras, Looks { by_style, by_id: Vec::new(), page }))
+}
+
+fn hex(b: u8) -> i32 {
+    (b as char).to_digit(16).map_or(-1, |d| d as i32)
+}
+
+struct Reader {
+    paras: Vec<Para>,
+    runs: Vec<Run>,
+    sb: String,
+    fonts: HashMap<i32, String>,
+    colors: Vec<i32>,
+    deff: i32,
+    sb0: Option<f32>,
+    sa0: Option<f32>,
+    sl0: Option<f32>,
+    li0: f32,
+    fi0: f32,
+    page_next: bool,
+    cur: St,
+    align: i32,
+    max_fs: i32,
+    pending_pics: Vec<Image>,
+    list_label: String,
+    list_kind: Option<PStyle>,
+    in_tbl: bool,
+    cell: String,
+    row_cells: Vec<String>,
+    table_rows: Vec<Vec<String>>,
+    table_edges: Option<Vec<i32>>,
+    table_lines: bool,
+    inst: String,
+    /// A high surrogate from `\u`, waiting for its low half.
+    high: Option<u32>,
+}
+
+impl Reader {
+    fn color(&self, i: i32) -> i32 {
+        if i < 0 {
+            0
+        } else {
+            self.colors.get(i as usize).copied().unwrap_or(0)
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.sb.is_empty() {
+            let c = &self.cur;
+            let font = self.fonts.get(&if c.f >= 0 { c.f } else { self.deff }).cloned();
+            let run = Run {
+                text: std::mem::take(&mut self.sb),
+                b: c.b,
+                i: c.i,
+                u: c.u,
+                size: if c.fs > 0 { c.fs as f32 / 2.0 } else { 0.0 },
+                color: self.color(c.cf),
+                font,
+                strike: c.strike,
+                hl: self.color(c.hl),
+                va: c.va,
+                link: c.link.clone(),
+                rev: 0,
+                u_style: c.u_style,
+                spacing: c.spacing,
+                small_caps: c.small_caps,
+            };
+            self.runs.push(run);
+        }
+    }
+
+    fn emit_table(&mut self) {
+        if self.table_rows.is_empty() {
+            return;
+        }
+        let cols = self.table_rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let widths = self.table_edges.as_ref().filter(|e| e.len() == cols).map(|e| {
+            e.iter().enumerate().map(|(i, &x)| (x - if i == 0 { 0 } else { e[i - 1] }) as f32).collect::<Vec<f32>>()
+        });
+        let widths = widths.filter(|w| w.iter().all(|&v| v > 0.0));
+        let rows: Vec<Vec<String>> = std::mem::take(&mut self.table_rows)
+            .into_iter()
+            .map(|mut r| {
+                r.resize(cols, String::new());
+                r
+            })
+            .collect();
+        let mut p = Para::default();
+        p.table = Some(Table::new(rows, self.table_lines, widths));
+        self.paras.push(p);
+        self.table_edges = None;
+        self.table_lines = false;
+    }
+
+    fn take_cell_text(&mut self) {
+        self.flush();
+        if !self.cell.is_empty() {
+            self.cell.push('\n');
+        }
+        self.cell.push_str(kt::trim(&runs::plain(&self.runs)));
+        self.runs.clear();
+        self.max_fs = 0;
+    }
+
+    fn end_para(&mut self) {
+        if self.in_tbl {
+            self.take_cell_text();
+            return;
+        }
+        self.emit_table();
+        self.flush();
+        let n = runs::norm(std::mem::take(&mut self.runs));
+        let style = self.list_kind.unwrap_or(match self.max_fs {
+            f if f >= 44 => PStyle::Title,
+            f if f >= 36 => PStyle::H1,
+            f if f >= 30 => PStyle::H2,
+            _ => PStyle::Body,
+        });
+        // A paragraph with no text and only pictures is left out. Rust cannot tell yet whether the platform can show a picture
+        // that needs re-encoding (not PNG / JPEG, or too large), so for those it adds a stand-in that the caller keeps when
+        // none of the pictures is kept. The page break stays pending, as it does when the pictures are kept.
+        let empty = n.is_empty();
+        if empty && !self.pending_pics.is_empty() {
+            if self.pending_pics.iter().any(|im| !im.ready()) {
+                let mut p = Para::new(style, n);
+                p.align = self.align;
+                p.before = self.sb0;
+                p.after = self.sa0;
+                p.line = self.sl0;
+                p.indent = self.li0;
+                p.first_line = self.fi0;
+                p.page_break = self.page_next;
+                p.stand_in = true;
+                self.paras.push(p);
+            }
+        } else {
+            let mut p = Para::new(style, n);
+            p.align = self.align;
+            p.before = self.sb0;
+            p.after = self.sa0;
+            p.line = self.sl0;
+            p.indent = self.li0;
+            p.first_line = self.fi0;
+            if self.page_next {
+                p.page_break = true;
+                self.page_next = false;
+            }
+            self.paras.push(p);
+        }
+        for im in std::mem::take(&mut self.pending_pics) {
+            let mut p = Para::default();
+            p.image = Some(im);
+            p.align = self.align;
+            self.paras.push(p);
+        }
+        self.max_fs = 0;
+        self.list_kind = None;
+    }
+
+    fn put(&mut self, s: &str) {
+        if let Some(_h) = self.high.take() {
+            self.put_raw("\u{FFFD}");
+        }
+        self.put_raw(s);
+    }
+
+    /// One UTF-16 unit from `\uN`: surrogate pairs are joined.
+    fn put_unit(&mut self, u: u32) {
+        if (0xD800..0xDC00).contains(&u) {
+            if self.high.take().is_some() {
+                self.put_raw("\u{FFFD}");
+            }
+            self.high = Some(u);
+            return;
+        }
+        if (0xDC00..0xE000).contains(&u) {
+            match self.high.take() {
+                Some(h) => {
+                    let c = char::from_u32(0x10000 + ((h - 0xD800) << 10) + (u - 0xDC00)).unwrap_or('\u{FFFD}');
+                    self.put_raw(&c.to_string());
+                }
+                None => self.put_raw("\u{FFFD}"),
+            }
+            return;
+        }
+        self.put(&char::from_u32(u).unwrap_or('\u{FFFD}').to_string());
+    }
+
+    fn put_raw(&mut self, s: &str) {
+        if self.cur.inst {
+            self.inst.push_str(s);
+            return;
+        }
+        if self.cur.list_text {
+            self.list_label.push_str(s);
+            return;
+        }
+        if !self.cur.skip {
+            self.sb.push_str(s);
+            if !kt::blank(s) {
+                self.max_fs = self.max_fs.max(self.cur.fs);
+            }
+        }
+    }
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// Writes an RTF file (Latin-1 bytes; text beyond ASCII is written as `\uN?`).
+pub fn write(m0: &Doc) -> Vec<u8> {
+    let m = m0.accepted();
+    let mut font_list: Vec<String> = vec!["Calibri".into()];
+    for p in &m.paras {
+        for r in &p.runs {
+            if let Some(f) = &r.font {
+                if f != "Calibri" && !font_list.contains(f) {
+                    font_list.push(f.clone());
+                }
+            }
+        }
+    }
+    let mut color_list: Vec<i32> = vec![0];
+    for p in &m.paras {
+        for r in &p.runs {
+            for c in [r.color, r.hl] {
+                if c != 0 && !color_list.contains(&c) {
+                    color_list.push(c);
+                }
+            }
+        }
+    }
+    let mut sb = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl");
+    for (k, f) in font_list.iter().enumerate() {
+        let clean: String = f.chars().filter(|c| !matches!(c, '{' | '}' | ';' | '\\')).collect();
+        sb.push_str(&format!("{{\\f{k}\\fnil {clean};}}"));
+    }
+    sb.push_str("}{\\colortbl;");
+    for &c in &color_list[1..] {
+        sb.push_str(&format!("\\red{}\\green{}\\blue{};", (c >> 16) & 255, (c >> 8) & 255, c & 255));
+    }
+    sb.push_str("}\\viewkind4\\uc1\n");
+    fn esc(t: &str) -> String {
+        let mut o = String::new();
+        for ch in t.chars() {
+            match ch {
+                '\\' => o.push_str("\\\\"),
+                '{' => o.push_str("\\{"),
+                '}' => o.push_str("\\}"),
+                '\t' => o.push_str("\\tab "),
+                c if (c as u32) > 126 => {
+                    let mut buf = [0u16; 2];
+                    for u in c.encode_utf16(&mut buf) {
+                        o.push_str(&format!("\\u{}?", *u as i16 as i32));
+                    }
+                }
+                c => o.push(c),
+            }
+        }
+        o
+    }
+    let rtf_nums = lists::numbers(&m.paras);
+    let text_width = m.looks.page.text_width();
+    for (pi, p) in m.paras.iter().enumerate() {
+        if let Some(im) = &p.image {
+            let w_tw = kt::round(text_width * im.frac * 20.0);
+            let h_tw = if im.w > 0 { kt::round(w_tw as f32 * im.h as f32 / im.w as f32) } else { w_tw };
+            sb.push_str("\\pard");
+            sb.push_str(match p.align {
+                1 => "\\qc",
+                2 => "\\qr",
+                _ => "\\ql",
+            });
+            sb.push_str("\\sa120 {\\pict");
+            sb.push_str(if im.ext == "png" { "\\pngblip" } else { "\\jpegblip" });
+            sb.push_str(&format!("\\picw{}\\pich{}\\picwgoal{}\\pichgoal{}\n", im.w, im.h, w_tw, h_tw));
+            for (k, b) in im.bytes.iter().enumerate() {
+                sb.push(HEX[(b >> 4) as usize] as char);
+                sb.push(HEX[(b & 15) as usize] as char);
+                if k % 64 == 63 {
+                    sb.push('\n');
+                }
+            }
+            sb.push_str("}\\par\n");
+            continue;
+        }
+        if let Some(tb) = &p.table {
+            let cols = tb.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            if cols == 0 {
+                continue;
+            }
+            let fr = tb.fractions();
+            let mut acc = 0f32;
+            let edges: Vec<i32> = fr
+                .iter()
+                .enumerate()
+                .map(|(i, &f)| {
+                    acc = if i == 0 { f } else { acc + f };
+                    kt::round(text_width * 20.0 * acc)
+                })
+                .collect();
+            let lines = if tb.borders { "\\clbrdrt\\brdrs\\clbrdrl\\brdrs\\clbrdrb\\brdrs\\clbrdrr\\brdrs" } else { "" };
+            for row in &tb.rows {
+                sb.push_str("\\trowd\\trgaph108");
+                for c in 0..cols {
+                    sb.push_str(lines);
+                    sb.push_str(&format!("\\cellx{}", edges.get(c).copied().unwrap_or_else(|| kt::round(text_width * 20.0))));
+                }
+                sb.push('\n');
+                for c in 0..cols {
+                    sb.push_str("\\pard\\intbl\\fs22 ");
+                    sb.push_str(&esc(row.get(c).map_or("", |s| s.as_str())));
+                    sb.push_str("\\cell\n");
+                }
+                sb.push_str("\\row\n");
+            }
+            sb.push_str("\\pard\n");
+            continue;
+        }
+        let fs = match p.style {
+            PStyle::Title => 52,
+            PStyle::H1 => 40,
+            PStyle::H2 => 32,
+            PStyle::H3 => 28,
+            PStyle::H4 => 24,
+            PStyle::H5 | PStyle::H6 => 22,
+            PStyle::Code => 20,
+            _ => 22,
+        };
+        let bold_all = p.style == PStyle::Title || p.style.is_heading();
+        sb.push_str("\\pard");
+        sb.push_str(match p.align {
+            1 => "\\qc",
+            2 => "\\qr",
+            3 => "\\qj",
+            _ => "\\ql",
+        });
+        sb.push_str(&format!("\\sa120\\fs{fs} "));
+        let li = 720 + 360 * p.level.clamp(0, lists::MAX);
+        if p.style == PStyle::Bullet {
+            let ch = lists::bullet(p.level).encode_utf16().next().unwrap() as i32;
+            sb.push_str(&format!("{{\\pntext \\u{ch}?\\tab}}{{\\*\\pn\\pnlvlblt\\pnindent360{{\\pntxtb \\u{ch}?}}}}\\fi-360\\li{li} "));
+        } else if p.style == PStyle::Number {
+            sb.push_str(&format!(
+                "{{\\pntext {}\\tab}}{{\\*\\pn\\pnlvlbody\\pndec\\pnstart1\\pnindent360{{\\pntxta .}}}}\\fi-360\\li{li} ",
+                lists::number(p.level, rtf_nums[pi])
+            ));
+        }
+        if bold_all {
+            sb.push_str("\\b ");
+        }
+        if p.style == PStyle::Quote {
+            sb.push_str("\\i ");
+        }
+        for r in &p.runs {
+            let mut g = String::from("{");
+            if r.b && !bold_all {
+                g.push_str("\\b");
+            }
+            if r.i {
+                g.push_str("\\i");
+            }
+            if r.u {
+                g.push_str(match r.u_style {
+                    1 => "\\uldb",
+                    2 => "\\uld",
+                    3 => "\\ulwave",
+                    4 => "\\uldash",
+                    _ => "\\ul",
+                });
+            }
+            if r.spacing != 0.0 {
+                g.push_str(&format!("\\expndtw{}", kt::round(r.spacing * 20.0)));
+            }
+            if r.small_caps {
+                g.push_str("\\scaps");
+            }
+            if r.strike {
+                g.push_str("\\strike");
+            }
+            if let Some(f) = &r.font {
+                g.push_str(&format!("\\f{}", font_list.iter().position(|x| x == f).map_or(-1, |i| i as i32)));
+            }
+            if r.size > 0.0 {
+                g.push_str(&format!("\\fs{}", kt::round(r.size * 2.0)));
+            }
+            if r.color != 0 {
+                g.push_str(&format!("\\cf{}", color_list.iter().position(|&x| x == r.color).unwrap()));
+            }
+            if r.hl != 0 {
+                g.push_str(&format!("\\highlight{}", color_list.iter().position(|&x| x == r.hl).unwrap()));
+            }
+            if r.va == 1 {
+                g.push_str("\\super");
+            } else if r.va == 2 {
+                g.push_str("\\sub");
+            }
+            if g.len() > 1 {
+                g.push(' ');
+            }
+            g.push_str(&esc(&r.text));
+            g.push('}');
+            match &r.link {
+                None => sb.push_str(&g),
+                Some(link) => {
+                    sb.push_str("{\\field{\\*\\fldinst HYPERLINK ");
+                    if let Some(rest) = link.strip_prefix('#') {
+                        sb.push_str("\\\\l \"");
+                        sb.push_str(&esc(rest));
+                    } else {
+                        sb.push('"');
+                        sb.push_str(&esc(link));
+                    }
+                    sb.push_str("\"}{\\fldrslt ");
+                    sb.push_str(&g);
+                    sb.push_str("}}");
+                }
+            }
+        }
+        sb.push_str("\\b0\\i0\\par\n");
+    }
+    sb.push('}');
+    sb.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runs_of(rtf: &str) -> Vec<Run> {
+        read(rtf.as_bytes()).unwrap().paras.into_iter().flat_map(|p| p.runs).collect()
+    }
+
+    #[test]
+    fn reads_underline_kinds_spacing_and_small_caps() {
+        let rs = runs_of(
+            concat!(
+                r"{\rtf1\ansi\deff0{\fonttbl{\f0 Calibri;}}\pard\fs22{\ul single }{\uldb double }{\uld dotted }{\ulwave wavy }",
+                r"{\uldash dashed }{\ulthdash thick-dashed }{\expndtw60 wide }{\expndtw-30 tight }{\expnd2 quarter }{\scaps small }plain\par}"
+            ),
+        );
+        let got: Vec<(&str, bool, i32, f32, bool)> = rs.iter().map(|r| (r.text.trim(), r.u, r.u_style, r.spacing, r.small_caps)).collect();
+        assert_eq!(
+            got,
+            [
+                ("single", true, 0, 0.0, false),
+                ("double", true, 1, 0.0, false),
+                ("dotted", true, 2, 0.0, false),
+                ("wavy", true, 3, 0.0, false),
+                // \uldash and \ulthdash are the same kind here, so the runs join.
+                ("dashed thick-dashed", true, 4, 0.0, false),
+                ("wide", false, 0, 3.0, false),
+                ("tight", false, 0, -1.5, false),
+                ("quarter", false, 0, 0.5, false),
+                ("small", false, 0, 0.0, true),
+                ("plain", false, 0, 0.0, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn ulnone_scaps0_and_plain_turn_them_off() {
+        let rs = runs_of(r"{\rtf1\ansi\pard{\ulwave\scaps\expndtw40 on}\ulnone\scaps0\expndtw0 off {\uldb\scaps again}\plain reset\par}");
+        let got: Vec<(&str, bool, i32, bool, f32)> = rs.iter().map(|r| (r.text.trim(), r.u, r.u_style, r.small_caps, r.spacing)).collect();
+        assert_eq!(got, [("on", true, 3, true, 2.0), ("off", false, 0, false, 0.0), ("again", true, 1, true, 0.0), ("reset", false, 0, false, 0.0)]);
+    }
+
+    #[test]
+    fn writes_and_rereads_underline_kinds_spacing_and_small_caps() {
+        let runs = vec![
+            Run { u: true, u_style: 1, ..Run::plain("double ") },
+            Run { u: true, u_style: 2, ..Run::plain("dotted ") },
+            Run { u: true, u_style: 3, spacing: 2.5, ..Run::plain("wavy ") },
+            Run { u: true, u_style: 4, spacing: -0.75, small_caps: true, ..Run::plain("dashed") },
+        ];
+        let doc = Doc::new(vec![Para::new(PStyle::Body, runs.clone())], Looks::default_looks());
+        let bytes = write(&doc);
+        let text = String::from_utf8_lossy(&bytes);
+        for word in [r"\uldb", r"\uld", r"\ulwave", r"\uldash", r"\expndtw50", r"\expndtw-15", r"\scaps"] {
+            assert!(text.contains(word), "{word} in {text}");
+        }
+        let back = read(&bytes).unwrap();
+        let got: Vec<(String, bool, i32, f32, bool)> =
+            back.paras[0].runs.iter().map(|r| (r.text.clone(), r.u, r.u_style, r.spacing, r.small_caps)).collect();
+        let want: Vec<(String, bool, i32, f32, bool)> = runs.iter().map(|r| (r.text.clone(), r.u, r.u_style, r.spacing, r.small_caps)).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn heading_5_and_6_looks_and_writing() {
+        let doc = read(br"{\rtf1\ansi\pard text\par}").unwrap();
+        assert!(doc.looks.style(PStyle::H5).is_some_and(|l| l.italic && l.size_pt == 11.0));
+        assert!(doc.looks.style(PStyle::H6).is_some_and(|l| l.size_pt == 11.0));
+        // No stylesheet is written, so H5/H6 go out as bold 11pt paragraphs like the other headings.
+        let doc = Doc::new(
+            vec![Para::text_para(PStyle::H5, "Five"), Para::text_para(PStyle::H6, "Six")],
+            Looks::default_looks(),
+        );
+        let text = String::from_utf8_lossy(&write(&doc)).into_owned();
+        assert!(text.contains(r"\fs22 \b {Five}"), "{text}");
+        assert!(text.contains(r"\fs22 \b {Six}"), "{text}");
+    }
+}

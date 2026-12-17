@@ -1,0 +1,678 @@
+//! Word-processor documents: the model and the readers / writers of .rtf (and later .docx, .odt, .txt and .md).
+//!
+//! A port of the Kotlin document codecs (`Docx.kt`, `Odf.kt`, `Rtf.kt`, `DocLook.kt`). The model is plain data; the Android app
+//! copies it into its editable Compose model. Pictures are kept as the file holds them: the app re-encodes ones it cannot show.
+
+pub mod kt;
+pub mod rtf;
+
+/// A paragraph style of the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PStyle {
+    Body,
+    Title,
+    Subtitle,
+    H1,
+    H2,
+    H3,
+    H4,
+    Bullet,
+    Number,
+    Quote,
+    Code,
+    // Appended after Code so the indexes of the styles above (sent across the FFI boundary) never change.
+    H5,
+    H6,
+}
+
+impl PStyle {
+    pub const ALL: [PStyle; 13] = [
+        PStyle::Body, PStyle::Title, PStyle::Subtitle, PStyle::H1, PStyle::H2, PStyle::H3, PStyle::H4, PStyle::Bullet, PStyle::Number,
+        PStyle::Quote, PStyle::Code, PStyle::H5, PStyle::H6,
+    ];
+
+    pub fn is_heading(self) -> bool {
+        matches!(self, PStyle::H1 | PStyle::H2 | PStyle::H3 | PStyle::H4 | PStyle::H5 | PStyle::H6)
+    }
+
+    /// Outline level 1-6 for headings, 0 otherwise.
+    pub fn outline(self) -> i32 {
+        match self {
+            PStyle::H1 => 1,
+            PStyle::H2 => 2,
+            PStyle::H3 => 3,
+            PStyle::H4 => 4,
+            PStyle::H5 => 5,
+            PStyle::H6 => 6,
+            _ => 0,
+        }
+    }
+
+    pub fn index(self) -> u8 {
+        PStyle::ALL.iter().position(|&s| s == self).unwrap() as u8
+    }
+
+    pub fn from_index(i: u8) -> PStyle {
+        *PStyle::ALL.get(i as usize).unwrap_or(&PStyle::Body)
+    }
+}
+
+/// A run of text with one format. `size` in points (0 = the style's), colours ARGB (0 = the style's / none), `va` 0 normal,
+/// 1 superscript, 2 subscript, `rev` a tracked change (1 inserted, 2 deleted), `u_style` the underline kind when `u`
+/// (0 single, 1 double, 2 dotted, 3 wavy, 4 dashed), `spacing` extra character spacing in points (negative condenses).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Run {
+    pub text: String,
+    pub b: bool,
+    pub i: bool,
+    pub u: bool,
+    pub size: f32,
+    pub color: i32,
+    pub font: Option<String>,
+    pub strike: bool,
+    pub hl: i32,
+    pub va: i32,
+    pub link: Option<String>,
+    pub rev: i32,
+    pub u_style: i32,
+    pub spacing: f32,
+    pub small_caps: bool,
+}
+
+impl Run {
+    pub fn plain(text: impl Into<String>) -> Run {
+        Run { text: text.into(), ..Default::default() }
+    }
+
+    pub fn same_fmt(&self, o: &Run) -> bool {
+        self.b == o.b
+            && self.i == o.i
+            && self.u == o.u
+            && self.size == o.size
+            && self.color == o.color
+            && self.font == o.font
+            && self.strike == o.strike
+            && self.hl == o.hl
+            && self.va == o.va
+            && self.link == o.link
+            && self.rev == o.rev
+            && self.u_style == o.u_style
+            && self.spacing == o.spacing
+            && self.small_caps == o.small_caps
+    }
+}
+
+/// Run lists.
+pub mod runs {
+    use super::Run;
+
+    pub fn plain(l: &[Run]) -> String {
+        l.iter().map(|r| r.text.as_str()).collect()
+    }
+
+    /// Joins neighbours with the same format and drops empty runs.
+    pub fn norm(l: Vec<Run>) -> Vec<Run> {
+        let mut out: Vec<Run> = Vec::with_capacity(l.len());
+        for r in l {
+            if r.text.is_empty() {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if last.same_fmt(&r) => last.text.push_str(&r.text),
+                _ => out.push(r),
+            }
+        }
+        out
+    }
+
+    /// The runs with their tracked changes accepted (insertions kept, deletions gone) or rejected.
+    pub fn resolve(l: &[Run], accept: bool) -> Vec<Run> {
+        let drop = if accept { 2 } else { 1 };
+        norm(l.iter().filter(|r| r.rev != drop).map(|r| Run { rev: 0, ..r.clone() }).collect())
+    }
+}
+
+/// A picture as the file holds it. `frac`: its width as a share of the text width. `ext` and the size come from the header
+/// ("" and 0 when the header is not one the app reads directly).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub bytes: Vec<u8>,
+    pub ext: String,
+    pub w: i32,
+    pub h: i32,
+    pub frac: f32,
+}
+
+impl Image {
+    /// A picture read from a file, or None when its header is not a picture the app can show (EMF, WMF, damaged data).
+    pub fn from_raw(bytes: Vec<u8>, frac: f32) -> Option<Image> {
+        let (w, h) = picture::size_of(&bytes)?;
+        let ext = picture::type_of(&bytes).unwrap_or("").to_string();
+        Some(Image { bytes, ext, w, h, frac })
+    }
+
+    /// Whether the picture can be shown as it is (PNG or JPEG up to 1600 px). Other pictures need the platform to re-encode
+    /// them, and the platform can still fail on damaged data.
+    pub fn ready(&self) -> bool {
+        (self.ext == "png" || self.ext == "jpeg") && self.w.max(self.h) <= 1600
+    }
+}
+
+/// Picture headers (`Picture.kt`).
+pub mod picture {
+    pub fn type_of(b: &[u8]) -> Option<&'static str> {
+        if b.len() >= 8 && b[0] == 0x89 && &b[1..4] == b"PNG" {
+            Some("png")
+        } else if b.len() >= 3 && b[0] == 0xFF && b[1] == 0xD8 {
+            Some("jpeg")
+        } else if b.len() >= 6 && &b[0..3] == b"GIF" {
+            Some("gif")
+        } else if b.len() >= 2 && &b[0..2] == b"BM" {
+            Some("bmp")
+        } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+            Some("webp")
+        } else {
+            None
+        }
+    }
+
+    /// Width and height in pixels from the header; None for other formats or a damaged header.
+    pub fn size_of(b: &[u8]) -> Option<(i32, i32)> {
+        let u8_ = |i: usize| -> Option<i32> { b.get(i).map(|&x| x as i32) };
+        let be16 = |i: usize| -> Option<i32> { Some((u8_(i)? << 8) | u8_(i + 1)?) };
+        let le16 = |i: usize| -> Option<i32> { Some(u8_(i)? | (u8_(i + 1)? << 8)) };
+        let be32 = |i: usize| -> Option<i32> { Some((be16(i)? << 16) | be16(i + 2)?) };
+        let le32 = |i: usize| -> Option<i32> { Some(le16(i)? | (le16(i + 2)? << 16)) };
+        let r = match type_of(b)? {
+            "png" => (be32(16)?, be32(20)?),
+            "gif" => (le16(6)?, le16(8)?),
+            "bmp" => (le32(18)?, le32(22)?.wrapping_abs()),
+            "webp" => match b.get(12..16)? {
+                b"VP8 " => (le16(26)? & 0x3FFF, le16(28)? & 0x3FFF),
+                b"VP8L" => {
+                    let v = le32(21)?;
+                    ((v & 0x3FFF) + 1, ((v >> 14) & 0x3FFF) + 1)
+                }
+                b"VP8X" => ((u8_(24)? | (u8_(25)? << 8) | (u8_(26)? << 16)) + 1, (u8_(27)? | (u8_(28)? << 8) | (u8_(29)? << 16)) + 1),
+                _ => return None,
+            },
+            "jpeg" => {
+                let mut i = 2usize;
+                let mut found = None;
+                while i + 9 < b.len() {
+                    if b[i] != 0xFF {
+                        i += 1;
+                        continue;
+                    }
+                    let m = b[i + 1];
+                    if m == 0xFF {
+                        i += 1;
+                        continue;
+                    }
+                    if m == 0xD8 || m == 0x01 || (0xD0..=0xD7).contains(&m) {
+                        i += 2;
+                        continue;
+                    }
+                    if (0xC0..=0xCF).contains(&m) && m != 0xC4 && m != 0xC8 && m != 0xCC {
+                        found = Some((be16(i + 7)?, be16(i + 5)?));
+                        break;
+                    }
+                    i += 2 + be16(i + 2)? as usize;
+                }
+                found?
+            }
+            _ => return None,
+        };
+        (r.0 > 0 && r.1 > 0).then_some(r)
+    }
+}
+
+/// A table of text cells. `rich`: the cells' own paragraphs as the file had them, by (row, column).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Table {
+    pub rows: Vec<Vec<String>>,
+    pub borders: bool,
+    /// Relative column widths; empty for equal columns.
+    pub widths: Vec<f32>,
+    pub rich: Vec<((u32, u32), Vec<Para>)>,
+}
+
+impl Table {
+    /// Widths are kept only when there is one per column and all are positive (as `TableData`).
+    pub fn new(rows: Vec<Vec<String>>, borders: bool, widths: Option<Vec<f32>>) -> Table {
+        let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let widths = widths.filter(|l| l.len() == cols && l.iter().all(|&w| w > 0.0)).unwrap_or_default();
+        Table { rows, borders, widths, rich: Vec::new() }
+    }
+
+    pub fn col_count(&self) -> usize {
+        self.rows.iter().map(|r| r.len()).max().unwrap_or(0)
+    }
+
+    /// Each column's share of the table width.
+    pub fn fractions(&self) -> Vec<f32> {
+        let n = self.col_count();
+        if self.widths.len() != n || n == 0 {
+            return vec![1.0 / n.max(1) as f32; n];
+        }
+        let t: f32 = self.widths.iter().sum();
+        self.widths.iter().map(|w| w / t).collect()
+    }
+
+    /// The formatted paragraphs of a cell while its text is still the same as theirs.
+    pub fn rich_at(&self, r: usize, c: usize) -> Option<&Vec<Para>> {
+        let ps = &self.rich.iter().find(|(k, _)| *k == (r as u32, c as u32))?.1;
+        let cell = self.rows.get(r)?.get(c)?;
+        (rich_text(ps) == *cell).then_some(ps)
+    }
+}
+
+/// A cell's text made from its paragraphs (pictures and tables in cells are not kept).
+pub fn rich_text(ps: &[Para]) -> String {
+    ps.iter().filter(|p| p.image.is_none() && p.table.is_none()).map(|p| p.text()).collect::<Vec<_>>().join("\n")
+}
+
+/// One paragraph: text runs, or a picture or table block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Para {
+    pub style: PStyle,
+    pub style_id: Option<String>,
+    pub runs: Vec<Run>,
+    pub align: i32,
+    pub image: Option<Image>,
+    pub table: Option<Table>,
+    pub before: Option<f32>,
+    pub after: Option<f32>,
+    pub line: Option<f32>,
+    pub indent: f32,
+    pub first_line: f32,
+    pub page_break: bool,
+    pub level: i32,
+    pub joined: bool,
+    /// An empty paragraph that stands for the pictures right after it. A reader adds it where a picture may still be left out
+    /// later (a picture that only the platform can decode): keep it only when none of those pictures is kept, and drop it otherwise.
+    pub stand_in: bool,
+}
+
+impl Default for Para {
+    fn default() -> Self {
+        Para::new(PStyle::Body, Vec::new())
+    }
+}
+
+impl Para {
+    pub fn new(style: PStyle, runs: Vec<Run>) -> Para {
+        Para {
+            style,
+            style_id: None,
+            runs,
+            align: 0,
+            image: None,
+            table: None,
+            before: None,
+            after: None,
+            line: None,
+            indent: 0.0,
+            first_line: 0.0,
+            page_break: false,
+            level: 0,
+            joined: false,
+            stand_in: false,
+        }
+    }
+
+    /// A paragraph of one plain run (none when the text is empty).
+    pub fn text_para(style: PStyle, text: &str) -> Para {
+        Para::new(style, if text.is_empty() { Vec::new() } else { vec![Run::plain(text)] })
+    }
+
+    pub fn text(&self) -> String {
+        runs::plain(&self.runs)
+    }
+
+    pub fn is_block(&self) -> bool {
+        self.image.is_some() || self.table.is_some()
+    }
+}
+
+/// Multi-level lists: labels and numbers.
+pub mod lists {
+    use super::{PStyle, Para};
+
+    pub const MAX: i32 = 8;
+
+    pub fn is_list(p: &Para) -> bool {
+        !p.is_block() && (p.style == PStyle::Bullet || p.style == PStyle::Number)
+    }
+
+    pub fn bullet(level: i32) -> &'static str {
+        ["•", "◦", "▪"][level.rem_euclid(3) as usize]
+    }
+
+    pub fn number(level: i32, n: i32) -> String {
+        match level % 3 {
+            0 => format!("{n}."),
+            1 => format!("{}.", alpha(n)),
+            _ => format!("{}.", roman(n)),
+        }
+    }
+
+    /// The number of each numbered paragraph (0 for others). A deeper item does not end its parent's list.
+    pub fn numbers(ps: &[Para]) -> Vec<i32> {
+        let mut out = vec![0; ps.len()];
+        let mut counters = [0i32; MAX as usize + 1];
+        for (i, p) in ps.iter().enumerate() {
+            if !is_list(p) {
+                counters = [0; MAX as usize + 1];
+                continue;
+            }
+            let l = p.level.clamp(0, MAX) as usize;
+            for c in counters.iter_mut().skip(l + 1) {
+                *c = 0;
+            }
+            if p.style == PStyle::Number {
+                counters[l] += 1;
+                out[i] = counters[l];
+            } else {
+                counters[l] = 0;
+            }
+        }
+        out
+    }
+
+    pub fn alpha(n: i32) -> String {
+        let mut x = n;
+        let mut s = Vec::new();
+        while x > 0 {
+            s.push((b'a' + ((x - 1) % 26) as u8) as char);
+            x = (x - 1) / 26;
+        }
+        s.iter().rev().collect()
+    }
+
+    pub fn roman(n: i32) -> String {
+        let v = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+        let r = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"];
+        let mut x = n;
+        let mut s = String::new();
+        for i in 0..v.len() {
+            while x >= v[i] {
+                s.push_str(r[i]);
+                x -= v[i];
+            }
+        }
+        s
+    }
+}
+
+/// Footnote marks (superscript digits in the text) and page fields.
+pub mod notes {
+    pub const SUP: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    pub const PAGE: &str = "{PAGE}";
+    pub const PAGES: &str = "{PAGES}";
+
+    pub fn is_sup(c: char) -> bool {
+        SUP.contains(&c)
+    }
+
+    pub fn sup(n: usize) -> String {
+        n.to_string().chars().map(|d| SUP[d as usize - '0' as usize]).collect()
+    }
+
+    pub fn number(mark: &str) -> i64 {
+        let d: String = mark.chars().map(|c| SUP.iter().position(|&s| s == c).map_or('-', |p| (b'0' + p as u8) as char)).collect();
+        d.parse::<i32>().map(|v| v as i64).unwrap_or(0)
+    }
+
+    /// Plain pieces and footnote marks of notes 1..count (other superscript digits stay text), as (text, note).
+    pub fn split(text: &str, count: usize) -> Vec<(String, usize)> {
+        if count == 0 {
+            return vec![(text.to_string(), 0)];
+        }
+        let mut out = Vec::new();
+        let mut at = 0;
+        let b: Vec<(usize, char)> = text.char_indices().collect();
+        let mut i = 0;
+        while i < b.len() {
+            if !is_sup(b[i].1) {
+                i += 1;
+                continue;
+            }
+            let s = i;
+            while i < b.len() && is_sup(b[i].1) {
+                i += 1;
+            }
+            let (from, to) = (b[s].0, if i < b.len() { b[i].0 } else { text.len() });
+            let n = number(&text[from..to]);
+            if n < 1 || n > count as i64 {
+                continue;
+            }
+            if from > at {
+                out.push((text[at..from].to_string(), 0));
+            }
+            out.push((text[from..to].to_string(), n as usize));
+            at = to;
+        }
+        if at < text.len() || out.is_empty() {
+            out.push((text[at..].to_string(), 0));
+        }
+        out
+    }
+}
+
+/// How a paragraph style looks in a document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub font: String,
+    pub size_pt: f32,
+    pub color: i32,
+    pub bold: bool,
+    pub italic: bool,
+    pub before: f32,
+    pub after: f32,
+    pub line: f32,
+    pub align: i32,
+    pub rule_below: i32,
+    pub contextual: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look {
+            font: "Calibri".into(),
+            size_pt: 11.0,
+            color: 0,
+            bold: false,
+            italic: false,
+            before: 0.0,
+            after: 8.0,
+            line: 1.08,
+            align: -1,
+            rule_below: 0,
+            contextual: false,
+        }
+    }
+}
+
+/// Page size and margins in points (A4 with 1" margins by default), and newspaper columns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageSetup {
+    pub w: f32,
+    pub h: f32,
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub cols: i32,
+    pub col_gap: f32,
+}
+
+impl Default for PageSetup {
+    fn default() -> Self {
+        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0 }
+    }
+}
+
+impl PageSetup {
+    pub fn text_width(&self) -> f32 {
+        (self.w - self.left - self.right).max(72.0)
+    }
+}
+
+/// The looks of a document: by the file's style ids and by app style, and the page.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Looks {
+    pub by_style: Vec<(PStyle, Look)>,
+    pub by_id: Vec<(String, Look)>,
+    pub page: PageSetup,
+}
+
+impl Looks {
+    pub fn style(&self, s: PStyle) -> Option<&Look> {
+        self.by_style.iter().find(|(k, _)| *k == s).map(|(_, l)| l)
+    }
+
+    pub fn id(&self, id: &str) -> Option<&Look> {
+        self.by_id.iter().find(|(k, _)| k == id).map(|(_, l)| l)
+    }
+
+    pub fn body(&self) -> Look {
+        self.style(PStyle::Body).cloned().unwrap_or_default()
+    }
+
+    pub fn of(&self, p: &Para) -> Look {
+        p.style_id.as_deref().and_then(|i| self.id(i)).or_else(|| self.style(p.style)).cloned().unwrap_or_else(|| self.body())
+    }
+
+    /// A modern Word document (Calibri 11, blue Calibri Light headings): new, .txt and .md files.
+    pub fn default_looks() -> Looks {
+        let l = Look::default;
+        let light = |size: f32| Look { font: "Calibri Light".into(), size_pt: size, ..l() };
+        Looks {
+            by_style: vec![
+                (PStyle::Body, l()),
+                (PStyle::Title, Look { after: 0.0, line: 1.0, ..light(28.0) }),
+                (PStyle::H1, Look { color: 0xFF2F5496u32 as i32, before: 12.0, after: 0.0, ..light(16.0) }),
+                (PStyle::H2, Look { color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, ..light(13.0) }),
+                (PStyle::H3, Look { color: 0xFF1F3763u32 as i32, before: 2.0, after: 0.0, ..light(12.0) }),
+                (PStyle::Subtitle, Look { size_pt: 11.0, color: 0xFF5A5A5Au32 as i32, after: 8.0, ..l() }),
+                (PStyle::H4, Look { font: "Calibri Light".into(), italic: true, color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, ..l() }),
+                (PStyle::Code, Look { font: "Consolas".into(), size_pt: 10.0, after: 0.0, line: 1.0, ..l() }),
+                (PStyle::Quote, Look { italic: true, color: 0xFF404040u32 as i32, before: 10.0, after: 8.0, ..l() }),
+                (PStyle::Bullet, Look { after: 0.0, ..l() }),
+                (PStyle::Number, Look { after: 0.0, ..l() }),
+                (PStyle::H5, Look { font: "Calibri Light".into(), italic: true, color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, ..l() }),
+                (PStyle::H6, Look { font: "Calibri Light".into(), color: 0xFF595959u32 as i32, before: 2.0, after: 0.0, ..l() }),
+            ],
+            by_id: Vec::new(),
+            page: PageSetup::default(),
+        }
+    }
+}
+
+/// A comment on a paragraph (by index into `Doc::paras`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Comment {
+    pub author: String,
+    pub date: String,
+    pub text: String,
+    pub para: Option<usize>,
+    pub quote: String,
+}
+
+/// A whole document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Doc {
+    pub paras: Vec<Para>,
+    pub looks: Looks,
+    pub header: String,
+    pub footer: String,
+    pub first_page: bool,
+    pub first_header: String,
+    pub first_footer: String,
+    pub watermark: String,
+    pub comments: Vec<Comment>,
+    pub tracked_changes: i32,
+    pub rev_author: String,
+    pub footnotes: Vec<String>,
+}
+
+impl Doc {
+    /// A document of these paragraphs (one empty paragraph when there are none).
+    pub fn new(mut paras: Vec<Para>, looks: Looks) -> Doc {
+        if paras.is_empty() {
+            paras.push(Para::default());
+        }
+        Doc {
+            paras,
+            looks,
+            header: String::new(),
+            footer: String::new(),
+            first_page: false,
+            first_header: String::new(),
+            first_footer: String::new(),
+            watermark: String::new(),
+            comments: Vec::new(),
+            tracked_changes: 0,
+            rev_author: "Author".into(),
+            footnotes: Vec::new(),
+        }
+    }
+
+    pub fn has_revisions(&self) -> bool {
+        self.paras.iter().any(|p| p.runs.iter().any(|r| r.rev != 0))
+    }
+
+    /// A copy with every tracked change accepted, for formats that cannot hold them.
+    pub fn accepted(&self) -> std::borrow::Cow<'_, Doc> {
+        if !self.has_revisions() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut d = self.clone();
+        for p in &mut d.paras {
+            p.runs = runs::resolve(&p.runs, true);
+        }
+        std::borrow::Cow::Owned(d)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocError(pub String);
+
+impl std::fmt::Display for DocError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_5_and_6_indexes_and_outline() {
+        // H5/H6 sit after Code: the indexes of the older styles are unchanged.
+        assert_eq!(PStyle::Code.index(), 10);
+        assert_eq!(PStyle::H5.index(), 11);
+        assert_eq!(PStyle::H6.index(), 12);
+        assert_eq!(PStyle::from_index(11), PStyle::H5);
+        assert_eq!(PStyle::from_index(12), PStyle::H6);
+        assert!(PStyle::H5.is_heading() && PStyle::H6.is_heading());
+        assert_eq!((PStyle::H5.outline(), PStyle::H6.outline()), (5, 6));
+        let looks = Looks::default_looks();
+        assert!(looks.style(PStyle::H5).is_some_and(|l| l.italic));
+        assert!(looks.style(PStyle::H6).is_some());
+    }
+
+    #[test]
+    fn run_format_includes_underline_style_spacing_small_caps() {
+        let a = Run::plain("x");
+        assert_eq!((a.u_style, a.spacing, a.small_caps), (0, 0.0, false));
+        assert!(!a.same_fmt(&Run { u: true, u_style: 3, ..a.clone() }));
+        assert!(!a.same_fmt(&Run { spacing: 1.5, ..a.clone() }));
+        assert!(!a.same_fmt(&Run { small_caps: true, ..a.clone() }));
+        // Neighbours differing only in the new fields are not joined.
+        let n = runs::norm(vec![Run { u: true, u_style: 1, ..Run::plain("a") }, Run { u: true, u_style: 2, ..Run::plain("b") }]);
+        assert_eq!(n.len(), 2);
+    }
+}

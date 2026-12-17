@@ -1,0 +1,22 @@
+[package]
+name = "documents-core"
+description = "Pure-Rust core of Voffice: spreadsheet engine, file codecs, PDF tools and imaging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "documents_core"
+
+# Kept small on purpose: zip (deflate via the pure-Rust miniz_oxide), quick-xml and lopdf (PDF objects, default features off).
+[dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+lopdf = { version = "0.48", default-features = false }
+# PDF signatures (pdf_sign.rs): RSA sign/verify and key generation, hashes, ECDSA P-256 verify. X.509/CMS DER is written by hand.
+rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"] }
+sha2 = { version = "0.11", default-features = false, features = ["oid"] }
+sha1 = { version = "0.11", default-features = false, features = ["oid"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }

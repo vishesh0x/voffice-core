@@ -1,0 +1,799 @@
+//! Excel number format codes for TEXT: sections (positive;negative;zero;text) with [conditions], digit placeholders 0 # ?,
+//! grouping and scaling commas, %, scientific E+ / E-, fractions (# ?/?, ?/8), dates and times (y m d h s, AM/PM, [h] [m] [s],
+//! fractions of a second), "General", @, quoted text, \x, _x (a space) and [$€-407] currency. Colours and *x fills are dropped.
+//! `numfmt.rs` only has the fixed cell formats, so the codes are read here; numbers are rounded with `numfmt::fixed`.
+
+use crate::numfmt;
+use crate::numfmt::{civil, epoch};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Dt {
+    Y2,
+    Y4,
+    M1,
+    M2,
+    M3,
+    M4,
+    M5,
+    D1,
+    D2,
+    D3,
+    D4,
+    H1,
+    H2,
+    Mi1,
+    Mi2,
+    S1,
+    S2,
+    /// AM/PM (0: AM/PM, 1: am/pm, 2: A/P, 3: a/p).
+    Ampm(u8),
+    /// [h], [m], [s] with the count of letters.
+    EH(u8),
+    EM(u8),
+    ES(u8),
+    /// .0, .00, .000 after seconds.
+    Sub(u8),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Lit(String),
+    Digit(char),
+    Point,
+    Comma,
+    Percent,
+    /// E+ (true) or E- (false).
+    Exp(bool),
+    Slash,
+    At,
+    General,
+    Date(Dt),
+}
+
+#[derive(Debug, Default)]
+struct Section {
+    toks: Vec<Tok>,
+    cond: Option<(String, f64)>,
+}
+
+impl Section {
+    fn is_date(&self) -> bool {
+        self.toks.iter().any(|t| matches!(t, Tok::Date(_)))
+    }
+}
+
+fn parse(code: &str) -> Vec<Section> {
+    let c: Vec<char> = code.chars().collect();
+    let mut out = vec![Section::default()];
+    let mut i = 0;
+    let lit = |s: &mut Section, x: String| {
+        if let Some(Tok::Lit(prev)) = s.toks.last_mut() {
+            prev.push_str(&x);
+        } else {
+            s.toks.push(Tok::Lit(x));
+        }
+    };
+    while i < c.len() {
+        let ch = c[i];
+        let s = out.last_mut().unwrap();
+        let run = |ch: char| c[i..].iter().take_while(|x| x.eq_ignore_ascii_case(&ch)).count();
+        match ch {
+            ';' => {
+                out.push(Section::default());
+                i += 1;
+            }
+            '"' => {
+                let mut j = i + 1;
+                let mut t = String::new();
+                while j < c.len() && c[j] != '"' {
+                    t.push(c[j]);
+                    j += 1;
+                }
+                lit(s, t);
+                i = j + 1;
+            }
+            '\\' => {
+                if let Some(x) = c.get(i + 1) {
+                    lit(s, x.to_string());
+                }
+                i += 2;
+            }
+            '_' => {
+                lit(s, " ".into());
+                i += 2;
+            }
+            '*' => i += 2,
+            '[' => {
+                let mut j = i + 1;
+                while j < c.len() && c[j] != ']' {
+                    j += 1;
+                }
+                let inner: String = c[i + 1..j.min(c.len())].iter().collect();
+                let low = inner.to_lowercase();
+                if let Some(cur) = inner.strip_prefix('$') {
+                    lit(s, cur.split('-').next().unwrap_or("").to_string());
+                } else if inner.starts_with(['<', '>', '=']) {
+                    let op_len = inner.chars().take_while(|x| matches!(x, '<' | '>' | '=')).count();
+                    if let Ok(v) = inner[op_len..].trim().parse::<f64>() {
+                        s.cond = Some((inner[..op_len].to_string(), v));
+                    }
+                } else if !low.is_empty() && low.chars().all(|x| x == 'h') {
+                    s.toks.push(Tok::Date(Dt::EH(low.len() as u8)));
+                } else if !low.is_empty() && low.chars().all(|x| x == 'm') {
+                    s.toks.push(Tok::Date(Dt::EM(low.len() as u8)));
+                } else if !low.is_empty() && low.chars().all(|x| x == 's') {
+                    s.toks.push(Tok::Date(Dt::ES(low.len() as u8)));
+                }
+                i = j + 1;
+            }
+            '0' | '#' | '?' => {
+                // Zeros right after seconds are fractions of a second.
+                let after_sec = matches!(s.toks.last(), Some(Tok::Point))
+                    && s.toks.len() >= 2
+                    && matches!(s.toks[s.toks.len() - 2], Tok::Date(Dt::S1 | Dt::S2 | Dt::ES(_)));
+                if ch == '0' && after_sec {
+                    let n = c[i..].iter().take_while(|x| **x == '0').count();
+                    s.toks.pop();
+                    s.toks.push(Tok::Date(Dt::Sub(n.min(3) as u8)));
+                    i += n;
+                } else {
+                    s.toks.push(Tok::Digit(ch));
+                    i += 1;
+                }
+            }
+            '.' => {
+                s.toks.push(Tok::Point);
+                i += 1;
+            }
+            ',' => {
+                s.toks.push(Tok::Comma);
+                i += 1;
+            }
+            '%' => {
+                s.toks.push(Tok::Percent);
+                i += 1;
+            }
+            '/' => {
+                s.toks.push(Tok::Slash);
+                i += 1;
+            }
+            '@' => {
+                s.toks.push(Tok::At);
+                i += 1;
+            }
+            'E' | 'e' if matches!(c.get(i + 1), Some('+') | Some('-')) => {
+                s.toks.push(Tok::Exp(c[i + 1] == '+'));
+                i += 2;
+            }
+            'G' | 'g' if c[i..].iter().take(7).collect::<String>().eq_ignore_ascii_case("general") => {
+                s.toks.push(Tok::General);
+                i += 7;
+            }
+            'A' | 'a' if c[i..].iter().take(5).collect::<String>().eq_ignore_ascii_case("am/pm") => {
+                s.toks.push(Tok::Date(Dt::Ampm(if ch == 'a' { 1 } else { 0 })));
+                i += 5;
+            }
+            'A' | 'a' if c[i..].iter().take(3).collect::<String>().eq_ignore_ascii_case("a/p") => {
+                s.toks.push(Tok::Date(Dt::Ampm(if ch == 'a' { 3 } else { 2 })));
+                i += 3;
+            }
+            'y' | 'Y' => {
+                let n = run('y');
+                s.toks.push(Tok::Date(if n <= 2 { Dt::Y2 } else { Dt::Y4 }));
+                i += n;
+            }
+            'm' | 'M' => {
+                let n = run('m');
+                s.toks.push(Tok::Date([Dt::M1, Dt::M2, Dt::M3, Dt::M4, Dt::M5][n.min(5) - 1]));
+                i += n;
+            }
+            'd' | 'D' => {
+                let n = run('d');
+                s.toks.push(Tok::Date([Dt::D1, Dt::D2, Dt::D3, Dt::D4][n.min(4) - 1]));
+                i += n;
+            }
+            'h' | 'H' => {
+                let n = run('h');
+                s.toks.push(Tok::Date(if n == 1 { Dt::H1 } else { Dt::H2 }));
+                i += n;
+            }
+            's' | 'S' => {
+                let n = run('s');
+                s.toks.push(Tok::Date(if n == 1 { Dt::S1 } else { Dt::S2 }));
+                i += n;
+            }
+            x => {
+                lit(s, x.to_string());
+                i += 1;
+            }
+        }
+    }
+    // m / mm right after hours or right before seconds are minutes.
+    for s in &mut out {
+        let dates: Vec<usize> = (0..s.toks.len()).filter(|&k| matches!(s.toks[k], Tok::Date(_))).collect();
+        for (n, &k) in dates.iter().enumerate() {
+            let Tok::Date(d @ (Dt::M1 | Dt::M2)) = s.toks[k] else { continue };
+            let prev = n.checked_sub(1).map(|p| &s.toks[dates[p]]);
+            let next = dates.get(n + 1).map(|&q| &s.toks[q]);
+            let after_h = matches!(prev, Some(Tok::Date(Dt::H1 | Dt::H2 | Dt::EH(_))));
+            let before_s = matches!(next, Some(Tok::Date(Dt::S1 | Dt::S2 | Dt::ES(_))));
+            if after_h || before_s {
+                s.toks[k] = Tok::Date(if d == Dt::M1 { Dt::Mi1 } else { Dt::Mi2 });
+            }
+        }
+    }
+    out
+}
+
+/// Excel's General format as TEXT gives it: at most 11 characters for the digits, the point and the exponent (the sign aside).
+pub(crate) fn general(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return "0".into();
+    }
+    let a = x.abs();
+    let sign = if x < 0.0 { "-" } else { "" };
+    let e = a.log10().floor() as i32;
+    if (-4..11).contains(&e) {
+        let int_digits = (e + 1).max(1);
+        let dec = (10 - int_digits).max(0) as usize;
+        let s = trim_zeros(numfmt::fixed(a, dec));
+        if s.split('.').next().unwrap_or("").len() <= 11 {
+            return format!("{sign}{s}");
+        }
+    }
+    format!("{sign}{}", sci_general(a))
+}
+
+fn trim_zeros(s: String) -> String {
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
+fn sci_general(a: f64) -> String {
+    let mut e = a.log10().floor() as i32;
+    for _ in 0..2 {
+        let exp = format!("E{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
+        let dec = (11 - 2 - exp.len() as i32).max(0) as usize;
+        let m = trim_zeros(numfmt::fixed(a / 10f64.powi(e), dec));
+        if m.starts_with("10") {
+            e += 1;
+            continue;
+        }
+        return format!("{m}{exp}");
+    }
+    "0".into()
+}
+
+/// Adds thousands separators to a string of digits.
+pub(crate) fn group3(int: &str) -> String {
+    let mut g = String::new();
+    let n = int.len();
+    for (k, ch) in int.chars().enumerate() {
+        if k > 0 && (n - k) % 3 == 0 {
+            g.push(',');
+        }
+        g.push(ch);
+    }
+    g
+}
+
+/// Formats text with a format code: the text section (4th, or a single section with @) or the text as it is.
+pub(crate) fn format_text(s: &str, code: &str) -> String {
+    let secs = parse(code);
+    let sec = if secs.len() >= 4 {
+        &secs[3]
+    } else if secs.len() == 1 && secs[0].toks.contains(&Tok::At) {
+        &secs[0]
+    } else {
+        return s.to_string();
+    };
+    let mut out = String::new();
+    for t in &sec.toks {
+        match t {
+            Tok::Lit(l) => out.push_str(l),
+            Tok::At => out.push_str(s),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn cond_true(c: &Option<(String, f64)>, x: f64) -> Option<bool> {
+    let (op, v) = c.as_ref()?;
+    Some(match op.as_str() {
+        "<" => x < *v,
+        "<=" | "=<" => x <= *v,
+        ">" => x > *v,
+        ">=" | "=>" => x >= *v,
+        "<>" => x != *v,
+        _ => x == *v,
+    })
+}
+
+/// Formats a number with a format code; Err("#VALUE!") when the code cannot show it (a negative date, no section).
+pub(crate) fn format_number(x: f64, code: &str) -> Result<String, String> {
+    let secs = parse(code);
+    // The number sections are the first three; a 4th is for text.
+    let n = secs.len().min(3);
+    let (sec, minus) = if secs[..n].iter().any(|s| s.cond.is_some()) {
+        let pick = if cond_true(&secs[0].cond, x).unwrap_or(x >= 0.0) {
+            Some(0)
+        } else if n > 1 && cond_true(&secs[1].cond, x).unwrap_or(true) {
+            Some(1)
+        } else if n > 2 {
+            Some(2)
+        } else {
+            None
+        };
+        let Some(k) = pick else { return Err("#VALUE!".into()) };
+        // With conditions, a negative number keeps its sign unless it falls in a plain second section.
+        (&secs[k], x < 0.0 && !(k == 1 && secs[1].cond.is_none() && secs[0].cond.is_some()))
+    } else if n == 1 || x > 0.0 || (x == 0.0 && n == 2) {
+        (&secs[0], x < 0.0)
+    } else if x < 0.0 {
+        (&secs[1], false)
+    } else {
+        (&secs[2], false)
+    };
+    // A section that is only text (no placeholders) for a number shows that text.
+    let v = x.abs();
+    let body = if sec.toks.contains(&Tok::General) {
+        let mut o = String::new();
+        for t in &sec.toks {
+            match t {
+                Tok::Lit(l) => o.push_str(l),
+                Tok::General | Tok::At => o.push_str(&general(v)),
+                _ => {}
+            }
+        }
+        o
+    } else if sec.is_date() {
+        date(v, &sec.toks, x < 0.0)?
+    } else if sec.toks.iter().all(|t| matches!(t, Tok::Lit(_) | Tok::At)) && sec.toks.contains(&Tok::At) {
+        sec.toks.iter().map(|t| if let Tok::Lit(l) = t { l.clone() } else { general(v) }).collect()
+    } else {
+        number(v, &sec.toks)
+    };
+    let shows_digits = body.chars().any(|c| c.is_ascii_digit());
+    Ok(if minus && (shows_digits || sec.toks.iter().any(|t| matches!(t, Tok::Digit(_)))) { format!("-{body}") } else { body })
+}
+
+fn number(v: f64, toks: &[Tok]) -> String {
+    let mut v = v;
+    for t in toks {
+        if *t == Tok::Percent {
+            v *= 100.0;
+        }
+    }
+    if let Some(e) = toks.iter().position(|t| matches!(t, Tok::Exp(_))) {
+        return scientific(v, toks, e);
+    }
+    if let Some(sl) = fraction_slash(toks) {
+        return fraction(v, toks, sl);
+    }
+    let point = toks.iter().position(|t| *t == Tok::Point);
+    let int_end = point.unwrap_or(toks.len());
+    let int_ph: Vec<usize> = (0..int_end).filter(|&k| matches!(toks[k], Tok::Digit(_))).collect();
+    let frac_ph: Vec<usize> = (int_end..toks.len()).filter(|&k| matches!(toks[k], Tok::Digit(_))).collect();
+    // Commas: between integer placeholders they group; right after the last one (before the point or end) each scales by 1000.
+    let mut group = false;
+    let mut scale_commas = Vec::new();
+    if let (Some(&first), Some(&last)) = (int_ph.first(), int_ph.last()) {
+        for k in first..int_end {
+            if toks[k] == Tok::Comma {
+                if k < last {
+                    group = true;
+                } else {
+                    scale_commas.push(k);
+                }
+            }
+        }
+    }
+    // Scaling commas also count when they follow the fraction placeholders ("0.0,,").
+    if let Some(&last) = frac_ph.last() {
+        let mut k = last + 1;
+        while k < toks.len() && toks[k] == Tok::Comma {
+            scale_commas.push(k);
+            k += 1;
+        }
+    }
+    v /= 1000f64.powi(scale_commas.len() as i32);
+    let fixed = numfmt::fixed(v, frac_ph.len());
+    let (ip, fp) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    let digits: &str = if ip == "0" { "" } else { ip };
+    let fd: Vec<char> = fp.chars().collect();
+    // The fraction digits that show: trailing zeros go away under # and become spaces under ?.
+    let mut frac_out: Vec<Option<char>> = fd.iter().map(|c| Some(*c)).collect();
+    for (j, &k) in frac_ph.iter().enumerate().rev() {
+        let Tok::Digit(p) = toks[k] else { break };
+        if fd[j] != '0' || p == '0' {
+            break;
+        }
+        frac_out[j] = if p == '?' { Some(' ') } else { None };
+    }
+    let i_count = int_ph.len();
+    let dl = digits.len();
+    let dch: Vec<char> = digits.chars().collect();
+    let mut out = String::new();
+    let mut seen = 0usize;
+    let mut fseen = 0usize;
+    // The position from the right of a digit, for the grouping commas.
+    let push_digit = |out: &mut String, ch: char, pos: usize| {
+        out.push(ch);
+        if group && pos > 0 && pos % 3 == 0 && ch != ' ' {
+            out.push(',');
+        }
+    };
+    for (k, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Digit(p) if k < int_end => {
+                let pos = i_count - 1 - seen; // this placeholder's place from the right
+                if seen == 0 && dl > i_count {
+                    for (j, ch) in dch[..dl - i_count].iter().enumerate() {
+                        push_digit(&mut out, *ch, dl - 1 - j);
+                    }
+                }
+                if pos < dl {
+                    push_digit(&mut out, dch[dl - 1 - pos], pos);
+                } else if *p == '0' {
+                    push_digit(&mut out, '0', pos);
+                } else if *p == '?' {
+                    out.push(' ');
+                }
+                seen += 1;
+            }
+            Tok::Digit(_) => {
+                if let Some(ch) = frac_out[fseen] {
+                    out.push(ch);
+                }
+                fseen += 1;
+            }
+            Tok::Point => {
+                if i_count == 0 {
+                    out.push_str(digits);
+                }
+                out.push('.');
+            }
+            Tok::Comma => {
+                if int_ph.is_empty() || k < int_ph[0] {
+                    out.push(',');
+                }
+            }
+            Tok::Percent => out.push('%'),
+            Tok::Lit(l) => out.push_str(l),
+            Tok::Slash => out.push('/'),
+            Tok::At => out.push_str(&general(v)),
+            _ => {}
+        }
+    }
+    if i_count == 0 && point.is_none() && frac_ph.is_empty() {
+        // No placeholders at all: Excel shows the text only, but a number with no digit place shows nothing.
+    }
+    out
+}
+
+/// The slash of a fraction format: digit placeholders before it and placeholders or digits after it.
+fn fraction_slash(toks: &[Tok]) -> Option<usize> {
+    let sl = toks.iter().position(|t| *t == Tok::Slash)?;
+    let before = sl > 0 && matches!(toks[sl - 1], Tok::Digit(_));
+    let after = match toks.get(sl + 1) {
+        Some(Tok::Digit(_)) => true,
+        Some(Tok::Lit(l)) => l.starts_with(|c: char| c.is_ascii_digit()),
+        _ => false,
+    };
+    (before && after).then_some(sl)
+}
+
+/// The best fraction p/q for 0 <= f < 1 (or any f with no whole part) with q <= max_den (continued fractions).
+fn best_fraction(f: f64, max_den: u64) -> (u64, u64) {
+    let (mut p0, mut q0, mut p1, mut q1) = (0u64, 1u64, 1u64, 0u64);
+    let mut x = f;
+    for _ in 0..64 {
+        let a = x.floor();
+        if a > 1e15 {
+            break;
+        }
+        let a = a as u64;
+        let q2 = a * q1 + q0;
+        if q2 > max_den {
+            // The best semi-convergent below the bound.
+            let t = (max_den - q0) / q1.max(1);
+            let (ps, qs) = (t * p1 + p0, t * q1 + q0);
+            let err_s = (f - ps as f64 / qs as f64).abs();
+            let err_c = (f - p1 as f64 / q1 as f64).abs();
+            return if q1 > 0 && err_c <= err_s { (p1, q1) } else { (ps, qs) };
+        }
+        let p2 = a * p1 + p0;
+        (p0, q0, p1, q1) = (p1, q1, p2, q2);
+        let r = x - a as f64;
+        if r.abs() < 1e-12 || (f - p1 as f64 / q1 as f64).abs() < 1e-15 {
+            break;
+        }
+        x = 1.0 / r;
+    }
+    if q1 == 0 {
+        (0, 1)
+    } else {
+        (p1, q1)
+    }
+}
+
+fn pad(s: &str, phs: &[char], left: bool) -> String {
+    let n = s.chars().count();
+    if n >= phs.len() {
+        return s.to_string();
+    }
+    let extra = &phs[..phs.len() - n];
+    let fill: String = extra
+        .iter()
+        .filter_map(|p| match p {
+            '0' => Some('0'),
+            '?' => Some(' '),
+            _ => None,
+        })
+        .collect();
+    if left {
+        format!("{fill}{s}")
+    } else {
+        format!("{s}{}", fill.replace('0', " "))
+    }
+}
+
+fn fraction(v: f64, toks: &[Tok], sl: usize) -> String {
+    // Numerator: the placeholders just before the slash; whole part: placeholders before those.
+    let mut ns = sl;
+    while ns > 0 && matches!(toks[ns - 1], Tok::Digit(_)) {
+        ns -= 1;
+    }
+    let num_ph: Vec<char> = toks[ns..sl].iter().filter_map(|t| if let Tok::Digit(p) = t { Some(*p) } else { None }).collect();
+    let whole_ph: Vec<char> = toks[..ns].iter().filter_map(|t| if let Tok::Digit(p) = t { Some(*p) } else { None }).collect();
+    let mut de = sl + 1;
+    let mut den_ph = Vec::new();
+    let mut fixed_den: Option<u64> = None;
+    let mut den_rest = String::new();
+    match toks.get(de) {
+        Some(Tok::Lit(l)) => {
+            let d: String = l.chars().take_while(|c| c.is_ascii_digit()).collect();
+            fixed_den = d.parse().ok();
+            den_rest = l[d.len()..].to_string();
+            de += 1;
+        }
+        _ => {
+            while let Some(Tok::Digit(p)) = toks.get(de) {
+                den_ph.push(*p);
+                de += 1;
+            }
+        }
+    }
+    let has_whole = !whole_ph.is_empty();
+    let (mut whole, f) = if has_whole { (v.floor(), v - v.floor()) } else { (0.0, v) };
+    let (mut p, q) = match fixed_den {
+        Some(d) if d > 0 => ((f * d as f64).round() as u64, d),
+        _ => {
+            let max_den = 10u64.pow(den_ph.len().clamp(1, 7) as u32) - 1;
+            best_fraction(f, max_den)
+        }
+    };
+    if has_whole && p >= q && q > 0 {
+        whole += (p / q) as f64;
+        p %= q;
+    }
+    let mut out = String::new();
+    // The whole part and the text before the fraction.
+    let whole_s = if whole == 0.0 && p != 0 { String::new() } else { format!("{}", whole as u64) };
+    let mut placed_whole = false;
+    for t in &toks[..ns] {
+        match t {
+            Tok::Digit(_) => {
+                if !placed_whole {
+                    let s = if whole_s.is_empty() { pad("", &whole_ph, true) } else { whole_s.clone() };
+                    out.push_str(&s);
+                    placed_whole = true;
+                }
+            }
+            Tok::Lit(l) => out.push_str(l),
+            Tok::Percent => out.push('%'),
+            _ => {}
+        }
+    }
+    let den_s = match fixed_den {
+        Some(d) => d.to_string(),
+        None => pad(&q.to_string(), &den_ph, false),
+    };
+    if has_whole && p == 0 {
+        // Excel leaves the place of an empty fraction blank.
+        let width = pad("", &num_ph, true).len().max(1) + 1 + den_s.len();
+        out.push_str(&" ".repeat(width));
+    } else {
+        out.push_str(&pad(&p.to_string(), &num_ph, true));
+        out.push('/');
+        out.push_str(&den_s);
+    }
+    out.push_str(&den_rest);
+    for t in &toks[de.min(toks.len())..] {
+        match t {
+            Tok::Lit(l) => out.push_str(l),
+            Tok::Percent => out.push('%'),
+            _ => {}
+        }
+    }
+    if has_whole && whole_s.is_empty() && p != 0 && out.starts_with(' ') && whole_ph.iter().all(|c| *c == '#') {
+        // "# ?/?" on 0.5: the empty whole part keeps its separator as Excel does.
+    }
+    out
+}
+
+fn scientific(v: f64, toks: &[Tok], e_at: usize) -> String {
+    let point = toks[..e_at].iter().position(|t| *t == Tok::Point);
+    let int_end = point.unwrap_or(e_at);
+    let int_ph: Vec<char> = toks[..int_end].iter().filter_map(|t| if let Tok::Digit(p) = t { Some(*p) } else { None }).collect();
+    let frac_n = toks[int_end..e_at].iter().filter(|t| matches!(t, Tok::Digit(_))).count();
+    let exp_n = toks[e_at + 1..].iter().take_while(|t| matches!(t, Tok::Digit(_))).count();
+    let ic = int_ph.len().max(1) as i32;
+    let engineering = int_ph.len() > 1 && int_ph.contains(&'#');
+    let (mut exp, mut mant) = (0i32, 0.0);
+    if v != 0.0 {
+        let e10 = v.log10().floor() as i32;
+        exp = if engineering {
+            e10.div_euclid(ic) * ic
+        } else if int_ph.is_empty() {
+            e10 + 1
+        } else {
+            e10 - (ic - 1)
+        };
+        mant = v / 10f64.powi(exp);
+        let limit = 10f64.powi(if engineering || int_ph.is_empty() { ic.max(1) } else { ic });
+        let r: f64 = numfmt::fixed(mant, frac_n).parse().unwrap_or(mant);
+        if r >= limit {
+            exp += if engineering { ic } else { 1 };
+            mant = v / 10f64.powi(exp);
+        }
+    }
+    let fixed = numfmt::fixed(mant, frac_n);
+    let (ip, fp) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    let mut out = String::new();
+    let digits = if ip == "0" { "" } else { ip };
+    let mut seen = 0;
+    let n = int_ph.len();
+    let dl = digits.len();
+    for t in &toks[..int_end] {
+        match t {
+            Tok::Digit(p) => {
+                let pos = n - 1 - seen;
+                if seen == 0 && dl > n {
+                    out.push_str(&digits[..dl - n]);
+                }
+                if pos < dl {
+                    out.push(digits.as_bytes()[dl - 1 - pos] as char);
+                } else if *p == '0' {
+                    out.push('0');
+                } else if *p == '?' {
+                    out.push(' ');
+                }
+                seen += 1;
+            }
+            Tok::Lit(l) => out.push_str(l),
+            _ => {}
+        }
+    }
+    if point.is_some() {
+        out.push('.');
+        out.push_str(fp);
+    }
+    let Tok::Exp(plus) = toks[e_at] else { return out };
+    out.push(if matches!(toks.get(e_at - 1), Some(_)) { 'E' } else { 'E' });
+    if exp < 0 {
+        out.push('-');
+    } else if plus {
+        out.push('+');
+    }
+    out.push_str(&format!("{:0w$}", exp.abs(), w = exp_n.max(1)));
+    for t in &toks[e_at + 1 + exp_n..] {
+        match t {
+            Tok::Lit(l) => out.push_str(l),
+            Tok::Percent => out.push('%'),
+            _ => {}
+        }
+    }
+    out
+}
+
+const MONTH_NAMES: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAY_NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// Year, month, day and weekday (0 = Sunday) of a day number, with Excel's 1900 leap-year bug (day 60 is 1900-02-29, day 0 is
+/// 1900-01-00).
+pub(crate) fn ymd(day: i64) -> (i64, i64, i64, usize) {
+    let wd = ((day + 6).rem_euclid(7)) as usize;
+    if day == 0 {
+        return (1900, 1, 0, wd);
+    }
+    if day == 60 {
+        return (1900, 2, 29, wd);
+    }
+    let (y, m, d) = if day < 60 { civil(day + 1 + epoch()) } else { civil(day + epoch()) };
+    (y, m, d, wd)
+}
+
+fn date(v: f64, toks: &[Tok], negative: bool) -> Result<String, String> {
+    if negative || v >= 2_958_466.0 {
+        return Err("#VALUE!".into());
+    }
+    let sub_n = toks.iter().filter_map(|t| if let Tok::Date(Dt::Sub(n)) = t { Some(*n as u32) } else { None }).max().unwrap_or(0);
+    let unit = 10i64.pow(sub_n);
+    let per_day = 86_400 * unit;
+    let total = (v * per_day as f64).round() as i64;
+    let day = total / per_day;
+    let rem = total % per_day;
+    let secs = rem / unit;
+    let sub = rem % unit;
+    let (h, mi, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let (y, mo, d, wd) = ymd(day);
+    let ampm = toks.iter().any(|t| matches!(t, Tok::Date(Dt::Ampm(_))));
+    let h12 = if ampm {
+        if h % 12 == 0 {
+            12
+        } else {
+            h % 12
+        }
+    } else {
+        h
+    };
+    let mut out = String::new();
+    for t in toks {
+        match t {
+            Tok::Lit(l) => out.push_str(l),
+            Tok::Date(dt) => match dt {
+                Dt::Y2 => out.push_str(&format!("{:02}", y % 100)),
+                Dt::Y4 => out.push_str(&format!("{y:04}")),
+                Dt::M1 => out.push_str(&mo.to_string()),
+                Dt::M2 => out.push_str(&format!("{mo:02}")),
+                Dt::M3 => out.push_str(&MONTH_NAMES[mo as usize - 1][..3]),
+                Dt::M4 => out.push_str(MONTH_NAMES[mo as usize - 1]),
+                Dt::M5 => out.push_str(&MONTH_NAMES[mo as usize - 1][..1]),
+                Dt::D1 => out.push_str(&d.to_string()),
+                Dt::D2 => out.push_str(&format!("{d:02}")),
+                Dt::D3 => out.push_str(&DAY_NAMES[wd][..3]),
+                Dt::D4 => out.push_str(DAY_NAMES[wd]),
+                Dt::H1 => out.push_str(&h12.to_string()),
+                Dt::H2 => out.push_str(&format!("{h12:02}")),
+                Dt::Mi1 => out.push_str(&mi.to_string()),
+                Dt::Mi2 => out.push_str(&format!("{mi:02}")),
+                Dt::S1 => out.push_str(&s.to_string()),
+                Dt::S2 => out.push_str(&format!("{s:02}")),
+                Dt::Ampm(k) => {
+                    let pm = h >= 12;
+                    out.push_str(match (k, pm) {
+                        (0, false) => "AM",
+                        (0, true) => "PM",
+                        (1, false) => "am",
+                        (1, true) => "pm",
+                        (2, false) => "A",
+                        (2, true) => "P",
+                        (_, false) => "a",
+                        (_, true) => "p",
+                    })
+                }
+                Dt::EH(n) => out.push_str(&format!("{:0w$}", day * 24 + h, w = *n as usize)),
+                Dt::EM(n) => out.push_str(&format!("{:0w$}", (day * 86_400 + secs) / 60, w = *n as usize)),
+                Dt::ES(n) => out.push_str(&format!("{:0w$}", day * 86_400 + secs, w = *n as usize)),
+                Dt::Sub(n) => {
+                    let n = *n as u32;
+                    out.push('.');
+                    out.push_str(&format!("{:0w$}", sub / 10i64.pow(sub_n - n), w = n as usize));
+                }
+            },
+            Tok::Point => out.push('.'),
+            Tok::Comma => out.push(','),
+            Tok::Slash => out.push('/'),
+            Tok::Percent => out.push('%'),
+            Tok::Digit(c) => out.push(*c),
+            _ => {}
+        }
+    }
+    Ok(out)
+}

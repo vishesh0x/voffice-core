@@ -1,0 +1,113 @@
+//! A workbook: the sheets of one file, evaluated together so that formulas can read other sheets ("Sales!B2"). This is the engine
+//! the app's sheet editor calculates with: the app keeps its own editable copy of the cells and sends each change here.
+
+use crate::sheet::Sheet;
+use crate::value::Value;
+
+/// Sheets evaluated together. A `standalone` book holds one sheet that belongs to no file yet; its references to other sheets are
+/// #REF!, as they were in the Kotlin engine.
+#[derive(Default, Clone)]
+pub struct Book {
+    pub sheets: Vec<Sheet>,
+    pub standalone: bool,
+    /// Workbook names (see `set_names`), given to every sheet.
+    names: std::sync::Arc<Vec<(String, String)>>,
+}
+
+impl Book {
+    pub fn new(standalone: bool) -> Self {
+        Book { sheets: Vec::new(), standalone, names: Default::default() }
+    }
+
+    fn ctx(&self) -> Option<&[Sheet]> {
+        if self.standalone { None } else { Some(&self.sheets) }
+    }
+
+    /// Call after any change: a formula on one sheet may read another, so every cached value goes.
+    /// Runs `f`, and runs it once more with a much bigger stack when a formula was too deep for the caller's stack (see `stack`).
+    pub fn deep<T: Send>(&mut self, f: impl Fn(&mut Book) -> T + Sync) -> T {
+        crate::stack::deep_run(self, Book::changed, f)
+    }
+
+    pub fn changed(&self) {
+        for s in &self.sheets {
+            s.forget();
+        }
+    }
+
+    /// Replaces the sheets with empty ones called `names`.
+    pub fn reset(&mut self, names: &[String]) {
+        self.sheets = names.iter().map(|n| { let mut s = Sheet::named(n); s.names = self.names.clone(); s }).collect();
+    }
+
+    /// Renames the sheets in order (extra names are ignored).
+    pub fn rename(&mut self, names: &[String]) {
+        for (s, n) in self.sheets.iter_mut().zip(names) {
+            s.name = n.clone();
+        }
+        self.changed();
+    }
+
+    /// Puts `sheet` in slot `i` (slots up to `i` are created when missing).
+    pub fn put(&mut self, i: usize, mut sheet: Sheet) {
+        while self.sheets.len() <= i {
+            { let mut s = Sheet::new(); s.names = self.names.clone(); self.sheets.push(s); }
+        }
+        sheet.forget();
+        sheet.names = self.names.clone();
+        self.sheets[i] = sheet;
+        self.changed();
+    }
+
+    /// Sets cells of sheet `i`; an empty text clears the cell.
+    pub fn set_cells(&mut self, i: usize, cells: impl IntoIterator<Item = (u32, u32, String)>) {
+        let Some(s) = self.sheets.get_mut(i) else { return };
+        for (r, c, v) in cells {
+            s.set(r, c, &v);
+        }
+        self.changed();
+    }
+
+    /// Evaluated value of a cell of sheet `i`.
+    pub fn value(&self, i: usize, r: u32, c: u32) -> Value {
+        match self.sheets.get(i) {
+            Some(s) => s.eval_in(r, c, self.ctx()).into_value(),
+            None => Value::Text(String::new()),
+        }
+    }
+
+    /// The value of every formula cell of sheet `i`, and of every empty cell an array formula spilled into, row by row.
+    pub fn formula_values(&self, i: usize) -> Vec<(u32, u32, Value)> {
+        let Some(s) = self.sheets.get(i) else { return Vec::new() };
+        let mut keys = s.formula_cells();
+        keys.sort_unstable();
+        let mut out: Vec<(u32, u32, Value)> = keys.into_iter().map(|(r, c)| (r, c, s.eval_in(r, c, self.ctx()).into_value())).collect();
+        let mut spilled = s.spilled_cells();
+        spilled.sort_unstable();
+        for (r, c) in spilled {
+            if !s.has(r, c) {
+                out.push((r, c, s.eval_in(r, c, self.ctx()).into_value()));
+            }
+        }
+        out.sort_by_key(|e| (e.0, e.1));
+        out
+    }
+
+    /// Sets the workbook names (named ranges, constants, LAMBDAs) as (name, formula text), on every sheet.
+    pub fn set_names(&mut self, names: Vec<(String, String)>) {
+        self.names = std::sync::Arc::new(names);
+        for s in &mut self.sheets {
+            s.names = self.names.clone();
+        }
+        self.changed();
+    }
+
+    /// Sorts sheet `i` by column `col` (see [`Sheet::sort_by`]); the keys are evaluated with the other sheets in reach.
+    pub fn sort_by(&mut self, i: usize, col: u32, asc: bool, header: bool) {
+        let Some(s) = self.sheets.get(i) else { return };
+        let start = if header { 1 } else { 0 };
+        let keys: Vec<Value> = (start..s.rows()).map(|r| self.value(i, r, col)).collect();
+        self.sheets[i].sort_rows(start, keys, asc);
+        self.changed();
+    }
+}

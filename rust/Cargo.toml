@@ -1,0 +1,20 @@
+[workspace]
+members = ["core", "ffi", "uniffi-bindgen"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.89"
+
+[profile.release]
+opt-level = "z"     # smallest code: this ships inside the APK
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The core runs the formula engine for live sheet editing: "s" is about 1.3x faster than "z" there for about 30 KB more per ABI.
+[profile.release.package.documents-core]
+opt-level = "s"

@@ -1,0 +1,16 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.ttf binary
+*.jar binary
+*.pdf binary
+*.docx binary
+*.odt binary
+*.pptx binary
+*.odp binary
+*.xlsx binary
+*.ods binary
+*.doc binary
+*.ppt binary
+*.xls binary

@@ -1,0 +1,11 @@
+//! Word processor features that are not screen code: the plain document model and the work done on it.
+pub mod model;
+pub mod bridge;
+pub mod html;
+pub mod epub;
+pub mod grammar;
+pub mod compare;
+pub mod math;
+pub mod thesaurus;
+
+pub use model::*;

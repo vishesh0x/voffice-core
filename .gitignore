@@ -1,0 +1,22 @@
+local.properties
+.gradle/
+build/
+.kotlin/
+*.iml
+.idea/
+.DS_Store
+*.keystore
+*.jks
+# Rust core
+rust/target/
+shared/build/
+shared/src/rust/kotlin/documents/
+
+# Build outputs and packaged copies never belong in the repository
+*.zip
+*.bundle
+*.apk
+*.aab
+
+# Locally signed test APKs
+/dist/
