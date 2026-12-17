@@ -1,0 +1,915 @@
+//! Formula parser + evaluator (port of the Kotlin `Parser`). Evaluation is eager: IF evaluates every argument.
+
+use crate::numfmt;
+use crate::refs::parse_ref;
+use crate::sheet::Sheet;
+use crate::value::{parse_number, Value};
+use std::cmp::Ordering;
+
+#[derive(Clone, Debug)]
+pub(crate) enum Val {
+    Num(f64),
+    Text(String),
+    Bool(bool),
+    Err(String),
+    /// A reference to an empty cell: 0 in arithmetic, "" in text, equal to both in comparisons (as in Excel).
+    Blank,
+    /// A range argument with its shape (rows x cols, row by row); None is an empty cell.
+    Grid(Grid),
+    /// A function made with LAMBDA, to be called by MAP, REDUCE, BYROW... or by name.
+    Lambda(std::sync::Arc<Lambda>),
+}
+
+/// A LAMBDA: its parameter names, its body as written and the LET / LAMBDA names in reach where it was made.
+#[derive(Debug)]
+pub(crate) struct Lambda {
+    pub(crate) params: Vec<String>,
+    pub(crate) body: String,
+    pub(crate) vars: Vec<(String, Val)>,
+}
+
+/// Aggregate functions that may be written bare, without parentheses, where a function value is wanted
+/// (GROUPBY / PIVOTBY), as in Excel.
+const ETA: &[&str] = &[
+    "SUM", "AVERAGE", "COUNT", "COUNTA", "MIN", "MAX", "PRODUCT", "MEDIAN", "STDEV", "STDEV.S", "STDEV.P", "VAR", "VAR.S",
+    "VAR.P", "PERCENTOF",
+];
+
+
+/// A cell or range a formula wrote (A1, B2:C9, Sales!A1:A9), for functions that need the place and not only the values (ROW,
+/// OFFSET, CELL...). `sheet` None is the formula's own sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Area {
+    pub(crate) sheet: Option<String>,
+    pub(crate) r1: u32,
+    pub(crate) c1: u32,
+    pub(crate) r2: u32,
+    pub(crate) c2: u32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Grid {
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) cells: Vec<Option<Val>>,
+}
+
+impl Grid {
+    pub(crate) fn at(&self, r: usize, c: usize) -> &Option<Val> {
+        &self.cells[r * self.cols + c]
+    }
+    pub(crate) fn is_line(&self) -> bool {
+        self.rows == 1 || self.cols == 1
+    }
+    /// A grid of `rows` x `cols` filled by `f(r, c)`.
+    pub(crate) fn build(rows: usize, cols: usize, mut f: impl FnMut(usize, usize) -> Val) -> Grid {
+        let mut cells = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+            for c in 0..cols {
+                cells.push(Some(f(r, c)));
+            }
+        }
+        Grid { rows, cols, cells }
+    }
+    /// Cell (r, c) as a value: an empty cell is Blank.
+    pub(crate) fn get(&self, r: usize, c: usize) -> Val {
+        self.cells[r * self.cols + c].clone().unwrap_or(Val::Blank)
+    }
+}
+
+/// The element of `v` at (r, c) when `v` is spread to a bigger array: a single value is the same everywhere, a single row or column
+/// repeats, and a place outside a bigger grid is #N/A (as in Excel).
+pub(crate) fn spread(v: &Val, r: usize, c: usize) -> Val {
+    match v {
+        Val::Grid(g) => {
+            let rr = if g.rows == 1 { 0 } else { r };
+            let cc = if g.cols == 1 { 0 } else { c };
+            if rr >= g.rows || cc >= g.cols { Val::Err("#N/A".into()) } else { g.get(rr, cc) }
+        }
+        x => x.clone(),
+    }
+}
+
+/// The size of the array that `vals` spread to (None when none of them is a grid).
+pub(crate) fn spread_size(vals: &[&Val]) -> Option<(usize, usize)> {
+    let mut out: Option<(usize, usize)> = None;
+    for v in vals {
+        if let Val::Grid(g) = v {
+            let (r, c) = out.unwrap_or((1, 1));
+            out = Some((r.max(g.rows), c.max(g.cols)));
+        }
+    }
+    out
+}
+
+/// Applies `f` to `a` and `b`, element by element when either is a grid (array arithmetic: =A1:A3*B1:B3). An error from one element
+/// is that element's value.
+pub(crate) fn lift2(a: &Val, b: &Val, f: &dyn Fn(&Val, &Val) -> R<Val>) -> R<Val> {
+    match spread_size(&[a, b]) {
+        None => f(a, b),
+        Some((rows, cols)) => Ok(Val::Grid(Grid::build(rows, cols, |r, c| {
+            let (x, y) = (spread(a, r, c), spread(b, r, c));
+            f(&x, &y).unwrap_or_else(Val::Err)
+        }))),
+    }
+}
+
+/// Applies `f` to `a`, element by element when it is a grid.
+pub(crate) fn lift1(a: &Val, f: &dyn Fn(&Val) -> R<Val>) -> R<Val> {
+    match a {
+        Val::Grid(g) => Ok(Val::Grid(Grid::build(g.rows, g.cols, |r, c| f(&g.get(r, c)).unwrap_or_else(Val::Err)))),
+        x => f(x),
+    }
+}
+
+const MAX_RANGE: u64 = 4_000_000;
+
+impl Val {
+    pub(crate) fn into_value(self) -> Value {
+        match self {
+            Val::Num(n) => Value::Number(n),
+            Val::Text(t) => Value::Text(t),
+            Val::Bool(b) => Value::Bool(b),
+            Val::Err(e) => Value::Error(e),
+            Val::Grid(g) => match g.cells.first() {
+                Some(Some(v)) => v.clone().into_value(),
+                Some(None) => Value::Number(0.0),
+                None => Value::Error("#CALC!".into()),
+            },
+            Val::Lambda(_) => Value::Error("#CALC!".into()),
+            Val::Blank => Value::Number(0.0),
+        }
+    }
+}
+
+pub(crate) type R<T> = Result<T, String>;
+const MAX_NESTING: u32 = 200;
+
+fn err<T>(code: &str) -> R<T> {
+    Err(code.to_string())
+}
+
+/// x^y as spreadsheets give it: 0 to a negative power is #DIV/0!; no real result or too large a number is #NUM! (never NaN or inf).
+pub(crate) fn power(x: f64, y: f64) -> R<f64> {
+    if x == 0.0 && y < 0.0 {
+        return err("#DIV/0!");
+    }
+    let r = x.powf(y);
+    if !r.is_finite() {
+        return err("#NUM!");
+    }
+    Ok(r)
+}
+
+pub(crate) struct Parser<'a> {
+    s: Vec<char>,
+    i: usize,
+    nest: u32,
+    pub(crate) sheet: &'a Sheet,
+    pub(crate) book: Option<&'a [Sheet]>,
+    /// The cell the formula is in (ROW(), COLUMN() and relative names need it).
+    pub(crate) row: u32,
+    pub(crate) col: u32,
+    /// Names made by LET and LAMBDA parameters, newest last.
+    vars: Vec<(String, Val)>,
+    /// The last reference read: its area, and where it starts and ends in the formula (see `call`).
+    last_ref: Option<(Area, usize, usize)>,
+}
+
+thread_local! {
+    /// LAMBDA calls in progress on this thread: a function that calls itself without end stops here.
+    static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+impl<'a> Parser<'a> {
+
+    pub(crate) fn at(src: &str, sheet: &'a Sheet, book: Option<&'a [Sheet]>, row: u32, col: u32) -> Self {
+        Parser { s: src.chars().collect(), i: 0, nest: 0, sheet, book, row, col, vars: Vec::new(), last_ref: None }
+    }
+
+    /// The sheet called `name` in the workbook (any case).
+    pub(crate) fn find_sheet(&self, name: &str) -> Option<&'a Sheet> {
+        let low = name.to_lowercase();
+        self.book.and_then(|b| b.iter().find(|s| s.name.to_lowercase() == low))
+    }
+
+    fn read_ref_word(&mut self) -> String {
+        let st = self.i;
+        while self.i < self.s.len() && (self.s[self.i].is_alphanumeric() || self.s[self.i] == '$') {
+            self.i += 1;
+        }
+        self.s[st..self.i].iter().collect()
+    }
+
+    /// A reference after "Sheet!": a cell or a range on that sheet of the workbook (#REF! when there is no such sheet).
+    fn sheet_ref(&mut self, name: &str, start: usize) -> R<Val> {
+        let a = self.read_ref_word();
+        let Some(target) = self.find_sheet(name) else { return err("#REF!") };
+        let b = if self.s.get(self.i) == Some(&':') {
+            self.i += 1;
+            Some(self.read_ref_word())
+        } else {
+            None
+        };
+        let area = Self::area_of(&a, b.as_deref(), target)?;
+        let area = Area { sheet: Some(target.name.clone()), ..area };
+        self.last_ref = Some((area.clone(), start, self.i));
+        if self.s.get(self.i) == Some(&'#') && b.is_none() {
+            self.i += 1;
+            return Ok(target.spill_of(area.r1, area.c1, self.book));
+        }
+        self.area_val(&area)
+    }
+
+    /// The area of "A1", "A1:B9", "A:C" (whole columns) or "2:5" (whole rows) on sheet `on`; whole columns and rows stop at the
+    /// sheet's last used row / column, so they cost no more than the data.
+    pub(crate) fn area_of(a: &str, b: Option<&str>, on: &Sheet) -> R<Area> {
+        let letters = |t: &str| { let u = t.trim_start_matches('$'); !u.is_empty() && u.len() <= 3 && u.chars().all(|c| c.is_ascii_alphabetic()) };
+        let digits = |t: &str| { let u = t.trim_start_matches('$'); !u.is_empty() && u.len() <= 7 && u.chars().all(|c| c.is_ascii_digit()) && u != "0".repeat(u.len()) };
+        let refe = || "#REF!".to_string();
+        match b {
+            None => {
+                let (r, c) = parse_ref(a).ok_or_else(refe)?;
+                Ok(Area { sheet: None, r1: r, c1: c, r2: r, c2: c })
+            }
+            Some(b) if letters(a) && letters(b) => {
+                let (x, y) = (crate::refs::col_index(&a.trim_start_matches('$').to_uppercase()), crate::refs::col_index(&b.trim_start_matches('$').to_uppercase()));
+                Ok(Area { sheet: None, r1: 0, c1: x.min(y), r2: on.rows().max(1) - 1, c2: x.max(y) })
+            }
+            Some(b) if digits(a) && digits(b) => {
+                let x: u32 = a.trim_start_matches('$').parse().map_err(|_| refe())?;
+                let y: u32 = b.trim_start_matches('$').parse().map_err(|_| refe())?;
+                Ok(Area { sheet: None, r1: x.min(y) - 1, c1: 0, r2: x.max(y) - 1, c2: on.cols().max(1) - 1 })
+            }
+            Some(b) => {
+                let (r1, c1) = parse_ref(a).ok_or_else(refe)?;
+                let (r2, c2) = parse_ref(b).ok_or_else(refe)?;
+                Ok(Area { sheet: None, r1: r1.min(r2), c1: c1.min(c2), r2: r1.max(r2), c2: c1.max(c2) })
+            }
+        }
+    }
+
+    /// The sheet an area is on.
+    pub(crate) fn area_sheet(&self, a: &Area) -> R<&'a Sheet> {
+        match &a.sheet {
+            None => Ok(self.sheet),
+            Some(n) => self.find_sheet(n).ok_or_else(|| "#REF!".to_string()),
+        }
+    }
+
+    /// The values in an area: one cell is its value (Blank when empty), more cells are a grid.
+    pub(crate) fn area_val(&self, a: &Area) -> R<Val> {
+        let on = self.area_sheet(a)?;
+        if a.r1 == a.r2 && a.c1 == a.c2 {
+            return Ok(on.cell_val(a.r1, a.c1, self.book));
+        }
+        let rows = (a.r2 - a.r1 + 1) as usize;
+        let cols = (a.c2 - a.c1 + 1) as usize;
+        if rows as u64 * cols as u64 > MAX_RANGE {
+            return err("#REF!");
+        }
+        let mut cells = Vec::with_capacity(rows * cols);
+        for r in a.r1..=a.r2 {
+            for c in a.c1..=a.c2 {
+                cells.push(match on.cell_val(r, c, self.book) { Val::Blank => None, v => Some(v) });
+            }
+        }
+        Ok(Val::Grid(Grid { rows, cols, cells }))
+    }
+
+    pub(crate) fn run(&mut self) -> R<Val> {
+        let v = self.cmp()?;
+        self.ws();
+        if self.i < self.s.len() {
+            return err("#ERR!");
+        }
+        match v {
+            Val::Grid(g) if g.rows == 1 && g.cols == 1 => Ok(g.get(0, 0)).map(|v| if matches!(v, Val::Blank) { Val::Num(0.0) } else { v }),
+            Val::Blank => Ok(Val::Num(0.0)),
+            Val::Lambda(_) => err("#CALC!"),
+            v => Ok(v),
+        }
+    }
+
+    fn ws(&mut self) {
+        while self.i < self.s.len() && matches!(self.s[self.i], ' ' | '\n' | '\r' | '\t') {
+            self.i += 1;
+        }
+    }
+
+    fn starts(&self, op: &str) -> bool {
+        op.chars().enumerate().all(|(k, c)| self.s.get(self.i + k) == Some(&c))
+    }
+
+    fn peek(&mut self, ops: &[&'static str]) -> Option<&'static str> {
+        self.ws();
+        ops.iter().copied().find(|op| self.starts(op))
+    }
+
+    pub(crate) fn num(v: &Val) -> R<f64> {
+        match v {
+            Val::Num(n) => Ok(*n),
+            Val::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+            // Text that is a number counts as that number; other text, "" included, is #VALUE! as in Excel. Same as Kotlin.
+            Val::Text(t) => parse_number(t).ok_or_else(|| "#VALUE!".to_string()),
+            Val::Err(c) => Err(c.clone()),
+            Val::Grid(g) if g.rows == 1 && g.cols == 1 => Self::num(&g.get(0, 0)),
+            Val::Grid(_) | Val::Lambda(_) => err("#VALUE!"),
+            Val::Blank => Ok(0.0),
+        }
+    }
+
+    pub(crate) fn text(v: &Val) -> R<String> {
+        match v {
+            Val::Err(c) => Err(c.clone()),
+            Val::Num(n) => Ok(numfmt::fmt(*n)),
+            Val::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.to_string()),
+            Val::Text(t) => Ok(t.clone()),
+            Val::Grid(g) if g.rows == 1 && g.cols == 1 => Self::text(&g.get(0, 0)),
+            Val::Grid(_) | Val::Lambda(_) => err("#VALUE!"),
+            Val::Blank => Ok(String::new()),
+        }
+    }
+
+    /// a = b, a < b... as formulas compare: an empty cell is 0 next to a number, FALSE next to TRUE / FALSE and "" next to text;
+    /// numbers sort before text and text before TRUE / FALSE; text without case. Same as Kotlin.
+    pub(crate) fn compare(l: &Val, r: &Val, op: &str) -> R<Val> {
+        let side = |v: &Val, o: &Val| -> Val {
+            match (v, o) {
+                (Val::Blank, Val::Num(_)) => Val::Num(0.0),
+                (Val::Blank, Val::Bool(_)) => Val::Bool(false),
+                (Val::Blank, _) => Val::Text(String::new()),
+                _ => v.clone(),
+            }
+        };
+        let (a, b) = (side(l, r), side(r, l));
+        let rank = |v: &Val| -> R<u8> {
+            match v {
+                Val::Num(_) => Ok(0),
+                Val::Bool(_) => Ok(2),
+                Val::Err(c) => Err(c.clone()),
+                Val::Grid(_) | Val::Lambda(_) => err("#VALUE!"),
+                _ => Ok(1),
+            }
+        };
+        let (ra, rb) = (rank(&a)?, rank(&b)?);
+        let c = match (&a, &b) {
+            _ if ra != rb => ra.cmp(&rb),
+            (Val::Num(x), Val::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+            (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
+            _ => Self::text(&a)?.to_lowercase().cmp(&Self::text(&b)?.to_lowercase()),
+        };
+        Ok(Val::Bool(match op {
+            "=" => c == Ordering::Equal,
+            "<>" => c != Ordering::Equal,
+            "<" => c == Ordering::Less,
+            ">" => c == Ordering::Greater,
+            "<=" => c != Ordering::Greater,
+            _ => c != Ordering::Less,
+        }))
+    }
+
+    fn cmp(&mut self) -> R<Val> {
+        let mut l = self.cat()?;
+        loop {
+            let Some(op) = self.peek(&["<>", "<=", ">=", "=", "<", ">"]) else { return Ok(l) };
+            self.i += op.len();
+            let r = self.cat()?;
+            l = lift2(&l, &r, &|a, b| Self::compare(a, b, op))?;
+        }
+    }
+
+    fn cat(&mut self) -> R<Val> {
+        let mut l = self.add()?;
+        while self.peek(&["&"]).is_some() {
+            self.i += 1;
+            let r = self.add()?;
+            l = lift2(&l, &r, &|a, b| Ok(Val::Text(Self::text(a)? + &Self::text(b)?)))?;
+        }
+        Ok(l)
+    }
+
+    fn add(&mut self) -> R<Val> {
+        let mut l = self.mul()?;
+        loop {
+            let Some(op) = self.peek(&["+", "-"]) else { return Ok(l) };
+            self.i += 1;
+            let r = self.mul()?;
+            l = lift2(&l, &r, &|a, b| {
+                let (a, b) = (Self::num(a)?, Self::num(b)?);
+                Ok(Val::Num(if op == "+" { a + b } else { a - b }))
+            })?;
+        }
+    }
+
+    fn mul(&mut self) -> R<Val> {
+        let mut l = self.pow()?;
+        loop {
+            let Some(op) = self.peek(&["*", "/"]) else { return Ok(l) };
+            self.i += 1;
+            let r = self.pow()?;
+            l = lift2(&l, &r, &|a, b| {
+                if op == "*" {
+                    Ok(Val::Num(Self::num(a)? * Self::num(b)?))
+                } else {
+                    // The left side is read first, so ="a"/0 is #VALUE! as in Excel. Same as Kotlin.
+                    let n = Self::num(a)?;
+                    let d = Self::num(b)?;
+                    if d == 0.0 {
+                        return err("#DIV/0!");
+                    }
+                    Ok(Val::Num(n / d))
+                }
+            })?;
+        }
+    }
+
+    fn pow(&mut self) -> R<Val> {
+        let mut l = self.unary()?;
+        while self.peek(&["^"]).is_some() {
+            self.i += 1;
+            let r = self.unary()?;
+            l = lift2(&l, &r, &|a, b| Ok(Val::Num(power(Self::num(a)?, Self::num(b)?)?)))?;
+        }
+        Ok(l)
+    }
+
+    fn unary(&mut self) -> R<Val> {
+        self.ws();
+        if self.peek(&["-"]).is_some() {
+            self.i += 1;
+            self.enter()?;
+            let v = self.unary();
+            self.nest -= 1;
+            return lift1(&v?, &|x| Ok(Val::Num(-Self::num(x)?)));
+        }
+        if self.peek(&["+"]).is_some() {
+            self.i += 1;
+            self.enter()?;
+            let v = self.unary();
+            self.nest -= 1;
+            return v;
+        }
+        let mut v = self.prim()?;
+        // 50% is 0.5.
+        while self.s.get(self.i) == Some(&'%') || self.peek(&["%"]).is_some() {
+            self.i += 1;
+            v = lift1(&v, &|x| Ok(Val::Num(Self::num(x)? / 100.0)))?;
+        }
+        Ok(v)
+    }
+
+    fn enter(&mut self) -> R<()> {
+        self.nest += 1;
+        if self.nest > MAX_NESTING || crate::stack::deep() {
+            self.nest -= 1;
+            return err("#ERR!");
+        }
+        Ok(())
+    }
+
+    /// An array written in the formula: {1,2,3} is a row, {1;2;3} a column, {1,2;3,4} two rows. Items are numbers (with a sign),
+    /// "text", TRUE / FALSE or errors.
+    fn array(&mut self) -> R<Val> {
+        self.i += 1; // {
+        let mut rows: Vec<Vec<Val>> = vec![Vec::new()];
+        loop {
+            self.ws();
+            let neg = if self.s.get(self.i) == Some(&'-') { self.i += 1; true } else { if self.s.get(self.i) == Some(&'+') { self.i += 1; } false };
+            let v = self.prim()?;
+            let v = match v {
+                Val::Num(n) => Val::Num(if neg { -n } else { n }),
+                Val::Text(_) | Val::Bool(_) | Val::Err(_) if !neg => v,
+                _ => return err("#ERR!"),
+            };
+            let v = if self.peek(&["%"]).is_some() { self.i += 1; Val::Num(Self::num(&v)? / 100.0) } else { v };
+            rows.last_mut().unwrap().push(v);
+            match self.peek(&[",", ";", "}"]) {
+                Some(",") => self.i += 1,
+                Some(";") => { self.i += 1; rows.push(Vec::new()); }
+                Some(_) => { self.i += 1; break; }
+                None => return err("#ERR!"),
+            }
+        }
+        let cols = rows[0].len();
+        if rows.iter().any(|r| r.len() != cols) {
+            return err("#ERR!");
+        }
+        let n = rows.len();
+        Ok(Val::Grid(Grid { rows: n, cols, cells: rows.into_iter().flatten().map(Some).collect() }))
+    }
+
+    fn prim(&mut self) -> R<Val> {
+        self.ws();
+        let start = self.i;
+        let Some(&ch) = self.s.get(self.i) else { return err("#ERR!") };
+        if ch == '(' {
+            self.i += 1;
+            self.enter()?;
+            let v = self.cmp();
+            self.nest -= 1;
+            let v = v?;
+            self.ws();
+            if self.peek(&[")"]).is_none() {
+                return err("#ERR!");
+            }
+            self.i += 1;
+            return self.maybe_invoke(v);
+        }
+        if ch == '{' {
+            return self.array();
+        }
+        if ch == '"' {
+            // "" inside text is one quote mark.
+            let mut t = String::new();
+            let mut j = self.i + 1;
+            loop {
+                match self.s.get(j) {
+                    None => return err("#ERR!"),
+                    Some('"') if self.s.get(j + 1) == Some(&'"') => { t.push('"'); j += 2; }
+                    Some('"') => break,
+                    Some(&c) => { t.push(c); j += 1; }
+                }
+            }
+            self.i = j + 1;
+            return Ok(Val::Text(t));
+        }
+        if ch == '#' {
+            // An error typed in the formula, as a deleted reference leaves it ("=#REF!+1"): that error, as in other spreadsheets.
+            const CODES: [&str; 10] = ["#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!", "#SPILL!", "#CALC!", "#GETTING_DATA"];
+            let rest: String = self.s[self.i..].iter().take(13).collect::<String>().to_uppercase();
+            if let Some(code) = CODES.iter().find(|c| rest.starts_with(*c)) {
+                self.i += code.chars().count();
+                return Ok(Val::Err((*code).to_string()));
+            }
+            return err("#ERR!");
+        }
+        if ch.is_ascii_digit() || ch == '.' {
+            let st = self.i;
+            while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || self.s[self.i] == '.') {
+                self.i += 1;
+            }
+            // Whole rows: 2:5.
+            if self.s.get(self.i) == Some(&':') && self.s[st..self.i].iter().all(|c| c.is_ascii_digit()) {
+                let save = self.i;
+                self.i += 1;
+                let b = self.read_ref_word();
+                let a: String = self.s[st..save].iter().collect();
+                if !b.is_empty() && b.trim_start_matches('$').chars().all(|c| c.is_ascii_digit()) {
+                    let area = Self::area_of(&a, Some(&b), self.sheet)?;
+                    self.last_ref = Some((area.clone(), start, self.i));
+                    return self.area_val(&area);
+                }
+                self.i = save;
+            }
+            if self.i < self.s.len() && (self.s[self.i] == 'e' || self.s[self.i] == 'E') && self.i + 1 < self.s.len() && (self.s[self.i + 1].is_ascii_digit() || self.s[self.i + 1] == '-' || self.s[self.i + 1] == '+') {
+                self.i += 2;
+                while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
+                    self.i += 1;
+                }
+            }
+            let t: String = self.s[st..self.i].iter().collect();
+            return t.parse::<f64>().map(Val::Num).or_else(|_| err("#ERR!"));
+        }
+        if ch == '\'' {
+            // 'Sheet name'!A1
+            let mut name = String::new();
+            self.i += 1;
+            loop {
+                let Some(&c) = self.s.get(self.i) else { return err("#ERR!") };
+                if c == '\'' {
+                    if self.s.get(self.i + 1) == Some(&'\'') {
+                        name.push('\'');
+                        self.i += 2;
+                        continue;
+                    }
+                    self.i += 1;
+                    break;
+                }
+                name.push(c);
+                self.i += 1;
+            }
+            if self.s.get(self.i) != Some(&'!') {
+                return err("#ERR!");
+            }
+            self.i += 1;
+            return self.sheet_ref(&name, start);
+        }
+        if ch.is_alphabetic() || ch == '$' || ch == '_' {
+            let st = self.i;
+            while self.i < self.s.len() && (self.s[self.i].is_alphanumeric() || matches!(self.s[self.i], '$' | '_' | '.')) {
+                self.i += 1;
+            }
+            let word: String = self.s[st..self.i].iter().collect();
+            if self.s.get(self.i) == Some(&'!') {
+                self.i += 1;
+                return self.sheet_ref(&word, start);
+            }
+            if self.peek(&["("]).is_some() {
+                self.i += 1;
+                // A LAMBDA kept under a LET name or a workbook name is called like a function.
+                if let Some(Val::Lambda(l)) = self.lookup(&word) {
+                    let args = self.args()?;
+                    let v = self.invoke(&l, &args)?;
+                    return self.maybe_invoke(v);
+                }
+                self.enter()?;
+                let v = self.call(&word.to_uppercase());
+                self.nest -= 1;
+                return self.maybe_invoke(v?);
+            }
+            if self.s.get(self.i) == Some(&':') {
+                let save = self.i;
+                self.i += 1;
+                let b = self.read_ref_word();
+                if !b.is_empty() {
+                    let area = Self::area_of(&word, Some(&b), self.sheet)?;
+                    self.last_ref = Some((area.clone(), start, self.i));
+                    return self.area_val(&area);
+                }
+                self.i = save;
+            }
+            let up = word.to_uppercase();
+            if up == "TRUE" {
+                return Ok(Val::Bool(true));
+            }
+            if up == "FALSE" {
+                return Ok(Val::Bool(false));
+            }
+            if let Some((r, c)) = parse_ref(&word) {
+                let area = Area { sheet: None, r1: r, c1: c, r2: r, c2: c };
+                if self.s.get(self.i) == Some(&'#') {
+                    // A1# is the whole array that A1's formula spilled.
+                    self.i += 1;
+                    self.last_ref = None;
+                    return Ok(self.sheet.spill_of(r, c, self.book));
+                }
+                self.last_ref = Some((area, start, self.i));
+                return Ok(self.sheet.cell_val(r, c, self.book));
+            }
+            return match self.lookup(&word) {
+                Some(v) => Ok(v),
+                // An eta-reduced aggregate (GROUPBY(..., SUM), PIVOTBY(..., AVERAGE)) is a one-argument LAMBDA.
+                None if ETA.contains(&up.as_str()) => Ok(Val::Lambda(std::sync::Arc::new(Lambda {
+                    params: if up == "PERCENTOF" { vec!["_x".into(), "_y".into()] } else { vec!["_x".into()] },
+                    body: if up == "PERCENTOF" { "PERCENTOF(_x,_y)".into() } else { format!("{up}(_x)") },
+                    vars: Vec::new(),
+                }))),
+                None => err("#NAME?"),
+            };
+        }
+        err("#ERR!")
+    }
+
+    /// The value of a LET name, a LAMBDA parameter or a workbook name (any case); None when there is none.
+    fn lookup(&mut self, word: &str) -> Option<Val> {
+        if let Some((_, v)) = self.vars.iter().rev().find(|(n, _)| n.eq_ignore_ascii_case(word)) {
+            return Some(v.clone());
+        }
+        let text = self.sheet.name_text(word)?;
+        if self.enter().is_err() {
+            return Some(Val::Err("#ERR!".into()));
+        }
+        let mut p = Parser::at(text.strip_prefix('=').unwrap_or(&text), self.sheet, self.book, self.row, self.col);
+        p.nest = self.nest;
+        let v = p.cmp_all();
+        self.nest -= 1;
+        // A name that is one reference keeps its place for ROW(), OFFSET()...
+        if let (Ok(_), Some((a, 0, end))) = (&v, &p.last_ref) {
+            if *end == p.s.len() {
+                self.last_ref = Some((a.clone(), usize::MAX, usize::MAX));
+            }
+        }
+        Some(v.unwrap_or_else(Val::Err))
+    }
+
+    /// The whole text as one expression (for names and LAMBDA bodies).
+    fn cmp_all(&mut self) -> R<Val> {
+        let v = self.cmp()?;
+        self.ws();
+        if self.i < self.s.len() {
+            return err("#ERR!");
+        }
+        Ok(v)
+    }
+
+    /// LAMBDA(x, x*2)(5): a value followed by "(" is called when it is a LAMBDA.
+    fn maybe_invoke(&mut self, v: Val) -> R<Val> {
+        let mut v = v;
+        while let Val::Lambda(l) = &v {
+            if self.peek(&["("]).is_none() {
+                break;
+            }
+            self.i += 1;
+            let l = l.clone();
+            let args = self.args()?;
+            v = self.invoke(&l, &args)?;
+        }
+        Ok(v)
+    }
+
+    /// Calls a LAMBDA with `args` (missing ones are Blank, extra ones are #VALUE!).
+    pub(crate) fn invoke(&self, l: &Lambda, args: &[Val]) -> R<Val> {
+        if args.len() > l.params.len() {
+            return err("#VALUE!");
+        }
+        let depth = CALLS.with(|c| c.get());
+        if depth >= 200 || crate::stack::deep() {
+            return err("#NUM!");
+        }
+        CALLS.with(|c| c.set(depth + 1));
+        let mut p = Parser::at(&l.body, self.sheet, self.book, self.row, self.col);
+        p.vars = l.vars.clone();
+        for (k, name) in l.params.iter().enumerate() {
+            p.vars.push((name.clone(), args.get(k).cloned().unwrap_or(Val::Blank)));
+        }
+        let out = p.cmp_all();
+        CALLS.with(|c| c.set(depth));
+        out
+    }
+
+    /// After an error inside an argument, moves to the end of that argument (the next top-level "," / ";" / ")") from its `start`.
+    fn skip_arg(&mut self, start: usize) {
+        self.i = start;
+        let mut depth = 0;
+        while self.i < self.s.len() {
+            let ch = self.s[self.i];
+            if ch == '"' {
+                match self.s[self.i + 1..].iter().position(|&c| c == '"') {
+                    Some(rel) => self.i += rel + 2,
+                    None => self.i = self.s.len(),
+                }
+                continue;
+            }
+            if ch == '(' || ch == '{' {
+                depth += 1;
+            } else if ch == ')' || ch == '}' {
+                if depth == 0 {
+                    return;
+                }
+                depth -= 1;
+            } else if (ch == ',' || ch == ';') && depth == 0 {
+                return;
+            }
+            self.i += 1;
+        }
+    }
+
+    /// Reads a name for LET / LAMBDA ("x", "_total").
+    fn ident(&mut self) -> R<String> {
+        self.ws();
+        let st = self.i;
+        while self.i < self.s.len() && (self.s[self.i].is_alphanumeric() || matches!(self.s[self.i], '_' | '.')) {
+            self.i += 1;
+        }
+        let w: String = self.s[st..self.i].iter().collect();
+        if w.is_empty() || !w.chars().next().unwrap().is_alphabetic() && !w.starts_with('_') {
+            return err("#ERR!");
+        }
+        Ok(w)
+    }
+
+    /// Expects "," or ";" (true) or ")" (false).
+    fn sep(&mut self) -> R<bool> {
+        match self.peek(&[",", ";", ")"]) {
+            Some(")") => { self.i += 1; Ok(false) }
+            Some(_) => { self.i += 1; Ok(true) }
+            None => err("#ERR!"),
+        }
+    }
+
+    /// LET(name1, value1, [name2, value2, ...], result).
+    fn let_call(&mut self) -> R<Val> {
+        let base = self.vars.len();
+        let out = (|| -> R<Val> {
+            loop {
+                self.ws();
+                // The last argument is the result: an expression, not a name followed by ",".
+                let save = self.i;
+                if let Ok(name) = self.ident() {
+                    if self.peek(&[",", ";"]).is_some() {
+                        self.i += 1;
+                        let start = self.i;
+                        let v = match self.cmp() {
+                            Ok(v) => v,
+                            Err(c) if c == "#ERR!" => return Err(c),
+                            Err(c) => { self.skip_arg(start); Val::Err(c) }
+                        };
+                        self.vars.push((name, v));
+                        if !self.sep()? {
+                            return err("#ERR!");
+                        }
+                        continue;
+                    }
+                }
+                self.i = save;
+                let v = self.cmp();
+                if self.sep()? {
+                    return err("#ERR!");
+                }
+                return v;
+            }
+        })();
+        self.vars.truncate(base);
+        out
+    }
+
+    /// LAMBDA(param1, ..., body): the body is kept as text and evaluated when the LAMBDA is called.
+    fn lambda_call(&mut self) -> R<Val> {
+        let mut params = Vec::new();
+        loop {
+            self.ws();
+            let save = self.i;
+            if let Ok(name) = self.ident() {
+                if self.peek(&[",", ";"]).is_some() {
+                    self.i += 1;
+                    params.push(name);
+                    continue;
+                }
+            }
+            self.i = save;
+            let start = self.i;
+            self.skip_arg(start);
+            let body: String = self.s[start..self.i].iter().collect();
+            if self.sep()? {
+                return err("#ERR!");
+            }
+            if body.trim().is_empty() {
+                return err("#ERR!");
+            }
+            return Ok(Val::Lambda(std::sync::Arc::new(Lambda { params, body, vars: self.vars.clone() })));
+        }
+    }
+
+    /// The arguments of a call, after its "(", up to and with its ")".
+    fn args(&mut self) -> R<Vec<Val>> {
+        Ok(self.args_refs()?.into_iter().map(|(v, _)| v).collect())
+    }
+
+    /// The arguments of a call with, for each one that is a plain reference, its area.
+    fn args_refs(&mut self) -> R<Vec<(Val, Option<Area>)>> {
+        let mut args = Vec::new();
+        self.ws();
+        if self.peek(&[")"]).is_some() {
+            self.i += 1;
+            return Ok(args);
+        }
+        loop {
+            // An error in one argument is that argument's value (IF / IFERROR / ISERROR can use it); a syntax error stays fatal.
+            self.ws();
+            let start = self.i;
+            if matches!(self.s.get(self.i), Some(',' | ';' | ')')) {
+                // An empty argument (=IF(A1,,2)) is Blank.
+                args.push((Val::Blank, None));
+            } else {
+                self.last_ref = None;
+                let v = match self.cmp() {
+                    Ok(v) => v,
+                    Err(c) if c == "#ERR!" => return Err(c),
+                    Err(c) => {
+                        self.skip_arg(start);
+                        Val::Err(c)
+                    }
+                };
+                let end = self.i;
+                self.ws();
+                let area = match &self.last_ref {
+                    Some((a, s, e)) if (*s == start && *e == end) || (*s == usize::MAX && self.arg_is_word(start, end)) => Some(a.clone()),
+                    _ => None,
+                };
+                args.push((v, area));
+            }
+            let Some(op) = self.peek(&[",", ";", ")"]) else { return err("#ERR!") };
+            self.i += 1;
+            if op == ")" {
+                break;
+            }
+        }
+        Ok(args)
+    }
+
+    /// Whether the text from `a` to `b` is one word (a name).
+    fn arg_is_word(&self, a: usize, b: usize) -> bool {
+        b > a && self.s[a..b].iter().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+    }
+
+    fn call(&mut self, name: &str) -> R<Val> {
+        match name {
+            "LET" => return self.let_call(),
+            "LAMBDA" => return self.lambda_call(),
+            _ => {}
+        }
+        // An empty argument list "()" stays empty; "SUM( )" too.
+        let save = self.i;
+        let list = match self.args_refs() {
+            Ok(l) => l,
+            Err(e) => {
+                self.i = save;
+                return Err(e);
+            }
+        };
+        let (args, refs): (Vec<Val>, Vec<Option<Area>>) = list.into_iter().unzip();
+        let cx = crate::funcs::Ctx { p: self, refs: &refs };
+        crate::funcs::call(name, &args, &cx)
+    }
+}

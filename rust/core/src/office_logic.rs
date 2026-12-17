@@ -1,0 +1,530 @@
+//! Small office logic ported from shared Kotlin (round 2 of the Rust migration, see docs/RUST_MIGRATION.md):
+//! picture header parsing, format detection decisions, text decoding, mail-merge field logic and
+//! search snippets. The Kotlin classes keep their exact API and delegate here.
+
+use std::collections::{HashMap, HashSet};
+
+// ------------------------------------------------------------------ Picture
+
+pub fn picture_type(b: &[u8]) -> Option<&'static str> {
+    if b.len() >= 8 && b[0] == 0x89 && &b[1..4] == b"PNG" {
+        Some("png")
+    } else if b.len() >= 3 && b[0] == 0xFF && b[1] == 0xD8 {
+        Some("jpeg")
+    } else if b.len() >= 6 && &b[0..3] == b"GIF" {
+        Some("gif")
+    } else if b.len() >= 2 && &b[0..2] == b"BM" {
+        Some("bmp")
+    } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// Width and height in pixels from the header, or None when unknown/damaged.
+pub fn picture_size(b: &[u8]) -> Option<(i32, i32)> {
+    let u8at = |i: usize| -> Option<i32> { b.get(i).map(|x| *x as i32) };
+    let be16 = |i: usize| -> Option<i32> { Some((u8at(i)? << 8) | u8at(i + 1)?) };
+    let le16 = |i: usize| -> Option<i32> { Some(u8at(i)? | (u8at(i + 1)? << 8)) };
+    let be32 = |i: usize| -> Option<i32> { Some((be16(i)? << 16) | be16(i + 2)?) };
+    let le32 = |i: usize| -> Option<i32> { Some(le16(i)? | (le16(i + 2)? << 16)) };
+    let size = match picture_type(b)? {
+        "png" => (be32(16)?, be32(20)?),
+        "gif" => (le16(6)?, le16(8)?),
+        "bmp" => (le32(18)?, le32(22)?.abs()),
+        "webp" => match &b[12..16] {
+            b"VP8 " => (le16(26)? & 0x3FFF, le16(28)? & 0x3FFF),
+            b"VP8L" => {
+                let v = le32(21)?;
+                ((v & 0x3FFF) + 1, ((v >> 14) & 0x3FFF) + 1)
+            }
+            b"VP8X" => (
+                (u8at(24)? | (u8at(25)? << 8) | (u8at(26)? << 16)) + 1,
+                (u8at(27)? | (u8at(28)? << 8) | (u8at(29)? << 16)) + 1,
+            ),
+            _ => return None,
+        },
+        "jpeg" => {
+            // Walk the markers to the first start-of-frame (SOF0..SOF15 except DHT C4, JPG C8, DAC CC).
+            let mut i = 2usize;
+            let mut found = None;
+            while i + 9 < b.len() {
+                if b[i] != 0xFF {
+                    i += 1;
+                    continue;
+                }
+                let m = b[i + 1] as i32;
+                if m == 0xFF {
+                    i += 1;
+                    continue;
+                }
+                if m == 0xD8 || m == 0x01 || (0xD0..=0xD7).contains(&m) {
+                    i += 2;
+                    continue;
+                }
+                if (0xC0..=0xCF).contains(&m) && m != 0xC4 && m != 0xC8 && m != 0xCC {
+                    found = Some((be16(i + 7)?, be16(i + 5)?));
+                    break;
+                }
+                i += 2 + be16(i + 2)? as usize;
+            }
+            found?
+        }
+        _ => return None,
+    };
+    if size.0 > 0 && size.1 > 0 {
+        Some(size)
+    } else {
+        None
+    }
+}
+
+// ------------------------------------------------------------------ Formats
+
+pub fn format_ext(name: &str) -> String {
+    match name.rfind('.') {
+        Some(i) => name[i + 1..].to_lowercase(),
+        None => String::new(),
+    }
+}
+
+/// Extensions that are the same package as a format we read, but that our writers cannot keep.
+pub fn format_variant(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "docm" | "dotx" | "dotm" => "docx",
+        "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => "pptx",
+        "xlsm" | "xltx" | "xltm" => "xlsx",
+        "ott" | "fodt" => "odt",
+        "otp" | "fodp" => "odp",
+        "ots" | "fods" => "ods",
+        "dot" | "wps" => "doc",
+        "pps" | "pot" => "ppt",
+        "xlt" => "xls",
+        "markdown" => "md",
+        "text" => "txt",
+        "tsv" => "csv",
+        "htm" | "xhtml" => "html",
+        _ => return None,
+    })
+}
+
+pub fn format_opens_as_copy(name: &str, format: &str) -> bool {
+    let ext = format_ext(name);
+    matches!(format, "doc" | "xls" | "ppt")
+        || format_variant(&ext).is_some()
+        || (ext != format && !matches!(ext.as_str(), "md" | "txt" | "csv") && !ext.is_empty())
+}
+
+/// Windows-1252 byte to char (undefined bytes become U+FFFD, as Java's decoder does).
+fn cp1252(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+        '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}', '\u{017D}', '\u{FFFD}',
+        '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
+    ];
+    match b {
+        0x80..=0x9F => HIGH[(b - 0x80) as usize],
+        _ => b as char,
+    }
+}
+
+/// Text from another program: UTF-8 (BOM optional), UTF-16 with BOM, else Windows-1252 when not valid UTF-8.
+pub fn decode_text(b: &[u8]) -> String {
+    let at = |i: usize| b.get(i).copied();
+    if at(0) == Some(0xEF) && at(1) == Some(0xBB) && at(2) == Some(0xBF) {
+        return String::from_utf8_lossy(&b[3..]).into_owned();
+    }
+    let utf16 = |bytes: &[u8], be: bool| -> String {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) })
+            .collect();
+        let mut s: String = char::decode_utf16(units).map(|r| r.unwrap_or('\u{FFFD}')).collect();
+        if bytes.len() % 2 == 1 {
+            s.push('\u{FFFD}');
+        }
+        s
+    };
+    if at(0) == Some(0xFF) && at(1) == Some(0xFE) {
+        return utf16(&b[2..], false);
+    }
+    if at(0) == Some(0xFE) && at(1) == Some(0xFF) {
+        return utf16(&b[2..], true);
+    }
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        Err(_) => b.iter().map(|x| cp1252(*x)).collect(),
+    }
+}
+
+/// True when the first bytes are an HTML document (BOM and leading whitespace allowed).
+pub fn is_html_head(b: &[u8]) -> bool {
+    let s = decode_text(&b[..b.len().min(1024)]);
+    let s = s.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_lowercase();
+    s.starts_with("<!doctype html") || s.starts_with("<html") || s.starts_with("<head") || s.starts_with("<body")
+}
+
+/// NUL bytes or many control characters in the first 4 KB (UTF-16 text with a BOM is text). Empty is not binary.
+pub fn looks_binary(b: &[u8]) -> bool {
+    let b = &b[..b.len().min(4096)];
+    if b.is_empty() {
+        return false;
+    }
+    if (b[0] == 0xFF && b.get(1) == Some(&0xFE)) || (b[0] == 0xFE && b.get(1) == Some(&0xFF)) {
+        return false;
+    }
+    let mut control = 0usize;
+    for c in b {
+        if *c == 0 {
+            return true;
+        }
+        if *c < 32 && !matches!(c, 9 | 10 | 13 | 12 | 27) {
+            control += 1;
+        }
+    }
+    control * 20 > b.len()
+}
+
+/// "odt"/"odp"/"ods" when [bytes] starts a flat OpenDocument file, else None. Only the start is looked at.
+pub fn flat_odf_kind(bytes: &[u8]) -> Option<&'static str> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(65_536)]);
+    if !head.contains("office:document") {
+        return None;
+    }
+    // office:mimetype\s*=\s*["']application/vnd.oasis.opendocument.(text|presentation|spreadsheet)
+    let mut from = 0;
+    while let Some(rel) = head[from..].find("office:mimetype") {
+        let rest = &head[from + rel + "office:mimetype".len()..];
+        let rest = rest.trim_start();
+        if let Some(rest) = rest.strip_prefix('=') {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('"').or_else(|| rest.strip_prefix('\'')) {
+                if let Some(rest) = rest.strip_prefix("application/vnd.oasis.opendocument.") {
+                    if rest.starts_with("text") {
+                        return Some("odt");
+                    }
+                    if rest.starts_with("presentation") {
+                        return Some("odp");
+                    }
+                    if rest.starts_with("spreadsheet") {
+                        return Some("ods");
+                    }
+                }
+            }
+        }
+        from += rel + "office:mimetype".len();
+    }
+    None
+}
+
+/// The detection decision. Kotlin gathers the probes (zip/ole/flat/html/binary) with its stream
+/// opener; every rule about what they mean lives here.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_format(
+    name: &str,
+    head: &[u8],
+    html: bool,
+    zip_kind: Option<&str>,
+    ole_kind: Option<&str>,
+    flat_kind: Option<&str>,
+    binary: bool,
+) -> String {
+    let ext = format_ext(name);
+    let hint: &str = format_variant(&ext).unwrap_or(&ext);
+    let starts = |pat: &[u8]| head.len() >= pat.len() && &head[..pat.len()] == pat;
+    if starts(&[0x25, 0x50, 0x44, 0x46]) {
+        return "pdf".into();
+    }
+    if starts(&[0x7B, 0x5C, 0x72, 0x74, 0x66]) {
+        return "rtf".into();
+    }
+    if html {
+        return "html".into();
+    }
+    if starts(&[0xFF, 0xD8, 0xFF])
+        || starts(&[0x89, 0x50, 0x4E, 0x47])
+        || starts(&[0x47, 0x49, 0x46])
+        || starts(&[0x52, 0x49, 0x46, 0x46])
+        || (head.len() >= 8 && &head[4..8] == b"ftyp")
+    {
+        return "image".into();
+    }
+    if starts(&[0x50, 0x4B, 0x03, 0x04]) {
+        return zip_kind.unwrap_or(hint).into();
+    }
+    if starts(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        return ole_kind.unwrap_or(hint).into();
+    }
+    if let Some(f) = flat_kind {
+        return f.into();
+    }
+    if matches!(hint, "csv" | "md" | "txt") {
+        return hint.into();
+    }
+    if binary && matches!(hint, "pdf" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "doc" | "xls" | "ppt") {
+        return hint.into();
+    }
+    if hint == "html" {
+        return "html".into();
+    }
+    "txt".into()
+}
+
+pub fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+// ------------------------------------------------------------------ Mail merge
+
+/// Spans (start, end-exclusive, name) of «Field» placeholders: 1-64 chars, no nested «, no newline.
+fn merge_fields(text: &str) -> Vec<(usize, usize, String)> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].1 != '«' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let mut name = String::new();
+        let mut ok = false;
+        while j < chars.len() {
+            let c = chars[j].1;
+            if c == '»' {
+                ok = !name.is_empty() && name.chars().count() <= 64;
+                break;
+            }
+            if c == '«' || c == '\n' || name.chars().count() >= 64 {
+                break;
+            }
+            name.push(c);
+            j += 1;
+        }
+        if ok {
+            out.push((chars[i].0, chars[j].0 + '»'.len_utf8(), name));
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Field names used across [texts], trimmed, in order of first use.
+pub fn merge_field_names(texts: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for t in texts {
+        for (_, _, name) in merge_fields(t) {
+            let name = name.trim().to_string();
+            if seen.insert(name.clone()) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// [text] with each «Field» replaced by the record's value (names match ignoring case and end spaces);
+/// unknown fields stay.
+pub fn merge_fill(text: &str, keys: &[String], values: &[String]) -> String {
+    if !text.contains('«') {
+        return text.to_string();
+    }
+    let low: HashMap<String, &String> = keys
+        .iter()
+        .zip(values)
+        .map(|(k, v)| (k.trim().to_lowercase(), v))
+        .collect();
+    let mut out = String::new();
+    let mut pos = 0;
+    for (start, end, name) in merge_fields(text) {
+        out.push_str(&text[pos..start]);
+        match low.get(&name.trim().to_lowercase()) {
+            Some(v) => out.push_str(v),
+            None => out.push_str(&text[start..end]),
+        }
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// Records from a grid whose first row names the fields: (field names, one value row per record,
+/// aligned to the names). Repeated names get " (2)" etc.; blank rows are skipped.
+pub fn merge_records(grid: &[Vec<String>]) -> (Vec<String>, Vec<Vec<String>>) {
+    let cols = grid.iter().map(|r| r.len()).max().unwrap_or(0);
+    if grid.is_empty() || cols == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let cell = |r: usize, c: usize| grid[r].get(c).cloned().unwrap_or_default();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let names: Vec<String> = (0..cols)
+        .map(|c| cell(0, c).trim().to_string())
+        .map(|n| {
+            if n.is_empty() {
+                n
+            } else {
+                let k = n.to_lowercase();
+                let i = seen.get(&k).copied().unwrap_or(0) + 1;
+                seen.insert(k, i);
+                if i == 1 {
+                    n
+                } else {
+                    format!("{n} ({i})")
+                }
+            }
+        })
+        .collect();
+    let keep: Vec<usize> = (0..cols).filter(|c| !names[*c].is_empty()).collect();
+    let recs: Vec<Vec<String>> = (1..grid.len())
+        .filter_map(|r| {
+            let vals: Vec<String> = (0..cols).map(|c| cell(r, c)).collect();
+            if vals.iter().all(|v| v.trim().is_empty()) {
+                None
+            } else {
+                Some(keep.iter().map(|c| vals[*c].clone()).collect())
+            }
+        })
+        .collect();
+    (keep.iter().map(|c| names[*c].clone()).collect(), recs)
+}
+
+// ------------------------------------------------------------------ Plain text
+
+/// The line of [text] around the first case-insensitive match of [q], trimmed to about [width]
+/// characters; None without one.
+pub fn plain_snippet(text: &str, q: &str, width: usize) -> Option<String> {
+    let t: Vec<char> = text.chars().collect();
+    let needle: Vec<char> = q.chars().flat_map(|c| c.to_lowercase()).collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let lower: Vec<char> = t.iter().flat_map(|c| c.to_lowercase()).collect();
+    // Map each lowercased char back to its source char index (lowercasing can expand a char).
+    let mut src: Vec<usize> = Vec::with_capacity(lower.len());
+    for (i, c) in t.iter().enumerate() {
+        for _ in c.to_lowercase() {
+            src.push(i);
+        }
+    }
+    let at_lower = lower.windows(needle.len()).position(|w| w == needle.as_slice())?;
+    let at = src[at_lower];
+    let ls = t[..at].iter().rposition(|c| *c == '\n').map(|i| i + 1).unwrap_or(0);
+    let le = t[at..].iter().position(|c| *c == '\n').map(|i| at + i).unwrap_or(t.len());
+    let line: Vec<char> = t[ls..le].iter().map(|c| if *c == '\t' { ' ' } else { *c }).collect();
+    let pos = at - ls;
+    let trim = |v: &[char]| -> String {
+        let s: String = v.iter().collect();
+        s.trim().to_string()
+    };
+    if line.len() <= width {
+        return Some(trim(&line));
+    }
+    let start = (pos as i64 - (width / 3) as i64).clamp(0, (line.len() - width) as i64) as usize;
+    Some(format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        trim(&line[start..start + width]),
+        if start + width < line.len() { "…" } else { "" }
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_headers() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        png.extend_from_slice(&640i32.to_be_bytes());
+        png.extend_from_slice(&480i32.to_be_bytes());
+        assert_eq!(picture_type(&png), Some("png"));
+        assert_eq!(picture_size(&png), Some((640, 480)));
+        assert_eq!(picture_size(b"GIF89a\x40\x01\xC8\x00"), Some((320, 200)));
+        assert_eq!(picture_type(b"hello"), None);
+        assert_eq!(picture_size(b"BM"), None);
+        // JPEG: SOI, APP0 segment, SOF0 with height 16 width 32.
+        let jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xC0, 0, 17, 8, 0, 16, 0, 32, 3, 1, 0x22, 0];
+        assert_eq!(picture_size(&jpg), Some((32, 16)));
+    }
+
+    #[test]
+    fn formats_and_decode() {
+        assert_eq!(format_ext("Report.DOCX"), "docx");
+        assert_eq!(format_ext("noext"), "");
+        assert_eq!(format_variant("docm"), Some("docx"));
+        assert_eq!(format_variant("wps"), Some("doc"));
+        assert!(format_opens_as_copy("a.docm", "docx"));
+        assert!(format_opens_as_copy("a.doc", "doc"));
+        assert!(!format_opens_as_copy("a.md", "txt"));
+        assert!(!format_opens_as_copy("a.docx", "docx"));
+        assert_eq!(decode_text(&[0xEF, 0xBB, 0xBF, b'h', b'i']), "hi");
+        assert_eq!(decode_text(&[0xFF, 0xFE, b'h', 0, b'i', 0]), "hi");
+        assert_eq!(decode_text(&[0xFE, 0xFF, 0, b'h', 0, b'i']), "hi");
+        assert_eq!(decode_text("café".as_bytes()), "café");
+        assert_eq!(decode_text(&[b'c', b'a', b'f', 0xE9]), "café"); // windows-1252
+        assert_eq!(decode_text(&[0x93, b'x', 0x94]), "\u{201C}x\u{201D}");
+        assert!(is_html_head(b"  <!DOCTYPE html><html>"));
+        assert!(!is_html_head(b"plain text"));
+        assert!(looks_binary(&[1, 2, 0, 3]));
+        assert!(!looks_binary(b"hello\nworld"));
+        assert!(!looks_binary(&[]));
+        assert_eq!(
+            flat_odf_kind(b"<office:document office:mimetype=\"application/vnd.oasis.opendocument.text\">"),
+            Some("odt")
+        );
+        assert_eq!(flat_odf_kind(b"<html>"), None);
+    }
+
+    #[test]
+    fn detect_decisions() {
+        let d = |name, head: &[u8], html, zip, ole, flat, bin| detect_format(name, head, html, zip, ole, flat, bin);
+        assert_eq!(d("x.bin", b"%PDF-1.7", false, None, None, None, true), "pdf");
+        assert_eq!(d("x.doc", b"{\\rtf1", false, None, None, None, false), "rtf");
+        assert_eq!(d("x.txt", b"<html", true, None, None, None, false), "html");
+        assert_eq!(d("attachment", b"PK\x03\x04", false, Some("docx"), None, None, true), "docx");
+        assert_eq!(d("a.docx", b"PK\x03\x04", false, None, None, None, true), "docx");
+        assert_eq!(d("a.bin", &[0xD0, 0xCF, 0x11, 0xE0], false, None, Some("xls"), None, true), "xls");
+        assert_eq!(d("a.fodt", b"<?xml", false, None, None, Some("odt"), false), "odt");
+        assert_eq!(d("a.csv", b"a,b", false, None, None, None, false), "csv");
+        assert_eq!(d("a.docx", &[0, 1, 2], false, None, None, None, true), "docx"); // damaged binary keeps its reader
+        assert_eq!(d("a.docx", b"hello", false, None, None, None, false), "txt");
+        assert_eq!(d("photo", &[0xFF, 0xD8, 0xFF, 0xE0], false, None, None, None, true), "image");
+    }
+
+    #[test]
+    fn mail_merge_logic() {
+        let texts = vec!["Dear «First Name»,".to_string(), "«City» / «First Name» / «Unknown»".to_string()];
+        assert_eq!(merge_field_names(&texts), ["First Name", "City", "Unknown"]);
+        assert_eq!(
+            merge_fill("Dear «First Name» of «City» «Nope»", &["first name".into(), "City ".into()], &["Asha".into(), "Pune".into()]),
+            "Dear Asha of Pune «Nope»"
+        );
+        assert_eq!(merge_fill("no fields", &[], &[]), "no fields");
+        let grid = vec![
+            vec!["Name".into(), "".into(), "City".into(), "city".into()],
+            vec!["Asha".into(), "x".into(), "Pune".into(), "Goa".into()],
+            vec!["".into(), "".into(), "".into(), "".into()],
+            vec!["Ravi".into(), "".into(), "Delhi".into(), "".into()],
+        ];
+        let (names, recs) = merge_records(&grid);
+        assert_eq!(names, ["Name", "City", "city (2)"]);
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0], ["Asha", "Pune", "Goa"]);
+        assert_eq!(merge_records(&[]), (Vec::<String>::new(), Vec::<Vec<String>>::new()));
+    }
+
+    #[test]
+    fn snippet_logic() {
+        let text = "first line\nsecond LINE here\nthird";
+        assert_eq!(plain_snippet(text, "line here", 90).as_deref(), Some("second LINE here"));
+        assert_eq!(plain_snippet(text, "missing", 90), None);
+        let long = format!("{} needle {}", "x".repeat(100), "y".repeat(100));
+        let s = plain_snippet(&long, "needle", 30).unwrap();
+        assert!(s.contains("needle") && s.starts_with('…') && s.ends_with('…'), "{s}");
+    }
+}

@@ -1,0 +1,816 @@
+//! A sheet of raw cell strings with lazy formula evaluation.
+
+use crate::parser::{Grid, Parser, Val};
+use crate::value::{parse_number, Value};
+use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// One cell border side: style 0 none, 1 thin, 2 medium, 3 thick, 4 double, 5 dashed, 6 dotted, 7 hair; colour ARGB (0 = automatic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Border {
+    pub style: u8,
+    pub color: u32,
+}
+
+/// Cell appearance. Number format codes: 0 General, 1 "0.00", 2 "0%", 3 "#,##0", 4 "#,##0.00", 5 date, 6 rupee currency,
+/// 7 dollar currency, 8 time, 9 date+time, 10 fraction, 11 scientific, 12 text, 13 "0.00%", 14 accounting dollars,
+/// 15 "#,##0.00" with red negatives, 16 custom (the format text is in `Sheet::num_fmt_text`).
+/// Alignment: 0 auto, 1 left, 2 centre, 3 right. Vertical: 0 auto, 1 top, 2 centre, 3 bottom. Fill/text colour ARGB (0 = none/automatic).
+/// Rotation is degrees -90..=90, or 255 for vertical text. `unlocked` cells stay editable on a protected sheet (Excel locks by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct CellFmt {
+    pub bold: bool,
+    pub italic: bool,
+    pub align: u8,
+    pub num: u8,
+    pub fill: u32,
+    /// Underlined text.
+    pub underline: bool,
+    /// Text colour as ARGB (0 = automatic).
+    pub color: u32,
+    pub valign: u8,
+    pub wrap: bool,
+    pub shrink: bool,
+    pub rotation: i16,
+    pub unlocked: bool,
+    /// Borders: [left, right, top, bottom].
+    pub border: [Border; 4],
+}
+
+impl CellFmt {
+    pub fn is_plain(&self) -> bool {
+        *self == CellFmt::default()
+    }
+}
+
+/// An AutoFilter over columns c1..=c2 with its header on `row`. `cols` lists the filtered columns and the shown texts allowed in
+/// each ("" allows empty cells); columns not listed show every row.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AutoFilter {
+    pub row: u32,
+    pub c1: u32,
+    pub c2: u32,
+    pub cols: Vec<(u32, Vec<String>)>,
+    /// Filter-by-colour columns: (column, ARGB colour, true = font colour, false = fill colour).
+    pub color_cols: Vec<(u32, u32, bool)>,
+}
+
+/// A conditional format: cells in r1..=r2 × c1..=c2 whose value meets the condition are drawn with `fill`, `color` (ARGB, 0 = unchanged)
+/// and `bold`. `op`: 0 >, 1 <, 2 >=, 3 <=, 4 =, 5 <>, 6 between v1 and v2, 7 not between, 8 text contains v1, 9 blank, 10 not blank.
+/// v1 / v2 are constants as typed (a number, or text); rules earlier in the list win.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CondRule {
+    pub r1: u32,
+    pub c1: u32,
+    pub r2: u32,
+    pub c2: u32,
+    pub op: u8,
+    pub v1: String,
+    pub v2: String,
+    pub fill: u32,
+    pub color: u32,
+    pub bold: bool,
+    /// Rule kind: 0 cell-value (op above), 1 data bar (fill = bar colour, v1/v2 = min/max or blank for automatic),
+    /// 2 colour scale (fill = low, color2 = mid, color3 = high, v1 = mid percentile or blank for a 2-colour scale),
+    /// 3 icon set (op = icon set id 0 arrows, 1 circles, 2 flags; v1 = comma thresholds or blank for equal buckets),
+    /// 4 top/bottom (op: 0 top, 1 bottom, 2 above average, 3 below average; v1 = count, v2 = "%" for percent).
+    pub kind: u8,
+    pub color2: u32,
+    pub color3: u32,
+}
+
+impl CondRule {
+    pub fn cell(r1: u32, c1: u32, r2: u32, c2: u32, op: u8, v1: String, v2: String, fill: u32, color: u32, bold: bool) -> Self {
+        CondRule { r1, c1, r2, c2, op, v1, v2, fill, color, bold, kind: 0, color2: 0, color3: 0 }
+    }
+}
+
+/// A sparkline drawn in cell (r, c) over the source range r1..=r2 x c1..=c2. Kind: 0 line, 1 column, 2 win/loss.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Sparkline {
+    pub r: u32,
+    pub c: u32,
+    pub kind: u8,
+    pub r1: u32,
+    pub c1: u32,
+    pub r2: u32,
+    pub c2: u32,
+    /// Line/bar colour ARGB (0 = theme blue).
+    pub color: u32,
+    pub markers: bool,
+}
+
+/// Data validation on r1..=r2 × c1..=c2. `kind`: 0 list, 1 whole number, 2 decimal, 3 text length. For a list, `items` holds the
+/// choices, or `v1` a range of cells that holds them ("=$F$1:$F$3"); otherwise the value is compared with `op` (0 >, 1 <, 2 >=, 3 <=,
+/// 4 =, 5 <>, 6 between, 7 not between) against v1 (and v2). `error` is the message shown when an entry is refused.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Validation {
+    pub r1: u32,
+    pub c1: u32,
+    pub r2: u32,
+    pub c2: u32,
+    pub kind: u8,
+    pub op: u8,
+    pub v1: String,
+    pub v2: String,
+    pub items: Vec<String>,
+    pub allow_blank: bool,
+    pub error_title: String,
+    pub error: String,
+}
+
+/// A chart over a cell range. `kind`: 0 column, 1 line, 2 pie, 3 bar, 4 area, 5 doughnut. With several columns the first one holds the category labels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartSpec {
+    pub kind: u8,
+    pub r1: u32,
+    pub c1: u32,
+    pub r2: u32,
+    pub c2: u32,
+    pub header: bool,
+    pub title: String,
+}
+
+impl ChartSpec {
+    pub fn range(&self) -> String {
+        format!("{}:{}", crate::refs::ref_name(self.r1, self.c1), crate::refs::ref_name(self.r2, self.c2))
+    }
+}
+
+/// Data behind a chart: category labels and named series.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartData {
+    pub categories: Vec<String>,
+    pub series: Vec<(String, Vec<f64>)>,
+}
+
+#[derive(Default, Clone)]
+pub struct Sheet {
+    pub name: String,
+    cells: CellMap<String>,
+    fmts: CellMap<CellFmt>,
+    pub charts: Vec<ChartSpec>,
+    /// Column widths that differ from the default, in characters of the default font (Excel's unit).
+    col_widths: HashMap<u32, f32>,
+    /// Frozen rows at the top and columns at the left (they stay in view while scrolling).
+    pub freeze_rows: u32,
+    pub freeze_cols: u32,
+    /// An AutoFilter: rows below its header row are shown only when they match every column's allowed values.
+    pub filter: Option<AutoFilter>,
+    /// Merged ranges as [r1, c1, r2, c2] (inclusive, r1 <= r2, c1 <= c2); the top-left cell holds the value and is drawn over the range.
+    pub merges: Vec<[u32; 4]>,
+    /// Conditional formats, first match wins.
+    pub cond: Vec<CondRule>,
+    /// Data validations.
+    pub validations: Vec<Validation>,
+    /// Hidden sheet (left out of the tab bar; a workbook keeps at least one visible sheet).
+    pub hidden: bool,
+    /// Tab colour ARGB (0 = none).
+    pub tab_color: u32,
+    /// Protected sheet: locked cells refuse edits in the UI (no password).
+    pub protected: bool,
+    /// Gridlines switched off for this sheet.
+    pub hide_gridlines: bool,
+    /// Rows / columns hidden by hand or by a collapsed group.
+    pub hidden_rows: std::collections::BTreeSet<u32>,
+    pub hidden_cols: std::collections::BTreeSet<u32>,
+    /// Row heights that differ from the default, in points.
+    pub row_heights: HashMap<u32, f32>,
+    /// Group/outline level per row / column (1..=7; absent = not grouped).
+    pub row_outline: HashMap<u32, u8>,
+    pub col_outline: HashMap<u32, u8>,
+    /// Cell notes by (row, col).
+    pub comments: std::collections::BTreeMap<(u32, u32), String>,
+    /// Custom number-format text for cells whose format code is 16.
+    pub num_fmt_text: std::collections::BTreeMap<(u32, u32), String>,
+    /// Sparklines drawn in cells.
+    pub sparklines: Vec<Sparkline>,
+    // Evaluation cache (see `eval`): memoised formula values, cells being evaluated (cycle detection), warm-up flag and the
+    // current nesting depth. Cleared by every change to the cells.
+    memo: RefCell<CellMap<Val>>,
+    evaluating: RefCell<HashSet<(u32, u32), BuildHasherDefault<CellHasher>>>,
+    warm: Cell<bool>,
+    /// Whether the memoised values were computed with the workbook in reach (a sheet alone sees no other sheets).
+    memo_book: Cell<bool>,
+    /// Arrays that formulas spilled (=SEQUENCE(5), =FILTER(...)): each array by the cell of its formula, and each other cell it
+    /// covers with that formula's cell. Part of the evaluation cache.
+    arrays: RefCell<CellMap<Grid>>,
+    spills: RefCell<CellMap<(u32, u32)>>,
+    /// Workbook names (named ranges, constants, LAMBDAs) as (name, formula text such as "Sheet1!$A$1:$A$9"); the same list on every
+    /// sheet of a workbook (see `Book::set_names`).
+    pub names: std::sync::Arc<Vec<(String, String)>>,
+}
+
+/// Map keyed by (row, column). Formula evaluation reads cells millions of times, and the default hasher (SipHash, built to resist
+/// hostile keys) costs more than the rest of a lookup; cell positions need no such protection.
+pub(crate) type CellMap<V> = HashMap<(u32, u32), V, BuildHasherDefault<CellHasher>>;
+
+/// FxHash-style hasher for cell positions.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct CellHasher(u64);
+
+impl Hasher for CellHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x as u64);
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+thread_local! {
+    /// Formulas being evaluated on this thread, across all sheets (a chain through several sheets is one chain). Same as Kotlin.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Deepest chain of not-yet-evaluated formulas followed at once. Only a stack guard: after the row-major warm-up, chains that point up
+/// or left resolve one level deep, so only long chains pointing down or right can reach it. Same value as Sheet.MAX_DEPTH in Kotlin.
+pub const MAX_DEPTH: u32 = 256;
+
+impl Sheet {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn named(name: &str) -> Self {
+        Sheet { name: name.to_string(), ..Default::default() }
+    }
+
+    pub fn fmt_of(&self, r: u32, c: u32) -> CellFmt {
+        self.fmts.get(&(r, c)).copied().unwrap_or_default()
+    }
+
+    /// Sets a cell format; the default format clears it.
+    pub fn set_fmt(&mut self, r: u32, c: u32, f: CellFmt) {
+        if f.is_plain() {
+            self.fmts.remove(&(r, c));
+        } else {
+            self.fmts.insert((r, c), f);
+        }
+    }
+
+    /// Every non-default format as (row, col, format).
+    pub fn fmt_entries(&self) -> Vec<(u32, u32, CellFmt)> {
+        let mut v: Vec<_> = self.fmts.iter().map(|(&(r, c), &f)| (r, c, f)).collect();
+        v.sort_by_key(|e| (e.0, e.1));
+        v
+    }
+
+    /// Text as shown in the grid: the number format is applied to numbers.
+    pub fn shown(&self, r: u32, c: u32) -> String {
+        match self.value(r, c) {
+            Value::Number(n) => self.fmt_number(r, c, n),
+            v => v.display(),
+        }
+    }
+
+    /// A number with the cell's number format (custom format text when the code is 16).
+    pub fn fmt_number(&self, r: u32, c: u32, n: f64) -> String {
+        let code = self.fmt_of(r, c).num;
+        if code == 16 {
+            if let Some(text) = self.num_fmt_text.get(&(r, c)) {
+                return crate::numfmt::fmt_custom(n, text);
+            }
+        }
+        crate::numfmt::fmt_num(n, code as i32)
+    }
+
+    pub fn chart_data(&self, spec: &ChartSpec) -> ChartData {
+        let first = spec.r1 + u32::from(spec.header);
+        let multi = spec.c2 > spec.c1;
+        let ser_cols: Vec<u32> = if multi { (spec.c1 + 1..=spec.c2).collect() } else { vec![spec.c1] };
+        let cats = (first..=spec.r2).map(|r| if multi { self.shown(r, spec.c1) } else { format!("{}", r - first + 1) }).collect();
+        let series = ser_cols
+            .iter()
+            .enumerate()
+            .map(|(k, &c)| {
+                let name = if spec.header {
+                    let n = self.shown(spec.r1, c);
+                    if n.trim().is_empty() { format!("Series {}", k + 1) } else { n }
+                } else {
+                    format!("Series {}", k + 1)
+                };
+                let vals = (first..=spec.r2).map(|r| if let Value::Number(n) = self.value(r, c) { n } else { 0.0 }).collect();
+                (name, vals)
+            })
+            .collect();
+        ChartData { categories: cats, series }
+    }
+
+    /// Raw text of a cell ("" when empty). Formulas start with '='.
+    /// Whether a cell holds anything (cheaper than `raw` for a check).
+    pub(crate) fn has(&self, r: u32, c: u32) -> bool {
+        self.cells.contains_key(&(r, c))
+    }
+
+    pub fn raw(&self, r: u32, c: u32) -> String {
+        self.cells.get(&(r, c)).cloned().unwrap_or_default()
+    }
+
+    /// Sets a cell; an empty string clears it.
+    pub fn set(&mut self, r: u32, c: u32, v: &str) {
+        self.changed();
+        if v.is_empty() {
+            self.cells.remove(&(r, c));
+        } else {
+            self.cells.insert((r, c), v.to_string());
+        }
+    }
+
+    pub fn rows(&self) -> u32 {
+        self.cells.keys().map(|k| k.0 + 1).max().unwrap_or(0)
+    }
+
+    pub fn cols(&self) -> u32 {
+        self.cells.keys().map(|k| k.1 + 1).max().unwrap_or(0)
+    }
+
+    /// The columns that hold a value or a format, row by row, sorted: lets writers skip the empty grid (a single cell at XFD1048576
+    /// must not make them visit seventeen billion empty cells).
+    pub fn used_cells(&self) -> std::collections::BTreeMap<u32, Vec<u32>> {
+        let mut m: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+        for &(r, c) in self.cells.keys().chain(self.fmts.keys()) {
+            m.entry(r).or_default().push(c);
+        }
+        for v in m.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+        m
+    }
+
+    /// The cells that hold a formula.
+    pub(crate) fn formula_cells(&self) -> Vec<(u32, u32)> {
+        self.cells.iter().filter(|(_, v)| v.starts_with('=')).map(|(&k, _)| k).collect()
+    }
+
+    /// Every non-empty cell as (row, col, raw).
+    pub fn entries(&self) -> Vec<(u32, u32, String)> {
+        let mut v: Vec<_> = self.cells.iter().map(|(&(r, c), s)| (r, c, s.clone())).collect();
+        v.sort();
+        v
+    }
+
+    fn changed(&mut self) {
+        self.memo.get_mut().clear();
+        self.arrays.get_mut().clear();
+        self.spills.get_mut().clear();
+        self.warm.set(false);
+    }
+
+    /// The formula text of workbook name `word` (any case), if there is one.
+    pub(crate) fn name_text(&self, word: &str) -> Option<String> {
+        self.names.iter().find(|(n, _)| n.eq_ignore_ascii_case(word)).map(|(_, t)| t.clone())
+    }
+
+    /// A cell as a formula reads it: Blank when it is empty and no array covers it.
+    pub(crate) fn cell_val(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
+        if !self.has(r, c) && !self.spills.borrow().contains_key(&(r, c)) {
+            return Val::Blank;
+        }
+        self.eval_in(r, c, book)
+    }
+
+    /// The whole array the formula in (r, c) spilled (A1#); the formula's value when it gave one value; #REF! for other cells.
+    pub(crate) fn spill_of(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
+        if !self.raw(r, c).starts_with('=') {
+            return Val::Err("#REF!".into());
+        }
+        let v = self.eval_in(r, c, book);
+        match self.arrays.borrow().get(&(r, c)) {
+            Some(g) => Val::Grid(g.clone()),
+            None => v,
+        }
+    }
+
+    /// The value an array puts in the empty cell (r, c), if one covers it.
+    fn spilled(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Option<Val> {
+        let anchor = self.spills.borrow().get(&(r, c)).copied()?;
+        self.eval_in(anchor.0, anchor.1, book);
+        // The formula may have spilled elsewhere on this evaluation.
+        if self.spills.borrow().get(&(r, c)) != Some(&anchor) {
+            return None;
+        }
+        let arrays = self.arrays.borrow();
+        let g = arrays.get(&anchor)?;
+        let v = g.cells.get(((r - anchor.0) as usize) * g.cols + (c - anchor.1) as usize)?;
+        Some(v.clone().unwrap_or(Val::Num(0.0)))
+    }
+
+    /// Puts the array `g`, the result of the formula in (r, c), in the cells from (r, c) on; the formula's own value is the array's
+    /// first item. A cell in the way (one with content, or one another array covers) makes the formula #SPILL!, as in Excel.
+    fn spill(&self, r: u32, c: u32, g: Grid) -> Val {
+        if let Some(old) = self.arrays.borrow_mut().remove(&(r, c)) {
+            let mut spills = self.spills.borrow_mut();
+            for i in 0..old.rows as u32 {
+                for j in 0..old.cols as u32 {
+                    if spills.get(&(r + i, c + j)) == Some(&(r, c)) {
+                        spills.remove(&(r + i, c + j));
+                    }
+                }
+            }
+        }
+        if r as u64 + g.rows as u64 > 1_048_576 || c as u64 + g.cols as u64 > 16_384 {
+            return Val::Err("#SPILL!".into());
+        }
+        {
+            let spills = self.spills.borrow();
+            for i in 0..g.rows as u32 {
+                for j in 0..g.cols as u32 {
+                    if (i, j) == (0, 0) {
+                        continue;
+                    }
+                    let k = (r + i, c + j);
+                    if self.has(k.0, k.1) || spills.get(&k).is_some_and(|a| *a != (r, c)) {
+                        return Val::Err("#SPILL!".into());
+                    }
+                }
+            }
+        }
+        let first = g.cells.first().cloned().flatten().unwrap_or(Val::Num(0.0));
+        let mut spills = self.spills.borrow_mut();
+        for i in 0..g.rows as u32 {
+            for j in 0..g.cols as u32 {
+                if (i, j) != (0, 0) {
+                    spills.insert((r + i, c + j), (r, c));
+                }
+            }
+        }
+        drop(spills);
+        self.arrays.borrow_mut().insert((r, c), g);
+        first
+    }
+
+    /// Every cell an array covers, with the cell of its formula.
+    pub(crate) fn spilled_cells(&self) -> Vec<(u32, u32)> {
+        self.spills.borrow().keys().copied().collect()
+    }
+
+    /// Drops the cached formula values without a change to this sheet: a formula here may read another sheet that changed.
+    /// Runs `f`, and runs it once more with a much bigger stack when a formula was too deep for the caller's stack (see `stack`).
+    pub fn deep<T: Send>(&mut self, f: impl Fn(&mut Sheet) -> T + Sync) -> T {
+        crate::stack::deep_run(self, Sheet::forget, f)
+    }
+
+    pub(crate) fn forget(&self) {
+        self.memo.borrow_mut().clear();
+        self.arrays.borrow_mut().clear();
+        self.spills.borrow_mut().clear();
+        self.warm.set(false);
+    }
+
+    /// Evaluates a cell. Formula results are memoised until the next change; a cell that refers back to itself (directly or through
+    /// others) is `#CIRC!`, found with the set of cells being evaluated, so a long legitimate chain such as a running total is fine.
+    pub(crate) fn eval(&self, r: u32, c: u32) -> Val {
+        self.eval_in(r, c, None)
+    }
+
+    /// Evaluates a cell with the other sheets of its workbook in reach ("Sales!B2"); without them such references are #REF!.
+    pub(crate) fn eval_in(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
+        let t: &str = self.cells.get(&(r, c)).map(String::as_str).unwrap_or("");
+        if let Some(f) = t.strip_prefix('=') {
+            if self.memo_book.get() != book.is_some() {
+                self.forget();
+                self.memo_book.set(book.is_some());
+            }
+            let d = DEPTH.with(Cell::get);
+            if !self.warm.get() && d == 0 {
+                self.warm_up(book);
+            }
+            if let Some(v) = self.memo.borrow().get(&(r, c)) {
+                return v.clone();
+            }
+            if d >= MAX_DEPTH || crate::stack::deep() || self.evaluating.borrow().contains(&(r, c)) {
+                return Val::Err("#CIRC!".into());
+            }
+            self.evaluating.borrow_mut().insert((r, c));
+            DEPTH.with(|x| x.set(d + 1));
+            let out = crate::stack::guarded(|| Parser::at(f, self, book, r, c).run());
+            DEPTH.with(|x| x.set(d));
+            self.evaluating.borrow_mut().remove(&(r, c));
+            let v = match out {
+                Ok(Val::Num(n)) if !n.is_finite() => Val::Err("#NUM!".into()),
+                Ok(Val::Grid(g)) => self.spill(r, c, g),
+                Ok(v) => v,
+                Err(code) => Val::Err(code),
+            };
+            self.memo.borrow_mut().insert((r, c), v.clone());
+            return v;
+        }
+        if t.is_empty() {
+            if let Some(v) = self.spilled(r, c, book) {
+                return v;
+            }
+        }
+        if let Some(n) = parse_number(t) {
+            return Val::Num(n);
+        }
+        if t.eq_ignore_ascii_case("true") {
+            Val::Bool(true)
+        } else if t.eq_ignore_ascii_case("false") {
+            Val::Bool(false)
+        } else {
+            Val::Text(t.to_string())
+        }
+    }
+
+    /// First evaluation after a change: every formula in row-major order, so references to cells above or to the left are cached.
+    /// When a formula spills an array, formulas evaluated before it may have read the covered cells as empty: then every formula is
+    /// evaluated once more with the arrays known (at most three rounds).
+    fn warm_up(&self, book: Option<&[Sheet]>) {
+        self.warm.set(true);
+        let mut keys: Vec<(u32, u32)> = self.cells.iter().filter(|(_, v)| v.starts_with('=')).map(|(&k, _)| k).collect();
+        keys.sort_unstable();
+        for round in 0..3 {
+            let before = self.spills.borrow().clone();
+            for &(r, c) in &keys {
+                self.eval_in(r, c, book);
+            }
+            if *self.spills.borrow() == before || round == 2 {
+                break;
+            }
+            self.memo.borrow_mut().clear();
+        }
+    }
+
+    /// Evaluated value of a cell, with the other sheets of its workbook in reach.
+    pub fn value_in(&self, r: u32, c: u32, book: &[Sheet]) -> Value {
+        self.eval_in(r, c, Some(book)).into_value()
+    }
+
+    /// Text as shown in the grid (number format applied), with the other sheets of its workbook in reach.
+    pub fn shown_in(&self, r: u32, c: u32, book: &[Sheet]) -> String {
+        match self.value_in(r, c, book) {
+            Value::Number(n) => self.fmt_number(r, c, n),
+            v => v.display(),
+        }
+    }
+
+    /// Evaluated value of a cell.
+    pub fn value(&self, r: u32, c: u32) -> Value {
+        self.eval(r, c).into_value()
+    }
+
+    /// Text as shown with the General number format.
+    pub fn display(&self, r: u32, c: u32) -> String {
+        self.value(r, c).display()
+    }
+
+    /// Structural edits keep formulas pointing at the same cells: references at or after the change move, a range grows or shrinks
+    /// when the change falls inside it, a reference to a deleted cell becomes #REF!. Charts move the same way. Same rules as Kotlin.
+    fn shift(&mut self, by_row: bool, at: u32, insert: bool) {
+        self.changed();
+        let mv = |r: u32, c: u32| -> Option<(u32, u32)> {
+            let v = if by_row { r } else { c };
+            let nv = if insert { if v >= at { v + 1 } else { v } } else if v == at { return None } else if v > at { v - 1 } else { v };
+            Some(if by_row { (nv, c) } else { (r, nv) })
+        };
+        let span = |a: u32, b: u32| -> Option<(u32, u32)> {
+            if insert {
+                Some((if a >= at { a + 1 } else { a }, if b >= at { b + 1 } else { b }))
+            } else {
+                let na = if a > at { a - 1 } else { a };
+                if b < at { return Some((na, b)); }
+                if b == 0 { return None; }
+                let nb = b - 1;
+                if nb < na || (a == at && b == at) { None } else { Some((na, nb)) }
+            }
+        };
+        let old = std::mem::take(&mut self.cells);
+        for ((r, c), v) in old {
+            if let Some(k) = mv(r, c) {
+                let nv = if v.starts_with('=') {
+                    crate::refs::rewrite_refs(&v, |r1, c1, r2, c2| {
+                        if by_row { span(r1, r2).map(|(a, b)| [a, c1, b, c2]) } else { span(c1, c2).map(|(a, b)| [r1, a, r2, b]) }
+                    })
+                } else {
+                    v
+                };
+                self.cells.insert(k, nv);
+            }
+        }
+        let old = std::mem::take(&mut self.fmts);
+        for ((r, c), v) in old {
+            if let Some(k) = mv(r, c) {
+                self.fmts.insert(k, v);
+            }
+        }
+        // The filter moves with its header row / columns; deleting its header row or all its columns removes it.
+        if let Some(mut f) = self.filter.take() {
+            let mv1 = |v: u32| -> Option<u32> { if insert { Some(if v >= at { v + 1 } else { v }) } else if v == at { None } else { Some(if v > at { v - 1 } else { v }) } };
+            let keep = if by_row {
+                mv1(f.row).map(|r| f.row = r).is_some()
+            } else {
+                f.cols = f.cols.into_iter().filter_map(|(c, v)| mv1(c).map(|nc| (nc, v))).collect();
+                match (mv1(f.c1).or(if f.c1 < f.c2 { Some(f.c1) } else { None }), mv1(f.c2).or(if f.c2 > f.c1 { Some(f.c2 - 1) } else { None })) {
+                    (Some(a), Some(b)) if a <= b => { f.c1 = a; f.c2 = b; true }
+                    _ => false,
+                }
+            };
+            if keep {
+                self.filter = Some(f);
+            }
+        }
+        if !by_row {
+            // Column widths move with their columns; a deleted column's width goes.
+            let old = std::mem::take(&mut self.col_widths);
+            for (c, w) in old {
+                let nc = if insert { if c >= at { Some(c + 1) } else { Some(c) } } else if c == at { None } else if c > at { Some(c - 1) } else { Some(c) };
+                if let Some(nc) = nc {
+                    self.col_widths.insert(nc, w);
+                }
+            }
+        }
+        // Merged ranges grow, shrink and move like ranges in formulas; one that shrinks to a single cell is dropped.
+        let old = std::mem::take(&mut self.merges);
+        for m in old {
+            let moved = if by_row { span(m[0], m[2]).map(|(a, b)| [a, m[1], b, m[3]]) } else { span(m[1], m[3]).map(|(a, b)| [m[0], a, m[2], b]) };
+            if let Some(n) = moved.filter(|n| n[0] != n[2] || n[1] != n[3]) {
+                self.merges.push(n);
+            }
+        }
+        // Conditional formats grow, shrink and move with their range; one whose rows or columns are all deleted goes.
+        let old = std::mem::take(&mut self.cond);
+        for mut cr in old {
+            let moved = if by_row { span(cr.r1, cr.r2).map(|(a, b)| { cr.r1 = a; cr.r2 = b; }) } else { span(cr.c1, cr.c2).map(|(a, b)| { cr.c1 = a; cr.c2 = b; }) };
+            if moved.is_some() {
+                self.cond.push(cr);
+            }
+        }
+        let old = std::mem::take(&mut self.validations);
+        for mut v in old {
+            let moved = if by_row { span(v.r1, v.r2).map(|(a, b)| { v.r1 = a; v.r2 = b; }) } else { span(v.c1, v.c2).map(|(a, b)| { v.c1 = a; v.c2 = b; }) };
+            if moved.is_some() {
+                self.validations.push(v);
+            }
+        }
+        // Hidden rows/columns, heights, outline levels, notes, custom formats and sparklines move the same way.
+        {
+            let mv_set = |set: &mut std::collections::BTreeSet<u32>| {
+                let old = std::mem::take(set);
+                for v in old {
+                    if insert { set.insert(if v >= at { v + 1 } else { v }); }
+                    else if v != at { set.insert(if v > at { v - 1 } else { v }); }
+                }
+            };
+            if by_row { mv_set(&mut self.hidden_rows); } else { mv_set(&mut self.hidden_cols); }
+            let mv_map = |map: &mut HashMap<u32, f32>| {
+                let old = std::mem::take(map);
+                for (v, h) in old {
+                    if insert { map.insert(if v >= at { v + 1 } else { v }, h); }
+                    else if v != at { map.insert(if v > at { v - 1 } else { v }, h); }
+                }
+            };
+            if by_row { mv_map(&mut self.row_heights); }
+            let mv_outline = |map: &mut HashMap<u32, u8>| {
+                let old = std::mem::take(map);
+                for (v, l) in old {
+                    if insert { map.insert(if v >= at { v + 1 } else { v }, l); }
+                    else if v != at { map.insert(if v > at { v - 1 } else { v }, l); }
+                }
+            };
+            if by_row { mv_outline(&mut self.row_outline); } else { mv_outline(&mut self.col_outline); }
+            let mv_cells = |map: &mut std::collections::BTreeMap<(u32, u32), String>| {
+                let old = std::mem::take(map);
+                for ((r, c), v) in old {
+                    if let Some(k) = mv(r, c) { map.insert(k, v); }
+                }
+            };
+            mv_cells(&mut self.comments);
+            mv_cells(&mut self.num_fmt_text);
+            let old = std::mem::take(&mut self.sparklines);
+            for mut sp in old {
+                let anchor = mv(sp.r, sp.c);
+                let moved = if by_row { span(sp.r1, sp.r2).map(|(a, b)| { sp.r1 = a; sp.r2 = b; }) } else { span(sp.c1, sp.c2).map(|(a, b)| { sp.c1 = a; sp.c2 = b; }) };
+                if let (Some((r, c)), Some(())) = (anchor, moved) {
+                    sp.r = r; sp.c = c;
+                    self.sparklines.push(sp);
+                }
+            }
+        }
+        let old = std::mem::take(&mut self.charts);
+        for mut ch in old {
+            let moved = if by_row { span(ch.r1, ch.r2).map(|(a, b)| { ch.r1 = a; ch.r2 = b; }) } else { span(ch.c1, ch.c2).map(|(a, b)| { ch.c1 = a; ch.c2 = b; }) };
+            if moved.is_some() {
+                self.charts.push(ch);
+            }
+        }
+    }
+
+    /// Whether row `r` is shown under the sheet's filter (always true without one, and for the header row and the rows above).
+    pub fn row_visible(&self, r: u32) -> bool {
+        if self.hidden_rows.contains(&r) {
+            return false;
+        }
+        let Some(f) = &self.filter else { return true };
+        // Rows below the used range stay shown (new rows can be typed in), as in Excel.
+        r <= f.row || r >= self.rows()
+            || (f.cols.iter().all(|(c, allowed)| allowed.iter().any(|v| *v == self.shown(r, *c)))
+                && f.color_cols.iter().all(|&(c, colour, font)| {
+                    let fmt = self.fmt_of(r, c);
+                    (if font { fmt.color } else { fmt.fill }) == colour
+                }))
+    }
+
+    /// Width of column `c` in characters, when it is not the default.
+    pub fn col_width(&self, c: u32) -> Option<f32> {
+        self.col_widths.get(&c).copied()
+    }
+    /// Sets (or with None clears) the width of column `c`; widths are kept between 0.5 and 255 characters, as in Excel.
+    pub fn set_col_width(&mut self, c: u32, w: Option<f32>) {
+        match w {
+            Some(w) if w.is_finite() && w > 0.0 => {
+                self.col_widths.insert(c, w.clamp(0.5, 255.0));
+            }
+            _ => {
+                self.col_widths.remove(&c);
+            }
+        }
+    }
+    /// Every non-default column width as (column, width), by column.
+    pub fn col_width_entries(&self) -> Vec<(u32, f32)> {
+        let mut v: Vec<_> = self.col_widths.iter().map(|(&c, &w)| (c, w)).collect();
+        v.sort_by_key(|e| e.0);
+        v
+    }
+
+    pub fn insert_row(&mut self, at: u32) {
+        self.shift(true, at, true);
+    }
+
+    pub fn delete_row(&mut self, at: u32) {
+        self.shift(true, at, false);
+    }
+
+    pub fn insert_col(&mut self, at: u32) {
+        self.shift(false, at, true);
+    }
+
+    pub fn delete_col(&mut self, at: u32) {
+        self.shift(false, at, false);
+    }
+
+    /// Sorts data rows by a column; row 0 stays in place when `header` is true. Rows are compared by their evaluated values (numbers
+    /// before text, text case-insensitively, blanks last in both directions) and move whole: values, formats, and formulas, whose
+    /// relative references move with their row. Same rules as Kotlin.
+    pub fn sort_by(&mut self, col: u32, asc: bool, header: bool) {
+        let start = if header { 1 } else { 0 };
+        let keys: Vec<Value> = (start..self.rows()).map(|r| self.value(r, col)).collect();
+        self.sort_rows(start, keys, asc);
+    }
+
+    /// Moves the rows from `start` down into the order of `keys` (one evaluated key per row, row `start` first). Formulas move with
+    /// their row. See [`Sheet::sort_by`].
+    pub(crate) fn sort_rows(&mut self, start: u32, keys: Vec<Value>, asc: bool) {
+        let n = self.rows();
+        if n < start + 2 || keys.len() != (n - start) as usize {
+            return;
+        }
+        let cols = self.cols();
+        struct RowData { r: u32, key: Value, raw: Vec<String>, fmt: Vec<Option<CellFmt>>, notes: Vec<Option<String>>, numfmts: Vec<Option<String>> }
+        let mut data: Vec<RowData> = (start..n)
+            .zip(keys)
+            .map(|(r, key)| RowData { r, key, raw: (0..cols).map(|c| self.raw(r, c)).collect(), fmt: (0..cols).map(|c| self.fmts.get(&(r, c)).copied()).collect(),
+                notes: (0..cols).map(|c| self.comments.get(&(r, c)).cloned()).collect(), numfmts: (0..cols).map(|c| self.num_fmt_text.get(&(r, c)).cloned()).collect() })
+            .collect();
+        fn blank(v: &Value) -> bool { matches!(v, Value::Text(t) if t.is_empty()) }
+        data.sort_by(|a, b| {
+            if blank(&a.key) != blank(&b.key) {
+                return if blank(&a.key) { Ordering::Greater } else { Ordering::Less };
+            }
+            let o = match (&a.key, &b.key) {
+                (Value::Number(x), Value::Number(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+                (Value::Number(_), _) => Ordering::Less,
+                (_, Value::Number(_)) => Ordering::Greater,
+                (x, y) => x.display().to_lowercase().cmp(&y.display().to_lowercase()),
+            };
+            if asc { o } else { o.reverse() }
+        });
+        self.changed();
+        for (i, row) in data.iter().enumerate() {
+            let target = start + i as u32;
+            let d = target as i64 - row.r as i64;
+            for c in 0..cols {
+                let v = &row.raw[c as usize];
+                if v.is_empty() { self.cells.remove(&(target, c)); } else {
+                    let nv = if v.starts_with('=') && d != 0 { crate::refs::offset_rows(v, d) } else { v.clone() };
+                    self.cells.insert((target, c), nv);
+                }
+                match row.fmt[c as usize] { Some(f) => { self.fmts.insert((target, c), f); } None => { self.fmts.remove(&(target, c)); } }
+                match &row.notes[c as usize] { Some(n) => { self.comments.insert((target, c), n.clone()); } None => { self.comments.remove(&(target, c)); } }
+                match &row.numfmts[c as usize] { Some(n) => { self.num_fmt_text.insert((target, c), n.clone()); } None => { self.num_fmt_text.remove(&(target, c)); } }
+            }
+        }
+    }
+
+}
