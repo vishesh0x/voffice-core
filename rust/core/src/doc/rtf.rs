@@ -8,8 +8,8 @@ use super::kt;
 use super::{lists, runs, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, Table};
 use std::collections::HashMap;
 
-const SKIP_DEST: [&str; 24] = [
-    "fonttbl", "colortbl", "stylesheet", "info", "pict", "header", "footer", "headerl", "headerr", "footerl", "footerr", "footnote",
+const SKIP_DEST: [&str; 21] = [
+    "fonttbl", "colortbl", "stylesheet", "info", "pict", "headerl", "headerr", "footerl", "footerr",
     "generator", "listtable", "listoverridetable", "rsidtbl", "revtbl", "themedata", "colorschememapping", "datastore", "xmlnstbl",
     "latentstyles", "fldinst", "object",
 ];
@@ -36,11 +36,13 @@ struct St {
     va: i32,
     link: Option<String>,
     inst: bool,
+    /// Inside a header/footer/footnote destination: 1 header, 2 footer, 3 first-page header, 4 first-page footer, 5 footnote.
+    dest: u8,
 }
 
 impl Default for St {
     fn default() -> Self {
-        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, pict: false, hl: 0, va: 0, link: None, inst: false }
+        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, pict: false, hl: 0, va: 0, link: None, inst: false, dest: 0 }
     }
 }
 
@@ -334,6 +336,12 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         table_lines: false,
         inst: String::new(),
         high: None,
+        header: String::new(),
+        footer: String::new(),
+        first_header: String::new(),
+        first_footer: String::new(),
+        footnote: String::new(),
+        footnotes: Vec::new(),
     };
     let mut stack: Vec<St> = Vec::new();
     let mut pict_hex = String::new();
@@ -373,6 +381,12 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                     pict_w = 0.0;
                     pict_scale = 100.0;
                     pict_depth = -1;
+                }
+                if r.cur.dest == 5 && stack.last().map_or(true, |s| s.dest != 5) {
+                    let note = kt::trim(&std::mem::take(&mut r.footnote)).to_string();
+                    if !note.is_empty() {
+                        r.footnotes.push(note);
+                    }
                 }
                 if r.cur.list_text && stack.last().map_or(true, |s| !s.list_text) {
                     r.list_kind = Some(if r.list_label.chars().any(|c| c.is_numeric() || c.is_alphabetic()) {
@@ -436,10 +450,17 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                     let lt = r.cur.list_text;
                     match word.as_str() {
                         "par" | "sect" => {
-                            if !r.cur.skip && !lt {
+                            if r.cur.dest != 0 && !r.cur.skip {
+                                r.dest_text().push('\n');
+                            } else if !r.cur.skip && !lt {
                                 r.end_para();
                             }
                         }
+                        "header" => r.cur.dest = 1,
+                        "footer" => r.cur.dest = 2,
+                        "headerf" => r.cur.dest = 3,
+                        "footerf" => r.cur.dest = 4,
+                        "footnote" => r.cur.dest = 5,
                         "pard" => {
                             // No emit_table here: Word puts \pard before every table row's cells, so emitting
                             // would split one table into a table per row. end_para emits before real text.
@@ -754,7 +775,14 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         (PStyle::Bullet, body.clone()),
         (PStyle::Number, body),
     ];
-    Ok(Doc::new(paras, Looks { by_style, by_id: Vec::new(), page }))
+    let mut doc = Doc::new(paras, Looks { by_style, by_id: Vec::new(), page });
+    doc.header = kt::trim(&r.header).to_string();
+    doc.footer = kt::trim(&r.footer).to_string();
+    doc.first_header = kt::trim(&r.first_header).to_string();
+    doc.first_footer = kt::trim(&r.first_footer).to_string();
+    doc.first_page = !doc.first_header.is_empty() || !doc.first_footer.is_empty();
+    doc.footnotes = r.footnotes;
+    Ok(doc)
 }
 
 fn hex(b: u8) -> i32 {
@@ -789,6 +817,12 @@ struct Reader {
     inst: String,
     /// A high surrogate from `\u`, waiting for its low half.
     high: Option<u32>,
+    header: String,
+    footer: String,
+    first_header: String,
+    first_footer: String,
+    footnote: String,
+    footnotes: Vec<String>,
 }
 
 impl Reader {
@@ -913,6 +947,17 @@ impl Reader {
         self.list_kind = None;
     }
 
+    /// The header/footer text being captured (see `St::dest`).
+    fn dest_text(&mut self) -> &mut String {
+        match self.cur.dest {
+            1 => &mut self.header,
+            2 => &mut self.footer,
+            3 => &mut self.first_header,
+            5 => &mut self.footnote,
+            _ => &mut self.first_footer,
+        }
+    }
+
     fn put(&mut self, s: &str) {
         if let Some(_h) = self.high.take() {
             self.put_raw("\u{FFFD}");
@@ -951,7 +996,9 @@ impl Reader {
             self.list_label.push_str(s);
             return;
         }
-        if !self.cur.skip {
+        if self.cur.dest != 0 && !self.cur.skip {
+            self.dest_text().push_str(s);
+        } else if !self.cur.skip {
             self.sb.push_str(s);
             if !kt::blank(s) {
                 self.max_fs = self.max_fs.max(self.cur.fs);
@@ -1013,6 +1060,15 @@ pub fn write(m0: &Doc) -> Vec<u8> {
             }
         }
         o
+    }
+    // Headers/footers as destinations; a first-page pair needs \titlepg.
+    if !m.first_header.is_empty() || !m.first_footer.is_empty() {
+        sb.push_str("\\titlepg");
+    }
+    for (word, text) in [("header", &m.header), ("footer", &m.footer), ("headerf", &m.first_header), ("footerf", &m.first_footer)] {
+        if !text.is_empty() {
+            sb.push_str(&format!("{{\\{word}\\pard {} \\par}}", esc(text)));
+        }
     }
     let rtf_nums = lists::numbers(&m.paras);
     let text_width = m.looks.page.text_width();
@@ -1174,6 +1230,9 @@ pub fn write(m0: &Doc) -> Vec<u8> {
         }
         sb.push_str("\\b0\\i0\\par\n");
     }
+    for note in &m.footnotes {
+        sb.push_str(&format!("{{\\footnote\\pard {} \\par}}", esc(note)));
+    }
     sb.push('}');
     sb.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect()
 }
@@ -1201,6 +1260,25 @@ mod tests {
         let tables: Vec<&Table> = m.paras.iter().filter_map(|p| p.table.as_ref()).collect();
         assert_eq!(tables.len(), 1);
         assert_eq!(tables[0].rows, vec![vec!["one".to_string()], vec!["two".to_string()]]);
+    }
+
+    #[test]
+    fn header_footer_read_and_round_trip() {
+        let rtf = concat!(
+            r"{\rtf1\ansi\pard body\par",
+            r"{\header\pard HEAD\par}{\footer\pard FOOT {\field{\*\fldinst PAGE}{\fldrslt 1}}\par}",
+            r"{\headerf\pard FIRST\par}}"
+        );
+        let m = read(rtf.as_bytes()).unwrap();
+        assert_eq!(m.header, "HEAD");
+        assert!(m.footer.starts_with("FOOT"), "{}", m.footer);
+        assert_eq!(m.first_header, "FIRST");
+        assert!(m.first_page);
+        assert!(m.paras.iter().all(|p| !p.text().contains("HEAD")), "header text stays out of the body");
+        let back = read(&write(&m)).unwrap();
+        assert_eq!(back.header, "HEAD");
+        assert!(back.footer.starts_with("FOOT"), "{}", back.footer);
+        assert_eq!(back.first_header, "FIRST");
     }
 
     #[test]

@@ -75,7 +75,8 @@ pub struct CondRule {
     /// Rule kind: 0 cell-value (op above), 1 data bar (fill = bar colour, v1/v2 = min/max or blank for automatic),
     /// 2 colour scale (fill = low, color2 = mid, color3 = high, v1 = mid percentile or blank for a 2-colour scale),
     /// 3 icon set (op = icon set id 0 arrows, 1 circles, 2 flags; v1 = comma thresholds or blank for equal buckets),
-    /// 4 top/bottom (op: 0 top, 1 bottom, 2 above average, 3 below average; v1 = count, v2 = "%" for percent).
+    /// 4 top/bottom (op: 0 top, 1 bottom, 2 above average, 3 below average; v1 = count, v2 = "%" for percent),
+    /// 5 formula (v1 = "=…" relative to the top-left cell; kept for the file, not evaluated for display).
     pub kind: u8,
     pub color2: u32,
     pub color3: u32,

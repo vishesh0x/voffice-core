@@ -140,8 +140,9 @@ data class CondRule(val r1: Int, val c1: Int, val r2: Int, val c2: Int, val op: 
         /** Kinds: cell-value (op below); data bar (fill = bar colour, v1/v2 = min/max or blank); colour scale (fill = low,
          *  color2 = mid, color3 = high, v1 = mid percentile or blank for 2-colour); icon set (op = set id 0 arrows,
          *  1 circles, 2 flags; v1 = comma thresholds or blank); top/bottom (op 0 top, 1 bottom, 2 above average,
-         *  3 below average; v1 = count, v2 = "%" for percent). Same as sheet.rs CondRule. */
-        const val KIND_CELL = 0; const val KIND_DATA_BAR = 1; const val KIND_COLOR_SCALE = 2; const val KIND_ICON_SET = 3; const val KIND_RANK = 4
+         *  3 below average; v1 = count, v2 = "%" for percent); formula (v1 = "=…" relative to the top-left cell,
+         *  kept for the file and not evaluated for display). Same as sheet.rs CondRule. */
+        const val KIND_CELL = 0; const val KIND_DATA_BAR = 1; const val KIND_COLOR_SCALE = 2; const val KIND_ICON_SET = 3; const val KIND_RANK = 4; const val KIND_FORMULA = 5
         const val GT = 0; const val LT = 1; const val GE = 2; const val LE = 3; const val EQ = 4; const val NE = 5
         const val BETWEEN = 6; const val NOT_BETWEEN = 7; const val CONTAINS = 8; const val BLANK = 9; const val NOT_BLANK = 10
         /** Whether a cell with [value] (shown as [shown]) meets [op]. Empty cells only meet the blank rules; comparisons of text are

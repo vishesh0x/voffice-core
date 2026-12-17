@@ -8,7 +8,9 @@ import org.junit.Test
 
 private fun assertEquals(expected: Any?, actual: Any?, message: String) = org.junit.Assert.assertEquals(message, expected, actual)
 
-/** The Rust RTF codec against the old Kotlin one: the same documents from the same files, the same bytes from the same documents. */
+/** The Rust RTF codec against the old Kotlin one: the same documents from the same files, the same bytes from the same documents.
+ * One deliberate difference: the Rust codec reads and writes headers, footers and footnotes, which the old one dropped
+ * (the model has always carried them, as DOCX/ODT do), so those fields are left out of the comparison. */
 class RtfParityTest {
     private val dir = File("src/test/resources/fixtures/docs/rtf")
     private fun files() = dir.listFiles()!!.filter { it.extension == "rtf" }.sortedBy { it.name }
@@ -18,7 +20,13 @@ class RtfParityTest {
         val old = runCatching { OldRtf.read(src) }
         val new = runCatching { Rtf.read(src) }
         assertEquals(old.isSuccess, new.isSuccess, "$what: old ${old.exceptionOrNull()} new ${new.exceptionOrNull()}")
-        if (old.isSuccess) assertEquals(DocDump.of(old.getOrThrow()), DocDump.of(new.getOrThrow()), what)
+        if (old.isSuccess) assertEquals(dump(old.getOrThrow()), dump(new.getOrThrow()), what)
+    }
+
+    /** DocDump with the header/footer/footnote fields cleared first (see the class note). */
+    private fun dump(m: DocModel): String {
+        m.header = ""; m.footer = ""; m.firstPage = false; m.firstHeader = ""; m.firstFooter = ""; m.footnotes.clear()
+        return DocDump.of(m)
     }
 
     @Test fun readsTheSameDocuments() {
@@ -86,6 +94,8 @@ class RtfParityTest {
             add(Para(PStyle.BODY, listOf(Run("kept "), Run("gone", rev = 2), Run("new", rev = 1))))
         })
         out += "built" to m
+        // Headers/footers/footnotes are written now and were dropped before (see the class note).
+        for ((_, model) in out) { model.header = ""; model.footer = ""; model.firstPage = false; model.firstHeader = ""; model.firstFooter = ""; model.footnotes.clear() }
         return out
     }
 
@@ -96,7 +106,7 @@ class RtfParityTest {
     @Test fun roundTripsTheSame() {
         for ((name, m) in models()) {
             val back = Rtf.read(Rtf.write(m)); val old = OldRtf.read(OldRtf.write(m))
-            assertEquals(DocDump.of(old), DocDump.of(back), name)
+            assertEquals(dump(old), dump(back), name)
         }
     }
 }

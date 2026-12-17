@@ -53,13 +53,31 @@ class OracleParityTest {
         val inputs = listOf("1", "2.5", "-3", "0", "1e3", "abc", "ABC", "", "TRUE", "false", " 7 ", "1/2", "12%", "=1/0", "=\"5\"", "2026-01-31")
         // AND and OR are left out: the Rust engine now follows Excel there (text in a range is skipped, typed text is #VALUE!),
         // and the old Kotlin engine does not. rust/core/tests/funcs_info.rs tests them against Excel.
+        // Generated calls use each function's real arity: Excel refuses wrong-arity formulas at entry, and
+        // the engines disagree on the error for them (#ERR! vs #VALUE!/#NAME?), which is not a value parity
+        // question. TEXT is left out (the old engine has none: #NAME?; Rust's is covered by funcs_text.rs), and
+        // aggregate arguments are references/ranges/numbers: a typed text/boolean argument counts in Excel
+        // (SUM("5") = 5, AVERAGE("Ab") = #VALUE!, MIN(TRUE, 2) = 1) and in Rust (stat.rs, funcs_stat.rs), but
+        // the old engine ignores it and cannot tell a typed argument from a referenced cell.
         val funcs = listOf("SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "ABS", "ROUND", "INT", "MOD", "POWER", "SQRT", "IF", "NOT",
-            "LEN", "UPPER", "LOWER", "TRIM", "LEFT", "RIGHT", "MID", "CONCATENATE", "IFERROR", "ISNUMBER", "ISTEXT", "ISBLANK", "VALUE", "TEXT")
+            "LEN", "UPPER", "LOWER", "TRIM", "LEFT", "RIGHT", "MID", "CONCATENATE", "IFERROR", "ISNUMBER", "ISTEXT", "ISBLANK", "VALUE")
+        fun arity(name: String): IntRange = when (name) {
+            "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "CONCATENATE" -> 1..3
+            "ROUND", "LEFT", "RIGHT" -> 1..2
+            "MOD", "POWER", "IFERROR" -> 2..2
+            "IF" -> 2..3
+            "MID" -> 3..3
+            else -> 1..1
+        }
         val ops = listOf("+", "-", "*", "/", "^", "&", "=", "<>", "<", ">", "<=", ">=")
         fun ref(): String = listOf("A", "B", "C").random(rnd) + (1 + rnd.nextInt(6))
         fun atom(d: Int): String = when (rnd.nextInt(if (d > 2) 3 else 6)) {
             0 -> ref(); 1 -> rnd.nextInt(-5, 20).toString(); 2 -> "\"" + listOf("x", "1", "", "Ab").random(rnd) + "\""
-            3 -> funcs.random(rnd) + "(" + (1..1 + rnd.nextInt(3)).joinToString(",") { atom(d + 1) } + ")"
+            3 -> funcs.random(rnd).let { name ->
+                val arg = { if (name in listOf("SUM", "AVERAGE", "MIN", "MAX", "COUNT"))
+                    listOf(ref(), ref() + ":" + ref(), rnd.nextInt(-5, 20).toString()).random(rnd) else atom(d + 1) }
+                name + "(" + (1..arity(name).random(rnd)).joinToString(",") { arg() } + ")"
+            }
             4 -> "SUM(" + ref() + ":" + ref() + ")"
             else -> atom(d + 1) + ops.random(rnd) + atom(d + 1)
         }

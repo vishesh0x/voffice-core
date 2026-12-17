@@ -557,6 +557,10 @@ fn read_cond(doc: &Node, dxfs: &[(u32, u32, bool)], theme: &[u32], sh: &mut Shee
                 // LibreOffice saves the blank rules as formulas: LEN(TRIM(A10))=0 / >0.
                 Some("expression") if fs.len() == 1 && fs[0].starts_with("=LEN(TRIM(") && fs[0].ends_with("))=0") => base.op = 9,
                 Some("expression") if fs.len() == 1 && fs[0].starts_with("=LEN(TRIM(") && fs[0].ends_with("))>0") => base.op = 10,
+                Some("expression") if fs.len() == 1 => {
+                    base.kind = 5;
+                    base.v1 = fs[0].clone();
+                }
                 Some("notContainsBlanks") => base.op = 10,
                 Some("dataBar") => {
                     let Some(bar) = rule.child("dataBar") else { continue };
@@ -1324,6 +1328,9 @@ fn worksheet_xml(
                     );
                 }
             },
+            5 => {
+                sb += &format!(" type=\"expression\"><formula>{}</formula>", esc(cr.v1.strip_prefix('=').unwrap_or(&cr.v1)));
+            }
             _ => {
                 sb += &match cr.op {
                     0..=7 => {
@@ -1537,7 +1544,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     for s in &wb.sheets {
         let mut per_rule = Vec::new();
         for cr in &s.cond {
-            if cr.kind == 0 || cr.kind == 4 {
+            if cr.kind == 0 || cr.kind == 4 || cr.kind == 5 {
                 per_rule.push(Some(dxfs.len()));
                 dxfs.push((cr.fill, cr.color, cr.bold));
             } else {

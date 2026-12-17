@@ -277,6 +277,7 @@ def make_xlsx():
         ws.cell(row=i, column=6).number_format = '#,##0.00'
         ws.cell(row=i, column=7).number_format = 'yyyy-mm-dd'
     ws.freeze_panes = "A2"
+    ws.auto_filter.ref = "A1:I501"
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.print_title_rows = "1:1"
     for col, w in zip("ABCDEFGHI", [8, 34, 14, 10, 12, 16, 14, 10, 30]):
@@ -905,6 +906,9 @@ def make_pdf():
         acro = DictionaryObject()
         acro.update({NameObject("/Fields"): fields, NameObject("/NeedAppearances"): BooleanObject(True)})
         writer._root_object[NameObject("/AcroForm")] = writer._add_object(acro)
+        # The fresh PdfWriter drops reportlab's DocInfo; put the metadata back.
+        writer.add_metadata({"/Title": "COMPLEX-PDF", "/Author": "Voffice Tests",
+                             "/Subject": "Complicated fixture", "/Keywords": "complex,pdf"})
         out = io.BytesIO()
         writer.write(out)
         data = out.getvalue()

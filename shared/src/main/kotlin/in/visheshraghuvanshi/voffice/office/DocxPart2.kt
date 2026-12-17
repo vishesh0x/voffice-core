@@ -125,11 +125,11 @@ object Docx {
         val abstractFmt = HashMap<String, Map<String, String>>()   // abstractNumId -> (ilvl -> numFmt)
         numbering?.kids("w:abstractNum")?.forEach { a -> a.attr("w:abstractNumId")?.let { id -> abstractFmt[id] = a.kids("w:lvl").associate { (it.attr("w:ilvl") ?: "0") to (it.child("w:numFmt")?.attr("w:val") ?: "bullet") } } }
         val numToAbstract = numbering?.kids("w:num")?.associate { (it.attr("w:numId") ?: "") to (it.child("w:abstractNumId")?.attr("w:val") ?: "") } ?: emptyMap()
-        val styleNum = HashMap<String, Pair<String, String>>()     // styleId (lowercase) -> (numId, ilvl)
+        val styleNum = HashMap<String, Pair<String, String?>>()    // styleId (lowercase) -> (numId, ilvl if the style sets one)
         z["word/styles.xml"]?.let { runCatching { parseXml(it) }.getOrNull() }?.kids("w:style")?.forEach { st ->
             val np = st.child("w:pPr")?.child("w:numPr")
             val id = st.attr("w:styleId")?.lowercase()
-            if (np != null && id != null) styleNum[id] = (np.child("w:numId")?.attr("w:val") ?: "") to (np.child("w:ilvl")?.attr("w:val") ?: "0")
+            if (np != null && id != null) styleNum[id] = (np.child("w:numId")?.attr("w:val") ?: "") to np.child("w:ilvl")?.attr("w:val")
         }
         fun listKind(numId: String?, ilvl: String?): PStyle? {
             if (numId == null || numId == "0") return null
@@ -212,7 +212,11 @@ object Docx {
             if (runs.isNotEmpty() || img == null) {
                 if (runs.isEmpty() && img == null && breakNext && p.all("w:br").any { it.attr("w:type") == "page" }) return   // a paragraph that is only a page break
                 val para = Para(style, Runs.norm(runs))
-                if (style == PStyle.BULLET || style == PStyle.NUMBER) para.level = ((numPr?.child("w:ilvl")?.attr("w:val") ?: styleNum[sty]?.second)?.toIntOrNull() ?: 0).coerceIn(0, DocLists.MAX)
+                if (style == PStyle.BULLET || style == PStyle.NUMBER) {
+                    // No ilvl anywhere (python-docx's List Bullet 2/3 styles carry only a numId): the level is the style name's digit.
+                    val suffix = Regex("(?:listbullet|listnumber|list)([2-9])$").find(sty)?.groupValues?.get(1)?.toIntOrNull()?.minus(1)
+                    para.level = ((numPr?.child("w:ilvl")?.attr("w:val") ?: styleNum[sty]?.second)?.toIntOrNull() ?: suffix ?: 0).coerceIn(0, DocLists.MAX)
+                }
                 para.styleId = styleRaw ?: looks.defaultId
                 val look = looks.look(para.styleId)
                 para.align = ppr?.child("w:jc")?.attr("w:val")?.let { looks.jc(it) } ?: look.align.takeIf { it >= 0 } ?: 0
@@ -326,7 +330,7 @@ object Docx {
                 return parseXml(bytes).all("w:p").map { fieldText(it) }.toList().joinToString("\n").trim()
             }
             fun partOf(tag: String, type: String): String? {
-                val ref = sect?.kids(tag)?.firstOrNull { it.attr("w:type") == type } ?: return null
+                val ref = body.all("w:sectPr").firstNotNullOfOrNull { s -> s.kids(tag).firstOrNull { it.attr("w:type") == type } } ?: return null
                 val target = rels[ref.attr("r:id")] ?: return null
                 val bytes = z[if (target.startsWith("/")) target.drop(1) else "word/" + target] ?: return null
                 return parseXml(bytes).all("w:p").map { fieldText(it) }.toList().joinToString("\n").trim()
@@ -347,7 +351,7 @@ object Docx {
                 m.sections += SectionProps(part("w:headerReference"), part("w:footerReference"))
             }
             if (sect?.child("w:lnNumType") != null) m.looks = DocLooks(m.looks.byStyle, m.looks.byId, m.looks.page.copy(lineNumbers = true))
-            m.firstPage = sect?.child("w:titlePg")?.let { it.attr("w:val").let { v -> v == null || v == "1" || v == "true" || v == "on" } } == true
+            m.firstPage = body.all("w:sectPr").any { s -> s.child("w:titlePg")?.let { it.attr("w:val").let { v -> v == null || v == "1" || v == "true" || v == "on" } } == true }
             if (m.firstPage) { m.firstHeader = partOf("w:headerReference", "first").orEmpty(); m.firstFooter = partOf("w:footerReference", "first").orEmpty() }
             // A watermark is a WordArt shape in a header: its text is the textpath's string.
             m.watermark = sect?.kids("w:headerReference")?.firstNotNullOfOrNull { ref ->

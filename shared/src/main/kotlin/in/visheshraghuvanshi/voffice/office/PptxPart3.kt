@@ -1352,7 +1352,7 @@ class PptxDoc(private val entries: LinkedHashMap<String, ByteArray>) : DeckDoc {
         val tree = treeOf(s) ?: return false
         fun phType(n: Node) = n.child("p:nvSpPr")?.child("p:nvPr")?.child("p:ph")?.attr("type")
         fun isText(n: Node) = n.name == "p:sp" && n.child("p:txBody") != null &&
-            (phType(n) != null || n.all("p:cNvSpPr").firstOrNull()?.attr("txBox") == "1" ||
+            (n.child("p:nvSpPr")?.child("p:nvPr")?.child("p:ph") != null || n.all("p:cNvSpPr").firstOrNull()?.attr("txBox") == "1" ||
                 n.all("p:cNvPr").firstOrNull()?.attr("name")?.startsWith("Voffice text") == true)
         val texts = tree.children.filter(::isText)
         val title = texts.firstOrNull { phType(it) == "title" || phType(it) == "ctrTitle" } ?: texts.firstOrNull()

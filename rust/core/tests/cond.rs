@@ -24,6 +24,20 @@ fn conditional_formats_round_trip_in_xlsx() {
 }
 
 #[test]
+fn formula_conditional_format_round_trips() {
+    // An expression rule (openpyxl/Excel "formula" type) is kept with its style, in both formats.
+    let mut wb = Workbook { sheets: vec![Sheet::named("Rules")] };
+    wb.sheets[0].set(0, 2, "Pune");
+    wb.sheets[0].cond.push(CondRule { r1: 1, c1: 2, r2: 500, c2: 2, kind: 5, v1: "=$C2=\"Pune\"".into(), fill: 0xFFFFEB9C, color: 0xFF9C6500, ..Default::default() });
+    for back in [
+        documents_core::xlsx::read(&documents_core::xlsx::write(&wb).unwrap()).unwrap(),
+        documents_core::ods::read(&documents_core::ods::write(&wb).unwrap()).unwrap(),
+    ] {
+        assert_eq!(back.sheets[0].cond, wb.sheets[0].cond);
+    }
+}
+
+#[test]
 fn conditional_formats_move_with_rows_and_columns() {
     let mut s = sample().sheets.remove(0);
     s.insert_row(0);

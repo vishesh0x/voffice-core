@@ -1067,11 +1067,15 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                         (base.op, base.v1, base.v2) = (6, odf_operand(&x), odf_operand(&y));
                     } else if let Some(a) = v.strip_prefix("contains-text(").and_then(|a| a.strip_suffix(')')) {
                         (base.op, base.v1) = (8, odf_operand(a));
-                    } else if let Some(f) = v.strip_prefix("formula-is(LEN(TRIM(").and_then(|a| a.strip_suffix(')')) {
-                        match f.rsplit_once("))") {
+                    } else if let Some(f) = v.strip_prefix("formula-is(").and_then(|a| a.strip_suffix(')')) {
+                        // The blank rules are formulas too; anything else is a formula rule kept as written.
+                        match f.strip_prefix("LEN(TRIM(").and_then(|a| a.rsplit_once("))")) {
                             Some((_, "=0")) => base.op = 9,
                             Some((_, ">0")) => base.op = 10,
-                            _ => continue,
+                            _ => {
+                                base.kind = 5;
+                                base.v1 = from_odf_formula(&format!("of:={f}"));
+                            }
                         }
                     } else if v == "is-blank" || v == "is-no-blank" {
                         base.op = if v == "is-blank" { 9 } else { 10 };
@@ -1206,7 +1210,7 @@ fn validations_xml(wb: &Workbook) -> String {
 
 /// Whether a rule applies a named style (cell and top/bottom rules do; bars/scales/icons carry their colours).
 fn cond_styled(cr: &crate::sheet::CondRule) -> bool {
-    cr.kind == 0 || cr.kind == 4
+    cr.kind == 0 || cr.kind == 4 || cr.kind == 5
 }
 
 /// The conditional formats of sheet [s] as LibreOffice writes them; styled rules use VCond{n},
@@ -1269,7 +1273,9 @@ fn cond_xml(s: &Sheet, base: usize) -> String {
             }
             _ => {
                 styled += 1;
-                let value = if cr.kind == 4 {
+                let value = if cr.kind == 5 {
+                    format!("formula-is({})", to_odf_formula(&cr.v1).strip_prefix("of:=").unwrap_or(&cr.v1))
+                } else if cr.kind == 4 {
                     match cr.op {
                         2 => "above-average".to_string(),
                         3 => "below-average".to_string(),

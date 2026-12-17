@@ -318,7 +318,7 @@ class ComplexFilesTest {
         assertNotNull(data.refusal(1, 2, "Atlantis"))
         assertTrue(CondRule.meets(CondRule.GT, "10", "", 20.0, "20"))
         assertFalse(CondRule.meets(CondRule.LT, "10", "", 20.0, "20"))
-        assertTrue(Validation.compare(Validation.WHOLE, 5.0, "0", "10"))
+        assertTrue(Validation.compare(CondRule.BETWEEN, 5.0, "0", "10"))  // compare takes an op, not a kind
         // Defined names survive in the package even though the model does not surface them.
         val entries = readZip(f("complex.xlsx").inputStream())
         val workbookXml = String(entries["xl/workbook.xml"]!!, Charsets.UTF_8)

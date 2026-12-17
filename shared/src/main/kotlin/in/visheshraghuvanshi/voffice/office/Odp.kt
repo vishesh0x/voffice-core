@@ -1060,7 +1060,7 @@ class OdpDoc(private val entries: LinkedHashMap<String, ByteArray>) : DeckDoc {
     override fun replacePicture(slide: Int, id: Int, img: ImageBlock): Boolean {
         val page = pages.getOrNull(slide) ?: return false
         val (_, n) = nodeAt(slide, id) ?: return false
-        if (n.name != "draw:frame") return false
+        if (n.name != "draw:frame" || n.child("draw:image") == null) return false
         val path = "Pictures/voffice-repl${nextId()}.${img.ext}"
         entries[path] = img.bytes
         addManifest(path, if (img.ext == "png") "image/png" else "image/jpeg")
