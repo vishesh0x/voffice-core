@@ -1,0 +1,19 @@
+name: Bootstrap (one-time)
+# One-time fix-up after the initial copy from the monorepo: restore executable bits that the copy could not carry,
+# then delete this workflow. Run manually from the Actions tab.
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          chmod +x gradlew rust/build-android.sh rust/build-host.sh
+          git rm -q .github/workflows/bootstrap.yml
+          git add -A
+          git commit -m "Restore executable bits; remove one-time bootstrap workflow"
+          git push origin HEAD:main

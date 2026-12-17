@@ -1,0 +1,44 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  wrapper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gradle/actions/wrapper-validation@v4
+      - name: No large files in git (fixtures stay small; use LFS deliberately if this ever fails)
+        run: |
+          large=$(find . -path ./.git -prune -o -type f -size +2M -print)
+          if [ -n "$large" ]; then echo "Files over 2 MB:"; echo "$large"; exit 1; fi
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo test --workspace --manifest-path rust/Cargo.toml
+  shared:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: gradle/actions/setup-gradle@v4
+      # Host-only: the shared JVM tests need the host Rust library and bindings, not the Android NDK.
+      - run: |
+          chmod +x gradlew rust/build-host.sh
+          ./gradlew :shared:test -PhostOnly=true
