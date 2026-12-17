@@ -19,6 +19,7 @@ pub use sheet_analysis::*;
 mod sheet_tools;
 pub use sheet_tools::*;
 mod slides;
+mod slides_deck;
 mod slides_shapes;
 pub use slides_shapes::*;
 mod slides_style;

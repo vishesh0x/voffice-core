@@ -1,23 +1,9 @@
 package `in`.visheshraghuvanshi.voffice.office
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import documents.core.SlideFill
 import documents.core.SlideShapeStyle
-import documents.core.SlideTheme
-import documents.core.SlideRect
-import documents.core.slideApplyThemeXml
-import documents.core.slideBgXml
-import documents.core.slideFontScale
-import documents.core.slideRescale
-import documents.core.slideSldSzXml
-import documents.core.slideThemeFromXml
-import java.io.InputStream
-import java.io.OutputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /**
  * One paragraph of slide text. [align]: -1 follow the shape (centred when [SShape.center]), 0 left, 1 centre, 2 right.
@@ -262,63 +248,3 @@ fun outlineToDeck(slides: List<BSlide>, t: BTheme): Deck = Deck(slides.mapIndexe
     }
     SlideM(shapes, t.bg, s.notes)
 })
-
-
-/** Shared helpers for embedded media and connectors, used by both slide formats. */
-internal object SlideMedia {
-    /** File extension for a media mime type (the part name in the package), from the type or the file [name]. */
-    fun extOf(mime: String, name: String = ""): String {
-        val fromName = name.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..5 && it.all { c -> c.isLetterOrDigit() } }
-        return when (mime.lowercase().substringBefore(';').trim()) {
-            "video/mp4" -> "mp4"; "video/quicktime" -> "mov"; "video/x-msvideo" -> "avi"; "video/x-ms-wmv" -> "wmv"
-            "video/webm" -> "webm"; "video/mpeg" -> "mpg"; "video/3gpp" -> "3gp"; "video/x-matroska" -> "mkv"
-            "audio/mpeg" -> "mp3"; "audio/mp4", "audio/x-m4a" -> "m4a"; "audio/wav", "audio/x-wav" -> "wav"
-            "audio/ogg" -> "ogg"; "audio/aac" -> "aac"; "audio/flac" -> "flac"; "audio/x-ms-wma" -> "wma"
-            else -> fromName ?: mime.substringAfter('/', "bin").lowercase().filter { it.isLetterOrDigit() }.take(5).ifEmpty { "bin" }
-        }
-    }
-    /** Mime type for a media file extension, when the package does not name one. */
-    fun mimeOf(ext: String, kind: Int): String = when (ext.lowercase()) {
-        "mp4", "m4v" -> "video/mp4"; "mov" -> "video/quicktime"; "avi" -> "video/x-msvideo"; "wmv" -> "video/x-ms-wmv"
-        "webm" -> "video/webm"; "mpg", "mpeg" -> "video/mpeg"; "3gp" -> "video/3gpp"; "mkv" -> "video/x-matroska"
-        "mp3" -> "audio/mpeg"; "m4a" -> "audio/mp4"; "wav" -> "audio/wav"; "ogg", "oga" -> "audio/ogg"
-        "aac" -> "audio/aac"; "flac" -> "audio/flac"; "wma" -> "audio/x-ms-wma"
-        else -> if (kind == MediaKinds.AUDIO) "audio/mpeg" else "video/mp4"
-    }
-    /** The kind a mime type or file extension stands for. */
-    fun kindOf(mime: String, ext: String = ""): Int =
-        if (mime.startsWith("audio/") || ext.lowercase() in setOf("mp3", "m4a", "wav", "ogg", "oga", "aac", "flac", "wma")) MediaKinds.AUDIO else MediaKinds.VIDEO
-    /** A 1x1 dark PNG drawn for media inserted without a poster picture. */
-    val placeholderPoster: ByteArray = java.util.Base64.getDecoder().decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
-}
-
-/**
- * Connector geometry shared by both formats. Sides are [Sides] (0 top, 1 right, 2 bottom, 3 left, as the Rust core);
- * a DrawingML connection site index for a rectangle-like shape is 0 top, 1 left, 2 bottom, 3 right, and ODF glue
- * points are written with the same numbering here.
- */
-internal object SlideConnectors {
-    fun siteOf(side: Int): Int = when (side) { Sides.TOP -> 0; Sides.LEFT -> 1; Sides.BOTTOM -> 2; else -> 3 }
-    fun sideOf(site: Int): Int = when (site) { 0 -> Sides.TOP; 1 -> Sides.LEFT; 2 -> Sides.BOTTOM; else -> Sides.RIGHT }
-    /** The point on [side] of a box given as slide fractions (x, y, w, h), half way along it. */
-    fun anchor(box: FloatArray, side: Int): Pair<Float, Float> = when (side) {
-        Sides.TOP -> (box[0] + box[2] / 2) to box[1]
-        Sides.BOTTOM -> (box[0] + box[2] / 2) to (box[1] + box[3])
-        Sides.LEFT -> box[0] to (box[1] + box[3] / 2)
-        else -> (box[0] + box[2]) to (box[1] + box[3] / 2)
-    }
-    /**
-     * The elbow route between two boxes (slide fractions) from the Rust core, as points in slide fractions; a straight
-     * line between the anchors when the native library cannot be reached.
-     */
-    fun route(from: FloatArray, fromSide: Int, to: FloatArray, toSide: Int): List<Pair<Float, Float>> {
-        val pts = runCatching {
-            documents.core.slideConnectorRoute(
-                documents.core.SlideRect(from[0], from[1], from[2], from[3]), fromSide.coerceIn(0, 3).toUByte(), 0.5f,
-                documents.core.SlideRect(to[0], to[1], to[2], to[3]), toSide.coerceIn(0, 3).toUByte(), 0.5f, 0.03f)
-                .map { it.x to it.y }
-        }.getOrNull()
-        return if (!pts.isNullOrEmpty()) pts else listOf(anchor(from, fromSide), anchor(to, toSide))
-    }
-}

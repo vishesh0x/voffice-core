@@ -169,7 +169,7 @@ fn stops_out(s: Vec<(f32, u32)>) -> Vec<SlideStop> {
     s.into_iter().map(|(pos, c)| SlideStop { pos, color: c as i32 }).collect()
 }
 
-fn fill_in(f: &SlideFill) -> st::Fill {
+pub(crate) fn fill_in(f: &SlideFill) -> st::Fill {
     match f.kind {
         1 => st::Fill::Solid(f.color as u32),
         2 => st::Fill::Linear { angle_deg: f.angle_deg, stops: stops_in(&f.stops) },
@@ -179,7 +179,7 @@ fn fill_in(f: &SlideFill) -> st::Fill {
     }
 }
 
-fn fill_out(f: st::Fill) -> SlideFill {
+pub(crate) fn fill_out(f: st::Fill) -> SlideFill {
     let mut o = SlideFill { kind: 0, color: 0, angle_deg: 0.0, stops: vec![], rel_id: String::new(), tile: false };
     match f {
         st::Fill::None => {}
@@ -226,7 +226,7 @@ fn shadow_out(s: st::Shadow) -> SlideShadow {
     SlideShadow { color: s.color as i32, blur_pt: s.blur_pt, dist_pt: s.dist_pt, dir_deg: s.dir_deg }
 }
 
-fn style_in(s: &SlideShapeStyle) -> st::ShapeStyle {
+pub(crate) fn style_in(s: &SlideShapeStyle) -> st::ShapeStyle {
     st::ShapeStyle {
         fill: s.fill.as_ref().map(fill_in),
         line: s.line.as_ref().map(line_in),
@@ -235,7 +235,7 @@ fn style_in(s: &SlideShapeStyle) -> st::ShapeStyle {
         flip_v: s.flip_v,
     }
 }
-fn style_out(s: st::ShapeStyle) -> SlideShapeStyle {
+pub(crate) fn style_out(s: st::ShapeStyle) -> SlideShapeStyle {
     SlideShapeStyle {
         fill: s.fill.map(fill_out),
         line: s.line.map(line_out),
@@ -318,7 +318,7 @@ pub struct SlideTheme {
     pub minor_font: String,
 }
 
-fn theme_out(t: th::Theme) -> SlideTheme {
+pub(crate) fn theme_out(t: th::Theme) -> SlideTheme {
     SlideTheme {
         name: t.name,
         colors: t.colors.slots().iter().map(|c| *c as i32).collect(),
@@ -326,7 +326,7 @@ fn theme_out(t: th::Theme) -> SlideTheme {
         minor_font: t.minor_font,
     }
 }
-fn theme_in(t: &SlideTheme) -> th::Theme {
+pub(crate) fn theme_in(t: &SlideTheme) -> th::Theme {
     let mut c = [0xFF00_0000u32; 12];
     for (i, v) in t.colors.iter().take(12).enumerate() {
         c[i] = *v as u32;
@@ -720,7 +720,7 @@ fn kind_in(k: u32) -> fx::TransitionKind {
     fx::TransitionKind::from_id(k).unwrap_or_default()
 }
 
-fn transition_in(t: &SlideTransition) -> fx::Transition {
+pub(crate) fn transition_in(t: &SlideTransition) -> fx::Transition {
     fx::Transition {
         kind: kind_in(t.kind),
         duration_ms: t.duration_ms,
@@ -728,7 +728,7 @@ fn transition_in(t: &SlideTransition) -> fx::Transition {
         advance_after_ms: t.advance_after_ms,
     }
 }
-fn transition_out(t: fx::Transition) -> SlideTransition {
+pub(crate) fn transition_out(t: fx::Transition) -> SlideTransition {
     SlideTransition {
         kind: t.kind.id(),
         duration_ms: t.duration_ms,
@@ -880,7 +880,7 @@ fn class_out(c: fx::EffectClass) -> u8 {
     }
 }
 
-fn anim_in(a: &SlideAnim) -> fx::Anim {
+pub(crate) fn anim_in(a: &SlideAnim) -> fx::Anim {
     fx::Anim {
         key: a.key,
         class: class_in(a.class),
@@ -895,7 +895,7 @@ fn anim_in(a: &SlideAnim) -> fx::Anim {
         path: a.path.as_deref().and_then(motion::MotionPath::from_path),
     }
 }
-fn anim_out(a: fx::Anim) -> SlideAnim {
+pub(crate) fn anim_out(a: fx::Anim) -> SlideAnim {
     SlideAnim {
         key: a.key,
         class: class_out(a.class),

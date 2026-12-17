@@ -1,0 +1,700 @@
+//! The deck model and the in-place editor contract, mirroring the Kotlin `Deck` / `SlideM` / `SShape` / `SLine` /
+//! `SObject` model and the `DeckDoc` interface (`shared/.../office/Pptx.kt`, `PptxPart2.kt`). The `.pptx` editor is
+//! [`super::pptx::PptxDoc`], the `.odp` one [`super::odp::OdpDoc`]; both edit the original package in place so
+//! masters, layouts, themes, notes and untouched parts survive a save.
+//!
+//! Positions and sizes are fractions of the slide; colours are ARGB `i32` (the Kotlin `Int`); a line's `ref_id`
+//! names its paragraph inside the editor (the Kotlin `SLine.ref` node) so text edits land in the right place.
+
+use super::fx::{Anim, Transition};
+use super::style::{Fill, ShapeStyle};
+use super::theme::Theme;
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Write};
+
+/// Package entries in file order (the Kotlin `LinkedHashMap<String, ByteArray>`).
+pub type Entries = Vec<(String, Vec<u8>)>;
+
+/// An encoded picture (PNG/JPEG/GIF/BMP/WebP) and its pixel size, as the Kotlin `Picture`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub bytes: Vec<u8>,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Picture {
+    /// Null for pictures without a readable header (EMF, WMF, SVG, TIFF...), which are not drawn.
+    pub fn of(bytes: Vec<u8>) -> Option<Picture> {
+        let (width, height) = crate::office_logic::picture_size(&bytes)?;
+        Some(Picture { bytes, width, height })
+    }
+}
+
+/// A picture handed in for insertion (the Kotlin `ImageBlock` fields the codecs use).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageInput {
+    pub bytes: Vec<u8>,
+    pub ext: String,
+    pub w_px: i32,
+    pub h_px: i32,
+}
+
+/// One paragraph of slide text (the Kotlin `SLine`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SLine {
+    pub text: String,
+    pub size_pt: f32,
+    pub bold: bool,
+    pub bullet: bool,
+    pub color: Option<i32>,
+    /// The paragraph inside the editor this line edits; None for master/layout artwork.
+    pub ref_id: Option<i64>,
+    pub italic: bool,
+    /// -1 follow the shape, 0 left, 1 centre, 2 right.
+    pub align: i32,
+    pub level: i32,
+    pub bullet_char: String,
+    pub underline: bool,
+    /// A list number drawn before the text ("1. "): part of `text` for drawing, not of the editable words.
+    pub prefix: String,
+    pub font: Option<String>,
+    pub spacing: f32,
+}
+
+impl Default for SLine {
+    fn default() -> Self {
+        SLine {
+            text: String::new(),
+            size_pt: 18.0,
+            bold: false,
+            bullet: false,
+            color: None,
+            ref_id: None,
+            italic: false,
+            align: -1,
+            level: 0,
+            bullet_char: "•".into(),
+            underline: false,
+            prefix: String::new(),
+            font: None,
+            spacing: 1.0,
+        }
+    }
+}
+
+impl SLine {
+    pub fn new(text: impl Into<String>, size_pt: f32) -> SLine {
+        SLine { text: text.into(), size_pt, ..Default::default() }
+    }
+    /// The words themselves, without a list number.
+    pub fn words(&self) -> &str {
+        self.text.strip_prefix(&self.prefix).unwrap_or(&self.text)
+    }
+    pub fn numbered(&self) -> bool {
+        !self.prefix.is_empty()
+    }
+}
+
+/// A chart drawn from the values cached in the file. `kind`: 0 column, 1 bar, 2 line, 3 pie.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SChart {
+    pub kind: i32,
+    pub categories: Vec<String>,
+    pub series: Vec<(String, Vec<f64>)>,
+    pub title: String,
+}
+
+/// Embedded audio/video (the Kotlin `SMedia`; `kind` 0 audio, 1 video).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SMedia {
+    pub kind: i32,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub poster: Option<Picture>,
+    pub name: String,
+}
+
+/// Picture crop fractions per side.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SCrop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl SCrop {
+    pub fn is_empty(&self) -> bool {
+        self.left <= 0.0 && self.top <= 0.0 && self.right <= 0.0 && self.bottom <= 0.0
+    }
+}
+
+/// What a connector is attached to (sides 0 top, 1 right, 2 bottom, 3 left).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SConnector {
+    pub start_id: Option<i32>,
+    pub start_side: i32,
+    pub end_id: Option<i32>,
+    pub end_side: i32,
+}
+
+impl Default for SConnector {
+    fn default() -> Self {
+        SConnector { start_id: None, start_side: 1, end_id: None, end_side: 3 }
+    }
+}
+
+/// A shape on a slide, in fractions of the slide (the Kotlin `SShape`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SShape {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub lines: Vec<SLine>,
+    pub fill: Option<i32>,
+    pub image: Option<Picture>,
+    pub center: bool,
+    pub geom: String,
+    /// -1 top (middle when `center`), 0 top, 1 middle, 2 bottom.
+    pub anchor: i32,
+    pub line: Option<i32>,
+    pub table: Option<Vec<Vec<String>>>,
+    pub chart: Option<SChart>,
+    pub rotation: f32,
+    pub table_fill: Option<Vec<Vec<Option<i32>>>>,
+    pub look: Option<ShapeStyle>,
+    /// Which shape of the slide this is, for builds/animations (None: master/layout artwork).
+    pub key: Option<i32>,
+    /// The click on which it appears when presenting; 0 = shown from the start.
+    pub build: i32,
+    /// How it comes in on its click (the Kotlin `Effects` ids).
+    pub effect: i32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    /// The preset's adjust values in file order (1/100000 units); empty: the defaults.
+    pub adj: Vec<f32>,
+    /// Line ends: 0 none, 1 triangle, 2 stealth, 3 diamond, 4 oval, 5 arrow.
+    pub head: i32,
+    pub tail: i32,
+    /// Outline width in points (0: the default hairline).
+    pub line_w: f32,
+    pub name: Option<String>,
+    pub link: Option<String>,
+    pub media: Option<SMedia>,
+    pub alt_text: Option<String>,
+    pub crop: Option<SCrop>,
+    pub connector: Option<SConnector>,
+}
+
+impl Default for SShape {
+    fn default() -> Self {
+        SShape {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            lines: Vec::new(),
+            fill: None,
+            image: None,
+            center: false,
+            geom: "rect".into(),
+            anchor: -1,
+            line: None,
+            table: None,
+            chart: None,
+            rotation: 0.0,
+            table_fill: None,
+            look: None,
+            key: None,
+            build: 0,
+            effect: 0,
+            flip_h: false,
+            flip_v: false,
+            adj: Vec::new(),
+            head: 0,
+            tail: 0,
+            line_w: 0.0,
+            name: None,
+            link: None,
+            media: None,
+            alt_text: None,
+            crop: None,
+            connector: None,
+        }
+    }
+}
+
+/// A selectable object of a slide (the Kotlin `SObject`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SObject {
+    pub id: i32,
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color: Option<i32>,
+    pub aspect: f32,
+    pub outline: Option<i32>,
+    pub rotation: f32,
+    pub from_file: bool,
+    pub label: String,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub head: i32,
+    pub tail: i32,
+    pub link: Option<String>,
+    pub media: Option<SMedia>,
+    pub alt_text: Option<String>,
+    pub crop: Option<SCrop>,
+    pub connector: Option<SConnector>,
+}
+
+/// A slide as drawn (the Kotlin `SlideM`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SlideM {
+    pub shapes: Vec<SShape>,
+    pub bg: Option<i32>,
+    pub notes: String,
+    /// The transition kind into this slide (the Kotlin `Transitions` ids).
+    pub transition: i32,
+    pub hidden: bool,
+    /// The whole transition when the file's could be read.
+    pub fx: Option<Transition>,
+    /// Every animation of the slide, in sequence order; keys are `SShape.key`s.
+    pub anims: Vec<Anim>,
+}
+
+/// A whole deck (the Kotlin `Deck`); slide size in points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Deck {
+    pub slides: Vec<SlideM>,
+    pub w_pt: f32,
+    pub h_pt: f32,
+}
+
+impl Default for Deck {
+    fn default() -> Self {
+        Deck { slides: Vec::new(), w_pt: 960.0, h_pt: 540.0 }
+    }
+}
+
+/// A change to a line of slide text: each `Some` field is set (the Kotlin `LineFmt`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LineFmt {
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub size_pt: Option<f32>,
+    pub color: Option<i32>,
+    pub align: Option<i32>,
+    pub font: Option<String>,
+    /// List kind: 0 none, 1 bullet, 2 number.
+    pub list: Option<i32>,
+    pub level: Option<i32>,
+    pub spacing: Option<f32>,
+}
+
+/// What an editor can do (the `supports*` / `editsAllObjects` flags of the Kotlin `DeckDoc`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Caps {
+    pub supports_objects: bool,
+    pub edits_all_objects: bool,
+    pub supports_rotation: bool,
+    pub supports_builds: bool,
+    pub has_slide_numbers: bool,
+    pub supports_tables: bool,
+    pub supports_links: bool,
+    pub supports_charts: bool,
+    pub supports_flip: bool,
+    pub supports_groups: bool,
+    pub supports_styles: bool,
+    pub supports_media: bool,
+    pub supports_connectors: bool,
+    pub supports_chart_edit: bool,
+    pub supports_layout_change: bool,
+}
+
+/// The in-place slide editor contract: the Kotlin `DeckDoc`, method for method. Defaults match the interface
+/// defaults (unsupported operations do nothing / return false / None).
+pub trait DeckEditor {
+    fn version(&self) -> i32;
+    fn changed(&self) -> bool;
+    fn caps(&self) -> Caps {
+        Caps::default()
+    }
+    fn deck(&mut self) -> Deck;
+    fn set_text(&mut self, ref_id: i64, text: &str);
+    fn move_slide(&mut self, i: i32, to: i32);
+    fn delete(&mut self, i: i32);
+    fn duplicate(&mut self, i: i32);
+    fn write(&mut self) -> Vec<u8>;
+
+    fn objects(&mut self, _slide: i32) -> Vec<SObject> {
+        Vec::new()
+    }
+    fn add_picture(&mut self, _slide: i32, _img: &ImageInput) -> bool {
+        false
+    }
+    fn add_shape(&mut self, _slide: i32, _kind: &str, _color: i32) -> bool {
+        false
+    }
+    fn update_object(&mut self, _slide: i32, _id: i32, _x: f32, _y: f32, _w: f32, _h: f32, _color: Option<i32>) {}
+    fn remove_object(&mut self, _slide: i32, _id: i32) {}
+    fn add_slide(&mut self, _after: i32, _layout: i32, _texts: &[String]) -> bool {
+        false
+    }
+    fn add_text_box(&mut self, _slide: i32, _text: &str) -> bool {
+        false
+    }
+    fn format_line(&mut self, _ref_id: i64, _f: &LineFmt) {}
+    fn set_background(&mut self, _slide: i32, _color: Option<i32>) {}
+    fn set_notes(&mut self, _slide: i32, _text: &str) {}
+    fn reorder_object(&mut self, _slide: i32, _id: i32, _forward: bool) {}
+    fn duplicate_object(&mut self, _slide: i32, _id: i32) -> Option<i32> {
+        None
+    }
+    fn set_fill(&mut self, _slide: i32, _id: i32, _color: Option<i32>) {}
+    fn set_outline(&mut self, _slide: i32, _id: i32, _color: Option<i32>, _width_pt: f32) {}
+    fn set_rotation(&mut self, _slide: i32, _id: i32, _degrees: f32) {}
+    fn set_transition(&mut self, _slide: i32, _kind: i32) {}
+    fn set_builds(&mut self, _slide: i32, _keys: &[i32], _effects: &[i32]) {}
+    fn set_transition_fx(&mut self, slide: i32, t: &Transition) {
+        let kind = t.kind.id() as i32;
+        self.set_transition(slide, if (0..=5).contains(&kind) { kind } else { 0 });
+    }
+    fn set_anims(&mut self, slide: i32, anims: &[Anim]) {
+        let e: Vec<&Anim> = anims.iter().filter(|a| a.class == super::fx::EffectClass::Entrance).collect();
+        let keys: Vec<i32> = e.iter().map(|a| a.key as i32).collect();
+        let effects: Vec<i32> = e.iter().map(|a| a.effect as i32).collect();
+        self.set_builds(slide, &keys, &effects);
+    }
+    fn set_hidden(&mut self, _slide: i32, _hidden: bool) {}
+    fn set_slide_numbers(&mut self, _on: bool) {}
+    fn add_table(&mut self, _slide: i32, _rows: i32, _cols: i32) -> Option<i32> {
+        None
+    }
+    fn table_cells(&mut self, _slide: i32, _id: i32) -> Option<Vec<Vec<String>>> {
+        None
+    }
+    fn set_table(&mut self, _slide: i32, _id: i32, _cells: &[Vec<String>]) -> bool {
+        false
+    }
+    fn table_has_merged_cells(&mut self, _slide: i32, _id: i32) -> bool {
+        false
+    }
+    fn link_of(&mut self, _slide: i32, _id: i32) -> Option<String> {
+        None
+    }
+    fn set_link(&mut self, _slide: i32, _id: i32, _url: Option<&str>) {}
+    fn add_chart(&mut self, _slide: i32, _kind: i32, _categories: &[String], _series: &[(String, Vec<f64>)], _title: &str) -> Option<i32> {
+        None
+    }
+    fn add_line(&mut self, _slide: i32, _kind: &str, _color: i32, _head: i32, _tail: i32) -> Option<i32> {
+        None
+    }
+    fn set_line_ends(&mut self, _slide: i32, _id: i32, _head: i32, _tail: i32) {}
+    fn flip_object(&mut self, _slide: i32, _id: i32, _horizontal: bool) {}
+    fn order_objects(&mut self, _slide: i32, _ids: &[i32], _how: i32) {}
+    fn group_objects(&mut self, _slide: i32, _ids: &[i32]) -> Option<i32> {
+        None
+    }
+    fn ungroup_object(&mut self, _slide: i32, _id: i32) -> Vec<i32> {
+        Vec::new()
+    }
+    fn shape_style(&mut self, _slide: i32, _id: i32) -> Option<ShapeStyle> {
+        None
+    }
+    fn set_shape_style(&mut self, _slide: i32, _id: i32, _style: &ShapeStyle) {}
+    fn set_background_fill(&mut self, slide: i32, fill: Option<&Fill>) {
+        self.set_background(slide, fill.and_then(fill_color));
+    }
+    fn set_background_picture(&mut self, _slide: i32, _img: &ImageInput) -> bool {
+        false
+    }
+    fn apply_background_to_all(&mut self, from: i32) {
+        let deck = self.deck();
+        let bg = deck.slides.get(from as usize).and_then(|s| s.bg);
+        for i in 0..deck.slides.len() {
+            self.set_background(i as i32, bg);
+        }
+    }
+    fn theme(&mut self) -> Option<Theme> {
+        None
+    }
+    fn apply_theme(&mut self, _theme: &Theme) {}
+    fn set_slide_size(&mut self, _w_pt: f32, _h_pt: f32, _fit: i32) {}
+    fn add_media(&mut self, _slide: i32, _bytes: &[u8], _mime: &str, _kind: i32, _poster: Option<&ImageInput>, _name: &str) -> Option<i32> {
+        None
+    }
+    fn media_of(&mut self, _slide: i32, _id: i32) -> Option<SMedia> {
+        None
+    }
+    fn connect_shapes(&mut self, _slide: i32, _start_id: i32, _end_id: i32, _start_side: i32, _end_side: i32, _color: i32, _kind: &str) -> Option<i32> {
+        None
+    }
+    fn connector_of(&mut self, _slide: i32, _id: i32) -> Option<SConnector> {
+        None
+    }
+    fn set_connector_ends(&mut self, _slide: i32, _id: i32, _start_id: Option<i32>, _start_side: i32, _end_id: Option<i32>, _end_side: i32) -> bool {
+        false
+    }
+    fn alt_text_of(&mut self, _slide: i32, _id: i32) -> Option<String> {
+        None
+    }
+    fn set_alt_text(&mut self, _slide: i32, _id: i32, _text: Option<&str>) {}
+    fn crop_of(&mut self, _slide: i32, _id: i32) -> Option<SCrop> {
+        None
+    }
+    fn set_crop(&mut self, _slide: i32, _id: i32, _crop: Option<SCrop>) -> bool {
+        false
+    }
+    fn replace_picture(&mut self, _slide: i32, _id: i32, _img: &ImageInput) -> bool {
+        false
+    }
+    fn chart_of(&mut self, _slide: i32, _id: i32) -> Option<SChart> {
+        None
+    }
+    fn update_chart(&mut self, _slide: i32, _id: i32, _categories: &[String], _series: &[(String, Vec<f64>)], _title: &str) -> bool {
+        false
+    }
+    fn change_layout(&mut self, _slide: i32, _layout: i32) -> bool {
+        false
+    }
+    fn merge_table_cells(&mut self, _slide: i32, _id: i32, _r1: i32, _c1: i32, _r2: i32, _c2: i32) -> bool {
+        false
+    }
+    fn split_table_cell(&mut self, _slide: i32, _id: i32, _row: i32, _col: i32) -> bool {
+        false
+    }
+    fn table_style_of(&mut self, _slide: i32, _id: i32) -> Option<String> {
+        None
+    }
+    fn set_table_style(&mut self, _slide: i32, _id: i32, _style: &str) -> bool {
+        false
+    }
+}
+
+/// The colour that stands for a fill where only one can be shown (the Kotlin `SlideLook.colorOf`).
+pub fn fill_color(f: &Fill) -> Option<i32> {
+    match f {
+        Fill::Solid(c) => Some(*c as i32),
+        Fill::Linear { stops, .. } | Fill::Radial { stops } => stops.first().map(|s| s.1 as i32),
+        _ => None,
+    }
+}
+
+/// Entrance effect ids and their preset mappings (the Kotlin `Effects`).
+pub mod effects {
+    pub const FADE: i32 = 0;
+    pub const APPEAR: i32 = 1;
+    pub const FLY_IN: i32 = 2;
+    pub const ZOOM: i32 = 3;
+    pub const WIPE: i32 = 4;
+
+    pub fn from_pptx(id: Option<i32>) -> i32 {
+        match id {
+            Some(1) => APPEAR,
+            Some(2) | Some(42) | Some(47) => FLY_IN,
+            Some(21) | Some(23) | Some(53) => ZOOM,
+            Some(22) => WIPE,
+            _ => FADE,
+        }
+    }
+    pub fn from_odf(id: Option<&str>) -> i32 {
+        match id.map(|s| s.strip_prefix("ooo-entrance-").unwrap_or(s)) {
+            Some("appear") => APPEAR,
+            Some("fly-in") | Some("fly-in-slow") | Some("ascend") | Some("rise-up") => FLY_IN,
+            Some("zoom") | Some("grow-and-turn") | Some("fade-in-and-zoom") => ZOOM,
+            Some("wipe") | Some("venetian-blinds") => WIPE,
+            _ => FADE,
+        }
+    }
+}
+
+/// Embedded-media helpers (the Kotlin `SlideMedia`).
+pub mod media {
+    pub const AUDIO: i32 = 0;
+    pub const VIDEO: i32 = 1;
+
+    pub fn ext_of(mime: &str, name: &str) -> String {
+        let from_name = name.rsplit('.').next().filter(|_| name.contains('.')).map(|s| s.to_lowercase())
+            .filter(|s| (2..=5).contains(&s.len()) && s.chars().all(|c| c.is_alphanumeric()));
+        match mime.to_lowercase().split(';').next().unwrap_or("").trim() {
+            "video/mp4" => "mp4".into(),
+            "video/quicktime" => "mov".into(),
+            "video/x-msvideo" => "avi".into(),
+            "video/x-ms-wmv" => "wmv".into(),
+            "video/webm" => "webm".into(),
+            "video/mpeg" => "mpg".into(),
+            "video/3gpp" => "3gp".into(),
+            "video/x-matroska" => "mkv".into(),
+            "audio/mpeg" => "mp3".into(),
+            "audio/mp4" | "audio/x-m4a" => "m4a".into(),
+            "audio/wav" | "audio/x-wav" => "wav".into(),
+            "audio/ogg" => "ogg".into(),
+            "audio/aac" => "aac".into(),
+            "audio/flac" => "flac".into(),
+            "audio/x-ms-wma" => "wma".into(),
+            _ => from_name.unwrap_or_else(|| {
+                let s: String = mime.split('/').nth(1).unwrap_or("bin").to_lowercase().chars().filter(|c| c.is_alphanumeric()).take(5).collect();
+                if s.is_empty() { "bin".into() } else { s }
+            }),
+        }
+    }
+    pub fn mime_of(ext: &str, kind: i32) -> String {
+        match ext.to_lowercase().as_str() {
+            "mp4" | "m4v" => "video/mp4",
+            "mov" => "video/quicktime",
+            "avi" => "video/x-msvideo",
+            "wmv" => "video/x-ms-wmv",
+            "webm" => "video/webm",
+            "mpg" | "mpeg" => "video/mpeg",
+            "3gp" => "video/3gpp",
+            "mkv" => "video/x-matroska",
+            "mp3" => "audio/mpeg",
+            "m4a" => "audio/mp4",
+            "wav" => "audio/wav",
+            "ogg" | "oga" => "audio/ogg",
+            "aac" => "audio/aac",
+            "flac" => "audio/flac",
+            "wma" => "audio/x-ms-wma",
+            _ => if kind == AUDIO { "audio/mpeg" } else { "video/mp4" },
+        }
+        .into()
+    }
+    pub fn kind_of(mime: &str, ext: &str) -> i32 {
+        if mime.starts_with("audio/") || ["mp3", "m4a", "wav", "ogg", "oga", "aac", "flac", "wma"].contains(&ext.to_lowercase().as_str()) {
+            AUDIO
+        } else {
+            VIDEO
+        }
+    }
+    /// A 1x1 dark PNG drawn for media inserted without a poster picture.
+    pub fn placeholder_poster() -> Vec<u8> {
+        // iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+        vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44,
+            0x41, 0x54, 0x78, 0x9C, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0xF6, 0x17, 0x8F, 0x60, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ]
+    }
+}
+
+/// Connector geometry (the Kotlin `SlideConnectors`); sides 0 top, 1 right, 2 bottom, 3 left.
+pub mod connectors {
+    use super::super::arrange::{connector_route, Point, Rect, Side};
+
+    pub fn site_of(side: i32) -> i32 {
+        match side {
+            0 => 0,
+            3 => 1,
+            2 => 2,
+            _ => 3,
+        }
+    }
+    pub fn side_of(site: i32) -> i32 {
+        match site {
+            0 => 0,
+            1 => 3,
+            2 => 2,
+            _ => 1,
+        }
+    }
+    pub fn anchor(b: [f32; 4], side: i32) -> (f32, f32) {
+        match side {
+            0 => (b[0] + b[2] / 2.0, b[1]),
+            2 => (b[0] + b[2] / 2.0, b[1] + b[3]),
+            3 => (b[0], b[1] + b[3] / 2.0),
+            _ => (b[0] + b[2], b[1] + b[3] / 2.0),
+        }
+    }
+    pub fn route(from: [f32; 4], from_side: i32, to: [f32; 4], to_side: i32) -> Vec<(f32, f32)> {
+        let pts: Vec<Point> = connector_route(
+            Rect::new(from[0], from[1], from[2], from[3]),
+            Side::from_id(from_side.clamp(0, 3) as u8),
+            0.5,
+            Rect::new(to[0], to[1], to[2], to[3]),
+            Side::from_id(to_side.clamp(0, 3) as u8),
+            0.5,
+            0.03,
+        );
+        if pts.is_empty() {
+            vec![anchor(from, from_side), anchor(to, to_side)]
+        } else {
+            pts.iter().map(|p| (p.x, p.y)).collect()
+        }
+    }
+}
+
+/// Reads a zip package into ordered entries, with the Kotlin `readZip` limits (a zip bomb fails the whole read).
+pub fn read_entries(data: &[u8]) -> Result<Entries, String> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+    if zip.len() > 20_000 {
+        return Err("Too many files inside the package".into());
+    }
+    let mut out: Entries = Vec::new();
+    let mut total: u64 = 0;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+        if f.is_dir() {
+            continue;
+        }
+        if f.size() > 64_000_000 {
+            return Err(format!("“{}” inside the package is too large to open", f.name().unwrap_or_default()));
+        }
+        total += f.size();
+        if total > 256_000_000 {
+            return Err("The package is too large to open".into());
+        }
+        let mut bytes = Vec::with_capacity(f.size() as usize);
+        f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
+        if let Some(slot) = out.iter_mut().find(|(n, _)| *n == name) {
+            slot.1 = bytes;
+        } else {
+            out.push((name, bytes));
+        }
+    }
+    Ok(out)
+}
+
+/// Entries as a lookup map (later duplicates win, as in the Kotlin map).
+pub fn entry_map(entries: &Entries) -> BTreeMap<&str, &[u8]> {
+    entries.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect()
+}
+
+/// Writes entries as a zip, keeping order; `mimetype` (ODF) goes first and STORED when `odf` is set.
+pub fn write_entries(entries: &Entries, odf: bool) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let put = |zip: &mut zip::ZipWriter<Cursor<Vec<u8>>>, name: &str, bytes: &[u8], opts| {
+        let _ = zip.start_file(name, opts);
+        let _ = zip.write_all(bytes);
+    };
+    if odf {
+        if let Some((_, b)) = entries.iter().find(|(n, _)| n == "mimetype") {
+            put(&mut zip, "mimetype", b, stored);
+        }
+    }
+    for (name, bytes) in entries {
+        if odf && name == "mimetype" {
+            continue;
+        }
+        put(&mut zip, name, bytes, deflated);
+    }
+    zip.finish().map(|c| c.into_inner()).unwrap_or_default()
+}
+
+/// Sets (or adds) an entry, keeping its place when it exists.
+pub fn set_entry(entries: &mut Entries, name: &str, bytes: Vec<u8>) {
+    if let Some(slot) = entries.iter_mut().find(|(n, _)| n == name) {
+        slot.1 = bytes;
+    } else {
+        entries.push((name.into(), bytes));
+    }
+}

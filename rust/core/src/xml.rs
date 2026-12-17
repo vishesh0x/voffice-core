@@ -151,6 +151,149 @@ pub fn parse(bytes: &[u8]) -> Result<Node, String> {
     root.ok_or_else(|| "empty XML document".to_string())
 }
 
+impl Node {
+    /// A new element with attributes (name, value) in order.
+    pub fn new(name: &str, attrs: &[(&str, &str)]) -> Node {
+        Node { name: name.into(), attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() }
+    }
+
+    /// Sets an attribute (keeping its place when it exists), or removes it when `v` is None.
+    pub fn set_attr(&mut self, k: &str, v: Option<&str>) {
+        match (self.attrs.iter_mut().find(|(n, _)| n == k), v) {
+            (Some(slot), Some(v)) => slot.1 = v.into(),
+            (Some(_), None) => self.attrs.retain(|(n, _)| n != k),
+            (None, Some(v)) => self.attrs.push((k.into(), v.into())),
+            (None, None) => {}
+        }
+    }
+
+    /// The first direct child with this name, mutably.
+    pub fn child_mut(&mut self, name: &str) -> Option<&mut Node> {
+        self.children.iter_mut().find(|c| c.name == name)
+    }
+
+    /// Appends a child, keeping the mixed-content order in step.
+    pub fn add(&mut self, n: Node) {
+        self.push_child(n);
+    }
+
+    /// Inserts a child at `i` (clamped), keeping the mixed-content order in step.
+    pub fn insert(&mut self, i: usize, n: Node) {
+        let i = i.min(self.children.len());
+        self.children.insert(i, n);
+        // Rebuild the order: text runs keep their places relative to the old children.
+        let mut order = Vec::with_capacity(self.order.len() + 1);
+        let mut done = false;
+        for item in self.order.drain(..) {
+            match item {
+                Item::Child(c) if c >= i => {
+                    if !done {
+                        order.push(Item::Child(i));
+                        done = true;
+                    }
+                    order.push(Item::Child(c + 1));
+                }
+                other => order.push(other),
+            }
+        }
+        if !done {
+            order.push(Item::Child(i));
+        }
+        self.order = order;
+    }
+
+    /// Removes the children for which `f` is true, keeping the mixed-content order in step.
+    pub fn retain_children(&mut self, mut f: impl FnMut(&Node) -> bool) {
+        let mut map = vec![usize::MAX; self.children.len()];
+        let mut kept = Vec::new();
+        for (i, c) in self.children.drain(..).enumerate() {
+            if f(&c) {
+                map[i] = kept.len();
+                kept.push(c);
+            }
+        }
+        self.children = kept;
+        self.order.retain_mut(|item| match item {
+            Item::Child(c) => {
+                if map[*c] == usize::MAX {
+                    false
+                } else {
+                    *c = map[*c];
+                    true
+                }
+            }
+            Item::Text(_) => true,
+        });
+    }
+
+    /// Serialises like the Kotlin `Node.toXml`: attributes in order, direct text (when not blank, or when there are no
+    /// children) before the children. Faithful for the OOXML parts, whose text lives in leaf elements.
+    pub fn to_xml(&self, out: &mut String) {
+        out.push('<');
+        out.push_str(&self.name);
+        for (k, v) in &self.attrs {
+            out.push(' ');
+            out.push_str(k);
+            out.push_str("=\"");
+            out.push_str(&esc(v));
+            out.push('"');
+        }
+        if self.children.is_empty() && self.text.is_empty() {
+            out.push_str("/>");
+        } else {
+            out.push('>');
+            if self.children.is_empty() || !self.text.trim().is_empty() {
+                out.push_str(&esc(&self.text).replace("&quot;", "\""));
+            }
+            for c in &self.children {
+                c.to_xml(out);
+            }
+            out.push_str("</");
+            out.push_str(&self.name);
+            out.push('>');
+        }
+    }
+
+    /// Serialises keeping mixed content in document order (the Kotlin `toMixedXml` over `#text` children): text runs
+    /// and children interleaved as parsed. New children added with [`Node::add`] come after existing text.
+    pub fn to_mixed_xml(&self, out: &mut String) {
+        out.push('<');
+        out.push_str(&self.name);
+        for (k, v) in &self.attrs {
+            out.push(' ');
+            out.push_str(k);
+            out.push_str("=\"");
+            out.push_str(&esc(v));
+            out.push('"');
+        }
+        if self.children.is_empty() && self.text.is_empty() {
+            out.push_str("/>");
+            return;
+        }
+        out.push('>');
+        if self.order.is_empty() {
+            out.push_str(&esc(&self.text).replace("&quot;", "\""));
+            for c in &self.children {
+                c.to_mixed_xml(out);
+            }
+        } else {
+            for item in &self.order {
+                match item {
+                    Item::Text(t) => out.push_str(&esc(t).replace("&quot;", "\"")),
+                    Item::Child(i) => {
+                        if let Some(c) = self.children.get(*i) {
+                            c.to_mixed_xml(out);
+                        }
+                    }
+                }
+            }
+        }
+        out.push_str("</");
+        out.push_str(&self.name);
+        out.push('>');
+    }
+}
+
 /// Escapes text for XML content and attribute values.
 pub fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
