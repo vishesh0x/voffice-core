@@ -28,7 +28,10 @@ if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}/toolchains/llvm
   # is a submodule of voffice-android.
   sdk_props=""
   for props in ../local.properties ../../local.properties; do
-    sdk_props="$(sed -n 's/^sdk\.dir=//p' "$props" 2>/dev/null | head -n 1)"
+    # Skip missing files: with pipefail, sed on a missing file would abort the script (exit 2)
+    # before the next candidate is tried (the submodule layout has no ../local.properties).
+    [ -f "$props" ] || continue
+    sdk_props="$(sed -n 's/^sdk\.dir=//p' "$props" | head -n 1 | tr -d '\r')"
     [ -n "$sdk_props" ] && break
   done
   for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$sdk_props" "$HOME/Android/Sdk" "$HOME/Library/Android/sdk"; do
