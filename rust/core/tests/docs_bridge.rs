@@ -38,7 +38,7 @@ fn sample() -> d::Doc {
     t.table = Some(table);
     paras.push(t);
     let mut img = d::Para::default();
-    img.image = Some(d::Image { bytes: vec![1, 2, 3], ext: "png".into(), w: 40, h: 20, frac: 0.5 });
+    img.image = Some(d::Image { bytes: vec![1, 2, 3], ext: "png".into(), w: 40, h: 20, frac: 0.5, crop_l: 0.0, crop_t: 0.0, crop_r: 0.0, crop_b: 0.0, rotation: 0, wrap: 0 });
     paras.push(img);
     let mut looks = d::Looks::default_looks();
     looks.page.w = 612.0;

@@ -34,8 +34,8 @@ The remaining Kotlin logic is concentrated in the office codecs/models.
 ### Codecs — the big block (docs/slides agents own this pass)
 | Module | LOC | Notes |
 |---|---:|---|
-| `shared/office/Docx + DocxPart2` | ~1,170 | DOCX read/write. Rust already has `doc/` (RTF, bridge) and `docs/` (HTML/EPUB/compare/grammar/math). |
-| `shared/office/Odf` | ~520 | ODT read/write. |
+| `shared/office/Docx + DocxPart2` | ~1,170 | **Ported (codec #1)**: `rust/core/src/doc/docx.rs` (~3,320 LOC incl. tests); Kotlin `Docx.read/write` delegate via FFI, codec + `DocxLooks` deleted. `Docx.kt` model + text/markdown remain. |
+| `shared/office/Odf` | ~520 | **Ported (codec #1)**: `rust/core/src/doc/odt.rs` (~3,070 LOC incl. tests, ODT+FODT); Kotlin `Odf.readOdt/writeOdt` delegate, doc codec + `OdtLooks` deleted. ODP helpers remain for codec #2. |
 | `shared/office/Pptx + Part2 + Part3, PptxRead` | ~1,720 | PPTX model + read/write. Rust `slides/` already has geometry/theme/fx/package. |
 | `shared/office/Odp, OdpRead` | ~1,130 | ODP read/write. |
 | `shared/office/PptRead, Legacy` | ~870 | Legacy .ppt/.doc/.xls OLE2 readers. |
@@ -73,7 +73,7 @@ All of `app/ui` (~13,700 LOC Compose), `MainActivity`, `VofficeApp`.
    names, reflow, page chars, OCR script, scan quality. Effort was S; pattern for everything below:
    Rust implementation + unit tests mirroring Kotlin tests → UniFFI wrapper → Kotlin class delegates, API
    identical → Kotlin tests become parity tests.
-2. **Office codecs** (in progress by docs/slides agents): DOCX/ODT → PPTX/ODP → legacy readers. Each codec:
+2. **Office codecs**: DOCX/ODT **done** (codec #1, parity via corpus/complex + shared tests); next PPTX/ODP → legacy readers. Each codec:
    port reader, then writer, run corpus + complex-file tests against both, delete Kotlin. Effort: L per codec
    family. This is ~4,900 LOC and moves the Rust share to ~93%.
 3. **Small shared logic** — round 2 done for `Formats`, `MailMerge`, `PlainText` snippet, `Picture`,

@@ -3,7 +3,9 @@
 //! A port of the Kotlin document codecs (`Docx.kt`, `Odf.kt`, `Rtf.kt`, `DocLook.kt`). The model is plain data; the Android app
 //! copies it into its editable Compose model. Pictures are kept as the file holds them: the app re-encodes ones it cannot show.
 
+pub mod docx;
 pub mod kt;
+pub mod odt;
 pub mod rtf;
 
 /// A paragraph style of the app.
@@ -141,6 +143,12 @@ pub struct Image {
     pub w: i32,
     pub h: i32,
     pub frac: f32,
+    pub crop_l: f32,
+    pub crop_t: f32,
+    pub crop_r: f32,
+    pub crop_b: f32,
+    pub rotation: i32,
+    pub wrap: i32,
 }
 
 impl Image {
@@ -148,7 +156,7 @@ impl Image {
     pub fn from_raw(bytes: Vec<u8>, frac: f32) -> Option<Image> {
         let (w, h) = picture::size_of(&bytes)?;
         let ext = picture::type_of(&bytes).unwrap_or("").to_string();
-        Some(Image { bytes, ext, w, h, frac })
+        Some(Image { bytes, ext, w, h, frac, crop_l: 0.0, crop_t: 0.0, crop_r: 0.0, crop_b: 0.0, rotation: 0, wrap: 0 })
     }
 
     /// Whether the picture can be shown as it is (PNG or JPEG up to 1600 px). Other pictures need the platform to re-encode
@@ -235,6 +243,12 @@ pub struct Table {
     /// Relative column widths; empty for equal columns.
     pub widths: Vec<f32>,
     pub rich: Vec<((u32, u32), Vec<Para>)>,
+    pub spans: Vec<((u32, u32), (u32, u32))>,
+    pub shading: Vec<((u32, u32), i32)>,
+    pub text_dir: Vec<((u32, u32), i32)>,
+    pub cell_pad: f32,
+    pub border_style: i32,
+    pub repeat_header: bool,
 }
 
 impl Table {
@@ -242,7 +256,7 @@ impl Table {
     pub fn new(rows: Vec<Vec<String>>, borders: bool, widths: Option<Vec<f32>>) -> Table {
         let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
         let widths = widths.filter(|l| l.len() == cols && l.iter().all(|&w| w > 0.0)).unwrap_or_default();
-        Table { rows, borders, widths, rich: Vec::new() }
+        Table { rows, borders, widths, rich: Vec::new(), spans: Vec::new(), shading: Vec::new(), text_dir: Vec::new(), cell_pad: 5.0, border_style: 0, repeat_header: false }
     }
 
     pub fn col_count(&self) -> usize {
@@ -272,6 +286,9 @@ pub fn rich_text(ps: &[Para]) -> String {
     ps.iter().filter(|p| p.image.is_none() && p.table.is_none()).map(|p| p.text()).collect::<Vec<_>>().join("\n")
 }
 
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TextBox { pub text: String, pub shape: i32, pub fill: i32 }
+
 /// One paragraph: text runs, or a picture or table block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Para {
@@ -292,6 +309,9 @@ pub struct Para {
     /// An empty paragraph that stands for the pictures right after it. A reader adds it where a picture may still be left out
     /// later (a picture that only the platform can decode): keep it only when none of those pictures is kept, and drop it otherwise.
     pub stand_in: bool,
+    pub drop_cap: bool,
+    pub section_break: bool,
+    pub text_box: Option<TextBox>,
 }
 
 impl Default for Para {
@@ -318,6 +338,9 @@ impl Para {
             level: 0,
             joined: false,
             stand_in: false,
+            drop_cap: false,
+            section_break: false,
+            text_box: None,
         }
     }
 
@@ -331,7 +354,7 @@ impl Para {
     }
 
     pub fn is_block(&self) -> bool {
-        self.image.is_some() || self.table.is_some()
+        self.image.is_some() || self.table.is_some() || self.text_box.is_some()
     }
 }
 
@@ -505,11 +528,12 @@ pub struct PageSetup {
     pub bottom: f32,
     pub cols: i32,
     pub col_gap: f32,
+    pub line_numbers: bool,
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0 }
+        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false }
     }
 }
 
@@ -595,7 +619,15 @@ pub struct Doc {
     pub tracked_changes: i32,
     pub rev_author: String,
     pub footnotes: Vec<String>,
+    pub bookmarks: Vec<Bookmark>,
+    pub sections: Vec<SectionProps>,
 }
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Bookmark { pub name: String, pub para: Option<usize> }
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SectionProps { pub header: String, pub footer: String }
 
 impl Doc {
     /// A document of these paragraphs (one empty paragraph when there are none).
@@ -616,6 +648,8 @@ impl Doc {
             tracked_changes: 0,
             rev_author: "Author".into(),
             footnotes: Vec::new(),
+            bookmarks: Vec::new(),
+            sections: Vec::new(),
         }
     }
 

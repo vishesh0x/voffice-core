@@ -32,6 +32,12 @@ pub struct DocImage {
     pub w: i32,
     pub h: i32,
     pub frac: f32,
+    pub crop_l: f32,
+    pub crop_t: f32,
+    pub crop_r: f32,
+    pub crop_b: f32,
+    pub rotation: i32,
+    pub wrap: i32,
 }
 
 /// A paragraph inside a table cell (a cell holds no nested tables).
@@ -65,7 +71,22 @@ pub struct DocTable {
     /// Relative column widths; empty for equal columns.
     pub widths: Vec<f32>,
     pub rich: Vec<DocRichCell>,
+    pub spans: Vec<DocCellSpan>,
+    pub shading: Vec<DocCellValue>,
+    pub text_dir: Vec<DocCellValue>,
+    pub cell_pad: f32,
+    pub border_style: i32,
+    pub repeat_header: bool,
 }
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocCellSpan { pub row: u32, pub col: u32, pub row_span: u32, pub col_span: u32 }
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocCellValue { pub row: u32, pub col: u32, pub value: i32 }
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocTextBox { pub text: String, pub shape: i32, pub fill: i32 }
 
 /// One paragraph. `style`: 0 body, 1 title, 2 subtitle, 3-6 headings 1-4, 7 bulleted, 8 numbered, 9 quote, 10 code,
 /// 11-12 headings 5-6.
@@ -87,6 +108,9 @@ pub struct DocPara {
     pub joined: bool,
     /// An empty paragraph for the pictures after it: keep it only when none of them can be shown.
     pub stand_in: bool,
+    pub drop_cap: bool,
+    pub section_break: bool,
+    pub text_box: Option<DocTextBox>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -126,6 +150,7 @@ pub struct DocPage {
     pub bottom: f32,
     pub cols: i32,
     pub col_gap: f32,
+    pub line_numbers: bool,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -155,7 +180,15 @@ pub struct DocData {
     pub tracked_changes: i32,
     pub rev_author: String,
     pub footnotes: Vec<String>,
+    pub bookmarks: Vec<DocBookmark>,
+    pub sections: Vec<DocSection>,
 }
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocBookmark { pub name: String, pub para: Option<u32> }
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocSection { pub header: String, pub footer: String }
 
 fn run_out(r: d::Run) -> DocRun {
     DocRun {
@@ -172,11 +205,11 @@ fn run_in(r: DocRun) -> d::Run {
 }
 
 fn image_out(i: d::Image) -> DocImage {
-    DocImage { bytes: i.bytes, ext: i.ext, w: i.w, h: i.h, frac: i.frac }
+    DocImage { bytes: i.bytes, ext: i.ext, w: i.w, h: i.h, frac: i.frac, crop_l: i.crop_l, crop_t: i.crop_t, crop_r: i.crop_r, crop_b: i.crop_b, rotation: i.rotation, wrap: i.wrap }
 }
 
 fn image_in(i: DocImage) -> d::Image {
-    d::Image { bytes: i.bytes, ext: i.ext, w: i.w, h: i.h, frac: i.frac }
+    d::Image { bytes: i.bytes, ext: i.ext, w: i.w, h: i.h, frac: i.frac, crop_l: i.crop_l, crop_t: i.crop_t, crop_r: i.crop_r, crop_b: i.crop_b, rotation: i.rotation, wrap: i.wrap }
 }
 
 fn cell_para_out(p: d::Para) -> DocCellPara {
@@ -217,6 +250,12 @@ fn table_out(t: d::Table) -> DocTable {
         borders: t.borders,
         widths: t.widths,
         rich: t.rich.into_iter().map(|((row, col), ps)| DocRichCell { row, col, paras: ps.into_iter().map(cell_para_out).collect() }).collect(),
+        spans: t.spans.into_iter().map(|((row, col), (row_span, col_span))| DocCellSpan { row, col, row_span, col_span }).collect(),
+        shading: t.shading.into_iter().map(|((row, col), value)| DocCellValue { row, col, value }).collect(),
+        text_dir: t.text_dir.into_iter().map(|((row, col), value)| DocCellValue { row, col, value }).collect(),
+        cell_pad: t.cell_pad,
+        border_style: t.border_style,
+        repeat_header: t.repeat_header,
     }
 }
 
@@ -226,6 +265,12 @@ fn table_in(t: DocTable) -> d::Table {
         borders: t.borders,
         widths: t.widths,
         rich: t.rich.into_iter().map(|c| ((c.row, c.col), c.paras.into_iter().map(cell_para_in).collect())).collect(),
+        spans: t.spans.into_iter().map(|c| ((c.row, c.col), (c.row_span, c.col_span))).collect(),
+        shading: t.shading.into_iter().map(|c| ((c.row, c.col), c.value)).collect(),
+        text_dir: t.text_dir.into_iter().map(|c| ((c.row, c.col), c.value)).collect(),
+        cell_pad: t.cell_pad,
+        border_style: t.border_style,
+        repeat_header: t.repeat_header,
     }
 }
 
@@ -246,6 +291,9 @@ fn para_out(p: d::Para) -> DocPara {
         level: p.level,
         joined: p.joined,
         stand_in: p.stand_in,
+        drop_cap: p.drop_cap,
+        section_break: p.section_break,
+        text_box: p.text_box.map(|t| DocTextBox { text: t.text, shape: t.shape, fill: t.fill }),
     }
 }
 
@@ -264,6 +312,9 @@ fn para_in(p: DocPara) -> d::Para {
     q.level = p.level;
     q.joined = p.joined;
     q.stand_in = p.stand_in;
+    q.drop_cap = p.drop_cap;
+    q.section_break = p.section_break;
+    q.text_box = p.text_box.map(|t| d::TextBox { text: t.text, shape: t.shape, fill: t.fill });
     q
 }
 
@@ -305,7 +356,7 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         paras: m.paras.into_iter().map(para_out).collect(),
         by_style: m.looks.by_style.into_iter().map(|(s, l)| DocStyleLook { style: s.index(), look: look_out(l) }).collect(),
         by_id: m.looks.by_id.into_iter().map(|(id, l)| DocIdLook { id, look: look_out(l) }).collect(),
-        page: DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap },
+        page: DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers },
         header: m.header,
         footer: m.footer,
         first_page: m.first_page,
@@ -320,6 +371,8 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         tracked_changes: m.tracked_changes,
         rev_author: m.rev_author,
         footnotes: m.footnotes,
+        bookmarks: m.bookmarks.into_iter().map(|b| DocBookmark { name: b.name, para: b.para.map(|i| i as u32) }).collect(),
+        sections: m.sections.into_iter().map(|s| DocSection { header: s.header, footer: s.footer }).collect(),
     }
 }
 
@@ -328,7 +381,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     let looks = d::Looks {
         by_style: m.by_style.into_iter().map(|s| (d::PStyle::from_index(s.style), look_in(s.look))).collect(),
         by_id: m.by_id.into_iter().map(|s| (s.id, look_in(s.look))).collect(),
-        page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap },
+        page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers },
     };
     let mut doc = d::Doc::new(m.paras.into_iter().map(para_in).collect(), looks);
     doc.header = m.header;
@@ -345,6 +398,8 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     doc.tracked_changes = m.tracked_changes;
     doc.rev_author = m.rev_author;
     doc.footnotes = m.footnotes;
+    doc.bookmarks = m.bookmarks.into_iter().map(|b| d::Bookmark { name: b.name, para: b.para.map(|i| i as usize) }).collect();
+    doc.sections = m.sections.into_iter().map(|s| d::SectionProps { header: s.header, footer: s.footer }).collect();
     doc
 }
 
@@ -362,4 +417,28 @@ pub fn read_rtf(data: Vec<u8>) -> Result<DocData, CoreError> {
 #[uniffi::export]
 pub fn write_rtf(doc: DocData) -> Vec<u8> {
     d::rtf::write(&doc_in(doc))
+}
+
+/// Reads a .docx/.docm/.dotx file. `reject_changes`: drop tracked insertions; `keep_changes`: keep revisions in runs.
+#[uniffi::export]
+pub fn read_docx(data: Vec<u8>, reject_changes: bool, keep_changes: bool) -> Result<DocData, CoreError> {
+    d::docx::read(&data, reject_changes, keep_changes).map(doc_out).map_err(err)
+}
+
+/// Writes a .docx file.
+#[uniffi::export]
+pub fn write_docx(doc: DocData) -> Vec<u8> {
+    d::docx::write(&doc_in(doc))
+}
+
+/// Reads an .odt/.fodt file (flat XML or zip package).
+#[uniffi::export]
+pub fn read_odt(data: Vec<u8>, reject_changes: bool) -> Result<DocData, CoreError> {
+    d::odt::read(&data, reject_changes).map(doc_out).map_err(err)
+}
+
+/// Writes an .odt file.
+#[uniffi::export]
+pub fn write_odt(doc: DocData) -> Vec<u8> {
+    d::odt::write(&doc_in(doc))
 }

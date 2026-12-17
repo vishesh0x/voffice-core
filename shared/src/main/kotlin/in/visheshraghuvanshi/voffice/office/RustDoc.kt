@@ -1,7 +1,12 @@
 package `in`.visheshraghuvanshi.voffice.office
 
 import documents.core.CoreException
+import documents.core.DocBookmark
 import documents.core.DocCellPara
+import documents.core.DocCellSpan
+import documents.core.DocCellValue
+import documents.core.DocSection
+import documents.core.DocTextBox
 import documents.core.DocData
 import documents.core.DocIdLook
 import documents.core.DocPage
@@ -29,17 +34,22 @@ object RustDoc {
     private fun Run.native() = NRun(text, b, i, u, size, color, font, strike, hl, va, link, rev, uStyle, spacing, smallCaps)
     private fun NLook.kotlin() = Look(font, sizePt, color, bold, italic, before, after, line, align, ruleBelow, contextual)
     private fun Look.native() = NLook(font, sizePt, color, bold, italic, before, after, line, align, ruleBelow, contextual)
-    private fun ImageBlock.native() = NImage(bytes, ext, wPx, hPx, frac)
+    private fun ImageBlock.native() = NImage(bytes, ext, wPx, hPx, frac, cropL, cropT, cropR, cropB, rotation, wrap)
     private fun style(i: UByte) = styles.getOrElse(i.toInt()) { PStyle.BODY }
 
     /** A paragraph, or null when it is a picture the platform cannot read. */
     private fun para(s: UByte, id: String?, rs: List<NRun>, align: Int, im: NImage?, table: NTable?, before: Float?, after: Float?, line: Float?,
-                     indent: Float, first: Float, pageBreak: Boolean, level: Int, joined: Boolean): Para? {
+                     indent: Float, first: Float, pageBreak: Boolean, level: Int, joined: Boolean, dropCap: Boolean = false, sectionBreak: Boolean = false, textBox: DocTextBox? = null): Para? {
         val p = Para(style(s), rs.map { it.kotlin() })
         p.styleId = id; p.align = align; p.before = before; p.after = after; p.line = line; p.indent = indent; p.firstLine = first
-        p.pageBreak = pageBreak; p.level = level; p.joined = joined
-        if (im != null) p.image = ImageBlock.from(im.bytes, im.frac) ?: return null
+        p.pageBreak = pageBreak; p.level = level; p.joined = joined; p.dropCap = dropCap; p.sectionBreak = sectionBreak
+        if (textBox != null) p.textBox = TextBoxBlock(textBox.text, textBox.shape, textBox.fill)
+        if (im != null) p.image = ImageBlock.from(im.bytes, im.frac)?.also { it.cropL = im.cropL; it.cropT = im.cropT; it.cropR = im.cropR; it.cropB = im.cropB; it.rotation = im.rotation; it.wrap = im.wrap } ?: return null
         if (table != null) p.table = TableData(table.rows, table.borders, table.widths.ifEmpty { null }).also { t ->
+            for (sp in table.spans) t.spans[TableData.richKey(sp.row.toInt(), sp.col.toInt())] = sp.rowSpan.toInt() to sp.colSpan.toInt()
+            for (v in table.shading) t.shading[TableData.richKey(v.row.toInt(), v.col.toInt())] = v.value
+            for (v in table.textDir) t.textDir[TableData.richKey(v.row.toInt(), v.col.toInt())] = v.value
+            t.cellPad = table.cellPad; t.borderStyle = table.borderStyle; t.repeatHeader = table.repeatHeader
             for (c in table.rich) t.rich[TableData.richKey(c.row.toInt(), c.col.toInt())] = c.paras.mapNotNull { cp ->
                 para(cp.style, cp.styleId, cp.runs, cp.align, cp.image, null, cp.before, cp.after, cp.line, cp.indent, cp.firstLine, cp.pageBreak, cp.level, false)
             }
@@ -55,7 +65,7 @@ object RustDoc {
         val n = d.paras.size
         val got = arrayOfNulls<Para>(n)
         for ((k, p) in d.paras.withIndex()) if (!p.standIn)
-            got[k] = para(p.style, p.styleId, p.runs, p.align, p.image, p.table, p.before, p.after, p.line, p.indent, p.firstLine, p.pageBreak, p.level, p.joined)
+            got[k] = para(p.style, p.styleId, p.runs, p.align, p.image, p.table, p.before, p.after, p.line, p.indent, p.firstLine, p.pageBreak, p.level, p.joined, p.dropCap, p.sectionBreak, p.textBox)
         // A stand-in is kept only when none of the pictures right after it is kept; it then takes the pending page break.
         for ((k, p) in d.paras.withIndex()) {
             if (!p.standIn) continue
@@ -71,10 +81,12 @@ object RustDoc {
         if (trimEnd && paras.size < n) while (paras.size > 1 && paras.last().text.isEmpty() && !paras.last().isBlock) paras.removeAt(paras.lastIndex)
         val pg = d.page
         val looks = DocLooks(d.byStyle.associateTo(LinkedHashMap()) { style(it.style) to it.look.kotlin() },
-            d.byId.associateTo(LinkedHashMap()) { it.id to it.look.kotlin() }, PageSetup(pg.w, pg.h, pg.left, pg.right, pg.top, pg.bottom, pg.cols, pg.colGap))
+            d.byId.associateTo(LinkedHashMap()) { it.id to it.look.kotlin() }, PageSetup(pg.w, pg.h, pg.left, pg.right, pg.top, pg.bottom, pg.cols, pg.colGap, pg.lineNumbers))
         val m = DocModel(paras, looks)
         m.header = d.header; m.footer = d.footer; m.firstPage = d.firstPage; m.firstHeader = d.firstHeader; m.firstFooter = d.firstFooter
         m.watermark = d.watermark; m.trackedChanges = d.trackedChanges; m.revAuthor = d.revAuthor; m.footnotes.addAll(d.footnotes)
+        for (b in d.bookmarks) m.bookmarks += Bookmark(b.name, b.para?.toInt()?.let { at.getOrNull(it) }?.let { m.paras.getOrNull(it) })
+        for (sec in d.sections) m.sections += SectionProps(sec.header, sec.footer)
         for (c in d.comments) m.comments += Comment(c.author, c.date, c.text, c.para?.toInt()?.let { at.getOrNull(it) }?.let { m.paras.getOrNull(it) }, c.quote)
         return m
     }
@@ -85,20 +97,31 @@ object RustDoc {
         val paras = m.paras.map { p ->
             val t = p.table?.let { t ->
                 NTable(t.cells.map { it.toList() }, t.borders, t.widths.toList(),
-                    t.rich.entries.sortedBy { it.key }.map { (k, ps) -> DocRichCell((k shr 16).toUInt(), (k and 0xFFFF).toUInt(), ps.map { it.cell() }) })
+                    t.rich.entries.sortedBy { it.key }.map { (k, ps) -> DocRichCell((k shr 16).toUInt(), (k and 0xFFFF).toUInt(), ps.map { it.cell() }) },
+                    t.spans.entries.sortedBy { it.key }.map { (k, v) -> DocCellSpan((k shr 16).toUInt(), (k and 0xFFFF).toUInt(), v.first.toUInt(), v.second.toUInt()) },
+                    t.shading.entries.sortedBy { it.key }.map { (k, v) -> DocCellValue((k shr 16).toUInt(), (k and 0xFFFF).toUInt(), v) },
+                    t.textDir.entries.sortedBy { it.key }.map { (k, v) -> DocCellValue((k shr 16).toUInt(), (k and 0xFFFF).toUInt(), v) },
+                    t.cellPad, t.borderStyle, t.repeatHeader)
             }
-            NPara(p.style.ordinal.toUByte(), p.styleId, p.runs.map { it.native() }, p.align, p.image?.native(), t, p.before, p.after, p.line, p.indent, p.firstLine, p.pageBreak, p.level, p.joined, false)
+            NPara(p.style.ordinal.toUByte(), p.styleId, p.runs.map { it.native() }, p.align, p.image?.native(), t, p.before, p.after, p.line, p.indent, p.firstLine, p.pageBreak, p.level, p.joined, false, p.dropCap, p.sectionBreak, p.textBox?.let { DocTextBox(it.text, it.shape, it.fill) })
         }
         val lk = m.looks; val pg = lk.page
         return DocData(paras, lk.byStyle.map { (s, l) -> DocStyleLook(s.ordinal.toUByte(), l.native()) }, lk.byId.map { (id, l) -> DocIdLook(id, l.native()) },
-            DocPage(pg.wPt, pg.hPt, pg.left, pg.right, pg.top, pg.bottom, pg.cols, pg.colGap), m.header, m.footer, m.firstPage, m.firstHeader, m.firstFooter,
+            DocPage(pg.wPt, pg.hPt, pg.left, pg.right, pg.top, pg.bottom, pg.cols, pg.colGap, pg.lineNumbers), m.header, m.footer, m.firstPage, m.firstHeader, m.firstFooter,
             m.watermark, m.comments.map { c -> NComment(c.author, c.date, c.text, m.paras.indexOfFirst { it === c.para }.takeIf { it >= 0 }?.toUInt(), c.quote) },
-            m.trackedChanges, m.revAuthor, m.footnotes.toList())
+            m.trackedChanges, m.revAuthor, m.footnotes.toList(),
+            m.bookmarks.map { b -> DocBookmark(b.name, m.paras.indexOfFirst { it === b.para }.takeIf { it >= 0 }?.toUInt()) },
+            m.sections.map { DocSection(it.header, it.footer) })
     }
 
     private inline fun <T> io(f: () -> T): T = try { f() } catch (e: CoreException) { throw IOException(e.message, e) }
 
     fun readRtf(bytes: ByteArray): DocModel = io { model(documents.core.readRtf(bytes), trimEnd = true) }
+    fun readDocx(bytes: ByteArray, rejectChanges: Boolean = false, keepChanges: Boolean = false): DocModel =
+        io { model(documents.core.readDocx(bytes, rejectChanges, keepChanges)) }
+    fun writeDocx(m: DocModel): ByteArray = documents.core.writeDocx(data(m))
+    fun readOdt(bytes: ByteArray, rejectChanges: Boolean = false): DocModel = io { model(documents.core.readOdt(bytes, rejectChanges)) }
+    fun writeOdt(m: DocModel): ByteArray = documents.core.writeOdt(data(m))
     fun writeRtf(m: DocModel): ByteArray = documents.core.writeRtf(data(m))
 
     /** The document as one HTML page (pictures inline), written by the Rust core. */

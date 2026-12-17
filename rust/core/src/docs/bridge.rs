@@ -201,7 +201,7 @@ fn image_in(i: &d::Image) -> Image {
 }
 
 fn image_out(i: &Image) -> d::Image {
-    d::Image { bytes: i.bytes.clone(), ext: i.ext.clone(), w: i.width_px as i32, h: i.height_px as i32, frac: i.frac }
+    d::Image { bytes: i.bytes.clone(), ext: i.ext.clone(), w: i.width_px as i32, h: i.height_px as i32, frac: i.frac, crop_l: 0.0, crop_t: 0.0, crop_r: 0.0, crop_b: 0.0, rotation: 0, wrap: 0 }
 }
 
 fn page_in(p: &d::PageSetup) -> PageSetup {
@@ -228,6 +228,7 @@ fn page_out(p: &PageSetup) -> d::PageSetup {
         bottom: p.bottom,
         cols: p.columns.max(1) as i32,
         col_gap: p.column_gap,
+        line_numbers: false,
     }
 }
 
