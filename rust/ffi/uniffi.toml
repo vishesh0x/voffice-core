@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "documents.core"
+cdylib_name = "documents_ffi"
+# No android_cleaner: the bindings live in the shared (plain JVM) module. The generated code uses java.lang.ref.Cleaner when the
+# runtime has it (Android 13+, desktop JVMs) and JNA's cleaner otherwise (Android 10-12).

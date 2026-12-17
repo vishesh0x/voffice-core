@@ -1,0 +1,365 @@
+//! Word-processor documents across the boundary: plain records that the app copies into its own model.
+
+use crate::CoreError;
+use documents_core::doc as d;
+
+/// A run of text with one format (see `documents_core::doc::Run`). `u_style`: 0 single, 1 double, 2 dotted, 3 wavy,
+/// 4 dashed (when `u`); `spacing`: extra character spacing in points.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocRun {
+    pub text: String,
+    pub b: bool,
+    pub i: bool,
+    pub u: bool,
+    pub size: f32,
+    pub color: i32,
+    pub font: Option<String>,
+    pub strike: bool,
+    pub hl: i32,
+    pub va: i32,
+    pub link: Option<String>,
+    pub rev: i32,
+    pub u_style: i32,
+    pub spacing: f32,
+    pub small_caps: bool,
+}
+
+/// A picture as the file holds it; `ext` is "png", "jpeg", "gif", "bmp" or "webp".
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocImage {
+    pub bytes: Vec<u8>,
+    pub ext: String,
+    pub w: i32,
+    pub h: i32,
+    pub frac: f32,
+}
+
+/// A paragraph inside a table cell (a cell holds no nested tables).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocCellPara {
+    pub style: u8,
+    pub style_id: Option<String>,
+    pub runs: Vec<DocRun>,
+    pub align: i32,
+    pub image: Option<DocImage>,
+    pub before: Option<f32>,
+    pub after: Option<f32>,
+    pub line: Option<f32>,
+    pub indent: f32,
+    pub first_line: f32,
+    pub page_break: bool,
+    pub level: i32,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocRichCell {
+    pub row: u32,
+    pub col: u32,
+    pub paras: Vec<DocCellPara>,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocTable {
+    pub rows: Vec<Vec<String>>,
+    pub borders: bool,
+    /// Relative column widths; empty for equal columns.
+    pub widths: Vec<f32>,
+    pub rich: Vec<DocRichCell>,
+}
+
+/// One paragraph. `style`: 0 body, 1 title, 2 subtitle, 3-6 headings 1-4, 7 bulleted, 8 numbered, 9 quote, 10 code,
+/// 11-12 headings 5-6.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocPara {
+    pub style: u8,
+    pub style_id: Option<String>,
+    pub runs: Vec<DocRun>,
+    pub align: i32,
+    pub image: Option<DocImage>,
+    pub table: Option<DocTable>,
+    pub before: Option<f32>,
+    pub after: Option<f32>,
+    pub line: Option<f32>,
+    pub indent: f32,
+    pub first_line: f32,
+    pub page_break: bool,
+    pub level: i32,
+    pub joined: bool,
+    /// An empty paragraph for the pictures after it: keep it only when none of them can be shown.
+    pub stand_in: bool,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocLook {
+    pub font: String,
+    pub size_pt: f32,
+    pub color: i32,
+    pub bold: bool,
+    pub italic: bool,
+    pub before: f32,
+    pub after: f32,
+    pub line: f32,
+    pub align: i32,
+    pub rule_below: i32,
+    pub contextual: bool,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocStyleLook {
+    pub style: u8,
+    pub look: DocLook,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocIdLook {
+    pub id: String,
+    pub look: DocLook,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocPage {
+    pub w: f32,
+    pub h: f32,
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub cols: i32,
+    pub col_gap: f32,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocComment {
+    pub author: String,
+    pub date: String,
+    pub text: String,
+    /// Index of the paragraph it is on.
+    pub para: Option<u32>,
+    pub quote: String,
+}
+
+/// A whole document.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocData {
+    pub paras: Vec<DocPara>,
+    pub by_style: Vec<DocStyleLook>,
+    pub by_id: Vec<DocIdLook>,
+    pub page: DocPage,
+    pub header: String,
+    pub footer: String,
+    pub first_page: bool,
+    pub first_header: String,
+    pub first_footer: String,
+    pub watermark: String,
+    pub comments: Vec<DocComment>,
+    pub tracked_changes: i32,
+    pub rev_author: String,
+    pub footnotes: Vec<String>,
+}
+
+fn run_out(r: d::Run) -> DocRun {
+    DocRun {
+        text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
+        link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
+    }
+}
+
+fn run_in(r: DocRun) -> d::Run {
+    d::Run {
+        text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
+        link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
+    }
+}
+
+fn image_out(i: d::Image) -> DocImage {
+    DocImage { bytes: i.bytes, ext: i.ext, w: i.w, h: i.h, frac: i.frac }
+}
+
+fn image_in(i: DocImage) -> d::Image {
+    d::Image { bytes: i.bytes, ext: i.ext, w: i.w, h: i.h, frac: i.frac }
+}
+
+fn cell_para_out(p: d::Para) -> DocCellPara {
+    DocCellPara {
+        style: p.style.index(),
+        style_id: p.style_id,
+        runs: p.runs.into_iter().map(run_out).collect(),
+        align: p.align,
+        image: p.image.map(image_out),
+        before: p.before,
+        after: p.after,
+        line: p.line,
+        indent: p.indent,
+        first_line: p.first_line,
+        page_break: p.page_break,
+        level: p.level,
+    }
+}
+
+fn cell_para_in(p: DocCellPara) -> d::Para {
+    let mut q = d::Para::new(d::PStyle::from_index(p.style), p.runs.into_iter().map(run_in).collect());
+    q.style_id = p.style_id;
+    q.align = p.align;
+    q.image = p.image.map(image_in);
+    q.before = p.before;
+    q.after = p.after;
+    q.line = p.line;
+    q.indent = p.indent;
+    q.first_line = p.first_line;
+    q.page_break = p.page_break;
+    q.level = p.level;
+    q
+}
+
+fn table_out(t: d::Table) -> DocTable {
+    DocTable {
+        rows: t.rows,
+        borders: t.borders,
+        widths: t.widths,
+        rich: t.rich.into_iter().map(|((row, col), ps)| DocRichCell { row, col, paras: ps.into_iter().map(cell_para_out).collect() }).collect(),
+    }
+}
+
+fn table_in(t: DocTable) -> d::Table {
+    d::Table {
+        rows: t.rows,
+        borders: t.borders,
+        widths: t.widths,
+        rich: t.rich.into_iter().map(|c| ((c.row, c.col), c.paras.into_iter().map(cell_para_in).collect())).collect(),
+    }
+}
+
+fn para_out(p: d::Para) -> DocPara {
+    DocPara {
+        style: p.style.index(),
+        style_id: p.style_id,
+        runs: p.runs.into_iter().map(run_out).collect(),
+        align: p.align,
+        image: p.image.map(image_out),
+        table: p.table.map(table_out),
+        before: p.before,
+        after: p.after,
+        line: p.line,
+        indent: p.indent,
+        first_line: p.first_line,
+        page_break: p.page_break,
+        level: p.level,
+        joined: p.joined,
+        stand_in: p.stand_in,
+    }
+}
+
+fn para_in(p: DocPara) -> d::Para {
+    let mut q = d::Para::new(d::PStyle::from_index(p.style), p.runs.into_iter().map(run_in).collect());
+    q.style_id = p.style_id;
+    q.align = p.align;
+    q.image = p.image.map(image_in);
+    q.table = p.table.map(table_in);
+    q.before = p.before;
+    q.after = p.after;
+    q.line = p.line;
+    q.indent = p.indent;
+    q.first_line = p.first_line;
+    q.page_break = p.page_break;
+    q.level = p.level;
+    q.joined = p.joined;
+    q.stand_in = p.stand_in;
+    q
+}
+
+fn look_out(l: d::Look) -> DocLook {
+    DocLook {
+        font: l.font,
+        size_pt: l.size_pt,
+        color: l.color,
+        bold: l.bold,
+        italic: l.italic,
+        before: l.before,
+        after: l.after,
+        line: l.line,
+        align: l.align,
+        rule_below: l.rule_below,
+        contextual: l.contextual,
+    }
+}
+
+fn look_in(l: DocLook) -> d::Look {
+    d::Look {
+        font: l.font,
+        size_pt: l.size_pt,
+        color: l.color,
+        bold: l.bold,
+        italic: l.italic,
+        before: l.before,
+        after: l.after,
+        line: l.line,
+        align: l.align,
+        rule_below: l.rule_below,
+        contextual: l.contextual,
+    }
+}
+
+pub(crate) fn doc_out(m: d::Doc) -> DocData {
+    let p = m.looks.page;
+    DocData {
+        paras: m.paras.into_iter().map(para_out).collect(),
+        by_style: m.looks.by_style.into_iter().map(|(s, l)| DocStyleLook { style: s.index(), look: look_out(l) }).collect(),
+        by_id: m.looks.by_id.into_iter().map(|(id, l)| DocIdLook { id, look: look_out(l) }).collect(),
+        page: DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap },
+        header: m.header,
+        footer: m.footer,
+        first_page: m.first_page,
+        first_header: m.first_header,
+        first_footer: m.first_footer,
+        watermark: m.watermark,
+        comments: m
+            .comments
+            .into_iter()
+            .map(|c| DocComment { author: c.author, date: c.date, text: c.text, para: c.para.map(|i| i as u32), quote: c.quote })
+            .collect(),
+        tracked_changes: m.tracked_changes,
+        rev_author: m.rev_author,
+        footnotes: m.footnotes,
+    }
+}
+
+pub(crate) fn doc_in(m: DocData) -> d::Doc {
+    let p = m.page;
+    let looks = d::Looks {
+        by_style: m.by_style.into_iter().map(|s| (d::PStyle::from_index(s.style), look_in(s.look))).collect(),
+        by_id: m.by_id.into_iter().map(|s| (s.id, look_in(s.look))).collect(),
+        page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap },
+    };
+    let mut doc = d::Doc::new(m.paras.into_iter().map(para_in).collect(), looks);
+    doc.header = m.header;
+    doc.footer = m.footer;
+    doc.first_page = m.first_page;
+    doc.first_header = m.first_header;
+    doc.first_footer = m.first_footer;
+    doc.watermark = m.watermark;
+    doc.comments = m
+        .comments
+        .into_iter()
+        .map(|c| d::Comment { author: c.author, date: c.date, text: c.text, para: c.para.map(|i| i as usize), quote: c.quote })
+        .collect();
+    doc.tracked_changes = m.tracked_changes;
+    doc.rev_author = m.rev_author;
+    doc.footnotes = m.footnotes;
+    doc
+}
+
+fn err(e: d::DocError) -> CoreError {
+    CoreError::Invalid { message: e.0 }
+}
+
+/// Reads an RTF file.
+#[uniffi::export]
+pub fn read_rtf(data: Vec<u8>) -> Result<DocData, CoreError> {
+    d::rtf::read(&data).map(doc_out).map_err(err)
+}
+
+/// Writes an RTF file.
+#[uniffi::export]
+pub fn write_rtf(doc: DocData) -> Vec<u8> {
+    d::rtf::write(&doc_in(doc))
+}

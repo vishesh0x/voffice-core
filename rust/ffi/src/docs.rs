@@ -1,0 +1,204 @@
+//! Word processor features across the boundary: HTML, EPUB, document comparison, grammar and equations. Each works on the
+//! app's document record ([`DocData`]) through `documents_core::docs::bridge`.
+
+use crate::doc::{doc_in, doc_out, DocData};
+use crate::CoreError;
+use documents_core::docs::{bridge, compare, epub, grammar, html, math, thesaurus};
+
+/// The document as one HTML page (pictures inline). `xhtml` writes XML-clean markup (for EPUB chapters and XML tools).
+#[uniffi::export]
+pub fn doc_to_html(doc: DocData, xhtml: bool) -> String {
+    html::to_html(&bridge::from_doc(&doc_in(doc)), xhtml)
+}
+
+/// Reads an HTML page (headings, paragraphs, lists, tables, pictures with data URLs, links and inline formats).
+#[uniffi::export]
+pub fn doc_from_html(html_text: String) -> DocData {
+    doc_out(bridge::to_doc(&html::from_html(&html_text), None))
+}
+
+/// The document as an EPUB 3 book (chapters at each Heading 1). `modified_utc` is "YYYY-MM-DDThh:mm:ssZ".
+#[uniffi::export]
+pub fn doc_to_epub(doc: DocData, title: String, language: String, id: String, modified_utc: String) -> Result<Vec<u8>, CoreError> {
+    epub::write_epub(&bridge::from_doc(&doc_in(doc)), &title, &language, &id, &modified_utc)
+        .map_err(|message| CoreError::Invalid { message })
+}
+
+/// The result of a comparison: the revised document with the differences as tracked changes, and counts.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocComparison {
+    pub doc: DocData,
+    pub insertions: u32,
+    pub deletions: u32,
+    pub changed_paragraphs: u32,
+}
+
+/// Compares two documents. The result is `revised` with inserted text marked as insertions and removed text as deletions,
+/// ready to accept or reject change by change. Looks and page setup come from `revised`.
+#[uniffi::export]
+pub fn doc_compare(original: DocData, revised: DocData, author: String) -> DocComparison {
+    let base = doc_in(revised);
+    let r = compare::compare(&bridge::from_doc(&doc_in(original)), &bridge::from_doc(&base), &author);
+    let mut out = bridge::to_doc(&r.doc, Some(&base));
+    out.rev_author = author;
+    DocComparison {
+        doc: doc_out(out),
+        insertions: r.insertions,
+        deletions: r.deletions,
+        changed_paragraphs: r.changed_paragraphs,
+    }
+}
+
+/// A possible grammar or typing problem in a text. `start` and `end` count UTF-16 units (as Kotlin and Swift strings do).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct GrammarIssue {
+    pub start: u32,
+    pub end: u32,
+    /// A stable id, such as "a_an", for a translated message.
+    pub rule: String,
+    pub message: String,
+    pub suggestions: Vec<String>,
+}
+
+/// Grammar and typing checks for one paragraph's text. `language` is a code such as "en" or "en-GB"; other languages get
+/// only the checks that do not depend on a language (repeated words, spaces, brackets and quotes).
+#[uniffi::export]
+pub fn grammar_check(text: String, language: String) -> Vec<GrammarIssue> {
+    grammar::check(&text, &language)
+        .into_iter()
+        .map(|i| GrammarIssue { start: i.start, end: i.end, rule: i.rule, message: i.message, suggestions: i.suggestions })
+        .collect()
+}
+
+/// A point of a stroked equation path.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+pub struct EquationPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// One thing to draw for an equation. `y` is from the baseline and grows downwards.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
+pub enum EquationItem {
+    /// Text with its baseline at `y`. `error` marks an unknown command (draw it red).
+    Glyph { x: f32, y: f32, text: String, size: f32, italic: bool, bold: bool, error: bool },
+    Line { x1: f32, y1: f32, x2: f32, y2: f32, width: f32 },
+    /// The root sign as an open path.
+    Radical { points: Vec<EquationPoint>, width: f32 },
+    /// A stretched delimiter or wide accent as an open path.
+    Polyline { points: Vec<EquationPoint>, width: f32 },
+}
+
+/// A laid-out equation: its box (width, height above and below the baseline) and what to draw.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct EquationLayout {
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub items: Vec<EquationItem>,
+    /// One line per unknown command.
+    pub warnings: Vec<String>,
+}
+
+fn points(p: Vec<math::MathPoint>) -> Vec<EquationPoint> {
+    p.into_iter().map(|p| EquationPoint { x: p.x, y: p.y }).collect()
+}
+
+/// Lays out an equation written in LaTeX at `size` points, with built-in glyph widths.
+#[uniffi::export]
+pub fn equation_layout(latex: String, size: f32) -> EquationLayout {
+    let l = math::layout(&math::parse(&latex), size);
+    EquationLayout {
+        width: l.width,
+        ascent: l.ascent,
+        descent: l.descent,
+        items: l
+            .items
+            .into_iter()
+            .map(|i| match i {
+                math::MathItem::Glyph { x, y, text, size, italic, bold, error } => {
+                    EquationItem::Glyph { x, y, text, size, italic, bold, error }
+                }
+                math::MathItem::Line { x1, y1, x2, y2, width } => EquationItem::Line { x1, y1, x2, y2, width },
+                math::MathItem::Radical { points: p, width } => EquationItem::Radical { points: points(p), width },
+                math::MathItem::Polyline { points: p, width } => EquationItem::Polyline { points: points(p), width },
+            })
+            .collect(),
+        warnings: l.warnings,
+    }
+}
+
+/// The equation as Office Math (`m:oMath`) for a .docx paragraph.
+#[uniffi::export]
+pub fn equation_to_omml(latex: String) -> String {
+    math::to_omml(&math::parse(&latex))
+}
+
+/// The LaTeX for Office Math read from a .docx (`m:oMath` or `m:oMathPara`).
+#[uniffi::export]
+pub fn equation_from_omml(xml: String) -> String {
+    math::from_omml(&xml)
+}
+
+/// The equation as MathML (for HTML and EPUB).
+#[uniffi::export]
+pub fn equation_to_mathml(latex: String) -> String {
+    math::to_mathml(&math::parse(&latex))
+}
+
+/// The equation as plain Unicode text ("x² + y² = r²"), for TXT export and screen readers.
+#[uniffi::export]
+pub fn equation_text(latex: String) -> String {
+    math::to_linear_text(&math::parse(&latex))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc_of(text: &str) -> DocData {
+        doc_from_html(format!("<h1>Title</h1><p>{text}</p>"))
+    }
+
+    #[test]
+    fn html_both_ways() {
+        let d = doc_of("Hello <b>world</b>");
+        assert_eq!(d.paras.len(), 2);
+        assert_eq!(d.paras[0].style, documents_core::doc::PStyle::H1.index());
+        assert!(d.paras[1].runs.iter().any(|r| r.b && r.text == "world"));
+        assert!(doc_to_html(d, false).contains("<h1"));
+    }
+
+    #[test]
+    fn epub_is_a_zip() {
+        let b = doc_to_epub(doc_of("x"), "Book".into(), "en".into(), "urn:uuid:1".into(), "2026-12-17T00:00:00Z".into()).unwrap();
+        assert_eq!(&b[..2], b"PK");
+    }
+
+    #[test]
+    fn compare_marks_changes() {
+        let c = doc_compare(doc_of("The quick fox"), doc_of("The slow fox"), "Ana".into());
+        assert_eq!((c.insertions, c.deletions), (1, 1));
+        assert_eq!(c.doc.rev_author, "Ana");
+        let runs = &c.doc.paras[1].runs;
+        assert!(runs.iter().any(|r| r.rev == 2 && r.text.contains("quick")));
+        assert!(runs.iter().any(|r| r.rev == 1 && r.text.contains("slow")));
+    }
+
+    #[test]
+    fn grammar_and_equations() {
+        assert!(grammar_check("This is a apple.".into(), "en".into()).iter().any(|i| i.rule == "a_an"));
+        assert_eq!(equation_text("x^2+y^2".into()), "x² + y²");
+        let latex = r"\frac{a}{b}".to_string();
+        assert_eq!(equation_from_omml(equation_to_omml(latex.clone())), r"\frac{a}{b}");
+        assert!(equation_to_mathml(latex.clone()).contains("<mfrac>"));
+        let l = equation_layout(latex, 12.0);
+        assert!(l.width > 0.0 && l.items.iter().any(|i| matches!(i, EquationItem::Line { .. })));
+    }
+}
+
+/// Offline thesaurus: synonyms for one word, in the case pattern of the input. Empty when the word is not known.
+#[uniffi::export]
+pub fn synonyms(word: String) -> Vec<String> {
+    thesaurus::synonyms(&word)
+}

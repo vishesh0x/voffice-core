@@ -1,0 +1,957 @@
+# Cases shared by the Rust engine (rust/core/tests/shared_cases.rs) and the Kotlin engine (app/src/test/.../SharedCasesTest.kt).
+# Lines: case<TAB>name | cell<TAB>REF<TAB>raw | expect<TAB>REF<TAB>displayed text. Only behaviour both engines must agree on belongs here.
+
+case	add_mul
+cell	Z1	=1+2*3
+expect	Z1	7
+
+case	parens
+cell	Z1	=(1+2)*3
+expect	Z1	9
+
+case	pow
+cell	Z1	=2^10
+expect	Z1	1024
+
+case	text_and_numbers_as_excel
+cell	A1	5
+cell	A2	abc
+cell	Z1	=""+1
+cell	Z2	=""*"1"
+cell	Z3	="2"*3
+cell	Z4	=-""
+cell	Z5	=B9+1
+cell	Z6	=IF(TRUE,"")+1
+cell	Z7	="1.1"=1.1
+cell	Z8	="1"<>1
+cell	Z9	="a">1
+cell	Z10	=TRUE>"z"
+cell	Z11	=1<"0"
+cell	Z12	=A1=5
+cell	Z13	=A2="ABC"
+cell	Z14	=B9=0
+cell	Z15	=B9=""
+cell	Z16	=1=TRUE
+cell	Z17	=1/0="x"
+cell	Z18	="a"/0
+cell	Z19	=A2/B9
+expect	Z1	#VALUE!
+expect	Z2	#VALUE!
+expect	Z3	6
+expect	Z4	#VALUE!
+expect	Z5	1
+expect	Z6	#VALUE!
+expect	Z7	FALSE
+expect	Z8	TRUE
+expect	Z9	TRUE
+expect	Z10	TRUE
+expect	Z11	TRUE
+expect	Z12	TRUE
+expect	Z13	TRUE
+expect	Z14	TRUE
+expect	Z15	TRUE
+expect	Z16	FALSE
+expect	Z17	#DIV/0!
+expect	Z18	#VALUE!
+expect	Z19	#VALUE!
+case	pow_no_real_result
+cell	Z1	=(-8)^1.1
+cell	Z2	=10^400
+cell	Z3	=POWER(-1,0.5)
+cell	Z4	=0^-1
+cell	Z5	=IF(ISERROR((-8)^1.1),"caught","no")
+cell	Z6	=EXP(1000)
+expect	Z1	#NUM!
+expect	Z2	#NUM!
+expect	Z3	#NUM!
+expect	Z4	#DIV/0!
+expect	Z5	caught
+expect	Z6	#NUM!
+
+case	div
+cell	Z1	=7/2
+expect	Z1	3.5
+
+case	third
+cell	Z1	=1/3
+expect	Z1	0.3333333333
+
+case	float_noise
+cell	Z1	=0.1+0.2
+expect	Z1	0.3
+
+case	exp_literal
+cell	Z1	=1E3
+expect	Z1	1000
+
+case	neg_group
+cell	Z1	=-(2+3)
+expect	Z1	-5
+
+case	left_assoc_sub
+cell	Z1	=10-2-3
+expect	Z1	5
+
+case	left_assoc_pow
+cell	Z1	=2^3^2
+expect	Z1	64
+
+case	unary_pow
+cell	Z1	=-2^2
+expect	Z1	4
+
+case	spaces
+cell	Z1	= 1 + 2 
+expect	Z1	3
+
+case	concat
+cell	Z1	="a"&"b"
+expect	Z1	ab
+
+case	concat_num
+cell	Z1	="x"&1.5
+expect	Z1	x1.5
+
+case	len
+cell	Z1	=LEN("hello")
+expect	Z1	5
+
+case	upper
+cell	Z1	=UPPER("abc")
+expect	Z1	ABC
+
+case	lower
+cell	Z1	=LOWER("ABC")
+expect	Z1	abc
+
+case	concatenate
+cell	Z1	=CONCATENATE("a",1,"b")
+expect	Z1	a1b
+
+case	lt
+cell	Z1	=1<2
+expect	Z1	TRUE
+
+case	str_cmp_ci
+cell	Z1	="a"<"B"
+expect	Z1	TRUE
+
+case	eq_num
+cell	Z1	=2=2.0
+expect	Z1	TRUE
+
+case	ne
+cell	Z1	=1<>1
+expect	Z1	FALSE
+
+case	ge
+cell	Z1	=3>=3
+expect	Z1	TRUE
+
+case	sum_args
+cell	Z1	=SUM(1,2,3)
+expect	Z1	6
+
+case	sum_empty
+cell	Z1	=SUM()
+expect	Z1	0
+
+case	max_empty
+cell	Z1	=MAX()
+expect	Z1	0
+
+case	product
+cell	Z1	=PRODUCT(2,3,4)
+expect	Z1	24
+
+case	abs
+cell	Z1	=ABS(-4)
+expect	Z1	4
+
+case	sqrt
+cell	Z1	=SQRT(16)
+expect	Z1	4
+
+case	round
+cell	Z1	=ROUND(3.14159,2)
+expect	Z1	3.14
+
+case	round_half
+cell	Z1	=ROUND(2.5)
+expect	Z1	3
+
+case	mod
+cell	Z1	=MOD(10,3)
+expect	Z1	1
+
+case	power
+cell	Z1	=POWER(2,8)
+expect	Z1	256
+
+case	if_else
+cell	Z1	=IF(1>2,"y","n")
+expect	Z1	n
+
+case	if_no_else
+cell	Z1	=IF(1>2,"y")
+expect	Z1	FALSE
+
+case	and
+cell	Z1	=AND(1,0)
+expect	Z1	FALSE
+
+case	or
+cell	Z1	=OR(1,0)
+expect	Z1	TRUE
+
+case	not
+cell	Z1	=NOT(0)
+expect	Z1	TRUE
+
+case	div_zero
+cell	Z1	=1/0
+expect	Z1	#DIV/0!
+
+case	unknown_fn
+cell	Z1	=NOPE(1)
+expect	Z1	#NAME?
+
+case	text_times
+cell	Z1	="x"*2
+expect	Z1	#VALUE!
+
+case	syntax
+cell	Z1	=1+
+expect	Z1	#ERR!
+
+case	sqrt_neg
+cell	Z1	=SQRT(-4)
+expect	Z1	#NUM!
+
+case	unknown_name
+cell	Z1	=FOO
+expect	Z1	#NAME?
+
+case	ref_arith
+cell	A1	2
+cell	A2	3
+cell	A3	=A1*A2+1
+expect	A3	7
+
+case	abs_refs
+cell	A1	5
+cell	B1	=$A$1+1
+expect	B1	6
+
+case	lower_case_ref
+cell	A1	5
+cell	B1	=a1+1
+expect	B1	6
+
+case	empty_ref
+cell	B1	=A1+4
+expect	B1	4
+
+case	text_ref
+cell	A1	hello
+cell	B1	=A1
+expect	B1	hello
+
+case	bool_cell
+cell	A1	TRUE
+cell	B1	=A1+1
+expect	A1	TRUE
+expect	B1	2
+
+case	range_ignores_text
+cell	A1	1
+cell	A2	x
+cell	A3	3
+cell	B1	=SUM(A1:A3)
+cell	B2	=COUNT(A1:A3)
+cell	B3	=COUNTA(A1:A3)
+expect	B1	4
+expect	B2	2
+expect	B3	3
+
+case	avg_min_max
+cell	A1	2
+cell	A2	4
+cell	A3	9
+cell	B1	=AVERAGE(A1:A3)
+cell	B2	=MIN(A1:A3)
+cell	B3	=MAX(A1:A3)
+expect	B1	5
+expect	B2	2
+expect	B3	9
+
+case	avg_empty
+cell	B1	=AVERAGE(A1:A3)
+expect	B1	#DIV/0!
+
+case	error_in_range
+cell	A1	=1/0
+cell	A2	3
+cell	B1	=SUM(A1:A2)
+expect	B1	#DIV/0!
+
+case	error_propagates
+cell	A1	=1/0
+cell	B1	=A1+1
+expect	B1	#DIV/0!
+
+case	range_reversed
+cell	A1	1
+cell	A2	2
+cell	B1	=SUM(A2:A1)
+expect	B1	3
+
+case	circular
+cell	A1	=A1+1
+expect	A1	#CIRC!
+
+case	two_cycle
+cell	A1	=B1
+cell	B1	=A1
+expect	A1	#CIRC!
+
+case	long_chain
+cell	A1	1
+cell	A2	=A1+1
+cell	A3	=A2+1
+cell	A4	=A3+1
+cell	A5	=A4+1
+cell	A6	=A5+1
+cell	A7	=A6+1
+cell	A8	=A7+1
+cell	A9	=A8+1
+cell	A10	=A9+1
+cell	A11	=A10+1
+cell	A12	=A11+1
+cell	A13	=A12+1
+cell	A14	=A13+1
+cell	A15	=A14+1
+cell	A16	=A15+1
+cell	A17	=A16+1
+cell	A18	=A17+1
+cell	A19	=A18+1
+cell	A20	=A19+1
+cell	A21	=A20+1
+cell	A22	=A21+1
+cell	A23	=A22+1
+cell	A24	=A23+1
+cell	A25	=A24+1
+cell	A26	=A25+1
+cell	A27	=A26+1
+cell	A28	=A27+1
+cell	A29	=A28+1
+cell	A30	=A29+1
+expect	A30	30
+
+case	number_cell_formats
+cell	A1	0.5
+cell	A2	-12
+cell	A3	1e2
+cell	A4	007
+expect	A1	0.5
+expect	A2	-12
+expect	A3	100
+expect	A4	7
+
+case	running_total_longer_than_old_depth_limit
+cell	A1	1
+cell	B1	=A1
+cell	A2	1
+cell	B2	=B1+A2
+cell	A3	1
+cell	B3	=B2+A3
+cell	A4	1
+cell	B4	=B3+A4
+cell	A5	1
+cell	B5	=B4+A5
+cell	A6	1
+cell	B6	=B5+A6
+cell	A7	1
+cell	B7	=B6+A7
+cell	A8	1
+cell	B8	=B7+A8
+cell	A9	1
+cell	B9	=B8+A9
+cell	A10	1
+cell	B10	=B9+A10
+cell	A11	1
+cell	B11	=B10+A11
+cell	A12	1
+cell	B12	=B11+A12
+cell	A13	1
+cell	B13	=B12+A13
+cell	A14	1
+cell	B14	=B13+A14
+cell	A15	1
+cell	B15	=B14+A15
+cell	A16	1
+cell	B16	=B15+A16
+cell	A17	1
+cell	B17	=B16+A17
+cell	A18	1
+cell	B18	=B17+A18
+cell	A19	1
+cell	B19	=B18+A19
+cell	A20	1
+cell	B20	=B19+A20
+cell	A21	1
+cell	B21	=B20+A21
+cell	A22	1
+cell	B22	=B21+A22
+cell	A23	1
+cell	B23	=B22+A23
+cell	A24	1
+cell	B24	=B23+A24
+cell	A25	1
+cell	B25	=B24+A25
+cell	A26	1
+cell	B26	=B25+A26
+cell	A27	1
+cell	B27	=B26+A27
+cell	A28	1
+cell	B28	=B27+A28
+cell	A29	1
+cell	B29	=B28+A29
+cell	A30	1
+cell	B30	=B29+A30
+cell	A31	1
+cell	B31	=B30+A31
+cell	A32	1
+cell	B32	=B31+A32
+cell	A33	1
+cell	B33	=B32+A33
+cell	A34	1
+cell	B34	=B33+A34
+cell	A35	1
+cell	B35	=B34+A35
+cell	A36	1
+cell	B36	=B35+A36
+cell	A37	1
+cell	B37	=B36+A37
+cell	A38	1
+cell	B38	=B37+A38
+cell	A39	1
+cell	B39	=B38+A39
+cell	A40	1
+cell	B40	=B39+A40
+cell	A41	1
+cell	B41	=B40+A41
+cell	A42	1
+cell	B42	=B41+A42
+cell	A43	1
+cell	B43	=B42+A43
+cell	A44	1
+cell	B44	=B43+A44
+cell	A45	1
+cell	B45	=B44+A45
+cell	A46	1
+cell	B46	=B45+A46
+cell	A47	1
+cell	B47	=B46+A47
+cell	A48	1
+cell	B48	=B47+A48
+cell	A49	1
+cell	B49	=B48+A49
+cell	A50	1
+cell	B50	=B49+A50
+cell	A51	1
+cell	B51	=B50+A51
+cell	A52	1
+cell	B52	=B51+A52
+cell	A53	1
+cell	B53	=B52+A53
+cell	A54	1
+cell	B54	=B53+A54
+cell	A55	1
+cell	B55	=B54+A55
+cell	A56	1
+cell	B56	=B55+A56
+cell	A57	1
+cell	B57	=B56+A57
+cell	A58	1
+cell	B58	=B57+A58
+cell	A59	1
+cell	B59	=B58+A59
+cell	A60	1
+cell	B60	=B59+A60
+cell	A61	1
+cell	B61	=B60+A61
+cell	A62	1
+cell	B62	=B61+A62
+cell	A63	1
+cell	B63	=B62+A63
+cell	A64	1
+cell	B64	=B63+A64
+cell	A65	1
+cell	B65	=B64+A65
+cell	A66	1
+cell	B66	=B65+A66
+cell	A67	1
+cell	B67	=B66+A67
+cell	A68	1
+cell	B68	=B67+A68
+cell	A69	1
+cell	B69	=B68+A69
+cell	A70	1
+cell	B70	=B69+A70
+cell	A71	1
+cell	B71	=B70+A71
+cell	A72	1
+cell	B72	=B71+A72
+cell	A73	1
+cell	B73	=B72+A73
+cell	A74	1
+cell	B74	=B73+A74
+cell	A75	1
+cell	B75	=B74+A75
+cell	A76	1
+cell	B76	=B75+A76
+cell	A77	1
+cell	B77	=B76+A77
+cell	A78	1
+cell	B78	=B77+A78
+cell	A79	1
+cell	B79	=B78+A79
+cell	A80	1
+cell	B80	=B79+A80
+cell	A81	1
+cell	B81	=B80+A81
+cell	A82	1
+cell	B82	=B81+A82
+cell	A83	1
+cell	B83	=B82+A83
+cell	A84	1
+cell	B84	=B83+A84
+cell	A85	1
+cell	B85	=B84+A85
+cell	A86	1
+cell	B86	=B85+A86
+cell	A87	1
+cell	B87	=B86+A87
+cell	A88	1
+cell	B88	=B87+A88
+cell	A89	1
+cell	B89	=B88+A89
+cell	A90	1
+cell	B90	=B89+A90
+cell	A91	1
+cell	B91	=B90+A91
+cell	A92	1
+cell	B92	=B91+A92
+cell	A93	1
+cell	B93	=B92+A93
+cell	A94	1
+cell	B94	=B93+A94
+cell	A95	1
+cell	B95	=B94+A95
+cell	A96	1
+cell	B96	=B95+A96
+cell	A97	1
+cell	B97	=B96+A97
+cell	A98	1
+cell	B98	=B97+A98
+cell	A99	1
+cell	B99	=B98+A99
+cell	A100	1
+cell	B100	=B99+A100
+cell	A101	1
+cell	B101	=B100+A101
+cell	A102	1
+cell	B102	=B101+A102
+cell	A103	1
+cell	B103	=B102+A103
+cell	A104	1
+cell	B104	=B103+A104
+cell	A105	1
+cell	B105	=B104+A105
+cell	A106	1
+cell	B106	=B105+A106
+cell	A107	1
+cell	B107	=B106+A107
+cell	A108	1
+cell	B108	=B107+A108
+cell	A109	1
+cell	B109	=B108+A109
+cell	A110	1
+cell	B110	=B109+A110
+cell	A111	1
+cell	B111	=B110+A111
+cell	A112	1
+cell	B112	=B111+A112
+cell	A113	1
+cell	B113	=B112+A113
+cell	A114	1
+cell	B114	=B113+A114
+cell	A115	1
+cell	B115	=B114+A115
+cell	A116	1
+cell	B116	=B115+A116
+cell	A117	1
+cell	B117	=B116+A117
+cell	A118	1
+cell	B118	=B117+A118
+cell	A119	1
+cell	B119	=B118+A119
+cell	A120	1
+cell	B120	=B119+A120
+expect	B41	41
+expect	B42	42
+expect	B120	120
+
+case	cumulative_sum_ranges
+cell	A1	2
+cell	A2	3
+cell	A3	5
+cell	C1	=SUM(A$1:A1)
+cell	C2	=SUM(A$1:A2)
+cell	C3	=SUM(A$1:A3)
+cell	D1	=C3*C1
+expect	C3	10
+expect	D1	20
+
+case	indirect_cycle
+cell	A1	=B1+1
+cell	B1	=C1+1
+cell	C1	=A1+1
+expect	A1	#CIRC!
+expect	B1	#CIRC!
+expect	C1	#CIRC!
+
+case	cycle_through_range
+cell	A1	1
+cell	A2	=SUM(A1:A3)
+cell	A3	2
+expect	A2	#CIRC!
+
+case	cell_beside_a_cycle_is_unaffected
+cell	A1	=B1
+cell	B1	=A1
+cell	C1	7
+cell	D1	=C1*2
+expect	D1	14
+expect	A1	#CIRC!
+
+# ---- Function library (round 51). Expected values are Excel's / LibreOffice's.
+
+case	errors_stay_in_their_argument
+cell	A1	0
+cell	Z1	=IF(A1=0,"none",1/A1)
+cell	Z2	=IFERROR(1/A1,"div")
+cell	Z3	=IFERROR(SUM(1,2),"x")
+cell	Z4	=ISERROR(1/0)
+cell	Z5	=IF(TRUE,1,(1/0+2)*3)
+cell	Z6	=IFNA(VLOOKUP("q",A1:A1,1,FALSE),"missing")
+cell	Z7	=AND(1,1/0)
+expect	Z1	none
+expect	Z2	div
+expect	Z3	3
+expect	Z4	TRUE
+expect	Z5	1
+expect	Z6	missing
+expect	Z7	#DIV/0!
+
+case	syntax_error_stays_fatal
+cell	Z1	=IFERROR(1+,2)
+expect	Z1	#ERR!
+
+case	rounding
+cell	Z1	=ROUNDUP(3.2,0)
+cell	Z2	=ROUNDUP(-3.2,0)
+cell	Z3	=ROUNDDOWN(3.99,1)
+cell	Z4	=ROUNDUP(0.1+0.2,1)
+cell	Z5	=TRUNC(-4.7)
+cell	Z6	=INT(-4.3)
+cell	Z7	=CEILING(4.1,0.5)
+cell	Z8	=FLOOR(4.9,2)
+cell	Z9	=MOD(-7,3)
+cell	Z10	=MOD(7,0)
+cell	Z11	=SIGN(-2)
+expect	Z1	4
+expect	Z2	-4
+expect	Z3	3.9
+expect	Z4	0.3
+expect	Z5	-4
+expect	Z6	-5
+expect	Z7	4.5
+expect	Z8	4
+expect	Z9	2
+expect	Z10	#DIV/0!
+expect	Z11	-1
+
+case	math
+cell	Z1	=EXP(0)
+cell	Z2	=LN(1)
+cell	Z3	=LOG(1000)
+cell	Z4	=LOG(8,2)
+cell	Z5	=LOG10(0.01)
+cell	Z6	=ROUND(PI(),4)
+cell	Z7	=LN(0)
+expect	Z1	1
+expect	Z2	0
+expect	Z3	3
+expect	Z4	3
+expect	Z5	-2
+expect	Z6	3.1416
+expect	Z7	#NUM!
+
+case	statistics
+cell	A1	2
+cell	A2	4
+cell	A3	4
+cell	A4	4
+cell	A5	5
+cell	A6	5
+cell	A7	7
+cell	A8	9
+cell	A9	text
+cell	Z1	=MEDIAN(A1:A9)
+cell	Z2	=ROUND(STDEV(A1:A8),6)
+cell	Z3	=STDEVP(A1:A8)
+cell	Z4	=VAR.P(A1:A8)
+cell	Z5	=COUNTBLANK(A1:A10)
+cell	Z6	=SUMPRODUCT(A1:A3,A4:A6)
+cell	Z7	=MEDIAN(A1:A4)
+expect	Z1	4.5
+expect	Z2	2.13809
+expect	Z3	2
+expect	Z4	4
+expect	Z5	1
+expect	Z6	48
+expect	Z7	4
+
+case	conditional_sums
+cell	A1	apple
+cell	A2	banana
+cell	A3	apricot
+cell	A4	cherry
+cell	A5
+cell	B1	10
+cell	B2	20
+cell	B3	30
+cell	B4	40
+cell	B5	50
+cell	Z1	=SUMIF(A1:A5,"ap*",B1:B5)
+cell	Z2	=COUNTIF(B1:B5,">=30")
+cell	Z3	=SUMIF(B1:B5,">25")
+cell	Z4	=AVERAGEIF(A1:A5,"<>banana",B1:B5)
+cell	Z5	=COUNTIF(A1:A5,"")
+cell	Z6	=SUMIFS(B1:B5,A1:A5,"a*",B1:B5,"<20")
+cell	Z7	=COUNTIFS(A1:A5,"?????",B1:B5,">5")
+cell	Z8	=COUNTIF(A1:A5,"APPLE")
+cell	Z9	=AVERAGEIF(B1:B5,">100")
+cell	Z10	=COUNTIF(B1:B5,30)
+expect	Z1	40
+expect	Z2	3
+expect	Z3	120
+expect	Z4	32.5
+expect	Z5	1
+expect	Z6	10
+expect	Z7	1
+expect	Z8	1
+expect	Z9	#DIV/0!
+expect	Z10	1
+
+case	lookups
+cell	A1	Pens
+cell	A2	Ink
+cell	A3	Paper
+cell	B1	12
+cell	B2	8
+cell	B3	30
+cell	D1	0
+cell	D2	50
+cell	D3	100
+cell	E1	F
+cell	E2	C
+cell	E3	A
+cell	Z1	=VLOOKUP("ink",A1:B3,2,FALSE)
+cell	Z2	=VLOOKUP(75,D1:E3,2)
+cell	Z3	=VLOOKUP("pen",A1:B3,2,FALSE)
+cell	Z4	=VLOOKUP("Paper",A1:B3,3,FALSE)
+cell	Z5	=MATCH("paper",A1:A3,0)
+cell	Z6	=MATCH(60,D1:D3)
+cell	Z7	=INDEX(A1:B3,3,2)
+cell	Z8	=INDEX(A1:B3,MATCH("Ink",A1:A3,0),2)
+cell	Z9	=XLOOKUP("Paper",A1:A3,B1:B3)
+cell	Z10	=XLOOKUP("Glue",A1:A3,B1:B3,"none")
+cell	Z11	=HLOOKUP("Ink",A1:A3,1,FALSE)
+cell	Z12	=VLOOKUP("P*r",A1:B3,2,FALSE)
+cell	Z13	=INDEX(D1:D3,4)
+cell	Z14	=ROWS(A1:B3)*10+COLUMNS(A1:B3)
+cell	Z15	=VLOOKUP(-1,D1:E3,2)
+expect	Z1	8
+expect	Z2	C
+expect	Z3	#N/A
+expect	Z4	#REF!
+expect	Z5	3
+expect	Z6	2
+expect	Z7	30
+expect	Z8	8
+expect	Z9	30
+expect	Z10	none
+expect	Z11	#N/A
+expect	Z12	30
+expect	Z13	#REF!
+expect	Z14	32
+expect	Z15	#N/A
+
+case	text_functions
+cell	A1	  Hello   World  
+cell	Z1	=TRIM(A1)
+cell	Z2	=LEFT("spreadsheet",6)
+cell	Z3	=RIGHT("spreadsheet",5)
+cell	Z4	=MID("spreadsheet",7,3)
+cell	Z5	=FIND("e","spreadsheet")
+cell	Z6	=SEARCH("SHEET","spreadsheet")
+cell	Z7	=FIND("E","spreadsheet")
+cell	Z8	=SUBSTITUTE("a-b-c","-","+")
+cell	Z9	=SUBSTITUTE("a-b-c","-","+",2)
+cell	Z10	=REPT("ab",3)
+cell	Z11	=TEXTJOIN(", ",TRUE,"x","","y")
+cell	Z12	=VALUE(" 12.5 ")
+cell	Z13	=EXACT("a","A")
+cell	Z14	=PROPER("hello wORLD")
+cell	Z15	=LEFT("abc")
+cell	Z16	=MID("abc",5,2)
+cell	Z17	=VALUE("x")
+cell	Z18	=CHOOSE(2,"a","b","c")
+expect	Z1	Hello World
+expect	Z2	spread
+expect	Z3	sheet
+expect	Z4	she
+expect	Z5	4
+expect	Z6	7
+expect	Z7	#VALUE!
+expect	Z8	a+b+c
+expect	Z9	a-b+c
+expect	Z10	ababab
+expect	Z11	x, y
+expect	Z12	12.5
+expect	Z13	FALSE
+expect	Z14	Hello World
+expect	Z15	a
+expect	Z16	
+expect	Z17	#VALUE!
+expect	Z18	b
+
+case	information
+cell	A1	5
+cell	A2	text
+cell	Z1	=ISBLANK(A3)
+cell	Z2	=ISBLANK(A1)
+cell	Z3	=ISNUMBER(A1)
+cell	Z4	=ISTEXT(A2)
+cell	Z5	=ISNA(MATCH(9,A1:A1,0))
+cell	Z6	=ISLOGICAL(TRUE)
+expect	Z1	TRUE
+expect	Z2	FALSE
+expect	Z3	TRUE
+expect	Z4	TRUE
+expect	Z5	TRUE
+expect	Z6	TRUE
+
+case	dates
+cell	Z1	=DATE(2024,2,29)
+cell	Z2	=YEAR(45351)
+cell	Z3	=MONTH(45351)
+cell	Z4	=DAY(45351)
+cell	Z5	=DATE(2024,14,1)
+cell	Z6	=DATE(2024,1,0)
+cell	Z7	=WEEKDAY(DATE(2024,1,1))
+cell	Z8	=DATE(1900,3,1)
+cell	Z9	=DAY(DATE(2023,12,31)+1)
+expect	Z1	45351
+expect	Z2	2024
+expect	Z3	2
+expect	Z4	29
+expect	Z5	45689
+expect	Z6	45291
+expect	Z7	2
+expect	Z8	61
+expect	Z9	1
+
+case	date_values_compute
+cell	A1	=DATE(2024,3,1)
+cell	A2	=A1-DATE(2024,2,1)
+cell	A3	=TEXTJOIN("/",TRUE,YEAR(A1),MONTH(A1),DAY(A1))
+expect	A1	45352
+expect	A2	29
+expect	A3	2024/3/1
+
+case	empty_cells_like_excel
+cell	A2	=""
+cell	Z1	=A1=""
+cell	Z2	=A1=0
+cell	Z3	=A1+5
+cell	Z4	=A1
+cell	Z5	=IF(A1="","empty","full")
+cell	Z6	=COUNT(A1)
+cell	Z7	=A1&"x"
+cell	Z8	=A2=""
+cell	Z9	=ISBLANK(A2)
+cell	Z10	=ISBLANK(A1)
+cell	Z11	=A1=FALSE
+expect	Z1	TRUE
+expect	Z2	TRUE
+expect	Z3	5
+expect	Z4	0
+expect	Z5	empty
+expect	Z6	0
+expect	Z7	x
+expect	Z8	TRUE
+expect	Z9	FALSE
+expect	Z10	TRUE
+expect	Z11	TRUE
+
+case	datevalue_forms
+cell	A1	=DATEVALUE("2026-03-14")
+cell	A2	=DATEVALUE("3/14/2026")
+cell	A3	=DATEVALUE("14 March 2026")
+cell	A4	=DATEVALUE("March 14, 2026")
+cell	A5	=DATEVALUE("2026MARCH14")
+cell	A6	=DATEVALUE("2022"&"JANUARY"&1)
+cell	A7	=DATEVALUE("2/30/2026")
+cell	A8	=DATEVALUE("hello")
+cell	A9	=DATEVALUE("1/2/29")
+expect	A1	46095
+expect	A2	46095
+expect	A3	46095
+expect	A4	46095
+expect	A5	46095
+expect	A6	44562
+expect	A7	#VALUE!
+expect	A8	#VALUE!
+expect	A9	47120
+
+case	eomonth
+cell	A1	=EOMONTH(DATE(2024,1,15),1)
+cell	A2	=EOMONTH(DATE(2023,1,31),1)
+cell	A3	=EOMONTH(DATE(2026,3,14),-3)
+cell	A4	=EOMONTH(DATE(2026,12,1),0)-EOMONTH(DATE(2026,12,1),-1)
+cell	A5	=DAY(EOMONTH(DATE(2025,11,3),3))
+expect	A1	45351
+expect	A2	44985
+expect	A3	46022
+expect	A4	31
+expect	A5	28
+
+case	value_of_empty_text_is_zero
+cell	A1	=VALUE("")
+cell	A2	=IF(OR(B1="",VALUE(B1)>3),"",1)
+cell	B1	=""
+expect	A1	0
+expect	A2	
+case	error literals left by deleted references
+cell	A1	=#REF!+1
+cell	A2	=IFERROR(#REF!,"gone")
+cell	A3	=#n/a
+cell	A4	=ISERROR(#DIV/0!)
+expect	A1	#REF!
+expect	A2	gone
+expect	A3	#N/A
+expect	A4	TRUE
