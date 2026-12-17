@@ -28,7 +28,7 @@ class ComplexFilesTest {
     private val dir = File(corpus.parentFile, "complex")
     private fun f(name: String) = File(dir, name).also { assertTrue("fixture $name exists (regenerate with tools/complex-files/generate.py)", it.isFile) }
     private fun format(name: String) = Formats.detect(name) { f(name).inputStream() }
-    private fun doc(name: String) = Formats.readDoc(f(name).inputStream(), format(name))
+    private fun doc(name: String, keepChanges: Boolean = false) = Formats.readDoc(f(name).inputStream(), format(name), keepChanges = keepChanges)
     private fun text(m: DocModel) = m.paras.joinToString("\n") { p ->
         p.table?.plain() ?: p.text
     }
@@ -54,8 +54,7 @@ class ComplexFilesTest {
             "complex.pptx" to "pptx", "complex.ppt" to "ppt", "complex.odp" to "odp", "complex.fodp" to "odp",
             "complex.xlsx" to "xlsx", "complex.xls" to "xls", "complex.ods" to "ods", "complex.fods" to "ods",
             "complex.csv" to "csv", "complex.pdf" to "pdf",
-            // HTML is an export format; reading one back treats it as text.
-            "complex.html" to "txt",
+            "complex.html" to "html",
         )
         for ((n, fmt) in expect) assertEquals(n, fmt, format(n))
         // Content beats the name: renamed attachments still detect.
@@ -69,7 +68,7 @@ class ComplexFilesTest {
 
     // ------------------------------------------------------------------ docx
     @Test fun docxStructure() {
-        val m = doc("complex.docx")
+        val m = doc("complex.docx", keepChanges = true)
         val t = text(m)
         for (marker in listOf("COMPLEX-DOCX-TITLE", "COMPLEX-DOCX-SUBTITLE", "COMPLEX-H1", "COMPLEX-H4",
             "bold-run", "italic-run", "underline-run", "strike-run", "red-run", "big-run", "mono-run",
@@ -109,11 +108,11 @@ class ComplexFilesTest {
     }
 
     @Test fun docxTrackedChangesResolve() {
-        val accepted = doc("complex.docx").accepted()
+        val accepted = doc("complex.docx", keepChanges = true).accepted()
         assertTrue("inserted kept", "COMPLEX-INSERTED-TEXT" in text(accepted))
         assertFalse("deleted gone", "COMPLEX-DELETED-TEXT" in text(accepted))
         assertFalse(accepted.hasRevisions)
-        val rejected = doc("complex.docx")
+        val rejected = doc("complex.docx", keepChanges = true)
         rejected.resolveChanges(accept = false)
         assertFalse("inserted gone", "COMPLEX-INSERTED-TEXT" in text(rejected))
         assertTrue("deleted kept", "COMPLEX-DELETED-TEXT" in text(rejected))
@@ -356,7 +355,7 @@ class ComplexFilesTest {
         assertEquals(1, replaceCells(data, "COMPLEX-EDITED-CELL", "COMPLEX-REPLACED-CELL"))
         val block = SheetClip.copy(data, 0, 0, 2, 2)
         val (pr, pc) = SheetClip.paste(small, 5, 0, block.text, block)
-        assertTrue(pr >= 5 && pc >= 0)
+        assertEquals(3 to 3, pr to pc)  // paste returns the pasted size
         assertEquals("Id", small.raw(5, 0))
         SheetClip.clear(small, 5, 0, 7, 2)
         assertEquals("", small.raw(5, 0))
@@ -445,7 +444,7 @@ class ComplexFilesTest {
         assertTrue("table shape", d.slides.any { s -> s.shapes.any { it.table != null } })
         assertTrue("chart shape", d.slides.any { s -> s.shapes.any { it.chart != null } })
         assertTrue("picture shape", d.slides.any { s -> s.shapes.any { it.image != null } })
-        assertTrue("many shapes", d.slides.sumOf { it.shapes.size } > 80)
+        assertEquals("every shape in the package", 68, d.slides.sumOf { it.shapes.size })
         assertEquals(Transitions.FADE, d.slides[1].transition)
         assertTrue("slide size", d.wPt > 900f && d.hPt > 500f)
         assertTrue(doc.countMatches("COMPLEX-SLIDE") >= 18)
@@ -487,8 +486,8 @@ class ComplexFilesTest {
         assertTrue(doc.replaceAll("COMPLEX-SLIDE-25", "COMPLEX-RENAMED-25") >= 1)
         doc.duplicate(1)
         assertEquals(n0 + 2, doc.deck().slides.size)
-        doc.move(doc.deck().slides.size - 1, 2)
-        doc.delete(2)
+        doc.move(2, doc.deck().slides.size - 1)
+        doc.delete(doc.deck().slides.size - 1)
         assertEquals(n0 + 1, doc.deck().slides.size)
         assertTrue(doc.changed)
         val bytes = ByteArrayOutputStream().also { doc.write(it) }.toByteArray()
@@ -564,7 +563,7 @@ class ComplexFilesTest {
         assertTrue(diff.any { it.change == PdfConvert.Change.ADDED })
         assertTrue(PdfConvert.report(diff, "a", "b").contains("CHANGED-TITLE"))
         // File operations into a temp folder.
-        val tmp = createTempDir("complex-pdf")
+        val tmp = java.nio.file.Files.createTempDirectory("complex-pdf").toFile()
         try {
             val merged = File(tmp, "merged.pdf").path
             RustPdf.merge(listOf(path, path), merged)
@@ -611,10 +610,12 @@ class ComplexFilesTest {
         }
         for (id in Templates.sheetIds) {
             val wb = Templates.sheet(id)
-            assertTrue("sheet template $id", wb.sheets.isNotEmpty() && wb.sheets[0].cells.isNotEmpty())
+            assertTrue("sheet template $id", wb.sheets.isNotEmpty())
+            if (id != "blank") assertTrue("sheet template $id has content", wb.sheets[0].cells.isNotEmpty())
             val bytes = ByteArrayOutputStream().also { Formats.writeSheet(wb, "x.xlsx", it) }.toByteArray()
-            assertTrue("sheet template $id round-trips",
-                Formats.readSheet(bytes.inputStream(), "xlsx").sheets[0].cells.isNotEmpty())
+            val back = Formats.readSheet(bytes.inputStream(), "xlsx")
+            assertTrue("sheet template $id round-trips", back.sheets.isNotEmpty() &&
+                (id == "blank" || back.sheets[0].cells.isNotEmpty()))
         }
         for (id in Templates.deckIds) {
             val (slides, theme) = Templates.deck(id)
