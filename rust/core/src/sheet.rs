@@ -612,6 +612,7 @@ impl Sheet {
                 mv1(f.row).map(|r| f.row = r).is_some()
             } else {
                 f.cols = f.cols.into_iter().filter_map(|(c, v)| mv1(c).map(|nc| (nc, v))).collect();
+                f.color_cols = f.color_cols.into_iter().filter_map(|(c, colour, font)| mv1(c).map(|nc| (nc, colour, font))).collect();
                 match (mv1(f.c1).or(if f.c1 < f.c2 { Some(f.c1) } else { None }), mv1(f.c2).or(if f.c2 > f.c1 { Some(f.c2 - 1) } else { None })) {
                     (Some(a), Some(b)) if a <= b => { f.c1 = a; f.c2 = b; true }
                     _ => false,

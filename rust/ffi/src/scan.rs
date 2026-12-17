@@ -201,6 +201,32 @@ pub fn scan_table_from_image(lines_: Vec<OcrLineRec>, rgba: Vec<u8>, width: u32,
     Ok(core::scan_export::table_with_image(&lines(lines_), &rgba[..w * h * 4], w, h))
 }
 
+/// One scanned page for table export: its OCR lines and its picture (RGBA).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct ScanPageImage {
+    pub lines: Vec<OcrLineRec>,
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The tables of scanned pages as a workbook, assigning lines to cells by the ruling lines detected on each
+/// page picture (column guessing when a page has no usable ruling).
+#[uniffi::export]
+pub fn scan_table_xlsx_from_image(pages: Vec<ScanPageImage>) -> Result<Vec<u8>, CoreError> {
+    let mut rows = Vec::new();
+    for page in pages {
+        let ls = lines(page.lines);
+        if page.width == 0 || page.height == 0 {
+            rows.push(core::scan_export::table(&ls));
+        } else {
+            let (w, h) = check_rgba(&page.rgba, page.width, page.height)?;
+            rows.push(core::scan_export::table_with_image(&ls, &page.rgba[..w * h * 4], w, h));
+        }
+    }
+    core::scan_export::table_xlsx_rows(&rows).map_err(invalid)
+}
+
 #[uniffi::export]
 impl ScanPdfBuilder {
     /// Adds a page on a sheet of `sheet` size (Fit: the picture's own size at `dpi`; 0 = 595 pt wide).

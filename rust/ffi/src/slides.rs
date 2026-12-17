@@ -851,7 +851,7 @@ pub fn slide_ease(t: f32) -> f32 {
 /// 4 diagonal; the motion presets carry their own geometry, see `slide_motion_path_points`). `trigger`: 0 on click,
 /// 1 with previous, 2 after previous.
 /// `duration_ms` 0 = the effect's default.
-#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct SlideAnim {
     pub key: u32,
     pub class: u8,
@@ -859,6 +859,8 @@ pub struct SlideAnim {
     pub trigger: u8,
     pub delay_ms: u32,
     pub duration_ms: u32,
+    /// A motion path of its own, as a PowerPoint path string ("M 0 0 L .. E"); null travels the preset's path.
+    pub path: Option<String>,
 }
 
 fn class_in(c: u8) -> fx::EffectClass {
@@ -890,9 +892,7 @@ fn anim_in(a: &SlideAnim) -> fx::Anim {
         },
         delay_ms: a.delay_ms,
         duration_ms: a.duration_ms,
-        // A motion animation from here travels its preset's path; a path of its own needs a field this record
-        // does not have yet (the core keeps geometry read from a file, but it cannot cross back through here).
-        path: None,
+        path: a.path.as_deref().and_then(motion::MotionPath::from_path),
     }
 }
 fn anim_out(a: fx::Anim) -> SlideAnim {
@@ -907,6 +907,7 @@ fn anim_out(a: fx::Anim) -> SlideAnim {
         },
         delay_ms: a.delay_ms,
         duration_ms: a.duration_ms,
+        path: a.path.as_ref().map(|p| p.to_pptx_path()),
     }
 }
 
@@ -1197,14 +1198,14 @@ mod tests {
         assert_eq!((back.kind, back.duration_ms), (6, 1500));
 
         let anims = vec![
-            SlideAnim { key: 2, class: 0, effect: 2, trigger: 0, delay_ms: 0, duration_ms: 0 },
-            SlideAnim { key: 3, class: 1, effect: 2, trigger: 2, delay_ms: 0, duration_ms: 0 },
-            SlideAnim { key: 2, class: 2, effect: 0, trigger: 0, delay_ms: 0, duration_ms: 0 },
-            SlideAnim { key: 3, class: 3, effect: 2, trigger: 0, delay_ms: 0, duration_ms: 0 },
+            SlideAnim { key: 2, class: 0, effect: 2, trigger: 0, delay_ms: 0, duration_ms: 0, path: None },
+            SlideAnim { key: 3, class: 1, effect: 2, trigger: 2, delay_ms: 0, duration_ms: 0, path: None },
+            SlideAnim { key: 2, class: 2, effect: 0, trigger: 0, delay_ms: 0, duration_ms: 0, path: None },
+            SlideAnim { key: 3, class: 3, effect: 2, trigger: 0, delay_ms: 0, duration_ms: 0, path: None },
         ];
         let timing = slide_timing_pptx_xml(anims.clone());
         let back = slide_timing_from_pptx(format!("<p:sld xmlns:p=\"p\">{timing}</p:sld>"));
-        assert_eq!(back.iter().map(|a| (a.key, a.class, a.effect)).collect::<Vec<_>>(), vec![(2, 0, 2), (3, 1, 2), (2, 2, 0), (3, 3, 0)]);
+        assert_eq!(back.iter().map(|a| (a.key, a.class, a.effect)).collect::<Vec<_>>(), vec![(2, 0, 2), (3, 1, 2), (2, 2, 0), (3, 3, 2)]);
         let tl = SlideTimeline::new(anims, vec![1, 2, 3]);
         assert_eq!(tl.clicks(), 3);
         assert!(!tl.state_at(0, 0).iter().find(|s| s.key == 2).unwrap().visible);
@@ -1223,7 +1224,7 @@ mod tests {
         assert!((slide_motion_path_length(2, 0.0, 0.0, 0.0, vec![0.0, 0.0, 0.3, 0.0, 0.3, 0.1]) - 0.4).abs() < 1e-6);
         assert_eq!(slide_motion_path_pptx(0, 0.25, 0.0, 0.0, vec![]), "M 0 0 L 0.25 0 E");
         // A motion animation plays along its preset in the timeline.
-        let tl = SlideTimeline::new(vec![SlideAnim { key: 1, class: 3, effect: 1, trigger: 0, delay_ms: 0, duration_ms: 1000 }], vec![1]);
+        let tl = SlideTimeline::new(vec![SlideAnim { key: 1, class: 3, effect: 1, trigger: 0, delay_ms: 0, duration_ms: 1000, path: None }], vec![1]);
         let end = tl.state_at(1, u32::MAX)[0].clone();
         assert!(end.visible && end.dx.abs() < 1e-6 && (end.dy - 0.25).abs() < 1e-6, "{end:?}");
     }

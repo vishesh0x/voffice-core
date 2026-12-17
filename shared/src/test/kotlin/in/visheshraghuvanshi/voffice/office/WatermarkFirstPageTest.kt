@@ -36,7 +36,7 @@ class WatermarkFirstPageTest {
 
     @Test fun odt() {
         val out = ByteArrayOutputStream(); Odf.writeOdt(sample(), out)
-        java.io.File("build/firstpage.odt").writeBytes(out.toByteArray())
+        java.io.File("build").mkdirs(); java.io.File("build/firstpage.odt").writeBytes(out.toByteArray())
         val back = Odf.readOdt(ByteArrayInputStream(out.toByteArray()))
         assertEquals("Report", back.header); assertTrue(back.firstPage); assertEquals("Company confidential", back.firstFooter); assertEquals("", back.firstHeader)
     }

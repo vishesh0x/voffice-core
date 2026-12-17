@@ -297,7 +297,7 @@ fn reads_excel_shapes() {
             <row r="2" hidden="1" ht="33" customHeight="1" outlineLevel="2"><c r="A2"><v>2</v></c></row>
             <row r="5" hidden="1"/></sheetData>
             <sheetProtection sheet="1"/>
-            <autoFilter ref="A1:B2"><filterColumn colId="1"><colorFilter dxfId="1" cellColor="0"/></filterColumn></autoFilter>
+            <autoFilter ref="A1:B1"><filterColumn colId="1"><colorFilter dxfId="1" cellColor="0"/></filterColumn></autoFilter>
             <conditionalFormatting sqref="A2:A9"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting>
             <conditionalFormatting sqref="B2:B9"><cfRule type="colorScale" priority="2"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/><color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color rgb="FF63BE7B"/></colorScale></cfRule></conditionalFormatting>
             <conditionalFormatting sqref="C2:C9"><cfRule type="iconSet" priority="3"><iconSet iconSet="3TrafficLights1"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule></conditionalFormatting>

@@ -187,7 +187,7 @@ object OldRtf {
         val heading = body.copy(bold = true, before = 6f, after = 3f)
         return DocModel(paras, DocLooks(mapOf(PStyle.BODY to body, PStyle.TITLE to heading.copy(sizePt = 22f, bold = false), PStyle.H1 to heading.copy(sizePt = 18f),
             PStyle.H2 to heading.copy(sizePt = 15f), PStyle.H3 to heading.copy(sizePt = 13f), PStyle.QUOTE to body.copy(italic = true),
-            PStyle.H4 to heading.copy(sizePt = 12f, italic = true), PStyle.SUBTITLE to body.copy(color = 0xFF5A5A5A.toInt()), PStyle.CODE to body.copy(font = "Courier New", sizePt = 10f), PStyle.BULLET to body, PStyle.NUMBER to body), page = page))
+            PStyle.H4 to heading.copy(sizePt = 12f, italic = true), PStyle.H5 to heading.copy(sizePt = 11f, italic = true), PStyle.H6 to heading.copy(sizePt = 11f, color = 0xFF595959.toInt()), PStyle.SUBTITLE to body.copy(color = 0xFF5A5A5A.toInt()), PStyle.CODE to body.copy(font = "Courier New", sizePt = 10f), PStyle.BULLET to body, PStyle.NUMBER to body), page = page))
     }
 
     private const val HEX = "0123456789abcdef"

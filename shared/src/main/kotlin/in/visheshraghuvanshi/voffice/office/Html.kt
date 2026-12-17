@@ -64,11 +64,12 @@ object Html {
             val al = when (p.align) { 1 -> "text-align:center;"; 2 -> "text-align:right;"; 3 -> "text-align:justify;"; else -> "" }
             val ind = (if (p.indent > 0f) "margin-left:${p.indent}pt;" else "") + (if (p.firstLine != 0f) "text-indent:${p.firstLine}pt;" else "") + (if (p.pageBreak) "page-break-before:always;" else "")
             val style = (al + ind).let { if (it.isEmpty()) "" else " style=\"$it\"" }
-            p.image?.let { im ->
+            val im = p.image
+            if (im != null) {
                 val mime = when (im.ext.lowercase()) { "jpg", "jpeg" -> "image/jpeg"; "gif" -> "image/gif"; "webp" -> "image/webp"; else -> "image/png" }
-                sb.append("<p$style><img src=\"data:$mime;base64,${Base64.getEncoder().encodeToString(im.bytes)}\" style=\"width:${Math.round(im.frac * 100)}%\" alt=\"\"></p>\n"); continue
-            }
-            p.table?.let { t ->
+                sb.append("<p$style><img src=\"data:$mime;base64,${Base64.getEncoder().encodeToString(im.bytes)}\" style=\"width:${Math.round(im.frac * 100)}%\" alt=\"\"></p>\n")
+            } else if (p.table != null) {
+                val t = p.table!!
                 val fr = t.fractions()
                 sb.append("<table${if (t.borders) " class=\"b\"" else ""}><colgroup>${fr.joinToString("") { "<col style=\"width:${Math.round(it * 100)}%\">" }}</colgroup>")
                 t.cells.forEachIndexed { ri, r -> sb.append("<tr>"); r.forEachIndexed { ci, c ->
@@ -76,11 +77,11 @@ object Html {
                         val sh = t.shading[TableData.richKey(ri, ci)]?.let { "background:${css(it)};" } ?: ""
                         sb.append("<td${if (sp.second > 1) " colspan=\"${sp.second}\"" else ""}${if (sp.first > 1) " rowspan=\"${sp.first}\"" else ""}${if (sh.isNotEmpty()) " style=\"$sh\"" else ""}>${esc(c).replace("\n", "<br>")}</td>") }
                 }; sb.append("</tr>") }
-                sb.append("</table>\n"); continue
-            }
-            p.textBox?.let { tb ->
-                sb.append("<div style=\"border:1pt solid #888;padding:8pt;${if (tb.fill != 0) "background:${css(tb.fill)};" else ""}${if (tb.shape == 2) "border-radius:50%;" else if (tb.shape == 1) "border-radius:12pt;" else ""}\">${esc(tb.text).replace("\n", "<br>")}</div>\n"); continue
-            }
+                sb.append("</table>\n")
+            } else if (p.textBox != null) {
+                val tb = p.textBox!!
+                sb.append("<div style=\"border:1pt solid #888;padding:8pt;${if (tb.fill != 0) "background:${css(tb.fill)};" else ""}${if (tb.shape == 2) "border-radius:50%;" else if (tb.shape == 1) "border-radius:12pt;" else ""}\">${esc(tb.text).replace("\n", "<br>")}</div>\n")
+            } else {
             val anchors = m.bookmarks.filter { it.para === p }.joinToString("") { "<a id=\"${esc(it.name)}\"></a>" }
             val body = anchors + runs(p.runs, notes).ifEmpty { "<br>" }
             sb.append(when (p.style) {
@@ -90,6 +91,7 @@ object Html {
                 PStyle.CODE -> { val s = (if (!pre) "<pre>" else "") + esc(p.text); pre = true; s }
                 else -> "<p$style>$body</p>"
             }).append("\n")
+            }
         }
         if (pre) sb.append("</pre>\n"); if (open.isNotEmpty()) { closeLists(0); sb.append("\n") }
         if (notes > 0) {

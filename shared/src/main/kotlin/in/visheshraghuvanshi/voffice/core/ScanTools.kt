@@ -8,7 +8,9 @@ import documents.core.scanEdit
 import documents.core.scanPlainText
 import documents.core.scanReceiptXlsx
 import documents.core.scanTableFromImage
+import documents.core.ScanPageImage
 import documents.core.scanTableGrid
+import documents.core.scanTableXlsxFromImage
 import documents.core.scanTableXlsx
 import documents.core.scanTargetPixels
 
@@ -103,6 +105,16 @@ object ScanTools {
 
     /** The text of the pages in reading order; paragraphs apart by a blank line. */
     fun plainText(pages: List<List<OcrLine>>): String = scanPlainText(rec(pages))
+
+    /**
+     * A table workbook from pages with their pictures: lines are assigned to cells by the ruling lines detected
+     * on each picture (see [tableFromImage]); a page without a picture (null) falls back to column guessing.
+     */
+    fun tableXlsxFromImages(pages: List<Pair<List<OcrLine>, ScanPixels?>>): ByteArray =
+        scanTableXlsxFromImage(pages.map { (lines, px) ->
+            ScanPageImage(lines.map { OcrLineRec(it.text, it.l, it.t, it.r, it.b) },
+                px?.rgba ?: ByteArray(0), (px?.width ?: 0).toUInt(), (px?.height ?: 0).toUInt())
+        })
 
     /** The bytes of a file of [kind] (TEXT, WORD, TABLE or RECEIPT) made from the text of the pages. */
     fun export(kind: ScanExport, pages: List<List<OcrLine>>): ByteArray = when (kind) {

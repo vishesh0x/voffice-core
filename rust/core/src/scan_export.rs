@@ -1228,10 +1228,14 @@ fn fit_widths(sheet: &mut Sheet, widths: &[usize]) {
 /// One sheet per page ("Page 1", …) with the cells of [`table`]. Cells that read as amounts are stored as numbers (with a
 /// "#,##0.00" or "#,##0" format when written that way); the rest as text.
 pub fn table_xlsx(pages: &[Vec<OcrLine>]) -> Result<Vec<u8>, String> {
+    table_xlsx_rows(&pages.iter().map(|lines| table(lines)).collect::<Vec<_>>())
+}
+
+/// Like [`table_xlsx`], from rows of cell text already made (e.g. by [`table_with_image`]).
+pub fn table_xlsx_rows(pages: &[Vec<Vec<String>>]) -> Result<Vec<u8>, String> {
     let mut sheets = Vec::new();
-    for (p, lines) in pages.iter().enumerate() {
+    for (p, grid) in pages.iter().enumerate() {
         let mut sh = Sheet::named(&format!("Page {}", p + 1));
-        let grid = table(lines);
         let mut widths = Vec::new();
         for (r, row) in grid.iter().enumerate() {
             for (c, cell) in row.iter().enumerate() {

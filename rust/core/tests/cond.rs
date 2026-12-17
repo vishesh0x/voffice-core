@@ -9,7 +9,7 @@ pub fn sample() -> Workbook {
     for (i, (op, a, b)) in ops.iter().enumerate() {
         let r = i as u32;
         s.set(r, 0, &format!("{}", (i + 1) * 7));
-        s.cond.push(CondRule { r1: r, c1: 0, r2: r, c2: 1, op: *op, v1: a.to_string(), v2: b.to_string(), fill: 0xFFFFC7CE + i as u32, color: if i % 2 == 0 { 0xFF9C0006 } else { 0 }, bold: i % 3 == 0 });
+        s.cond.push(CondRule { r1: r, c1: 0, r2: r, c2: 1, op: *op, v1: a.to_string(), v2: b.to_string(), fill: 0xFFFFC7CE + i as u32, color: if i % 2 == 0 { 0xFF9C0006 } else { 0 }, bold: i % 3 == 0, ..Default::default() });
     }
     wb
 }

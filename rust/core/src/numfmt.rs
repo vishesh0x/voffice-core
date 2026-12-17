@@ -544,8 +544,8 @@ fn fmt_pattern(v: f64, pat: &[char]) -> String {
         None => (text.as_str(), ""),
     };
     let grouping = int_pat.contains(',');
-    // Trailing commas scale by thousands (0, shows thousands).
-    let scale = int_pat.chars().rev().take_while(|&c| c == ',').count();
+    // Trailing commas scale by thousands (0, shows thousands; 0.0,, shows millions).
+    let scale = text.chars().rev().take_while(|&c| c == ',').count();
     let v = v / 1000f64.powi(scale as i32);
     let min_int = int_pat.chars().filter(|&c| c == '0').count();
     let max_frac = frac_pat.chars().filter(|c| matches!(c, '0' | '#' | '?')).count();

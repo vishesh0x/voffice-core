@@ -601,7 +601,7 @@ fun splitDelimited(text: String, delim: Char): List<String> {
         when {
             quoted && ch == '"' && i + 1 < text.length && text[i + 1] == '"' -> { cell.append('"'); i++ }
             quoted && ch == '"' -> quoted = false
-            !quoted && ch == '"' && cell.isEmpty() -> quoted = true
+            !quoted && ch == '"' && cell.isBlank() -> { cell.clear(); quoted = true }   // a quote after spaces still quotes
             !quoted && ch == delim -> { out += cell.toString(); cell.clear() }
             else -> cell.append(ch)
         }
@@ -735,7 +735,7 @@ object SheetClip {
             when {
                 quoted && ch == '"' && i + 1 < t.length && t[i + 1] == '"' -> { cell.append('"'); i++ }
                 quoted && ch == '"' -> quoted = false
-                !quoted && ch == '"' && cell.isEmpty() -> quoted = true
+                !quoted && ch == '"' && cell.isBlank() -> { cell.clear(); quoted = true }   // a quote after spaces still quotes
                 !quoted && ch == '\t' -> { row.add(cell.toString()); cell.clear() }
                 !quoted && ch == '\n' -> { row.add(cell.toString()); cell.clear(); rows.add(row); row = ArrayList() }
                 else -> cell.append(ch)

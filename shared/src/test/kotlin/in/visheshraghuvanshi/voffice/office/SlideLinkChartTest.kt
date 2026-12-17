@@ -11,8 +11,8 @@ import java.io.File
 /**
  * Hyperlinks on slide objects and inserted charts: a link is set, changed and removed on a shape added here and on one
  * from the file, in .pptx (a:hlinkClick + an external relationship) and .odp (a presentation:event-listener), and a
- * chart of every kind inserted into .pptx reads back with its kind, categories, series and title. .odp chart insert
- * is gated off (an embedded chart document is not written yet).
+ * chart of every kind inserted into .pptx reads back with its kind, categories, series and title, and a chart
+ * inserted into .odp (embedded chart document) reads back too.
  */
 class SlideLinkChartTest {
     private val dir = File(System.getProperty("corpus.dir") ?: "src/test/resources/corpus")
@@ -95,9 +95,22 @@ class SlideLinkChartTest {
         assertEquals(listOf("Only" to listOf(1.0, 0.0, 0.0)), chart.series)
     }
 
-    @Test fun chartsOdpGatedOff() {
+    @Test fun chartsOdp() {
         val d = load("launch.odp", File(dir, "launch.odp").readBytes())
-        assertTrue(!d.supportsCharts)
-        assertNull(d.addChart(0, 0, listOf("Q1"), listOf("Sales" to listOf(1.0)), "x"))
+        assertTrue(d.supportsCharts)
+        val cats = listOf("Q1", "Q2", "Q3")
+        val series = listOf("Sales" to listOf(4.0, 7.5, 9.0))
+        val id = d.addChart(0, 0, cats, series, "Launch & growth")
+        assertNotNull(id); id!!
+        assertTrue(d.objects(0).any { it.id == id && it.kind == "chart" })
+        val back = reopen(d, "chart-launch.odp")
+        assertTrue(back.objects(0).any { it.id == id && it.kind == "chart" })
+        val chart = back.deck().slides[0].shapes.mapNotNull { it.chart }.first { it.title == "Launch & growth" }
+        assertEquals(0, chart.kind)
+        assertEquals(cats, chart.categories)
+        assertEquals(series, chart.series)
+        // nothing to plot inserts nothing
+        assertNull(d.addChart(0, 0, emptyList(), series, "x"))
+        assertNull(d.addChart(0, 0, cats, emptyList(), "x"))
     }
 }

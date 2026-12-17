@@ -343,6 +343,9 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
     let mut pict_depth: i64 = -1;
     let mut row_edges: Vec<i32> = Vec::new();
     let mut cell_border = false;
+    // Just after a table row: a \pard here ends the table (the writer's separator between two tables),
+    // while \trowd continues it with another row.
+    let mut after_row = false;
     let text_width = page.text_width();
 
     let mut k = 0usize;
@@ -438,6 +441,9 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                             }
                         }
                         "pard" => {
+                            // No emit_table here: Word puts \pard before every table row's cells, so emitting
+                            // would split one table into a table per row. end_para emits before real text.
+                            after_row = false;
                             r.align = 0;
                             r.sb0 = None;
                             r.sa0 = None;
@@ -570,6 +576,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                         "trowd" => {
                             row_edges.clear();
                             cell_border = false;
+                            after_row = false;
                         }
                         "cellx" => {
                             row_edges.push(num.unwrap_or(0));
@@ -600,6 +607,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                                 }
                                 r.row_cells = Vec::new();
                                 r.in_tbl = false;
+                                after_row = true;
                             }
                         }
                         "line" => r.put(" "),
@@ -1176,6 +1184,23 @@ mod tests {
 
     fn runs_of(rtf: &str) -> Vec<Run> {
         read(rtf.as_bytes()).unwrap().paras.into_iter().flat_map(|p| p.runs).collect()
+    }
+
+
+    #[test]
+    fn adjacent_tables_merge_like_word_rows() {
+        // Word writes \row\pard\trowd between the rows of ONE table, so back-to-back tables are
+        // indistinguishable from more rows; they merge (splitting here broke every multi-row table).
+        let rtf = concat!(
+            r"{\rtf1\ansi\pard before\par",
+            r"\trowd\cellx9026\pard\intbl one\cell\row\pard",
+            r"\trowd\cellx9026\pard\intbl two\cell\row\pard",
+            r"\pard after\par}"
+        );
+        let m = read(rtf.as_bytes()).unwrap();
+        let tables: Vec<&Table> = m.paras.iter().filter_map(|p| p.table.as_ref()).collect();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].rows, vec![vec!["one".to_string()], vec!["two".to_string()]]);
     }
 
     #[test]

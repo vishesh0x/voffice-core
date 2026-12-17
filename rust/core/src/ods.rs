@@ -337,7 +337,7 @@ fn number_pattern(n: &Node) -> String {
 fn literal_pattern(t: &str) -> String {
     if t.is_empty() {
         String::new()
-    } else if t.chars().all(|c| !c.is_alphanumeric() && c != ' ') {
+    } else if t.chars().all(|c| !c.is_alphanumeric()) {
         t.to_string()
     } else {
         format!("\"{}\"", t.replace('"', "\"\""))
@@ -969,7 +969,7 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                 Some([a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)])
             })
             .collect();
-        let mut push = |base: crate::sheet::CondRule, sh: &mut Sheet| {
+        let push = |base: crate::sheet::CondRule, sh: &mut Sheet| {
             for r in &ranges {
                 sh.cond.push(crate::sheet::CondRule { r1: r[0], c1: r[1], r2: r[2], c2: r[3], ..base.clone() });
             }
@@ -1822,7 +1822,7 @@ fn custom_number_style_xml(name: &str, text: &str) -> String {
     let (kind, body, red) = format_section_xml(sections.first().map(String::as_str).unwrap_or("General"));
     let red_props = if red { "<style:text-properties fo:color=\"#ff0000\"/>" } else { "" };
     let mut sb = format!("<number:{kind}-style style:name=\"{name}\" style:display-name=\"{}\">{red_props}{body}", esc(text));
-    if let Some(negative) = sections.get(1) {
+    if sections.get(1).is_some() {
         sb += &format!("<number:map style:condition=\"value()&lt;0\" style:apply-style-name=\"{name}n\"/>");
     }
     sb += &format!("</number:{kind}-style>");

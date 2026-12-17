@@ -107,6 +107,51 @@ object ZipFiles {
         return r.entries.map { ArchiveEntry(it.name, it.bytes) }
     }
 
+    /**
+     * [name] made unique against [taken] (case-insensitive, "a.txt" -> "a (1).txt"), and added to [taken].
+     * The name is used as given; callers pass an already-safe name.
+     */
+    fun dedupeName(name: String, taken: MutableSet<String>): String {
+        if (taken.add(name.lowercase())) return name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var i = 1
+        while (true) {
+            val cand = "$base ($i)$ext"
+            if (taken.add(cand.lowercase())) return cand
+            i++
+        }
+    }
+
+    /**
+     * Writes a zip from lazily-opened streams, copying in chunks so a large selection is never held in memory.
+     * Entries that cannot be opened are skipped; duplicate/unsafe names follow [zip]'s rules. Returns files written.
+     * (Streaming stays in Kotlin: the Rust writer takes whole entries.)
+     */
+    fun zipStreaming(entries: List<Pair<String, () -> InputStream>>, out: OutputStream): Int {
+        val taken = mutableSetOf<String>()
+        var written = 0
+        java.util.zip.ZipOutputStream(out).use { zos ->
+            val chunk = ByteArray(64 * 1024)
+            for ((rawName, open) in entries) {
+                val safe = safeEntryName(rawName) ?: continue
+                val name = dedupeName(safe, taken)
+                val input = try { open() } catch (_: Exception) { continue }
+                input.use { ins ->
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    while (true) {
+                        val n = ins.read(chunk); if (n < 0) break
+                        zos.write(chunk, 0, n)
+                    }
+                    zos.closeEntry()
+                }
+                written++
+            }
+        }
+        return written
+    }
+
     fun isZip(name: String, head: ByteArray): Boolean = documents.core.isZip(name, head)
 }
 

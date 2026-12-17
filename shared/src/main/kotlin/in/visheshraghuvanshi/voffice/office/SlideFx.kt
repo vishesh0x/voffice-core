@@ -30,8 +30,8 @@ object SlideFx {
     fun transition(kind: Int, durationMs: Int = 0, direction: Int = LEFT, advanceAfterMs: Int? = null) =
         SlideTransition(kind.toUInt(), durationMs.coerceAtLeast(0).toUInt(), direction.toUByte(), advanceAfterMs?.coerceAtLeast(0)?.toUInt())
 
-    fun anim(key: Int, cls: Int, effect: Int, trigger: Int = ON_CLICK, delayMs: Int = 0, durationMs: Int = 0) =
-        SlideAnim(key.toUInt(), cls.toUByte(), effect.toUShort(), trigger.toUByte(), delayMs.coerceAtLeast(0).toUInt(), durationMs.coerceAtLeast(0).toUInt())
+    fun anim(key: Int, cls: Int, effect: Int, trigger: Int = ON_CLICK, delayMs: Int = 0, durationMs: Int = 0, path: String? = null) =
+        SlideAnim(key.toUInt(), cls.toUByte(), effect.toUShort(), trigger.toUByte(), delayMs.coerceAtLeast(0).toUInt(), durationMs.coerceAtLeast(0).toUInt(), path)
 
     /** Entrance-only on-click animations, one click per shape: what [DeckDoc.setBuilds] means. */
     fun builds(keys: List<Int>, effects: List<Int>): List<SlideAnim> = keys.distinct().mapIndexed { i, k -> anim(k, ENTRANCE, effects.getOrElse(i) { Effects.FADE }) }

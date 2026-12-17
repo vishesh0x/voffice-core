@@ -50,9 +50,9 @@ class SheetOpsTest {
 
     @Test fun goToResolvesRefsRangesSheetsAndNames() {
         assertEquals(GoToTarget(null, 11, 1, 11, 1), resolveGoTo("b12"))
-        assertEquals(GoToTarget(null, 1, 0, 8, 2), resolveGoTo("$C$9:A2"))
-        assertEquals(GoToTarget("My data", 0, 1, 2, 3), resolveGoTo("'My data'!$B$1:D3"))
-        assertEquals(GoToTarget("Data", 0, 0, 8, 0), resolveGoTo("sales", mapOf("Sales" to "Data!$A$1:$A$9")))
+        assertEquals(GoToTarget(null, 1, 0, 8, 2), resolveGoTo("\$C\$9:A2"))
+        assertEquals(GoToTarget("My data", 0, 1, 2, 3), resolveGoTo("'My data'!\$B\$1:D3"))
+        assertEquals(GoToTarget("Data", 0, 0, 8, 0), resolveGoTo("sales", mapOf("Sales" to "Data!\$A\$1:\$A\$9")))
         assertNull(resolveGoTo("nowhere")); assertNull(resolveGoTo("")); assertNull(resolveGoTo("A0"))
     }
 

@@ -708,7 +708,7 @@ object Docx {
         val defs = HashMap<Int, String>()
         val defRe = Regex("^\\[\\^(\\d+)]:\\s?(.*)$")
         // Nested list items are indented: a tab or 2+ spaces per level (4 is usual; 2 is common too).
-        fun mdLevel(line: String): Int { val ws = line.takeWhile { it == ' ' || it == '\t' }; val cols = ws.sumOf { if (it == '\t') 4 else 1 }; return (if (cols >= 4 || cols == 0) cols / 4 else cols / 2).coerceIn(0, DocLists.MAX) }
+        fun mdLevel(line: String): Int { val ws = line.takeWhile { it == ' ' || it == '\t' }; val cols = ws.fold(0) { a, c -> a + if (c == '\t') 4 else 1 }; return (if (cols >= 4 || cols == 0) cols / 4 else cols / 2).coerceIn(0, DocLists.MAX) }
         var k = 0
         while (k < lines.size) {
             val l = lines[k]
