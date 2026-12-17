@@ -1,0 +1,1546 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<office:document xmlns:anim="urn:oasis:names:tc:opendocument:xmlns:animation:1.0" xmlns:smil="urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" xmlns:css3t="http://www.w3.org/TR/css3-text/" xmlns:grddl="http://www.w3.org/2003/g/data-view#" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xforms="http://www.w3.org/2002/xforms" xmlns:dom="http://www.w3.org/2001/xml-events" xmlns:script="urn:oasis:names:tc:opendocument:xmlns:script:1.0" xmlns:form="urn:oasis:names:tc:opendocument:xmlns:form:1.0" xmlns:math="http://www.w3.org/1998/Math/MathML" xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:ooo="http://openoffice.org/2004/office" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:ooow="http://openoffice.org/2004/writer" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:drawooo="http://openoffice.org/2010/draw" xmlns:oooc="http://openoffice.org/2004/calc" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" xmlns:tableooo="http://openoffice.org/2009/table" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:dr3d="urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0" xmlns:rpt="http://openoffice.org/2005/report" xmlns:formx="urn:openoffice:names:experimental:ooxml-odf-interop:xmlns:form:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" xmlns:officeooo="http://openoffice.org/2009/office" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:field="urn:openoffice:names:experimental:ooo-ms-interop:xmlns:field:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.presentation">
+ <office:meta><meta:generator>LibreOffice/24.2.7.2$Linux_X86_64 LibreOffice_project/420$Build-2</meta:generator><meta:document-statistic meta:object-count="97"/></office:meta>
+ <office:settings>
+  <config:config-item-set config:name="ooo:view-settings">
+   <config:config-item config:name="VisibleAreaTop" config:type="int">7938</config:config-item>
+   <config:config-item config:name="VisibleAreaLeft" config:type="int">13996</config:config-item>
+   <config:config-item config:name="VisibleAreaWidth" config:type="int">0</config:config-item>
+   <config:config-item config:name="VisibleAreaHeight" config:type="int">0</config:config-item>
+  </config:config-item-set>
+  <config:config-item-set config:name="ooo:configuration-settings">
+   <config:config-item config:name="IsPrintNotes" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="DefaultTabStop" config:type="int">1270</config:config-item>
+   <config:config-item config:name="IsPrintHandout" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="PrinterName" config:type="string"/>
+   <config:config-item config:name="PrinterSetup" config:type="base64Binary"/>
+   <config:config-item config:name="DashTableURL" config:type="string">$(brandbaseurl)/share/palette%3B$(user)/config/standard.sod</config:config-item>
+   <config:config-item config:name="PageNumberFormat" config:type="int">4</config:config-item>
+   <config:config-item-map-indexed config:name="ForbiddenCharacters">
+    <config:config-item-map-entry>
+     <config:config-item config:name="Language" config:type="string">en</config:config-item>
+     <config:config-item config:name="Country" config:type="string">US</config:config-item>
+     <config:config-item config:name="Variant" config:type="string"/>
+     <config:config-item config:name="BeginLine" config:type="string"/>
+     <config:config-item config:name="EndLine" config:type="string"/>
+    </config:config-item-map-entry>
+   </config:config-item-map-indexed>
+   <config:config-item config:name="PrinterIndependentLayout" config:type="string">low-resolution</config:config-item>
+   <config:config-item config:name="BitmapTableURL" config:type="string">$(brandbaseurl)/share/palette%3B$(user)/config/standard.sob</config:config-item>
+   <config:config-item config:name="IsPrintDate" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="SaveVersionOnClose" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="IsPrintTime" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="EmbedFonts" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="IsPrintFitPage" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="IsPrintTilePage" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="IsPrintBooklet" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="GradientTableURL" config:type="string">$(brandbaseurl)/share/palette%3B$(user)/config/standard.sog</config:config-item>
+   <config:config-item config:name="IsPrintHiddenPages" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="SaveThumbnail" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="CharacterCompressionType" config:type="short">0</config:config-item>
+   <config:config-item config:name="IsPrintPageName" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="ApplyUserData" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="ColorTableURL" config:type="string">$(brandbaseurl)/share/palette%3B$(user)/config/standard.soc</config:config-item>
+   <config:config-item config:name="IsPrintBookletBack" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="LineEndTableURL" config:type="string">$(brandbaseurl)/share/palette%3B$(user)/config/standard.soe</config:config-item>
+   <config:config-item config:name="HatchTableURL" config:type="string">$(brandbaseurl)/share/palette%3B$(user)/config/standard.soh</config:config-item>
+   <config:config-item config:name="SlidesPerHandout" config:type="short">6</config:config-item>
+   <config:config-item config:name="ParagraphSummation" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="HandoutsHorizontal" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="IsPrintDrawing" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="IsKernAsianPunctuation" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="UpdateFromTemplate" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="LoadReadonly" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="IsPrintOutline" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="IsPrintBookletFront" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="EmbedOnlyUsedFonts" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="PrinterPaperFromSetup" config:type="boolean">false</config:config-item>
+   <config:config-item config:name="EmbedLatinScriptFonts" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="EmbedAsianScriptFonts" config:type="boolean">true</config:config-item>
+   <config:config-item config:name="ImagePreferredDPI" config:type="int">0</config:config-item>
+   <config:config-item config:name="PrintQuality" config:type="int">0</config:config-item>
+   <config:config-item config:name="EmbedComplexScriptFonts" config:type="boolean">true</config:config-item>
+  </config:config-item-set>
+ </office:settings>
+ <office:scripts>
+  <office:script script:language="ooo:Basic">
+   <ooo:libraries xmlns:ooo="http://openoffice.org/2004/office" xmlns:xlink="http://www.w3.org/1999/xlink"/>
+  </office:script>
+ </office:scripts>
+ <office:font-face-decls>
+  <style:font-face style:name="DejaVu Sans" svg:font-family="&apos;DejaVu Sans&apos;" style:font-family-generic="system" style:font-pitch="variable"/>
+  <style:font-face style:name="Liberation Sans" svg:font-family="&apos;Liberation Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable"/>
+  <style:font-face style:name="Liberation Serif" svg:font-family="&apos;Liberation Serif&apos;" style:font-family-generic="roman" style:font-pitch="variable"/>
+  <style:font-face style:name="Noto Sans" svg:font-family="&apos;Noto Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable"/>
+  <style:font-face style:name="Noto Sans CJK SC" svg:font-family="&apos;Noto Sans CJK SC&apos;" style:font-family-generic="system" style:font-pitch="variable"/>
+  <style:font-face style:name="Noto Sans Devanagari" svg:font-family="&apos;Noto Sans Devanagari&apos;" style:font-family-generic="system" style:font-pitch="variable"/>
+  <style:font-face style:name="Noto Sans1" svg:font-family="&apos;Noto Sans&apos;" style:font-family-generic="system" style:font-pitch="variable"/>
+ </office:font-face-decls>
+ <office:styles>
+  <draw:gradient draw:name="Filled" draw:style="linear" draw:start-color="#ffffff" draw:end-color="#cccccc" draw:start-intensity="100%" draw:end-intensity="100%" draw:angle="30deg" draw:border="0%">
+   <loext:gradient-stop svg:offset="0" loext:color-type="rgb" loext:color-value="#ffffff"/>
+   <loext:gradient-stop svg:offset="1" loext:color-type="rgb" loext:color-value="#cccccc"/></draw:gradient>
+  <draw:gradient draw:name="Filled_20_Blue" draw:display-name="Filled Blue" draw:style="linear" draw:start-color="#729fcf" draw:end-color="#355269" draw:start-intensity="100%" draw:end-intensity="100%" draw:angle="30deg" draw:border="0%">
+   <loext:gradient-stop svg:offset="0" loext:color-type="rgb" loext:color-value="#729fcf"/>
+   <loext:gradient-stop svg:offset="1" loext:color-type="rgb" loext:color-value="#355269"/></draw:gradient>
+  <draw:gradient draw:name="Filled_20_Green" draw:display-name="Filled Green" draw:style="linear" draw:start-color="#77bc65" draw:end-color="#127622" draw:start-intensity="100%" draw:end-intensity="100%" draw:angle="30deg" draw:border="0%">
+   <loext:gradient-stop svg:offset="0" loext:color-type="rgb" loext:color-value="#77bc65"/>
+   <loext:gradient-stop svg:offset="1" loext:color-type="rgb" loext:color-value="#127622"/></draw:gradient>
+  <draw:gradient draw:name="Filled_20_Red" draw:display-name="Filled Red" draw:style="linear" draw:start-color="#ff6d6d" draw:end-color="#c9211e" draw:start-intensity="100%" draw:end-intensity="100%" draw:angle="30deg" draw:border="0%">
+   <loext:gradient-stop svg:offset="0" loext:color-type="rgb" loext:color-value="#ff6d6d"/>
+   <loext:gradient-stop svg:offset="1" loext:color-type="rgb" loext:color-value="#c9211e"/></draw:gradient>
+  <draw:gradient draw:name="Filled_20_Yellow" draw:display-name="Filled Yellow" draw:style="linear" draw:start-color="#ffde59" draw:end-color="#b47804" draw:start-intensity="100%" draw:end-intensity="100%" draw:angle="30deg" draw:border="0%">
+   <loext:gradient-stop svg:offset="0" loext:color-type="rgb" loext:color-value="#ffde59"/>
+   <loext:gradient-stop svg:offset="1" loext:color-type="rgb" loext:color-value="#b47804"/></draw:gradient>
+  <draw:gradient draw:name="Shapes" draw:style="rectangular" draw:cx="50%" draw:cy="50%" draw:start-color="#cccccc" draw:end-color="#ffffff" draw:start-intensity="100%" draw:end-intensity="100%" draw:angle="0deg" draw:border="0%">
+   <loext:gradient-stop svg:offset="0" loext:color-type="rgb" loext:color-value="#cccccc"/>
+   <loext:gradient-stop svg:offset="1" loext:color-type="rgb" loext:color-value="#ffffff"/></draw:gradient>
+  <draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="M10 0l-10 30h20z"/>
+  <style:default-style style:family="graphic">
+   <style:graphic-properties svg:stroke-color="#3465a4" draw:fill-color="#729fcf" fo:wrap-option="no-wrap"/>
+   <style:paragraph-properties style:text-autospace="ideograph-alpha" style:punctuation-wrap="simple" style:line-break="strict" style:writing-mode="lr-tb" style:font-independent-line-spacing="false">
+    <style:tab-stops/>
+   </style:paragraph-properties>
+   <style:text-properties style:use-window-font-color="true" loext:opacity="0%" style:font-name="Liberation Serif" fo:font-size="24pt" fo:language="en" fo:country="US" style:font-name-asian="DejaVu Sans" style:font-size-asian="24pt" style:language-asian="zh" style:country-asian="CN" style:font-name-complex="Noto Sans1" style:font-size-complex="24pt" style:language-complex="hi" style:country-complex="IN"/>
+  </style:default-style>
+  <style:style style:name="standard" style:family="graphic">
+   <style:graphic-properties draw:stroke="solid" svg:stroke-width="0cm" svg:stroke-color="#3465a4" draw:marker-start-width="0.2cm" draw:marker-start-center="false" draw:marker-end-width="0.2cm" draw:marker-end-center="false" draw:fill="solid" draw:fill-color="#729fcf" draw:textarea-horizontal-align="justify" fo:padding-top="0.125cm" fo:padding-bottom="0.125cm" fo:padding-left="0.25cm" fo:padding-right="0.25cm" fo:wrap-option="wrap" draw:shadow="hidden" draw:shadow-offset-x="0.2cm" draw:shadow-offset-y="0.2cm" draw:shadow-color="#808080">
+    <text:list-style style:name="standard">
+     <text:list-level-style-bullet text:level="1" text:bullet-char="●">
+      <style:list-level-properties text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="2" text:bullet-char="●">
+      <style:list-level-properties text:space-before="0.6cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="3" text:bullet-char="●">
+      <style:list-level-properties text:space-before="1.2cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="4" text:bullet-char="●">
+      <style:list-level-properties text:space-before="1.8cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="5" text:bullet-char="●">
+      <style:list-level-properties text:space-before="2.4cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="6" text:bullet-char="●">
+      <style:list-level-properties text:space-before="3cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="7" text:bullet-char="●">
+      <style:list-level-properties text:space-before="3.6cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="8" text:bullet-char="●">
+      <style:list-level-properties text:space-before="4.2cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="9" text:bullet-char="●">
+      <style:list-level-properties text:space-before="4.8cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="10" text:bullet-char="●">
+      <style:list-level-properties text:space-before="5.4cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+    </text:list-style>
+   </style:graphic-properties>
+   <style:paragraph-properties fo:margin-left="0cm" fo:margin-right="0cm" fo:margin-top="0cm" fo:margin-bottom="0cm" fo:line-height="100%" fo:text-indent="0cm"/>
+   <style:text-properties fo:font-variant="normal" fo:text-transform="none" style:use-window-font-color="true" loext:opacity="0%" style:text-outline="false" style:text-line-through-style="none" style:text-line-through-type="none" style:font-name="Liberation Sans" fo:font-family="&apos;Liberation Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable" fo:font-size="18pt" fo:font-style="normal" fo:text-shadow="none" style:text-underline-style="none" fo:font-weight="normal" style:letter-kerning="true" style:font-name-asian="Noto Sans CJK SC" style:font-family-asian="&apos;Noto Sans CJK SC&apos;" style:font-family-generic-asian="system" style:font-pitch-asian="variable" style:font-size-asian="18pt" style:font-style-asian="normal" style:font-weight-asian="normal" style:font-name-complex="Noto Sans Devanagari" style:font-family-complex="&apos;Noto Sans Devanagari&apos;" style:font-family-generic-complex="system" style:font-pitch-complex="variable" style:font-size-complex="18pt" style:font-style-complex="normal" style:font-weight-complex="normal" style:text-emphasize="none" style:font-relief="none" style:text-overline-style="none" style:text-overline-color="font-color"/>
+  </style:style>
+  <style:style style:name="objectwithoutfill" style:family="graphic" style:parent-style-name="standard">
+   <style:graphic-properties draw:fill="none"/>
+  </style:style>
+  <style:style style:name="Object_20_with_20_no_20_fill_20_and_20_no_20_line" style:display-name="Object with no fill and no line" style:family="graphic" style:parent-style-name="standard">
+   <style:graphic-properties draw:stroke="none" draw:fill="none"/>
+  </style:style>
+  <style:style style:name="Text" style:family="graphic">
+   <style:graphic-properties draw:stroke="solid" svg:stroke-color="#cccccc" draw:fill="solid" draw:fill-color="#eeeeee"/>
+   <style:text-properties style:font-name="Noto Sans" fo:font-family="&apos;Noto Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable"/>
+  </style:style>
+  <style:style style:name="A4" style:family="graphic" style:parent-style-name="Text">
+   <style:graphic-properties draw:fill="none"/>
+   <style:text-properties fo:font-size="18pt"/>
+  </style:style>
+  <style:style style:name="Title_20_A4" style:display-name="Title A4" style:family="graphic" style:parent-style-name="A4">
+   <style:graphic-properties draw:stroke="none"/>
+   <style:text-properties fo:font-size="44pt"/>
+  </style:style>
+  <style:style style:name="Heading_20_A4" style:display-name="Heading A4" style:family="graphic" style:parent-style-name="A4">
+   <style:graphic-properties draw:stroke="none"/>
+   <style:text-properties fo:font-size="24pt"/>
+  </style:style>
+  <style:style style:name="Text_20_A4" style:display-name="Text A4" style:family="graphic" style:parent-style-name="A4">
+   <style:graphic-properties draw:stroke="none"/>
+  </style:style>
+  <style:style style:name="A0" style:family="graphic" style:parent-style-name="Text">
+   <style:graphic-properties draw:fill="none"/>
+   <style:text-properties fo:font-size="48pt"/>
+  </style:style>
+  <style:style style:name="Title_20_A0" style:display-name="Title A0" style:family="graphic" style:parent-style-name="A0">
+   <style:graphic-properties draw:stroke="none"/>
+   <style:text-properties fo:font-size="96pt"/>
+  </style:style>
+  <style:style style:name="Heading_20_A0" style:display-name="Heading A0" style:family="graphic" style:parent-style-name="A0">
+   <style:graphic-properties draw:stroke="none"/>
+   <style:text-properties fo:font-size="71.9000015258789pt"/>
+  </style:style>
+  <style:style style:name="Text_20_A0" style:display-name="Text A0" style:family="graphic" style:parent-style-name="A0">
+   <style:graphic-properties draw:stroke="none"/>
+  </style:style>
+  <style:style style:name="Graphic" style:family="graphic">
+   <style:graphic-properties draw:fill="solid" draw:fill-color="#ffffff"/>
+   <style:text-properties style:font-name="Liberation Sans" fo:font-family="&apos;Liberation Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable" fo:font-size="18pt"/>
+  </style:style>
+  <style:style style:name="Shapes" style:family="graphic" style:parent-style-name="Graphic">
+   <style:graphic-properties draw:stroke="none" draw:fill="gradient" draw:fill-gradient-name="Shapes"/>
+   <style:text-properties fo:font-size="14pt" fo:font-weight="bold"/>
+  </style:style>
+  <style:style style:name="Filled" style:family="graphic" style:parent-style-name="Shapes">
+   <style:graphic-properties draw:fill="gradient" draw:fill-gradient-name="Filled"/>
+  </style:style>
+  <style:style style:name="Filled_20_Blue" style:display-name="Filled Blue" style:family="graphic" style:parent-style-name="Filled">
+   <style:graphic-properties draw:fill-gradient-name="Filled_20_Blue"/>
+   <style:text-properties fo:color="#ffffff" loext:opacity="100%"/>
+  </style:style>
+  <style:style style:name="Filled_20_Green" style:display-name="Filled Green" style:family="graphic" style:parent-style-name="Filled">
+   <style:graphic-properties draw:fill-gradient-name="Filled_20_Green"/>
+   <style:text-properties fo:color="#ffffff" loext:opacity="100%" style:font-name="Liberation Sans" fo:font-family="&apos;Liberation Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable"/>
+  </style:style>
+  <style:style style:name="Filled_20_Red" style:display-name="Filled Red" style:family="graphic" style:parent-style-name="Filled">
+   <style:graphic-properties draw:fill-gradient-name="Filled_20_Red"/>
+   <style:text-properties fo:color="#ffffff" loext:opacity="100%"/>
+  </style:style>
+  <style:style style:name="Filled_20_Yellow" style:display-name="Filled Yellow" style:family="graphic" style:parent-style-name="Filled">
+   <style:graphic-properties draw:fill-gradient-name="Filled_20_Yellow"/>
+   <style:text-properties fo:color="#ffffff" loext:opacity="100%"/>
+  </style:style>
+  <style:style style:name="Outlined" style:family="graphic" style:parent-style-name="Shapes">
+   <style:graphic-properties draw:stroke="solid" svg:stroke-width="0.081cm" svg:stroke-color="#000000" draw:fill="none"/>
+  </style:style>
+  <style:style style:name="Outlined_20_Blue" style:display-name="Outlined Blue" style:family="graphic" style:parent-style-name="Outlined">
+   <style:graphic-properties svg:stroke-color="#355269"/>
+   <style:text-properties fo:color="#355269" loext:opacity="100%"/>
+  </style:style>
+  <style:style style:name="Outlined_20_Green" style:display-name="Outlined Green" style:family="graphic" style:parent-style-name="Outlined">
+   <style:graphic-properties svg:stroke-color="#127622"/>
+   <style:text-properties fo:color="#127622" loext:opacity="100%"/>
+  </style:style>
+  <style:style style:name="Outlined_20_Red" style:display-name="Outlined Red" style:family="graphic" style:parent-style-name="Outlined">
+   <style:graphic-properties svg:stroke-color="#c9211e"/>
+   <style:text-properties fo:color="#c9211e" loext:opacity="100%"/>
+  </style:style>
+  <style:style style:name="Outlined_20_Yellow" style:display-name="Outlined Yellow" style:family="graphic" style:parent-style-name="Outlined">
+   <style:graphic-properties draw:stroke="solid" svg:stroke-color="#b47804"/>
+   <style:text-properties fo:color="#b47804" loext:opacity="100%"/>
+  </style:style>
+  <style:style style:name="Lines" style:family="graphic" style:parent-style-name="Graphic">
+   <style:graphic-properties draw:stroke="solid" svg:stroke-color="#000000" draw:fill="none"/>
+  </style:style>
+  <style:style style:name="Arrow_20_Line" style:display-name="Arrow Line" style:family="graphic" style:parent-style-name="Lines">
+   <style:graphic-properties draw:marker-start="Arrow" draw:marker-start-width="0.2cm" draw:marker-end="Arrow" draw:marker-end-width="0.2cm" draw:show-unit="true"/>
+  </style:style>
+  <style:style style:name="Arrow_20_Dashed" style:display-name="Arrow Dashed" style:family="graphic" style:parent-style-name="Lines">
+   <style:graphic-properties draw:stroke="dash"/>
+  </style:style>
+  <style:style style:name="Default-background" style:family="presentation">
+   <style:graphic-properties draw:stroke="none" draw:fill="none"/>
+   <style:text-properties style:letter-kerning="true"/>
+  </style:style>
+  <style:style style:name="Default-backgroundobjects" style:family="presentation">
+   <style:graphic-properties draw:textarea-horizontal-align="justify" draw:shadow="hidden" draw:shadow-offset-x="0.2cm" draw:shadow-offset-y="0.2cm" draw:shadow-color="#808080"/>
+   <style:text-properties style:letter-kerning="true"/>
+  </style:style>
+  <style:style style:name="Default-notes" style:family="presentation">
+   <style:graphic-properties draw:stroke="none" draw:fill="none"/>
+   <style:paragraph-properties fo:margin-left="0.6cm" fo:margin-right="0cm" fo:text-indent="-0.6cm"/>
+   <style:text-properties fo:font-variant="normal" fo:text-transform="none" style:use-window-font-color="true" loext:opacity="0%" style:text-outline="false" style:text-line-through-style="none" style:text-line-through-type="none" style:font-name="Liberation Sans" fo:font-family="&apos;Liberation Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable" fo:font-size="20pt" fo:font-style="normal" fo:text-shadow="none" style:text-underline-style="none" fo:font-weight="normal" style:letter-kerning="true" fo:background-color="transparent" style:font-name-asian="Noto Sans CJK SC" style:font-family-asian="&apos;Noto Sans CJK SC&apos;" style:font-family-generic-asian="system" style:font-pitch-asian="variable" style:font-size-asian="20pt" style:font-style-asian="normal" style:font-weight-asian="normal" style:font-name-complex="Noto Sans Devanagari" style:font-family-complex="&apos;Noto Sans Devanagari&apos;" style:font-family-generic-complex="system" style:font-pitch-complex="variable" style:font-size-complex="20pt" style:font-style-complex="normal" style:font-weight-complex="normal" style:text-emphasize="none" style:font-relief="none" style:text-overline-style="none" style:text-overline-color="font-color"/>
+  </style:style>
+  <style:style style:name="Default-outline1" style:family="presentation">
+   <style:graphic-properties draw:stroke="none" draw:fill="none" draw:auto-grow-height="false" draw:fit-to-size="false" style:shrink-to-fit="true">
+    <text:list-style style:name="Default-outline1">
+     <text:list-level-style-bullet text:level="1" text:bullet-char="●">
+      <style:list-level-properties text:space-before="0.3cm" text:min-label-width="0.9cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="2" text:bullet-char="–">
+      <style:list-level-properties text:space-before="1.5cm" text:min-label-width="0.9cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="75%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="3" text:bullet-char="●">
+      <style:list-level-properties text:space-before="2.8cm" text:min-label-width="0.8cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="4" text:bullet-char="–">
+      <style:list-level-properties text:space-before="4.2cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="75%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="5" text:bullet-char="●">
+      <style:list-level-properties text:space-before="5.4cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="6" text:bullet-char="●">
+      <style:list-level-properties text:space-before="6.6cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="7" text:bullet-char="●">
+      <style:list-level-properties text:space-before="7.8cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="8" text:bullet-char="●">
+      <style:list-level-properties text:space-before="9cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="9" text:bullet-char="●">
+      <style:list-level-properties text:space-before="10.2cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="10" text:bullet-char="●">
+      <style:list-level-properties text:space-before="11.4cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+    </text:list-style>
+   </style:graphic-properties>
+   <style:paragraph-properties fo:margin-top="0.5cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-variant="normal" fo:text-transform="none" style:use-window-font-color="true" loext:opacity="0%" style:text-outline="false" style:text-line-through-style="none" style:text-line-through-type="none" style:font-name="Liberation Sans" fo:font-family="&apos;Liberation Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable" fo:font-size="32pt" fo:font-style="normal" fo:text-shadow="none" style:text-underline-style="none" fo:font-weight="normal" style:letter-kerning="true" fo:background-color="transparent" style:font-name-asian="Noto Sans CJK SC" style:font-family-asian="&apos;Noto Sans CJK SC&apos;" style:font-family-generic-asian="system" style:font-pitch-asian="variable" style:font-size-asian="32pt" style:font-style-asian="normal" style:font-weight-asian="normal" style:font-name-complex="Noto Sans Devanagari" style:font-family-complex="&apos;Noto Sans Devanagari&apos;" style:font-family-generic-complex="system" style:font-pitch-complex="variable" style:font-size-complex="32pt" style:font-style-complex="normal" style:font-weight-complex="normal" style:text-emphasize="none" style:font-relief="none" style:text-overline-style="none" style:text-overline-color="font-color"/>
+  </style:style>
+  <style:style style:name="Default-outline2" style:family="presentation" style:parent-style-name="Default-outline1">
+   <style:paragraph-properties fo:margin-top="0.4cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-size="28pt" style:font-size-asian="28pt" style:font-size-complex="28pt"/>
+  </style:style>
+  <style:style style:name="Default-outline3" style:family="presentation" style:parent-style-name="Default-outline2">
+   <style:paragraph-properties fo:margin-top="0.3cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-size="24pt" style:font-size-asian="24pt" style:font-size-complex="24pt"/>
+  </style:style>
+  <style:style style:name="Default-outline4" style:family="presentation" style:parent-style-name="Default-outline3">
+   <style:paragraph-properties fo:margin-top="0.2cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-size="20pt" style:font-size-asian="20pt" style:font-size-complex="20pt"/>
+  </style:style>
+  <style:style style:name="Default-outline5" style:family="presentation" style:parent-style-name="Default-outline4">
+   <style:paragraph-properties fo:margin-top="0.1cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-size="20pt" style:font-size-asian="20pt" style:font-size-complex="20pt"/>
+  </style:style>
+  <style:style style:name="Default-outline6" style:family="presentation" style:parent-style-name="Default-outline5">
+   <style:paragraph-properties fo:margin-top="0.1cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-size="20pt" style:font-size-asian="20pt" style:font-size-complex="20pt"/>
+  </style:style>
+  <style:style style:name="Default-outline7" style:family="presentation" style:parent-style-name="Default-outline6">
+   <style:paragraph-properties fo:margin-top="0.1cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-size="20pt" style:font-size-asian="20pt" style:font-size-complex="20pt"/>
+  </style:style>
+  <style:style style:name="Default-outline8" style:family="presentation" style:parent-style-name="Default-outline7">
+   <style:paragraph-properties fo:margin-top="0.1cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-size="20pt" style:font-size-asian="20pt" style:font-size-complex="20pt"/>
+  </style:style>
+  <style:style style:name="Default-outline9" style:family="presentation" style:parent-style-name="Default-outline8">
+   <style:paragraph-properties fo:margin-top="0.1cm" fo:margin-bottom="0cm"/>
+   <style:text-properties fo:font-size="20pt" style:font-size-asian="20pt" style:font-size-complex="20pt"/>
+  </style:style>
+  <style:style style:name="Default-subtitle" style:family="presentation">
+   <style:graphic-properties draw:stroke="none" draw:fill="none" draw:textarea-vertical-align="middle">
+    <text:list-style style:name="Default-subtitle">
+     <text:list-level-style-bullet text:level="1" text:bullet-char="●">
+      <style:list-level-properties text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="2" text:bullet-char="●">
+      <style:list-level-properties text:space-before="0.6cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="3" text:bullet-char="●">
+      <style:list-level-properties text:space-before="1.2cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="4" text:bullet-char="●">
+      <style:list-level-properties text:space-before="1.8cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="5" text:bullet-char="●">
+      <style:list-level-properties text:space-before="2.4cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="6" text:bullet-char="●">
+      <style:list-level-properties text:space-before="3cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="7" text:bullet-char="●">
+      <style:list-level-properties text:space-before="3.6cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="8" text:bullet-char="●">
+      <style:list-level-properties text:space-before="4.2cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="9" text:bullet-char="●">
+      <style:list-level-properties text:space-before="4.8cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="10" text:bullet-char="●">
+      <style:list-level-properties text:space-before="5.4cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+    </text:list-style>
+   </style:graphic-properties>
+   <style:paragraph-properties fo:margin-left="0cm" fo:margin-right="0cm" fo:text-align="center" fo:text-indent="0cm"/>
+   <style:text-properties fo:font-variant="normal" fo:text-transform="none" style:use-window-font-color="true" loext:opacity="0%" style:text-outline="false" style:text-line-through-style="none" style:text-line-through-type="none" style:font-name="Liberation Sans" fo:font-family="&apos;Liberation Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable" fo:font-size="32pt" fo:font-style="normal" fo:text-shadow="none" style:text-underline-style="none" fo:font-weight="normal" style:letter-kerning="true" fo:background-color="transparent" style:font-name-asian="Noto Sans CJK SC" style:font-family-asian="&apos;Noto Sans CJK SC&apos;" style:font-family-generic-asian="system" style:font-pitch-asian="variable" style:font-size-asian="32pt" style:font-style-asian="normal" style:font-weight-asian="normal" style:font-name-complex="Noto Sans Devanagari" style:font-family-complex="&apos;Noto Sans Devanagari&apos;" style:font-family-generic-complex="system" style:font-pitch-complex="variable" style:font-size-complex="32pt" style:font-style-complex="normal" style:font-weight-complex="normal" style:text-emphasize="none" style:font-relief="none" style:text-overline-style="none" style:text-overline-color="font-color"/>
+  </style:style>
+  <style:style style:name="Default-title" style:family="presentation">
+   <style:graphic-properties draw:stroke="none" draw:fill="none" draw:textarea-vertical-align="middle">
+    <text:list-style style:name="Default-title">
+     <text:list-level-style-bullet text:level="1" text:bullet-char="●">
+      <style:list-level-properties text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="2" text:bullet-char="●">
+      <style:list-level-properties text:space-before="0.6cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="3" text:bullet-char="●">
+      <style:list-level-properties text:space-before="1.2cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="4" text:bullet-char="●">
+      <style:list-level-properties text:space-before="1.8cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="5" text:bullet-char="●">
+      <style:list-level-properties text:space-before="2.4cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="6" text:bullet-char="●">
+      <style:list-level-properties text:space-before="3cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="7" text:bullet-char="●">
+      <style:list-level-properties text:space-before="3.6cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="8" text:bullet-char="●">
+      <style:list-level-properties text:space-before="4.2cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="9" text:bullet-char="●">
+      <style:list-level-properties text:space-before="4.8cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+     <text:list-level-style-bullet text:level="10" text:bullet-char="●">
+      <style:list-level-properties text:space-before="5.4cm" text:min-label-width="0.6cm"/>
+      <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+     </text:list-level-style-bullet>
+    </text:list-style>
+   </style:graphic-properties>
+   <style:paragraph-properties fo:text-align="center"/>
+   <style:text-properties fo:font-variant="normal" fo:text-transform="none" style:use-window-font-color="true" loext:opacity="0%" style:text-outline="false" style:text-line-through-style="none" style:text-line-through-type="none" style:font-name="Liberation Sans" fo:font-family="&apos;Liberation Sans&apos;" style:font-family-generic="roman" style:font-pitch="variable" fo:font-size="44pt" fo:font-style="normal" fo:text-shadow="none" style:text-underline-style="none" fo:font-weight="normal" style:letter-kerning="true" fo:background-color="transparent" style:font-name-asian="Noto Sans CJK SC" style:font-family-asian="&apos;Noto Sans CJK SC&apos;" style:font-family-generic-asian="system" style:font-pitch-asian="variable" style:font-size-asian="44pt" style:font-style-asian="normal" style:font-weight-asian="normal" style:font-name-complex="Noto Sans Devanagari" style:font-family-complex="&apos;Noto Sans Devanagari&apos;" style:font-family-generic-complex="system" style:font-pitch-complex="variable" style:font-size-complex="44pt" style:font-style-complex="normal" style:font-weight-complex="normal" style:text-emphasize="none" style:font-relief="none" style:text-overline-style="none" style:text-overline-color="font-color"/>
+  </style:style>
+  <style:presentation-page-layout style:name="AL0T26">
+   <presentation:placeholder presentation:object="handout" svg:x="2.058cm" svg:y="1.743cm" svg:width="10.556cm" svg:height="-0.231cm"/>
+   <presentation:placeholder presentation:object="handout" svg:x="15.414cm" svg:y="1.743cm" svg:width="10.556cm" svg:height="-0.231cm"/>
+   <presentation:placeholder presentation:object="handout" svg:x="2.058cm" svg:y="3.612cm" svg:width="10.556cm" svg:height="-0.231cm"/>
+   <presentation:placeholder presentation:object="handout" svg:x="15.414cm" svg:y="3.612cm" svg:width="10.556cm" svg:height="-0.231cm"/>
+   <presentation:placeholder presentation:object="handout" svg:x="2.058cm" svg:y="5.481cm" svg:width="10.556cm" svg:height="-0.231cm"/>
+   <presentation:placeholder presentation:object="handout" svg:x="15.414cm" svg:y="5.481cm" svg:width="10.556cm" svg:height="-0.231cm"/>
+  </style:presentation-page-layout>
+  <style:presentation-page-layout style:name="AL1T0">
+   <presentation:placeholder presentation:object="title" svg:x="2.058cm" svg:y="1.743cm" svg:width="23.912cm" svg:height="3.507cm"/>
+   <presentation:placeholder presentation:object="subtitle" svg:x="2.058cm" svg:y="5.838cm" svg:width="23.912cm" svg:height="13.23cm"/>
+  </style:presentation-page-layout>
+ </office:styles>
+ <office:automatic-styles>
+  <style:page-layout style:name="PM0">
+   <style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="21cm" fo:page-height="29.7cm" style:print-orientation="portrait"/>
+  </style:page-layout>
+  <style:page-layout style:name="PM1">
+   <style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="28cm" fo:page-height="15.87cm" style:print-orientation="landscape"/>
+  </style:page-layout>
+  <style:style style:name="dp1" style:family="drawing-page">
+   <style:drawing-page-properties draw:background-size="border" draw:fill="none"/>
+  </style:style>
+  <style:style style:name="dp2" style:family="drawing-page">
+   <style:drawing-page-properties presentation:display-header="true" presentation:display-footer="true" presentation:display-page-number="false" presentation:display-date-time="true"/>
+  </style:style>
+  <style:style style:name="dp3" style:family="drawing-page">
+   <style:drawing-page-properties presentation:background-visible="true" presentation:background-objects-visible="true" presentation:display-footer="true" presentation:display-page-number="false" presentation:display-date-time="true"/>
+  </style:style>
+  <style:style style:name="gr1" style:family="graphic" style:parent-style-name="standard">
+   <style:graphic-properties draw:stroke="none" draw:fill="none" draw:fill-color="#ffffff" draw:auto-grow-height="false" fo:min-height="1.485cm" loext:decorative="false"/>
+   <style:paragraph-properties style:writing-mode="lr-tb"/>
+  </style:style>
+  <style:style style:name="gr2" style:family="graphic" style:parent-style-name="standard">
+   <style:graphic-properties draw:stroke="none" draw:fill="none" draw:fill-color="#ffffff" draw:textarea-vertical-align="bottom" draw:auto-grow-height="false" fo:min-height="1.485cm" loext:decorative="false"/>
+   <style:paragraph-properties style:writing-mode="lr-tb"/>
+  </style:style>
+  <style:style style:name="gr3" style:family="graphic" style:parent-style-name="standard">
+   <style:graphic-properties fo:min-height="2.25cm" loext:decorative="false"/>
+   <style:paragraph-properties style:writing-mode="lr-tb"/>
+  </style:style>
+  <style:style style:name="gr4" style:family="graphic" style:parent-style-name="standard">
+   <style:graphic-properties fo:min-height="8.75cm" loext:decorative="false"/>
+   <style:paragraph-properties style:writing-mode="lr-tb"/>
+  </style:style>
+  <style:style style:name="gr5" style:family="graphic" style:parent-style-name="standard">
+   <style:graphic-properties fo:min-height="7.75cm" loext:decorative="false"/>
+   <style:paragraph-properties style:writing-mode="lr-tb"/>
+  </style:style>
+  <style:style style:name="gr6" style:family="graphic" style:parent-style-name="standard">
+   <style:graphic-properties draw:stroke="solid" svg:stroke-color="#c00000" draw:fill="solid" draw:fill-color="#203040" loext:decorative="false"/>
+  </style:style>
+  <style:style style:name="gr7" style:family="graphic">
+   <style:graphic-properties style:protect="size" loext:decorative="false"/>
+  </style:style>
+  <style:style style:name="gr8" style:family="graphic" style:parent-style-name="Object_20_with_20_no_20_fill_20_and_20_no_20_line">
+   <style:graphic-properties draw:stroke="none" draw:fill="none" style:mirror="none" loext:decorative="false"/>
+  </style:style>
+  <style:style style:name="pr1" style:family="presentation" style:parent-style-name="Default-backgroundobjects">
+   <style:graphic-properties draw:stroke="none" draw:fill="none" draw:fill-color="#ffffff" draw:auto-grow-height="false" fo:min-height="1.485cm" loext:decorative="false"/>
+   <style:paragraph-properties style:writing-mode="lr-tb"/>
+  </style:style>
+  <style:style style:name="pr2" style:family="presentation" style:parent-style-name="Default-backgroundobjects">
+   <style:graphic-properties draw:stroke="none" draw:fill="none" draw:fill-color="#ffffff" draw:textarea-vertical-align="bottom" draw:auto-grow-height="false" fo:min-height="1.485cm" loext:decorative="false"/>
+   <style:paragraph-properties style:writing-mode="lr-tb"/>
+  </style:style>
+  <style:style style:name="pr3" style:family="presentation" style:parent-style-name="Default-notes">
+   <style:graphic-properties draw:fill-color="#ffffff" fo:min-height="13.364cm" loext:decorative="false"/>
+   <style:paragraph-properties style:writing-mode="lr-tb"/>
+  </style:style>
+  <style:style style:name="P1" style:family="paragraph">
+   <style:text-properties fo:font-size="14pt" style:font-size-asian="14pt" style:font-size-complex="14pt"/>
+  </style:style>
+  <style:style style:name="P2" style:family="paragraph">
+   <loext:graphic-properties draw:fill="none" draw:fill-color="#ffffff"/>
+   <style:text-properties fo:font-size="14pt" style:font-size-asian="14pt" style:font-size-complex="14pt"/>
+  </style:style>
+  <style:style style:name="P3" style:family="paragraph">
+   <style:paragraph-properties fo:text-align="end"/>
+   <style:text-properties fo:font-size="14pt" style:font-size-asian="14pt" style:font-size-complex="14pt"/>
+  </style:style>
+  <style:style style:name="P4" style:family="paragraph">
+   <loext:graphic-properties draw:fill="none" draw:fill-color="#ffffff"/>
+   <style:paragraph-properties fo:text-align="end"/>
+   <style:text-properties fo:font-size="14pt" style:font-size-asian="14pt" style:font-size-complex="14pt"/>
+  </style:style>
+  <style:style style:name="P5" style:family="paragraph">
+   <loext:graphic-properties draw:fill="solid" draw:fill-color="#203040"/>
+  </style:style>
+  <style:style style:name="P6" style:family="paragraph">
+   <loext:graphic-properties draw:fill-color="#ffffff"/>
+  </style:style>
+  <style:style style:name="P7" style:family="paragraph">
+   <loext:graphic-properties draw:fill="none"/>
+  </style:style>
+  <text:list-style style:name="L1">
+   <text:list-level-style-bullet text:level="1" text:bullet-char="●">
+    <style:list-level-properties text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="2" text:bullet-char="●">
+    <style:list-level-properties text:space-before="0.6cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="3" text:bullet-char="●">
+    <style:list-level-properties text:space-before="1.2cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="4" text:bullet-char="●">
+    <style:list-level-properties text:space-before="1.8cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="5" text:bullet-char="●">
+    <style:list-level-properties text:space-before="2.4cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="6" text:bullet-char="●">
+    <style:list-level-properties text:space-before="3cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="7" text:bullet-char="●">
+    <style:list-level-properties text:space-before="3.6cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="8" text:bullet-char="●">
+    <style:list-level-properties text:space-before="4.2cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="9" text:bullet-char="●">
+    <style:list-level-properties text:space-before="4.8cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="10" text:bullet-char="●">
+    <style:list-level-properties text:space-before="5.4cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+  </text:list-style>
+  <text:list-style style:name="L2">
+   <text:list-level-style-bullet text:level="1" text:bullet-char="●">
+    <style:list-level-properties text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="2" text:bullet-char="●">
+    <style:list-level-properties text:space-before="0.6cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="3" text:bullet-char="●">
+    <style:list-level-properties text:space-before="1.2cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="4" text:bullet-char="●">
+    <style:list-level-properties text:space-before="1.8cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="5" text:bullet-char="●">
+    <style:list-level-properties text:space-before="2.4cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="6" text:bullet-char="●">
+    <style:list-level-properties text:space-before="3cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="7" text:bullet-char="●">
+    <style:list-level-properties text:space-before="3.6cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="8" text:bullet-char="●">
+    <style:list-level-properties text:space-before="4.2cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="9" text:bullet-char="●">
+    <style:list-level-properties text:space-before="4.8cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="10" text:bullet-char="●">
+    <style:list-level-properties text:space-before="5.4cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+  </text:list-style>
+  <text:list-style style:name="L3">
+   <text:list-level-style-bullet text:level="1" text:bullet-char="">
+    <style:list-level-properties text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="starbats" style:font-charset="x-symbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="2" text:bullet-char="●">
+    <style:list-level-properties text:space-before="0.6cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="3" text:bullet-char="●">
+    <style:list-level-properties text:space-before="1.2cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="4" text:bullet-char="●">
+    <style:list-level-properties text:space-before="1.8cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="5" text:bullet-char="●">
+    <style:list-level-properties text:space-before="2.4cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="6" text:bullet-char="●">
+    <style:list-level-properties text:space-before="3cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="7" text:bullet-char="●">
+    <style:list-level-properties text:space-before="3.6cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="8" text:bullet-char="●">
+    <style:list-level-properties text:space-before="4.2cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="9" text:bullet-char="●">
+    <style:list-level-properties text:space-before="4.8cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+   <text:list-level-style-bullet text:level="10" text:bullet-char="●">
+    <style:list-level-properties text:space-before="5.4cm" text:min-label-width="0.6cm"/>
+    <style:text-properties fo:font-family="OpenSymbol" style:use-window-font-color="true" fo:font-size="45%"/>
+   </text:list-level-style-bullet>
+  </text:list-style>
+ </office:automatic-styles>
+ <office:master-styles>
+  <draw:layer-set>
+   <draw:layer draw:name="layout"/>
+   <draw:layer draw:name="background"/>
+   <draw:layer draw:name="backgroundobjects"/>
+   <draw:layer draw:name="controls"/>
+   <draw:layer draw:name="measurelines"/>
+  </draw:layer-set>
+  <style:handout-master presentation:presentation-page-layout-name="AL0T26" style:page-layout-name="PM0" draw:style-name="dp2">
+   <draw:page-thumbnail draw:layer="backgroundobjects" svg:width="8.999cm" svg:height="5.061cm" svg:x="1cm" svg:y="3.742cm"/>
+   <draw:page-thumbnail draw:layer="backgroundobjects" svg:width="8.999cm" svg:height="5.061cm" svg:x="1cm" svg:y="12.318cm"/>
+   <draw:page-thumbnail draw:layer="backgroundobjects" svg:width="8.999cm" svg:height="5.061cm" svg:x="1cm" svg:y="20.894cm"/>
+   <draw:page-thumbnail draw:layer="backgroundobjects" svg:width="8.999cm" svg:height="5.061cm" svg:x="11cm" svg:y="3.742cm"/>
+   <draw:page-thumbnail draw:layer="backgroundobjects" svg:width="8.999cm" svg:height="5.061cm" svg:x="11cm" svg:y="12.318cm"/>
+   <draw:page-thumbnail draw:layer="backgroundobjects" svg:width="8.999cm" svg:height="5.061cm" svg:x="11cm" svg:y="20.894cm"/>
+   <draw:frame draw:style-name="gr1" draw:text-style-name="P2" draw:layer="backgroundobjects" svg:width="9.113cm" svg:height="1.484cm" svg:x="0cm" svg:y="0cm" presentation:class="header">
+    <draw:text-box>
+     <text:p text:style-name="P1"><presentation:header/></text:p>
+    </draw:text-box>
+   </draw:frame>
+   <draw:frame draw:style-name="gr1" draw:text-style-name="P4" draw:layer="backgroundobjects" svg:width="9.113cm" svg:height="1.484cm" svg:x="11.886cm" svg:y="0cm" presentation:class="date-time">
+    <draw:text-box>
+     <text:p text:style-name="P3"><presentation:date-time/></text:p>
+    </draw:text-box>
+   </draw:frame>
+   <draw:frame draw:style-name="gr2" draw:text-style-name="P2" draw:layer="backgroundobjects" svg:width="9.113cm" svg:height="1.484cm" svg:x="0cm" svg:y="28.215cm" presentation:class="footer">
+    <draw:text-box>
+     <text:p text:style-name="P1"><presentation:footer/></text:p>
+    </draw:text-box>
+   </draw:frame>
+   <draw:frame draw:style-name="gr2" draw:text-style-name="P4" draw:layer="backgroundobjects" svg:width="9.113cm" svg:height="1.484cm" svg:x="11.886cm" svg:y="28.215cm" presentation:class="page-number">
+    <draw:text-box>
+     <text:p text:style-name="P3"><text:page-number>&lt;number&gt;</text:page-number></text:p>
+    </draw:text-box>
+   </draw:frame>
+  </style:handout-master>
+  <style:master-page style:name="Default" style:page-layout-name="PM1" draw:style-name="dp1">
+   <loext:theme loext:name="Office">
+    <loext:theme-colors loext:name="LibreOffice">
+     <loext:color loext:name="dark1" loext:color="#000000"/>
+     <loext:color loext:name="light1" loext:color="#ffffff"/>
+     <loext:color loext:name="dark2" loext:color="#000000"/>
+     <loext:color loext:name="light2" loext:color="#ffffff"/>
+     <loext:color loext:name="accent1" loext:color="#18a303"/>
+     <loext:color loext:name="accent2" loext:color="#0369a3"/>
+     <loext:color loext:name="accent3" loext:color="#a33e03"/>
+     <loext:color loext:name="accent4" loext:color="#8e03a3"/>
+     <loext:color loext:name="accent5" loext:color="#c99c00"/>
+     <loext:color loext:name="accent6" loext:color="#c9211e"/>
+     <loext:color loext:name="hyperlink" loext:color="#0000ee"/>
+     <loext:color loext:name="followed-hyperlink" loext:color="#551a8b"/>
+    </loext:theme-colors>
+   </loext:theme>
+   <draw:frame presentation:style-name="Default-title" draw:layer="backgroundobjects" svg:width="25.199cm" svg:height="2.649cm" svg:x="1.4cm" svg:y="0.633cm" presentation:class="title" presentation:placeholder="true">
+    <draw:text-box/>
+   </draw:frame>
+   <draw:frame presentation:style-name="Default-outline1" draw:layer="backgroundobjects" svg:width="25.199cm" svg:height="9.203cm" svg:x="1.4cm" svg:y="3.713cm" presentation:class="outline" presentation:placeholder="true">
+    <draw:text-box/>
+   </draw:frame>
+   <presentation:notes style:page-layout-name="PM0">
+    <draw:page-thumbnail presentation:style-name="Default-title" draw:layer="backgroundobjects" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" presentation:class="page"/>
+    <draw:frame presentation:style-name="Default-notes" draw:layer="backgroundobjects" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+     <draw:text-box/>
+    </draw:frame>
+    <draw:frame presentation:style-name="pr1" draw:text-style-name="P2" draw:layer="backgroundobjects" svg:width="9.113cm" svg:height="1.484cm" svg:x="0cm" svg:y="0cm" presentation:class="header">
+     <draw:text-box>
+      <text:p text:style-name="P1"><presentation:header/></text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame presentation:style-name="pr1" draw:text-style-name="P4" draw:layer="backgroundobjects" svg:width="9.113cm" svg:height="1.484cm" svg:x="11.886cm" svg:y="0cm" presentation:class="date-time">
+     <draw:text-box>
+      <text:p text:style-name="P3"><presentation:date-time/></text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame presentation:style-name="pr2" draw:text-style-name="P2" draw:layer="backgroundobjects" svg:width="9.113cm" svg:height="1.484cm" svg:x="0cm" svg:y="28.215cm" presentation:class="footer">
+     <draw:text-box>
+      <text:p text:style-name="P1"><presentation:footer/></text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame presentation:style-name="pr2" draw:text-style-name="P4" draw:layer="backgroundobjects" svg:width="9.113cm" svg:height="1.484cm" svg:x="11.886cm" svg:y="28.215cm" presentation:class="page-number">
+     <draw:text-box>
+      <text:p text:style-name="P3"><text:page-number>&lt;number&gt;</text:page-number></text:p>
+     </draw:text-box>
+    </draw:frame>
+   </presentation:notes>
+  </style:master-page>
+ </office:master-styles>
+ <office:body>
+  <office:presentation>
+   <draw:page draw:name="Title" draw:style-name="dp3" draw:master-page-name="Default" presentation:presentation-page-layout-name="AL1T0">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>COMPLEX-ODP-TITLE</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Subtitle नमस्ते दुनिया — यह एक जटिल परीक्षण दस्तावेज़ है।</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>🚀📊🧪👩‍💻🇮🇳</text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-1</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Bullets" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>COMPLEX-ODP-BULLETS</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Point 0 COMPLEX-ODP-P0</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 1 COMPLEX-ODP-P1</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 2 COMPLEX-ODP-P2</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 3 COMPLEX-ODP-P3</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 4 COMPLEX-ODP-P4</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 5 COMPLEX-ODP-P5</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 6 COMPLEX-ODP-P6</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 7 COMPLEX-ODP-P7</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 8 COMPLEX-ODP-P8</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Point 9 COMPLEX-ODP-P9</text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-2</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Shapes" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>COMPLEX-ODP-SHAPES</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Shapes below</text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <draw:rect draw:style-name="gr6" draw:text-style-name="P5" draw:layer="layout" svg:width="2.5cm" svg:height="1.8cm" svg:x="2cm" svg:y="11cm">
+     <text:p/>
+    </draw:rect>
+    <draw:rect draw:style-name="gr6" draw:text-style-name="P5" draw:layer="layout" svg:width="2.5cm" svg:height="1.8cm" svg:x="5cm" svg:y="11cm">
+     <text:p/>
+    </draw:rect>
+    <draw:rect draw:style-name="gr6" draw:text-style-name="P5" draw:layer="layout" svg:width="2.5cm" svg:height="1.8cm" svg:x="8cm" svg:y="11cm">
+     <text:p/>
+    </draw:rect>
+    <draw:rect draw:style-name="gr6" draw:text-style-name="P5" draw:layer="layout" svg:width="2.5cm" svg:height="1.8cm" svg:x="11cm" svg:y="11cm">
+     <text:p/>
+    </draw:rect>
+    <draw:rect draw:style-name="gr6" draw:text-style-name="P5" draw:layer="layout" svg:width="2.5cm" svg:height="1.8cm" svg:x="14cm" svg:y="11cm">
+     <text:p/>
+    </draw:rect>
+    <draw:rect draw:style-name="gr6" draw:text-style-name="P5" draw:layer="layout" svg:width="2.5cm" svg:height="1.8cm" svg:x="17cm" svg:y="11cm">
+     <text:p/>
+    </draw:rect>
+    <draw:rect draw:style-name="gr6" draw:text-style-name="P5" draw:layer="layout" svg:width="2.5cm" svg:height="1.8cm" svg:x="20cm" svg:y="11cm">
+     <text:p/>
+    </draw:rect>
+    <draw:rect draw:style-name="gr6" draw:text-style-name="P5" draw:layer="layout" svg:width="2.5cm" svg:height="1.8cm" svg:x="23cm" svg:y="11cm">
+     <text:p/>
+    </draw:rect>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="3" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Image" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>COMPLEX-ODP-IMAGE</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Picture slide</text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr8" draw:text-style-name="P7" draw:layer="layout" svg:width="12cm" svg:height="7.5cm" svg:x="2cm" svg:y="6cm">
+     <draw:image draw:mime-type="image/png">
+      <office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAoAAAAGQCAIAAACxkUZyAAAxQklEQVR4nO2dXcilVdnH1/jR
+       MEohgUJ1UG9RRqGZQ36XY01qGR0EfRx4YBYdCAlG6YHS2xtR+ZFhYZAZJQR5EjYkxWT2VjAE
+       BTIYJn1hkAQdpZFBo+J7sHu32/tzrWtd11rXuu/f72jm3mtd93r23s/ze/7XWntmzxP3vz78
+       P2fd9qGgzdFP3mtXnPrLrt/04qm/7PpNL5761etvOG7wllrsFjz6yXtbr69bfGH1AdZJ69+5
+       zdXv/Khvrv4ux3X0rqux/u8Oul9M4frqr0Th+urs1rd4m27rG30PWNeHCZpOMLtvmJLfZSp0
+       3u1t1e9/q7ZVv8NxgzfQdbC14001tiQHW2sGjcEaKPl91JYdrev3iyvW74tJt/4gx43dqeko
+       bF28ocV3aDdkt2j3phdfZg/MiGKLtxaYaXF1Oxa2r11x9fpjvGAPeFCTWm+Iwo7nF4gyxUPZ
+       kK1O045sl3bt3m48bVdgpmqvEny3HNf5++C9WzFZ+V66VvHQuINNwZGQRKN2X4x91TvDnSut
+       FI+hK+DtIuwCZfniKpW39ZdRXJemQzBAJMXOXjVtX9PiWvXrBt8twwLe0HRa7VQ2La5VuWTx
+       RneaWzxrDR3KnE9ud3e2aUEqVjYt3rlSq1kyJeDQclotLHitytbF7Sq31e4DyMF6A9WockP2
+       7VyxK14l+G7Z86oDn5l4+LH//e9SKwEAAFga/3XJ/4w9NJOAAQAAwAIEDAAAUAEEDAAAUAEE
+       DAAAUAEEDAAAUAEEDAAAUAEEDAAAUAEEDAAAUAEEDAAAUAEEDAAAUAEEDAAAUAG5gL/xjW+c
+       ffbZF1988RVXXPGXv/xlc/Fb3/rW/v37zz///P37999zzz2bi/v27fvABz6wnXjllVfu27dv
+       8+eTTjrpwIEDl1xyyUUXXfTrX/86hHDKKad0brQZs+H2228/fPjw+973vs1DjzzyyDnnnPPs
+       s89uBw8uYHuXCy+88Nvf/vbYrbds1zCx8hDC3XffvXfv3r/97W+bv951113nnHPOBRdc8O53
+       v/vxxx8fXHzkcwsAAIvnBNm0Bx544Lvf/e6RI0f27dv3ox/96KqrrnrwwQcPHz78zW9+88EH
+       HzzllFOeeOKJ97znPa94xSsOHjy4d+/e3/3ud88+++zxxx//3HPP/elPf9q7d++mzote9KKf
+       /exnIYTf/OY3V199dUeEnTFbvvrVr/7iF79429vedt11133lK185/vjjN9fHFrCt8NRTT733
+       ve89+eST3//+98fcemLlIYQf/OAH11577Q9/+MMPf/jDDzzwwH333XfkyJETTzzx5ptv/shH
+       PnL48OHBxQMAAARxAr7ttts+//nPb+Lgu971rte85jVPP/30rbfeeuutt27i4ymnnHLLLbfc
+       fPPNm/Fnn332xnBHjx4988wz+wXPOOOMxx57LPLuX/rSl2644Ybvfe97r3zlK88777zt9YkF
+       bDj55JNvueWWO+64I/7WYyv/17/+9dRTT330ox+9//77N0/IZz/72RNPPDGEcM011+zbt283
+       lwMAAHQQCviRRx5585vfvP3rXXfddeKJJz766KO7F88+++zf/va3mz9fdtllm0R4+PDhyy67
+       rF/wwQcfPOussyLvfvrpp5977rnXXXfdF7/4xd3rEwvYcuaZZ/7xj3+Mv/XYyg8fPnz55Zef
+       fvrpf/7zn48dO/bII49s9fziF7/4+9///jaXAwAA9BEKOCbePffcc3v27Nn8+dJLL/3JT34S
+       QvjpT3968ODB7Zhjx44dOHDg4osvvuOOO+6+++7BOpsxG375y19uLv7jH/844YQT/vnPf4YQ
+       brrppgMHDtx3330TC9jyzDPPbHJq59ZjRcZWfujQoe985zvnnXfeX//615///OfPPPPM5vrt
+       t99+4MCB17/+9ROLBwAAEO4Bv+51rzt69Oi5554bQnjuueeuuuqqe+655w1veMNDDz10wQUX
+       bMY89NBDb3zjGzd/fulLX3rcccdtzmq95CUv2daJ2SLtjzly5MiTTz759a9//dprrz106NDn
+       Pve5zfWvfe1rYwvY8qtf/eqMM87ol90W6TC48mefffb3v//90aNHQwiHDx++//77X/va1z78
+       8MNvectbPvGJT1x99dUve9nL4r9AAABYIcIEfM0119x0003//ve/Qwj33nvv5g+f+tSnrr/+
+       +ieffDKE8MQTT9xwww3XX3/9dsrll19+44037oZIGc8888x111136623vvOd7zzhhBMOHTq0
+       fWh6ASGEv//97/2Ls/RXfuTIkTe96U2bP7/1rW/98Y9//LGPfezTn/70008/HUK488476T8D
+       AMA0wgT8wQ9+8A9/+MP+/ftPPfXU00477c477wwhXHrppY8//vgll1yyd+/eY8eOffzjH3/H
+       O96xnXLFFVfceOONDz/88HTlY8eOXXTRRZs/X3jhhTfffPOmi7u5cv7555966qkHDx589atf
+       HUL48pe/fNlllx08ePDkk0+eWMCmwp49e55++ukbbrhhWy2S/soPHTr09re/ffPnk0466bTT
+       Ttu/f/+jjz565plnvvzlL7/yyitPOOGE7Zezu/gvfOELSbcGAIClsudVBz4z8fBj//vfpVYC
+       AACwNP7rkv8Ze4h/CQsAAKACCBgAAKACCBgAAKACCBgAAKACCBgAAKACCBgAAKACCBgAAKAC
+       CBgAAKACCBgAAKACCBgAAKACCBgAAKACCBgAAKACCBgAAKACCBgAAKACM/8dYXMc/eS9/Ytn
+       3fYhlVKyOq2UEtexK5VTp1Mts5RWHUrVXVJmNYffMk38bMkptWyWloDPuu1D/Vd60MqCUkc/
+       ea9iKUGdMPQ+1iolrmNXKqeOLttV+VmSTxStqQX2lS1JnFu0Sq2BpQl4g647O1eqC89O54oO
+       1iJTeA7F6XBJnq2pFaN1cWjfHM85/IVgJSxTwBt8RmGVOoOl6tYJeuGVb1qwwMPOiJ19xXVU
+       ShF8ZSxZwMFlFPYZqVXqdPDg8qCXOB0mV2942/01sqZWHQ/27VypflxmbSxcwBsGnSf4ptLq
+       /TrsIXur0wHnQSorsWb1DjbBN4dVCDhoH87qFPFWR1DEfx0AMQ5tV7GOadtZUGfNrEXAG7Q6
+       0t7a0Ut1p/qmMl1oO1z1n3U/zJZZx5t9O1doO1dkXQLeoKI9RZdrtbXzixjVoRENJbF4vy3S
+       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
+      </office:binary-data>
+      <text:p/>
+     </draw:image>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="4" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide5" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 5 COMPLEX-ODP-SLIDE-5</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 5 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="5" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide6" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 6 COMPLEX-ODP-SLIDE-6</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 6 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-6</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide7" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 7 COMPLEX-ODP-SLIDE-7</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 7 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="7" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide8" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 8 COMPLEX-ODP-SLIDE-8</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 8 नमस्ते दुनिया — यह एक जटिल परीक्षण दस्तावेज़ है।</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-8</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide9" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 9 COMPLEX-ODP-SLIDE-9</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 9 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="9" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide10" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 10 COMPLEX-ODP-SLIDE-10</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 10 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-10</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide11" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 11 COMPLEX-ODP-SLIDE-11</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 11 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="11" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide12" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 12 COMPLEX-ODP-SLIDE-12</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 12 नमस्ते दुनिया — यह एक जटिल परीक्षण दस्तावेज़ है।</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-12</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide13" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 13 COMPLEX-ODP-SLIDE-13</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 13 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="13" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide14" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 14 COMPLEX-ODP-SLIDE-14</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 14 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-14</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide15" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 15 COMPLEX-ODP-SLIDE-15</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 15 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="15" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide16" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 16 COMPLEX-ODP-SLIDE-16</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 16 नमस्ते दुनिया — यह एक जटिल परीक्षण दस्तावेज़ है।</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-16</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide17" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 17 COMPLEX-ODP-SLIDE-17</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 17 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="17" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide18" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 18 COMPLEX-ODP-SLIDE-18</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 18 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-18</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide19" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 19 COMPLEX-ODP-SLIDE-19</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 19 </text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:page-thumbnail draw:style-name="gr7" draw:layer="layout" svg:width="19.798cm" svg:height="11.136cm" svg:x="0.6cm" svg:y="2.257cm" draw:page-number="19" presentation:class="page"/>
+     <draw:frame presentation:style-name="pr3" draw:text-style-name="P6" draw:layer="layout" svg:width="16.799cm" svg:height="13.364cm" svg:x="2.1cm" svg:y="14.107cm" presentation:class="notes" presentation:placeholder="true">
+      <draw:text-box/>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <draw:page draw:name="Slide20" draw:style-name="dp3" draw:master-page-name="Default">
+    <draw:frame draw:style-name="gr3" draw:layer="layout" svg:width="24cm" svg:height="2.5cm" svg:x="2cm" svg:y="1cm">
+     <draw:text-box>
+      <text:p>ODP slide 20 COMPLEX-ODP-SLIDE-20</text:p>
+     </draw:text-box>
+    </draw:frame>
+    <draw:frame draw:style-name="gr4" draw:layer="layout" svg:width="24cm" svg:height="9cm" svg:x="2cm" svg:y="4cm">
+     <draw:text-box>
+      <text:list text:style-name="L3">
+       <text:list-item>
+        <text:p>Body 20 नमस्ते दुनिया — यह एक जटिल परीक्षण दस्तावेज़ है।</text:p>
+       </text:list-item>
+       <text:list-item>
+        <text:p>Detail word word word word word word word word word word word word word word word word word word word word </text:p>
+       </text:list-item>
+      </text:list>
+     </draw:text-box>
+    </draw:frame>
+    <presentation:notes draw:style-name="dp2">
+     <draw:frame draw:style-name="gr5" draw:layer="layout" svg:width="20cm" svg:height="8cm" svg:x="2cm" svg:y="2cm">
+      <draw:text-box>
+       <text:p>COMPLEX-ODP-NOTES-20</text:p>
+      </draw:text-box>
+     </draw:frame>
+    </presentation:notes>
+   </draw:page>
+   <presentation:settings presentation:mouse-visible="false"/>
+  </office:presentation>
+ </office:body>
+</office:document>
