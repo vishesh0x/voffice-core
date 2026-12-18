@@ -1447,6 +1447,7 @@ impl<'a> Reader<'a> {
             let mut td = Table::new(padded, lines, widths);
             td.rich = rich;
             td.spans = spans;
+            td.fit_spans();
             td.shading = shading;
             td.text_dir = text_dir;
             if let Some(pad) = cell_pad {

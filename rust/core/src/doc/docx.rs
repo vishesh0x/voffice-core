@@ -454,6 +454,9 @@ fn sane_page(p: PageSetup) -> PageSetup {
 
 // ------------------------------------------------------------------ reading
 
+/// The widest cell span kept. Word itself has at most 63 columns; a span of 2,000,000,000 asked for 48 GB and stopped the app.
+const MAX_SPAN: i32 = 64;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Accept,
@@ -1697,7 +1700,7 @@ impl<'a> Reader<'a> {
                     .and_then(|x| x.child("w:gridSpan"))
                     .and_then(|n| i32_of(n.attr("w:val")))
                     .unwrap_or(1)
-                    .max(1) as usize;
+                    .clamp(1, MAX_SPAN) as usize;
                 let n0 = self.out.len();
                 self.in_cell(tc, 0);
                 let ps: Vec<Para> = self.out.drain(n0..).collect();
@@ -1752,6 +1755,8 @@ impl<'a> Reader<'a> {
         let mut text_dir: Vec<((u32, u32), i32)> = Vec::new();
         let mut repeat_header = false;
         let mut cell_pad: Option<f32> = None;
+        // The row of the merge or span that starts at each column, while it can still grow down.
+        let mut merge_top: HashMap<usize, usize> = HashMap::new();
         for (r, tr) in t.kids("w:tr").enumerate() {
             if on(tr.child("w:trPr").and_then(|x| x.child("w:tblHeader"))) {
                 repeat_header = true;
@@ -1763,20 +1768,22 @@ impl<'a> Reader<'a> {
                     .and_then(|x| x.child("w:gridSpan"))
                     .and_then(|n| i32_of(n.attr("w:val")))
                     .unwrap_or(1)
-                    .max(1) as usize;
+                    .clamp(1, MAX_SPAN) as usize;
                 let vm = tc_pr.and_then(|x| x.child("w:vMerge"));
                 if vm.is_some_and(|v| v.attr("w:val") != Some("restart")) {
-                    // Covered by the merge above: grow its row span.
-                    let mut sr = r as i64 - 1;
-                    while sr >= 0 && !spans.contains_key(&(sr as u32, c as u32)) {
-                        sr -= 1;
+                    // Covered by the merge above: grow its row span. The merge that is open in this column is kept by
+                    // column, so a long merge is not looked for again row by row (20,000 rows took 6 s).
+                    if let Some(&sr) = merge_top.get(&c) {
+                        if let Some(s) = spans.get_mut(&(sr as u32, c as u32)) {
+                            s.0 = (r - sr + 1) as u32;
+                        }
                     }
-                    if sr >= 0 {
-                        let s = spans[&(sr as u32, c as u32)];
-                        spans.insert((sr as u32, c as u32), ((r as i64 - sr + 1) as u32, s.1));
+                } else {
+                    merge_top.remove(&c);
+                    if gs > 1 || vm.is_some() {
+                        spans.insert((r as u32, c as u32), (1, gs as u32));
+                        merge_top.insert(c, r);
                     }
-                } else if gs > 1 || vm.is_some() {
-                    spans.insert((r as u32, c as u32), (1, gs as u32));
                 }
                 if let Some(fill) = tc_pr.and_then(|x| x.child("w:shd")).and_then(|n| n.attr("w:fill")) {
                     let color = hex_color(fill);
@@ -1833,6 +1840,7 @@ impl<'a> Reader<'a> {
         table.rich = rich;
         table.spans = spans.into_iter().filter(|(_, s)| s.0 > 1 || s.1 > 1).collect();
         table.spans.sort();
+        table.fit_spans();
         table.shading = shading;
         table.text_dir = text_dir;
         table.repeat_header = repeat_header;

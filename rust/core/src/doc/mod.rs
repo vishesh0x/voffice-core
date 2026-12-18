@@ -269,6 +269,21 @@ impl Table {
         Table { rows, borders, widths, rich: Vec::new(), spans: Vec::new(), shading: Vec::new(), text_dir: Vec::new(), cell_pad: 5.0, border_style: 0, repeat_header: false, lines: Vec::new() }
     }
 
+    /// Keeps each merge inside the table: a file can claim a span of 2,000,000,000 cells, or one that starts outside the
+    /// table. Spans of one cell are dropped.
+    pub fn fit_spans(&mut self) {
+        let rows = self.rows.len() as u32;
+        let cols = self.col_count() as u32;
+        self.spans.retain_mut(|((r, c), (rs, cs))| {
+            if *r >= rows || *c >= cols {
+                return false;
+            }
+            *rs = (*rs).clamp(1, rows - *r);
+            *cs = (*cs).clamp(1, cols - *c);
+            *rs > 1 || *cs > 1
+        });
+    }
+
     pub fn col_count(&self) -> usize {
         self.rows.iter().map(|r| r.len()).max().unwrap_or(0)
     }

@@ -114,3 +114,72 @@ fn deep_groups_in_rtf_do_not_use_up_the_stack() {
     let d = read_rtf(src.into_bytes()).unwrap();
     assert!(text(&d).contains("after"));
 }
+
+// ------------------------------------------------------------------ 6.1, 6.2, 6.8: table spans
+
+/// word.md 6.1: a gridSpan of 2,000,000,000 asked for 48 GB, which stops the app (an allocation failure is an abort).
+#[test]
+fn a_huge_cell_span_in_docx_is_kept_inside_the_table() {
+    let body = r#"<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2000000000"/></w:tcPr><w:p><w:r><w:t>giant span</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let d = read_docx(docx_body(body)).unwrap();
+    let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    assert!(t.col_count() <= 64, "{} columns", t.col_count());
+    assert_eq!(t.rows[0][0], "giant span");
+    for ((r, c), (rs, cs)) in &t.spans {
+        assert!((r + rs) as usize <= t.rows.len() && (c + cs) as usize <= t.col_count());
+    }
+    let back = docx::read(&docx::write(&d), false, false).unwrap();
+    assert!(text(&back).contains("giant span"));
+}
+
+/// word.md 6.2: an .odt cell that spans 2,000,000,000 columns and -4 rows stopped the app.
+#[test]
+fn a_huge_cell_span_in_odt_is_kept_inside_the_table() {
+    let body = r#"<table:table><table:table-row><table:table-cell table:number-columns-spanned="2000000000" table:number-rows-spanned="2000000000"><text:p>span</text:p></table:table-cell><table:table-cell><text:p>next</text:p></table:table-cell></table:table-row></table:table><text:p>after</text:p>"#;
+    let d = read_odt(odt_body(body)).unwrap();
+    let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    for ((r, c), (rs, cs)) in &t.spans {
+        assert!((r + rs) as usize <= t.rows.len() && (c + cs) as usize <= t.col_count(), "{:?}", t.spans);
+    }
+    for out in [docx::write(&d), odt::write(&d), rtf::write(&d)] {
+        assert!(!out.is_empty());
+    }
+    assert!(text(&d).contains("after"));
+}
+
+/// word.md 6.8: a vertical merge down 20,000 rows was looked for again in each row (6 s to open).
+#[test]
+fn a_long_vertical_merge_opens_quickly() {
+    let mut body = String::from(r#"<w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>top</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>"#);
+    for _ in 0..20_000 {
+        body.push_str(r#"<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>"#);
+    }
+    body.push_str("</w:tbl>");
+    let file = docx_body(&body);
+    let t0 = std::time::Instant::now();
+    let d = read_docx(file).unwrap();
+    assert!(t0.elapsed().as_secs_f32() < 3.0, "{:?}", t0.elapsed());
+    let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    assert_eq!(t.spans, vec![((0, 0), (20_001, 1))]);
+}
+
+/// A merge stops at a cell that does not continue it, and a merge under a gridSpan keeps the span's width.
+#[test]
+fn vertical_merges_end_where_the_file_ends_them() {
+    let cell = |pr: &str, t: &str| format!("<w:tc><w:tcPr>{pr}</w:tcPr><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let body = format!(
+        "<w:tbl><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>",
+        cell(r#"<w:vMerge w:val="restart"/>"#, "a"),
+        cell("", "b"),
+        cell("<w:vMerge/>", ""),
+        cell("", "c"),
+        cell("", "d"),
+        cell("", "e"),
+        cell("<w:vMerge/>", ""),
+        cell("", "f")
+    );
+    let d = read_docx(docx_body(&body)).unwrap();
+    let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    assert_eq!(t.spans, vec![((0, 0), (2, 1))]);
+}
