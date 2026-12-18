@@ -98,3 +98,11 @@ fn many_brackets_are_fast() {
     let r = md_inline("see [the site](https://example.com) and [b](c)");
     assert_eq!(r.iter().filter(|r| r.link.is_some()).count(), 2);
 }
+
+// M2: a huge footnote number made one empty note for each number up to it.
+#[test]
+fn huge_footnote_numbers_are_text() {
+    let (paras, notes) = within(Duration::from_secs(2), "read", || read_text_doc("x[^1]\n[^1]: one\n[^2000000000]: big\n[^99999999]: big", true));
+    assert_eq!(notes, ["one"]);
+    assert_eq!(texts(&paras).iter().filter(|t| t.ends_with(": big")).count(), 2, "the big definitions stay visible as text: {:?}", texts(&paras));
+}

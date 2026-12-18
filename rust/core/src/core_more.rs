@@ -1180,6 +1180,9 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
     (out, footnotes)
 }
 
+/// The largest Markdown footnote number read as a note; a line with a larger one stays text.
+const MAX_MD_NOTE: i32 = 9_999;
+
 /// `^\[\^(\d+)]:\s?(.*)$` on an already-trimmed line.
 fn footnote_def(l: &str) -> Option<(i32, String)> {
     let rest = l.strip_prefix("[^")?;
@@ -1190,8 +1193,9 @@ fn footnote_def(l: &str) -> Option<(i32, String)> {
     let (num, rest) = rest.split_at(digits);
     let rest = rest.strip_prefix("]:")?;
     let rest = rest.strip_prefix(|c: char| java_ws(c)).unwrap_or(rest);
-    // Kotlin toIntOrNull: an overflowing number is not a definition.
-    num.parse::<i32>().ok().map(|n| (n, rest.to_string()))
+    // Kotlin toIntOrNull: an overflowing number is not a definition. Notes are kept as a list from 1 to the
+    // largest number, so a huge number ([^2000000000]) made that many empty notes and filled the memory.
+    num.parse::<i32>().ok().filter(|&n| n <= MAX_MD_NOTE).map(|n| (n, rest.to_string()))
 }
 
 /// `^\s*\|?\s*:?-{3,}.*` (the whole line, as Kotlin `Regex.matches` requires).
