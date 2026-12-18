@@ -179,3 +179,30 @@ fn empty_files_keep_their_family() {
         assert_eq!(detect(name, b""), want, "{name}");
     }
 }
+
+use documents_core::core_more::doc_to_plain;
+use documents_core::office_logic::{encode_text, text_form};
+
+/// Opens [bytes] as plain text and saves it again without a change, as the app does.
+fn open_and_save(bytes: &[u8]) -> Vec<u8> {
+    let (paras, notes) = read_text_doc(&decode_text(bytes), false);
+    encode_text(&doc_to_plain(&paras, &notes), text_form(bytes))
+}
+
+// T16, T17: a text file saved with no change is the same file: its encoding, byte-order mark, line ends,
+// tabs, spaces and last line stay as they were.
+#[test]
+fn unchanged_text_saves_byte_for_byte() {
+    for f in [
+        fixture!("utf8-bom.txt"), fixture!("utf16le-bom.txt"), fixture!("utf16le-nobom.txt"), fixture!("utf16be-nobom.txt"),
+        fixture!("cp1252.txt"), fixture!("cr-only.txt"), fixture!("no-final-newline.txt"), fixture!("rtl-emoji.txt"),
+        fixture!("controls.txt"), fixture!("empty.txt"), fixture!("bom-only.txt"),
+    ] {
+        assert_eq!(open_and_save(f), f, "{:?}", decode_text(f));
+    }
+    // A file with mixed line ends gets the first one everywhere.
+    assert_eq!(open_and_save(fixture!("only-line-ends.txt")), b"\r\n\r\n\r\n\r\n");
+    // A letter that Windows-1252 cannot hold is written as UTF-8, not lost.
+    let form = text_form(fixture!("cp1252.txt"));
+    assert_eq!(decode_text(&encode_text("café Ж\n", form)), "café Ж\r\n");
+}

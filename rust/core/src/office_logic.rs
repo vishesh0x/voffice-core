@@ -216,6 +216,75 @@ fn mostly_utf8(b: &[u8]) -> bool {
     good > 0 && bad <= good
 }
 
+/// How a text file was written, so that Save writes it back the same way: bits 0-1 the encoding (0 UTF-8,
+/// 1 UTF-16 LE, 2 UTF-16 BE, 3 Windows-1252), bit 2 a byte-order mark, bits 3-4 the line end (0 LF, 1 CRLF,
+/// 2 CR). 0 is UTF-8 with LF and no mark, what Voffice writes for a new file.
+pub fn text_form(b: &[u8]) -> i32 {
+    let (enc, bom) = if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        (0, true)
+    } else if b.starts_with(&[0xFF, 0xFE]) {
+        (1, true)
+    } else if b.starts_with(&[0xFE, 0xFF]) {
+        (2, true)
+    } else if let Some(be) = utf16_without_bom(b) {
+        (if be { 2 } else { 1 }, false)
+    } else if std::str::from_utf8(b).is_ok() || mostly_utf8(b) {
+        (0, false)
+    } else {
+        (3, false)
+    };
+    let text = decode_text(&b[..b.len().min(1 << 20)]);
+    let end = match text.find(['\r', '\n']) {
+        Some(i) if text[i..].starts_with("\r\n") => 1,
+        Some(i) if text[i..].starts_with('\r') => 2,
+        _ => 0,
+    };
+    enc | (bom as i32) << 2 | end << 3
+}
+
+/// [text] (lines ended by LF, as the editor writes them) in the [form] of [text_form]. Text that Windows-1252
+/// cannot hold (a letter added in another script) is written as UTF-8, so no letter is lost.
+pub fn encode_text(text: &str, form: i32) -> Vec<u8> {
+    let text = match (form >> 3) & 3 {
+        1 => std::borrow::Cow::Owned(text.replace('\n', "\r\n")),
+        2 => std::borrow::Cow::Owned(text.replace('\n', "\r")),
+        _ => std::borrow::Cow::Borrowed(text),
+    };
+    let bom = form & 4 != 0;
+    let mut out = Vec::with_capacity(text.len() + 3);
+    match form & 3 {
+        1 | 2 => {
+            let be = form & 3 == 2;
+            if bom {
+                out.extend_from_slice(if be { &[0xFE, 0xFF] } else { &[0xFF, 0xFE] });
+            }
+            for u in text.encode_utf16() {
+                out.extend_from_slice(&if be { u.to_be_bytes() } else { u.to_le_bytes() });
+            }
+        }
+        3 => match text.chars().map(cp1252_byte).collect::<Option<Vec<u8>>>() {
+            Some(bytes) => out = bytes,
+            None => out.extend_from_slice(text.as_bytes()),
+        },
+        _ => {
+            if bom {
+                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            }
+            out.extend_from_slice(text.as_bytes());
+        }
+    }
+    out
+}
+
+/// The Windows-1252 byte of [c], if it has one.
+fn cp1252_byte(c: char) -> Option<u8> {
+    let u = c as u32;
+    if u < 0x80 || (0xA0..=0xFF).contains(&u) {
+        return Some(u as u8);
+    }
+    (0x80u8..=0x9F).find(|&b| cp1252(b) == c && c != '\u{FFFD}')
+}
+
 /// True when the first bytes are an HTML document (BOM and leading whitespace allowed).
 pub fn is_html_head(b: &[u8]) -> bool {
     let s = decode_text(&b[..b.len().min(1024)]);

@@ -40,6 +40,18 @@ pub fn decode_text(bytes: Vec<u8>) -> String {
     office::decode_text(&bytes)
 }
 
+/// How a text file was written (encoding, byte-order mark, line end), for [encode_text] at Save.
+#[uniffi::export]
+pub fn text_form(bytes: Vec<u8>) -> i32 {
+    office::text_form(&bytes)
+}
+
+/// Text in the form [text_form] read from the file.
+#[uniffi::export]
+pub fn encode_text(text: String, form: i32) -> Vec<u8> {
+    office::encode_text(&text, form)
+}
+
 #[uniffi::export]
 pub fn is_html_head(bytes: Vec<u8>) -> bool {
     office::is_html_head(&bytes)
