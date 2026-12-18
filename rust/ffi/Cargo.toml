@@ -12,4 +12,4 @@ crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
 documents-core = { path = "../core" }
-uniffi = "0.28"
+uniffi = "0.33"
