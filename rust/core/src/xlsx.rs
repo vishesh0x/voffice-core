@@ -430,7 +430,9 @@ fn theme_colors(theme: &Node) -> Vec<u32> {
 /// An ARGB colour from a <fgColor>/<color> element: rgb, or a theme colour with an optional tint (-1 darker .. 1 lighter). 0 = none.
 fn color_of(c: &Node, theme: &[u32]) -> u32 {
     let base = if let Some(rgb) = c.attr("rgb") {
-        u32::from_str_radix(rgb, 16).map(|v| if rgb.len() == 6 { v | 0xFF00_0000 } else { v }).unwrap_or(0)
+        // Excel ignores the alpha byte of an ARGB colour: "0015140F" (written by some tools) is the opaque near-black, not
+        // a clear colour. So every rgb colour is read as opaque.
+        u32::from_str_radix(rgb, 16).map(|v| v | 0xFF00_0000).unwrap_or(0)
     } else if let Some(i) = c.attr("theme").and_then(|t| t.parse::<usize>().ok()) {
         theme.get(i).copied().unwrap_or(0)
     } else {
@@ -1617,6 +1619,9 @@ mod theme_tests {
         let c = |x: &str| color_of(&xml::parse(x.as_bytes()).unwrap(), &t);
         assert_eq!(c(r#"<fgColor theme="5"/>"#), 0xFF0B_4A64);
         assert_eq!(c(r#"<fgColor rgb="FFF3F3F3"/>"#), 0xFFF3_F3F3);
+        // A 00 alpha byte is ignored, as Excel does (the Virek invoices write "0015140F" for their dark text and fills).
+        assert_eq!(c(r#"<color rgb="0015140F"/>"#), 0xFF15_140F);
+        assert_eq!(c(r#"<color rgb="15140F"/>"#), 0xFF15_140F);
         assert_eq!(c(r#"<fgColor theme="1" tint="0.5"/>"#), 0xFF80_8080);
         assert_eq!(c(r#"<fgColor theme="0" tint="-0.25"/>"#), 0xFFBF_BFBF);
         assert_eq!(c(r#"<fgColor indexed="64"/>"#), 0);
