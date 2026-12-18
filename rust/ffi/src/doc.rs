@@ -195,7 +195,13 @@ pub struct DocData {
     /// The picture and line of the header and of the footer.
     pub header_art: DocHfArt,
     pub footer_art: DocHfArt,
+    /// The fonts that the file carries inside it (plain TrueType or OpenType bytes).
+    pub fonts: Vec<DocFontData>,
 }
+
+/// A font that a document carries inside it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct DocFontData { pub family: String, pub bold: bool, pub italic: bool, pub data: Vec<u8> }
 
 /// A header or footer picture (with its tab place: 0 left, 1 centre, 2 right) and line colour ("" for no line).
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -401,6 +407,7 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         bullets,
         header_art: art_out(m.header_art),
         footer_art: art_out(m.footer_art),
+        fonts: m.fonts.into_iter().map(|f| DocFontData { family: f.family, bold: f.bold, italic: f.italic, data: f.data }).collect(),
     }
 }
 
@@ -431,6 +438,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     doc.sections = m.sections.into_iter().map(|s| d::SectionProps { header: s.header, footer: s.footer }).collect();
     doc.header_art = art_in(m.header_art);
     doc.footer_art = art_in(m.footer_art);
+    doc.fonts = m.fonts.into_iter().map(|f| d::DocFont { family: f.family, bold: f.bold, italic: f.italic, data: f.data }).collect();
     doc
 }
 

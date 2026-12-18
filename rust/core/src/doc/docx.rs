@@ -19,7 +19,7 @@
 //!   checkbox content controls read as ☐/☑. The Kotlin reader dropped equation text; checkbox glyphs it
 //!   kept only as the literal run text Word writes.
 
-use super::{lists, notes, rich_text, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox, Edge, HfArt};
+use super::{lists, notes, rich_text, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox, Edge, HfArt, DocFont};
 use crate::xml::{self, esc, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -769,7 +769,117 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                 .find_map(|t| t.attr("string").filter(|s| !trim(s).is_empty()).map(|s| s.to_string()))
         })
         .unwrap_or_default();
+    doc.fonts = read_fonts(&z);
     Ok(doc)
+}
+
+/// The most fonts kept from one file, and the largest size of one font.
+const FONTS_MAX: usize = 32;
+const FONT_BYTES_MAX: usize = 16 * 1024 * 1024;
+
+/// The key of an obfuscated font (ECMA-376 part 2, 17.8.1): the 16 bytes of the font's GUID, last byte first.
+fn font_key(guid: &str) -> Option<[u8; 16]> {
+    let hex: String = guid.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut k = [0u8; 16];
+    for i in 0..16 {
+        k[15 - i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(k)
+}
+
+/// Removes (or adds: the operation is its own inverse) the obfuscation of the first 32 bytes of a font.
+fn xor_font(data: &mut [u8], key: &[u8; 16]) {
+    for (i, b) in data.iter_mut().take(32).enumerate() {
+        *b ^= key[i % 16];
+    }
+}
+
+/// True for bytes that start like a TrueType, OpenType or TrueType collection font.
+fn is_font(b: &[u8]) -> bool {
+    b.len() > 12 && (b.starts_with(&[0, 1, 0, 0]) || b.starts_with(b"OTTO") || b.starts_with(b"true") || b.starts_with(b"ttcf"))
+}
+
+/// The fonts that word/fontTable.xml embeds. A font whose part is missing or is not a font is left out:
+/// the text then shows in the fallback font for its family name.
+fn read_fonts(z: &HashMap<String, Vec<u8>>) -> Vec<DocFont> {
+    let Some(table) = z.get("word/fontTable.xml").and_then(|b| xml::parse(b).ok()) else { return Vec::new() };
+    let rels: HashMap<String, String> = z
+        .get("word/_rels/fontTable.xml.rels")
+        .and_then(|b| xml::parse(b).ok())
+        .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
+        .unwrap_or_default();
+    let mut out: Vec<DocFont> = Vec::new();
+    for f in table.all("w:font") {
+        let Some(family) = f.attr("w:name").map(trim).filter(|n| !n.is_empty()) else { continue };
+        for (tag, bold, italic) in [("w:embedRegular", false, false), ("w:embedBold", true, false), ("w:embedItalic", false, true), ("w:embedBoldItalic", true, true)] {
+            let Some(e) = f.child(tag) else { continue };
+            let Some(bytes) = e.attr("r:id").and_then(|id| rels.get(id)).and_then(|t| part_bytes(z, t)) else { continue };
+            if bytes.len() > FONT_BYTES_MAX || out.len() >= FONTS_MAX {
+                continue;
+            }
+            let mut data = bytes.to_vec();
+            if !is_font(&data) {
+                if let Some(k) = e.attr("w:fontKey").and_then(font_key) {
+                    xor_font(&mut data, &k);
+                }
+            }
+            if is_font(&data) {
+                out.push(DocFont { family: family.to_string(), bold, italic, data });
+            }
+        }
+    }
+    out
+}
+
+/// A key for a font that the writer obfuscates: made from the font's bytes, so the same font gives the same file.
+fn font_guid(data: &[u8], n: usize) -> String {
+    let mut h: [u64; 2] = [0xcbf2_9ce4_8422_2325, 0x8422_2325_cbf2_9ce4 ^ n as u64];
+    for (i, b) in data.iter().enumerate() {
+        let k = i & 1;
+        h[k] = (h[k] ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let x = format!("{:016X}{:016X}", h[0], h[1]);
+    format!("{{{}-{}-{}-{}-{}}}", &x[0..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
+}
+
+/// word/fontTable.xml, its relationships and the obfuscated font parts, for the fonts a document carries.
+fn fonts_parts(fonts: &[DocFont]) -> (String, String, Vec<(String, Vec<u8>)>) {
+    let mut table = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:fonts xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+    );
+    let mut rels = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+    let mut parts = Vec::new();
+    let mut families: Vec<&str> = Vec::new();
+    for f in fonts {
+        if !families.contains(&f.family.as_str()) {
+            families.push(&f.family);
+        }
+    }
+    let mut n = 0;
+    for fam in families {
+        table.push_str(&format!("<w:font w:name=\"{}\">", esc(fam)));
+        for (tag, bold, italic) in [("embedRegular", false, false), ("embedBold", true, false), ("embedItalic", false, true), ("embedBoldItalic", true, true)] {
+            let Some(f) = fonts.iter().find(|f| f.family == fam && f.bold == bold && f.italic == italic) else { continue };
+            n += 1;
+            let guid = font_guid(&f.data, n);
+            let mut data = f.data.clone();
+            if let Some(k) = font_key(&guid) {
+                xor_font(&mut data, &k);
+            }
+            table.push_str(&format!("<w:{tag} r:id=\"rIdFont{n}\" w:fontKey=\"{guid}\"/>"));
+            rels.push_str(&format!(
+                "<Relationship Id=\"rIdFont{n}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/font\" Target=\"fonts/font{n}.odttf\"/>"
+            ));
+            parts.push((format!("word/fonts/font{n}.odttf"), data));
+        }
+        table.push_str("</w:font>");
+    }
+    table.push_str("</w:fonts>");
+    rels.push_str("</Relationships>");
+    (table, rels, parts)
 }
 
 /// A package part by relationship target ("media/image1.png" is under word/, "/word/..." is absolute).
@@ -2775,6 +2885,12 @@ pub fn write(m: &Doc) -> Vec<u8> {
          <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
          <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>",
     );
+    if !m.fonts.is_empty() {
+        content_types.push_str(
+            "<Default Extension=\"odttf\" ContentType=\"application/vnd.openxmlformats-officedocument.obfuscatedFont\"/>\
+             <Override PartName=\"/word/fontTable.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml\"/>",
+        );
+    }
     if has_header {
         content_types.push_str("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>");
     }
@@ -2835,6 +2951,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
             "<Relationship Id=\"rIdHdr1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header2.xml\"/>\
              <Relationship Id=\"rIdFtr1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer2.xml\"/>",
         );
+    }
+    if !m.fonts.is_empty() {
+        rels.push_str("<Relationship Id=\"rIdFontTable\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable\" Target=\"fontTable.xml\"/>");
     }
     if !m.footnotes.is_empty() {
         rels.push_str("<Relationship Id=\"rIdNotes\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/>");
@@ -3081,6 +3200,12 @@ pub fn write(m: &Doc) -> Vec<u8> {
             .to_string()
     );
     put!("word/_rels/document.xml.rels", rels);
+    if !m.fonts.is_empty() {
+        let (table, font_rels, parts) = fonts_parts(&m.fonts);
+        put!("word/fontTable.xml", table);
+        put!("word/_rels/fontTable.xml.rels", font_rels);
+        entries.extend(parts);
+    }
     if !comments.is_empty() {
         let mut c = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
@@ -3273,6 +3398,67 @@ mod tests {
         zout.start_file(name, opts).unwrap();
         zout.write_all(bytes).unwrap();
         zout.finish().unwrap().into_inner()
+    }
+
+    fn fake_font(seed: u8) -> Vec<u8> {
+        let mut f = vec![0u8, 1, 0, 0];
+        f.extend((0..96u8).map(|i| i.wrapping_mul(7).wrapping_add(seed)));
+        f
+    }
+
+    /// The Virek kit embeds its fonts (Funnel Sans, Funnel Display, IBM Plex Mono). The app did not read them, so
+    /// all the text showed in the phone's fallback font. The embedded fonts are now read, made plain, and kept on save.
+    #[test]
+    fn embedded_fonts_are_read_and_kept() {
+        let guid = "{50D73B1B-3CA3-47EC-9A0B-D7D79AA5602D}";
+        let plain = fake_font(3);
+        let mut odttf = plain.clone();
+        xor_font(&mut odttf, &font_key(guid).unwrap());
+        assert!(!is_font(&odttf));
+        let table = format!(
+            "<?xml version=\"1.0\"?><w:fonts xmlns:w=\"w\" xmlns:r=\"r\"><w:font w:name=\"Funnel Sans\"><w:embedRegular r:id=\"rIdFont1\" w:fontKey=\"{guid}\"/>\
+             <w:embedBold r:id=\"rIdFont2\" w:fontKey=\"{guid}\"/></w:font><w:font w:name=\"MS Gothic\"/></w:fonts>"
+        );
+        let rels = "<?xml version=\"1.0\"?><Relationships><Relationship Id=\"rIdFont1\" Target=\"fonts/font1.odttf\"/>\
+            <Relationship Id=\"rIdFont2\" Target=\"fonts/font2.odttf\"/></Relationships>";
+        let base = make_docx("<w:p><w:r><w:t>Hi</w:t></w:r></w:p>", &[], "");
+        let base = with_part(base, "word/fontTable.xml", table.as_bytes());
+        let base = with_part(base, "word/_rels/fontTable.xml.rels", rels.as_bytes());
+        // font2.odttf is named but not in the file: that font is left out, and the rest still loads.
+        let bytes = with_part(base, "word/fonts/font1.odttf", &odttf);
+        let d = read(&bytes, false, false).unwrap();
+        assert_eq!(d.fonts, vec![DocFont { family: "Funnel Sans".into(), bold: false, italic: false, data: plain.clone() }]);
+        let saved = write(&d);
+        let z = read_zip(&saved).unwrap();
+        let part = z.get("word/fonts/font1.odttf").expect("the font is written");
+        assert!(!is_font(part), "the written font is obfuscated, as Word writes it");
+        assert!(String::from_utf8_lossy(z.get("[Content_Types].xml").unwrap()).contains("obfuscatedFont"));
+        assert_eq!(read(&saved, false, false).unwrap().fonts, d.fonts);
+    }
+
+    #[test]
+    fn a_font_part_that_is_not_a_font_is_left_out() {
+        let table = "<?xml version=\"1.0\"?><w:fonts xmlns:w=\"w\" xmlns:r=\"r\"><w:font w:name=\"X\"><w:embedRegular r:id=\"f\" w:fontKey=\"{00000000-0000-0000-0000-000000000000}\"/></w:font></w:fonts>";
+        let rels = "<?xml version=\"1.0\"?><Relationships><Relationship Id=\"f\" Target=\"fonts/x.odttf\"/></Relationships>";
+        let base = make_docx("<w:p><w:r><w:t>Hi</w:t></w:r></w:p>", &[], "");
+        let base = with_part(base, "word/fontTable.xml", table.as_bytes());
+        let base = with_part(base, "word/_rels/fontTable.xml.rels", rels.as_bytes());
+        let bytes = with_part(base, "word/fonts/x.odttf", b"this is not a font at all, only some text bytes");
+        let d = read(&bytes, false, false).unwrap();
+        assert!(d.fonts.is_empty());
+        assert!(!read_zip(&write(&d)).unwrap().contains_key("word/fontTable.xml"));
+    }
+
+    /// The kit's own files, when KIT_DIR points at them: every embedded font loads.
+    #[test]
+    fn kit_fonts_load() {
+        let Ok(dir) = std::env::var("KIT_DIR") else { return };
+        let path = std::path::Path::new(&dir).join("01-Proposal-and-Quote.docx");
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let d = read(&bytes, false, false).unwrap();
+        let names: Vec<(String, bool)> = d.fonts.iter().map(|f| (f.family.clone(), f.bold)).collect();
+        assert_eq!(names.len(), 6, "{names:?}");
+        assert!(names.contains(&("IBM Plex Mono".into(), false)));
     }
 
     /// The Virek kit puts a 6 pt square before "PROPOSAL" in one paragraph. The app showed the square on a line of its own

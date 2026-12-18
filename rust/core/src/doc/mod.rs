@@ -662,6 +662,18 @@ pub struct Doc {
     pub header_art: HfArt,
     /// The picture and line of the footer.
     pub footer_art: HfArt,
+    /// The fonts that the file carries inside it, so that the text shows in the font it was made with.
+    pub fonts: Vec<DocFont>,
+}
+
+/// A font that a file carries inside it (Word's "embed fonts"): plain TrueType or OpenType bytes,
+/// with the obfuscation of the file removed.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DocFont {
+    pub family: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub data: Vec<u8>,
 }
 
 /// A picture and a line in a header or footer, for example a logo at the left and a thin line under the header.
@@ -703,6 +715,7 @@ impl Doc {
             sections: Vec::new(),
             header_art: HfArt::default(),
             footer_art: HfArt::default(),
+            fonts: Vec::new(),
         }
     }
 
