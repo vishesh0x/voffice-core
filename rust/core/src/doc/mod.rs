@@ -444,6 +444,17 @@ pub mod notes {
     pub const PAGE: &str = "{PAGE}";
     pub const PAGES: &str = "{PAGES}";
 
+    /// The left, centre and right parts of a header or footer line, as Word puts text at its tab stops:
+    /// no tab is all centre, one tab is left and right, two or more are left, centre and right.
+    pub fn tab_parts(line: &str) -> [String; 3] {
+        let ps: Vec<&str> = line.split('\t').collect();
+        match ps.len() {
+            1 => [String::new(), ps[0].trim().to_string(), String::new()],
+            2 => [ps[0].trim().to_string(), String::new(), ps[1].trim().to_string()],
+            _ => [ps[0].trim().to_string(), ps[1].trim().to_string(), ps[2..].join(" ").trim().to_string()],
+        }
+    }
+
     pub fn is_sup(c: char) -> bool {
         SUP.contains(&c)
     }

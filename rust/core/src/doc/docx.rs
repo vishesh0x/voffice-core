@@ -778,7 +778,9 @@ fn hf_text(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Nod
         return String::new();
     };
     let text = root.all("w:p").iter().map(|p| field_text(p)).collect::<Vec<_>>().join("\n");
-    trim(&text).to_string()
+    // Tabs stay: they put the text at the left, centre or right (a logo before a tab is not kept).
+    let text = text.trim_matches(|c: char| c != '\t' && c.is_whitespace());
+    if text.chars().all(|c| c.is_whitespace()) { String::new() } else { text.to_string() }
 }
 
 /// A header / footer paragraph as text, with PAGE / NUMPAGES fields (simple or complex) as {PAGE} / {PAGES}.
@@ -796,6 +798,8 @@ fn field_text(p: &Node) -> String {
         }
         for c in &n.children {
             match c.name.as_str() {
+                // Tab stops in the paragraph's properties are not tabs in the text.
+                "w:pPr" | "w:rPr" => {}
                 "w:fldSimple" => match token(c.attr("w:instr").unwrap_or("")) {
                     Some(t) => sb.push_str(t),
                     None => walk(c, sb, in_field, shown, depth + 1),
@@ -821,7 +825,7 @@ fn field_text(p: &Node) -> String {
                         sb.push_str(&c.text);
                     }
                 }
-                "w:tab" => {
+                "w:tab" | "w:ptab" => {
                     if *shown {
                         sb.push('\t');
                     }
@@ -2354,10 +2358,18 @@ fn table_xml(m: &Doc, t: &Table) -> String {
 }
 
 /// A header / footer as WordprocessingML paragraphs: centred lines, {PAGE} / {PAGES} as fields.
-fn hf_xml(tag: &str, text: &str, watermark: &str) -> String {
+fn hf_xml(tag: &str, text: &str, watermark: &str, width_tw: i32) -> String {
     let mut ps = String::new();
     for line in text.split('\n') {
-        ps.push_str("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>");
+        // Text at tab stops: left, then centre and right stops, as notes::tab_parts reads it back.
+        match line.matches('\t').count() {
+            0 => ps.push_str("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>"),
+            1 => ps.push_str(&format!("<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:pos=\"{width_tw}\"/></w:tabs></w:pPr>")),
+            _ => ps.push_str(&format!(
+                "<w:p><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"{}\"/><w:tab w:val=\"right\" w:pos=\"{width_tw}\"/></w:tabs></w:pPr>",
+                width_tw / 2
+            )),
+        }
         let mut rest = line;
         loop {
             let page_at = rest.find(notes::PAGE);
@@ -2369,13 +2381,13 @@ fn hf_xml(tag: &str, text: &str, watermark: &str) -> String {
                 (None, None) => break,
             };
             if at > 0 {
-                ps.push_str(&format!("<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>", esc(&rest[..at])));
+                ps.push_str(&hf_run(&rest[..at]));
             }
             ps.push_str(&format!("<w:fldSimple w:instr=\" {instr} \"><w:r><w:t>1</w:t></w:r></w:fldSimple>"));
             rest = &rest[at + tok.len()..];
         }
         if !rest.is_empty() {
-            ps.push_str(&format!("<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>", esc(rest)));
+            ps.push_str(&hf_run(rest));
         }
         ps.push_str("</w:p>");
     }
@@ -2387,6 +2399,12 @@ fn hf_xml(tag: &str, text: &str, watermark: &str) -> String {
 }
 
 /// Word's text watermark: a WordArt shape behind the text, silver and half transparent, at 315°.
+/// A header or footer run, with its tabs as Word tabs.
+fn hf_run(t: &str) -> String {
+    let inner = t.split('\t').map(|p| if p.is_empty() { String::new() } else { format!("<w:t xml:space=\"preserve\">{}</w:t>", esc(p)) }).collect::<Vec<_>>().join("<w:tab/>");
+    format!("<w:r>{inner}</w:r>")
+}
+
 fn watermark_xml(text: &str) -> String {
     let formulas: String = [
         "sum #0 0 10800",
@@ -2917,26 +2935,27 @@ pub fn write(m: &Doc) -> Vec<u8> {
         c.push_str("</w:comments>");
         put!("word/comments.xml", c);
     }
+    let tw = (m.looks.page.text_width() * 20.0).round() as i32;
     if !multi_sec && has_header {
-        put!("word/header1.xml", hf_xml("hdr", &m.header, &m.watermark));
+        put!("word/header1.xml", hf_xml("hdr", &m.header, &m.watermark, tw));
     }
     if !multi_sec && has_footer {
-        put!("word/footer1.xml", hf_xml("ftr", &m.footer, ""));
+        put!("word/footer1.xml", hf_xml("ftr", &m.footer, "", tw));
     }
     if multi_sec {
         for i in 0..n_sec {
             let (h, f) = sec_heads.get(i).copied().unwrap_or(("", ""));
             if !trim(h).is_empty() || !trim(&m.watermark).is_empty() {
-                put!(&format!("word/headerS{i}.xml"), hf_xml("hdr", h, &m.watermark));
+                put!(&format!("word/headerS{i}.xml"), hf_xml("hdr", h, &m.watermark, tw));
             }
             if !trim(f).is_empty() {
-                put!(&format!("word/footerS{i}.xml"), hf_xml("ftr", f, ""));
+                put!(&format!("word/footerS{i}.xml"), hf_xml("ftr", f, "", tw));
             }
         }
     }
     if first {
-        put!("word/header2.xml", hf_xml("hdr", &m.first_header, &m.watermark));
-        put!("word/footer2.xml", hf_xml("ftr", &m.first_footer, ""));
+        put!("word/header2.xml", hf_xml("hdr", &m.first_header, &m.watermark, tw));
+        put!("word/footer2.xml", hf_xml("ftr", &m.first_footer, "", tw));
     }
     if !m.footnotes.is_empty() {
         let mut f = String::from(
@@ -3030,6 +3049,31 @@ mod tests {
             zip.write_all(body.as_bytes()).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    /// The Virek kit's header puts "VS-PRO · V1.0" after a tab (at the right) and its footer has text left and right of a
+    /// tab. The app showed both centred and ran the footer's two parts together. The tabs are kept, also in a saved copy.
+    #[test]
+    fn header_footer_tabs_are_kept() {
+        let w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+        let hdr = format!("<w:hdr {w}><w:p><w:r><w:t xml:space=\"preserve\">\tVS-PRO \u{B7} V1.0</w:t></w:r></w:p></w:hdr>");
+        let ftr = format!(
+            "<w:ftr {w}><w:p><w:r><w:t>Virek Studio</w:t></w:r><w:r><w:t xml:space=\"preserve\">\tPage </w:t></w:r>\
+             <w:fldSimple w:instr=\" PAGE \"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:ftr>"
+        );
+        let body = "<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rH\"/>\
+            <w:footerReference w:type=\"default\" r:id=\"rF\"/></w:sectPr>";
+        let rels = "<Relationship Id=\"rH\" Target=\"header1.xml\"/><Relationship Id=\"rF\" Target=\"footer1.xml\"/>";
+        let d = read(&make_docx(body, &[("word/header1.xml", &hdr), ("word/footer1.xml", &ftr)], rels), false, false).unwrap();
+        assert_eq!(d.header, "\tVS-PRO \u{B7} V1.0");
+        assert_eq!(d.footer, "Virek Studio\tPage {PAGE}");
+        assert_eq!(notes::tab_parts(&d.header), [String::new(), String::new(), "VS-PRO \u{B7} V1.0".to_string()]);
+        assert_eq!(notes::tab_parts(&d.footer), ["Virek Studio".to_string(), String::new(), "Page {PAGE}".to_string()]);
+        assert_eq!(notes::tab_parts("a\tb\tc"), ["a".to_string(), "b".to_string(), "c".to_string()]);
+        assert_eq!(notes::tab_parts("Only"), [String::new(), "Only".to_string(), String::new()]);
+        let back = read(&write(&d), false, false).unwrap();
+        assert_eq!(back.header, d.header);
+        assert_eq!(back.footer, d.footer);
     }
 
     /// Each table line as the file draws it (the Virek kit: a dark 1 pt top rule, light lines inside, no outer sides), kept

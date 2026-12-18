@@ -203,6 +203,10 @@ pub fn notes_number(mark: String) -> i32 {
     cm::notes_number(&mark)
 }
 #[uniffi::export]
+pub fn notes_tab_parts(line: String) -> Vec<String> {
+    cm::notes_tab_parts(&line)
+}
+#[uniffi::export]
 pub fn notes_fields(text: String, page: i32, pages: i32) -> String {
     cm::notes_fields(&text, page, pages)
 }

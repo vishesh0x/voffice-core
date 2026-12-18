@@ -617,6 +617,10 @@ pub fn notes_sup(n: i32) -> String {
 pub fn notes_number(mark: &str) -> i32 {
     notes::number(mark) as i32
 }
+/// `Notes.tabParts`: the left, centre and right parts of a header or footer line.
+pub fn notes_tab_parts(line: &str) -> Vec<String> {
+    notes::tab_parts(line).to_vec()
+}
 pub fn notes_fields(text: &str, page: i32, pages: i32) -> String {
     text.replace(notes::PAGE, &page.to_string())
         .replace(notes::PAGES, &pages.to_string())
