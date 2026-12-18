@@ -322,6 +322,9 @@ pub struct Para {
     pub drop_cap: bool,
     pub section_break: bool,
     pub text_box: Option<TextBox>,
+    /// A small picture in front of the paragraph's text, on the same line (a mark before a label). Its size is `frac`
+    /// of the text width, as for a block picture.
+    pub mark: Option<Image>,
 }
 
 impl Default for Para {
@@ -351,6 +354,7 @@ impl Para {
             drop_cap: false,
             section_break: false,
             text_box: None,
+            mark: None,
         }
     }
 

@@ -370,6 +370,9 @@ struct RunFmt {
 }
 
 /// Whether a picture (`w:drawing` / `w:pict`) comes before the first text of paragraph `p`.
+/// The largest picture (width and height, EMU) that stays on its text line as a mark: a quarter inch.
+const MARK_MAX_EMU: f32 = 228_600.0;
+
 fn picture_first(p: &Node) -> bool {
     fn walk(n: &Node, depth: usize) -> Option<bool> {
         if depth > 500 {
@@ -1310,6 +1313,19 @@ impl<'a> Reader<'a> {
             }
             last_index = Some(self.out.len());
             self.out.push(para);
+        }
+        // A small inline picture before the text (a coloured square before "PROPOSAL") stays on the text's line as the
+        // paragraph's mark, as Word shows it, and is not split off into a picture block.
+        let mut images = images;
+        if images.len() == 1 && text_emitted && !has_text_box && picture_first(p) {
+            if let Some(t) = first_index {
+                let im = &images[0];
+                let cx = im.frac * TEXT_WIDTH_EMU;
+                let cy = cx / image_aspect(im).max(0.05);
+                if im.wrap == 0 && im.ready() && cx <= MARK_MAX_EMU && cy <= MARK_MAX_EMU && self.out[t].image.is_none() {
+                    self.out[t].mark = images.pop();
+                }
+            }
         }
         if !images.is_empty() {
             // A picture-only paragraph that may lose its pictures on the platform gets a stand-in empty
@@ -2294,6 +2310,21 @@ fn image_xml(im: &Image, n: usize, ppr: &str, markers: (&str, &str)) -> String {
     )
 }
 
+/// A paragraph's mark: an inline picture run at the start of its text.
+fn mark_run(im: &Image, n: usize) -> String {
+    let cx = (im.frac * TEXT_WIDTH_EMU).round() as i64;
+    let cy = (cx as f32 / image_aspect(im).max(0.05)).round() as i64;
+    format!(
+        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Mark {n}\"/>\
+         <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{n}\" name=\"image{n}.{ext}\"/><pic:cNvPicPr/></pic:nvPicPr>\
+         <pic:blipFill><a:blip r:embed=\"rIdImg{n}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+         <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
+         </a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
+        ext = image_ext(im)
+    )
+}
+
 /// A text box / shape block as a DrawingML shape with a text body.
 fn text_box_xml(tb: &TextBox, n: usize, ppr: &str, markers: (&str, &str)) -> String {
     let geom = ["rect", "roundRect", "ellipse", "line"][tb.shape.clamp(0, 3) as usize];
@@ -2654,7 +2685,8 @@ fn now_iso() -> String {
 
 /// Writes a .docx file, with the same parts and structure as the Kotlin writer.
 pub fn write(m: &Doc) -> Vec<u8> {
-    let images: Vec<&Image> = m.paras.iter().filter_map(|p| p.image.as_ref()).collect();
+    // Marks and block pictures share one numbering, in the order the paragraphs write them.
+    let images: Vec<&Image> = m.paras.iter().flat_map(|p| p.mark.iter().chain(p.image.iter())).collect();
     // External links get a relationship each (rIdLink1...); "#name" links point at a bookmark.
     let mut links: Vec<&str> = Vec::new();
     for p in &m.paras {
@@ -2953,6 +2985,10 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         sb.push_str("</w:pPr>");
         sb.push_str(&marker_pre);
+        if let Some(im) = &p.mark {
+            image_no += 1;
+            sb.push_str(&mark_run(im, image_no));
+        }
         let mut open_link: Option<String> = None;
         for r in &p.runs {
             if r.text.is_empty() {
@@ -3221,6 +3257,55 @@ mod tests {
 
     /// The Virek kit's header has a logo picture before a tab and a thin line under it; its footer has a line over it. The
     /// app showed neither. Both are read, with the logo's tab place, and kept through a save.
+    /// Adds a picture part to a package that make_docx built (make_docx takes text parts only).
+    fn with_part(base: Vec<u8>, name: &str, bytes: &[u8]) -> Vec<u8> {
+        let mut zin = zip::ZipArchive::new(Cursor::new(base)).unwrap();
+        let mut zout = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..zin.len() {
+            let mut f = zin.by_index(i).unwrap();
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            let n = f.name().unwrap().to_string();
+            zout.start_file(n, opts).unwrap();
+            zout.write_all(&b).unwrap();
+        }
+        zout.start_file(name, opts).unwrap();
+        zout.write_all(bytes).unwrap();
+        zout.finish().unwrap().into_inner()
+    }
+
+    /// The Virek kit puts a 6 pt square before "PROPOSAL" in one paragraph. The app showed the square on a line of its own
+    /// above the label. A small inline picture before the text is now the paragraph's mark, also after a save.
+    #[test]
+    fn small_picture_before_text_stays_on_its_line() {
+        let body = "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"76200\" cy=\"76200\"/><a:graphic><a:graphicData><a:blip r:embed=\"rM\"/>\
+            </a:graphicData></a:graphic></wp:inline></w:drawing></w:r><w:r><w:t xml:space=\"preserve\">  PROPOSAL</w:t></w:r></w:p>\
+            <w:p><w:r><w:t>Next</w:t></w:r></w:p>";
+        let rels = "<Relationship Id=\"rM\" Target=\"media/mark.png\"/>";
+        let bytes = with_part(make_docx(body, &[], rels), "word/media/mark.png", &tiny_png());
+        for d in [read(&bytes, false, false).unwrap(), read(&write(&read(&bytes, false, false).unwrap()), false, false).unwrap()] {
+            assert_eq!(d.paras.len(), 2, "the mark must not become a paragraph of its own");
+            assert_eq!(d.paras[0].text(), "  PROPOSAL");
+            let mark = d.paras[0].mark.as_ref().expect("mark");
+            assert_eq!(mark.bytes, tiny_png());
+            assert!((mark.frac - 76_200.0 / TEXT_WIDTH_EMU).abs() < 0.001);
+            assert!(d.paras[0].image.is_none());
+        }
+    }
+
+    /// A large picture before text is still a picture block of its own.
+    #[test]
+    fn large_picture_before_text_is_a_block() {
+        let body = "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"2000000\" cy=\"2000000\"/><a:graphic><a:graphicData><a:blip r:embed=\"rM\"/>\
+            </a:graphicData></a:graphic></wp:inline></w:drawing></w:r><w:r><w:t>Caption</w:t></w:r></w:p>";
+        let rels = "<Relationship Id=\"rM\" Target=\"media/big.png\"/>";
+        let d = read(&with_part(make_docx(body, &[], rels), "word/media/big.png", &tiny_png()), false, false).unwrap();
+        assert_eq!(d.paras.len(), 2);
+        assert!(d.paras[0].image.is_some() && d.paras[0].mark.is_none());
+        assert!(d.paras.iter().all(|p| p.mark.is_none()));
+    }
+
     #[test]
     fn header_logo_and_lines_are_kept() {
         let w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
@@ -3377,11 +3462,12 @@ mod tests {
         zw.write_all(&tiny_png()).unwrap();
         let d = read(&zw.finish().unwrap().into_inner(), false, false).unwrap();
         let kinds: Vec<&str> = d.paras.iter().map(|p| if p.image.is_some() { "pic" } else { "text" }).collect();
-        assert_eq!(kinds, ["pic", "text", "text", "pic"]);
-        let small = d.paras[0].image.as_ref().unwrap();
+        // The small picture before "PROPOSAL" is that paragraph's mark, on its line; the large one is a block.
+        assert_eq!(kinds, ["text", "text", "pic"]);
+        let small = d.paras[0].mark.as_ref().unwrap();
         assert!(small.frac < 0.05, "a 6 pt mark stays small: {}", small.frac);
         assert_eq!(d.paras[0].align, 0);
-        assert_eq!(d.paras[3].align, 1, "picture takes the paragraph's centre alignment");
+        assert_eq!(d.paras[2].align, 1, "picture takes the paragraph's centre alignment");
     }
 
     #[test]

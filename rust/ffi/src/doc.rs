@@ -117,6 +117,8 @@ pub struct DocPara {
     pub drop_cap: bool,
     pub section_break: bool,
     pub text_box: Option<DocTextBox>,
+    /// A small picture in front of the text, on the same line (a mark before a label).
+    pub mark: Option<DocImage>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -314,6 +316,7 @@ fn para_out(p: d::Para) -> DocPara {
         drop_cap: p.drop_cap,
         section_break: p.section_break,
         text_box: p.text_box.map(|t| DocTextBox { text: t.text, shape: t.shape, fill: t.fill }),
+        mark: p.mark.map(image_out),
     }
 }
 
@@ -335,6 +338,7 @@ fn para_in(p: DocPara) -> d::Para {
     q.drop_cap = p.drop_cap;
     q.section_break = p.section_break;
     q.text_box = p.text_box.map(|t| d::TextBox { text: t.text, shape: t.shape, fill: t.fill });
+    q.mark = p.mark.map(image_in);
     q
 }
 
