@@ -5713,11 +5713,11 @@ mod tests {
     use super::super::style::{Dash, Line as StyleLine};
 
     fn corpus(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/../../shared/src/test/resources/corpus/{name}", env!("CARGO_MANIFEST_DIR")))
+        std::fs::read(format!("{}/tests/fixtures/corpus/{name}", env!("CARGO_MANIFEST_DIR")))
             .expect("corpus file")
     }
     fn complex() -> Vec<u8> {
-        std::fs::read(format!("{}/../../shared/src/test/resources/complex/complex.pptx", env!("CARGO_MANIFEST_DIR")))
+        std::fs::read(format!("{}/tests/fixtures/complex/complex.pptx", env!("CARGO_MANIFEST_DIR")))
             .expect("complex file")
     }
     fn open(name: &str) -> PptxDoc {
