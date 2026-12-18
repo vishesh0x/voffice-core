@@ -1,0 +1,3 @@
+# Text test files keep their exact bytes (CRLF, CR, BOM, UTF-16).
+* -text
+make.py text eol=lf

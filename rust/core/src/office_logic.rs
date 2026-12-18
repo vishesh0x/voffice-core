@@ -153,10 +153,67 @@ pub fn decode_text(b: &[u8]) -> String {
     if at(0) == Some(0xFE) && at(1) == Some(0xFF) {
         return utf16(&b[2..], true);
     }
+    if let Some(be) = utf16_without_bom(b) {
+        return utf16(b, be);
+    }
     match std::str::from_utf8(b) {
         Ok(s) => s.to_string(),
+        // Mostly UTF-8 with a few bad bytes (a cut download, one pasted Windows character): keep the UTF-8
+        // letters and mark only the bad bytes. Windows-1252 is only for text with no valid UTF-8 sequences.
+        Err(_) if mostly_utf8(b) => String::from_utf8_lossy(b).into_owned(),
         Err(_) => b.iter().map(|x| cp1252(*x)).collect(),
     }
+}
+
+/// UTF-16 text written without a byte-order mark (some Windows tools do this): `Some(true)` for big-endian,
+/// `Some(false)` for little-endian. Mostly-Latin text has a zero byte in every other position; text in other
+/// scripts is rarely written this way, and it is never guessed from fewer than 8 bytes.
+pub(crate) fn utf16_without_bom(b: &[u8]) -> Option<bool> {
+    let head = &b[..b.len().min(4096) & !1];
+    if head.len() < 8 {
+        return None;
+    }
+    let pairs = head.len() / 2;
+    let even_zero = head.iter().step_by(2).filter(|&&x| x == 0).count();
+    let odd_zero = head.iter().skip(1).step_by(2).filter(|&&x| x == 0).count();
+    // Little-endian Latin text: the high byte (odd position) is zero, the low byte almost never is.
+    if odd_zero * 10 >= pairs * 6 && even_zero * 50 <= pairs {
+        return Some(false);
+    }
+    if even_zero * 10 >= pairs * 6 && odd_zero * 50 <= pairs {
+        return Some(true);
+    }
+    None
+}
+
+/// True when [b] holds valid multi-byte UTF-8 sequences and at most as many bad bytes as good sequences.
+fn mostly_utf8(b: &[u8]) -> bool {
+    let (mut good, mut bad) = (0usize, 0usize);
+    let mut rest = b;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                good += s.bytes().filter(|&c| c >= 0xC0).count();
+                break;
+            }
+            Err(e) => {
+                let ok = &rest[..e.valid_up_to()];
+                good += ok.iter().filter(|&&c| c >= 0xC0).count();
+                match e.error_len() {
+                    Some(n) => {
+                        bad += n;
+                        rest = &rest[e.valid_up_to() + n..];
+                    }
+                    None => {
+                        // Cut in the middle of a character at the end of the file.
+                        bad += 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    good > 0 && bad <= good
 }
 
 /// True when the first bytes are an HTML document (BOM and leading whitespace allowed).
@@ -175,6 +232,9 @@ pub fn looks_binary(b: &[u8]) -> bool {
     if (b[0] == 0xFF && b.get(1) == Some(&0xFE)) || (b[0] == 0xFE && b.get(1) == Some(&0xFF)) {
         return false;
     }
+    if utf16_without_bom(b).is_some() && !looks_binary_utf16(b) {
+        return false;
+    }
     let mut control = 0usize;
     for c in b {
         if *c == 0 {
@@ -185,6 +245,14 @@ pub fn looks_binary(b: &[u8]) -> bool {
         }
     }
     control * 20 > b.len()
+}
+
+/// For UTF-16 text without a BOM: true when the decoded characters are still mostly control characters.
+fn looks_binary_utf16(b: &[u8]) -> bool {
+    let Some(be) = utf16_without_bom(b) else { return true };
+    let units: Vec<u16> = b.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+    let control = units.iter().filter(|&&u| u < 32 && !matches!(u, 9 | 10 | 13 | 12 | 27)).count();
+    control * 20 > units.len()
 }
 
 /// "odt"/"odp"/"ods" when [bytes] starts a flat OpenDocument file, else None. Only the start is looked at.
