@@ -2714,10 +2714,6 @@ fn hf_run_art(t: &str, art: &HfArt, width_tw: i32) -> String {
     t.split(HF_PIC).map(|p| if p.is_empty() { String::new() } else { hf_run_look(p, art) }).collect::<Vec<_>>().join(&draw)
 }
 
-fn hf_run(t: &str) -> String {
-    hf_run_look(t, &HfArt::default())
-}
-
 /// A header or footer run, with the font, colour and size of the header's text where the file gave them.
 fn hf_run_look(t: &str, art: &HfArt) -> String {
     let inner = t.split('\t').map(|p| if p.is_empty() { String::new() } else { format!("<w:t xml:space=\"preserve\">{}</w:t>", esc(p)) }).collect::<Vec<_>>().join("<w:tab/>");
