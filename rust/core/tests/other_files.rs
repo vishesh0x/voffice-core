@@ -106,3 +106,17 @@ fn huge_footnote_numbers_are_text() {
     assert_eq!(notes, ["one"]);
     assert_eq!(texts(&paras).iter().filter(|t| t.ends_with(": big")).count(), 2, "the big definitions stay visible as text: {:?}", texts(&paras));
 }
+
+// T13: a very long Markdown line is cut into joined pieces, as plain text is, and saved as one line again.
+#[test]
+fn long_markdown_lines_are_cut_and_saved_whole() {
+    let line = format!("start **bold {} end** tail", "word ".repeat(200_000));
+    let src = format!("# Title\n\n{line}\n\n```\n{}\n```\n", "x".repeat(50_000));
+    let (paras, notes) = within(Duration::from_secs(5), "read", || read_text_doc(&src, true));
+    assert!(paras.iter().all(|p| p.runs.iter().map(|r| utf16(&r.text)).sum::<usize>() <= TEXT_LINE_CUT as usize));
+    assert!(paras.iter().filter(|p| p.joined).count() > 200);
+    let out = doc_to_markdown(&paras, &notes);
+    assert!(out.contains(&line), "the long line is written back as one line with its bold");
+    assert!(out.contains(&"x".repeat(50_000)), "the long code line is written back whole");
+    assert_eq!(out.lines().filter(|l| l.len() > 10_000).count(), 2);
+}

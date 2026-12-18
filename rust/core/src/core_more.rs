@@ -1089,14 +1089,10 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
             let fence = &trimmed_start[..3];
             k += 1;
             while k < lines.len() && !trim_start_java(lines[k]).starts_with(fence) {
-                out.push(TextPara::of(
-                    PStyle::Code,
-                    if lines[k].is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![Run::plain(lines[k])]
-                    },
-                ));
+                push_cut(
+                    &mut out,
+                    TextPara::of(PStyle::Code, if lines[k].is_empty() { Vec::new() } else { vec![Run::plain(lines[k])] }),
+                );
                 k += 1;
             }
             k += 1;
@@ -1169,7 +1165,7 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
         } else {
             para(PStyle::Body, t)
         };
-        out.push(p);
+        push_cut(&mut out, p);
     }
     let footnotes = if defs.is_empty() {
         Vec::new()
@@ -1178,6 +1174,59 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
         (1..=max).map(|n| defs.get(&n).cloned().unwrap_or_default()).collect()
     };
     (out, footnotes)
+}
+
+/// Adds a Markdown paragraph; a body or code paragraph longer than [TEXT_LINE_CUT] is cut into joined pieces,
+/// as plain text lines are, so one huge line (minified HTML, a base64 picture) does not become one huge field.
+fn push_cut(out: &mut Vec<TextPara>, p: TextPara) {
+    let cut = p.table.is_empty() && (p.style == PStyle::Body.index() as i32 || p.style == PStyle::Code.index() as i32);
+    if !cut || p.runs.iter().map(|r| utf16_len(&r.text)).sum::<i32>() <= TEXT_LINE_CUT {
+        out.push(p);
+        return;
+    }
+    let plain = runs_plain(&p.runs);
+    let mut ends = Vec::new();
+    let mut at = 0i32;
+    for (piece, _) in cut_long_line(&plain) {
+        at += utf16_len(&piece);
+        ends.push(at);
+    }
+    let mut pieces: Vec<Vec<Run>> = vec![Vec::new(); ends.len()];
+    let (mut piece, mut pos) = (0usize, 0i32);
+    for r in &p.runs {
+        let mut cur = String::new();
+        for c in r.text.chars() {
+            while piece + 1 < ends.len() && pos >= ends[piece] {
+                if !cur.is_empty() {
+                    pieces[piece].push(Run { text: std::mem::take(&mut cur), ..r.clone() });
+                }
+                piece += 1;
+            }
+            cur.push(c);
+            pos += c.len_utf16() as i32;
+        }
+        if !cur.is_empty() {
+            pieces[piece].push(Run { text: cur, ..r.clone() });
+        }
+    }
+    for (i, runs) in pieces.into_iter().enumerate() {
+        out.push(TextPara { runs, joined: i > 0, ..p.clone() });
+    }
+}
+
+/// Joined pieces of a cut paragraph become one paragraph again (for writing), so formatting that runs across
+/// a cut is written once and the file keeps its long line.
+fn join_cut(paras: &[TextPara]) -> Vec<TextPara> {
+    let mut out: Vec<TextPara> = Vec::with_capacity(paras.len());
+    for p in paras {
+        match out.last_mut() {
+            Some(q) if p.joined && q.style == p.style && q.table.is_empty() && p.table.is_empty() && !q.has_image && !p.has_image => {
+                q.runs.extend(p.runs.iter().cloned());
+            }
+            _ => out.push(p.clone()),
+        }
+    }
+    out
 }
 
 /// The largest Markdown footnote number read as a note; a line with a larger one stays text.
@@ -1237,6 +1286,8 @@ fn accepted_runs(runs: &[Run]) -> Vec<Run> {
 
 /// `Docx.toMarkdown` (the model with tracked changes accepted, as the Kotlin code did first).
 pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
+    let joined = join_cut(paras);
+    let paras = joined.as_slice();
     let kept: Vec<usize> = (0..paras.len()).filter(|&i| !paras[i].has_image).collect();
     let styles: Vec<i32> = paras.iter().map(|p| p.style).collect();
     let levels: Vec<i32> = paras.iter().map(|p| p.level).collect();
