@@ -368,6 +368,29 @@ struct RunFmt {
     font: Option<String>,
 }
 
+/// Whether a picture (`w:drawing` / `w:pict`) comes before the first text of paragraph `p`.
+fn picture_first(p: &Node) -> bool {
+    fn walk(n: &Node, depth: usize) -> Option<bool> {
+        if depth > 500 {
+            return None;
+        }
+        for c in &n.children {
+            match c.name.as_str() {
+                "w:pPr" | "mc:Fallback" => {}
+                "w:drawing" | "w:pict" => return Some(true),
+                "w:t" if !c.text.is_empty() => return Some(false),
+                _ => {
+                    if let Some(v) = walk(c, depth + 1) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
+    }
+    walk(p, 0).unwrap_or(false)
+}
+
 fn jc(v: &str) -> i32 {
     match v {
         "center" => 1,
@@ -1092,6 +1115,7 @@ impl<'a> Reader<'a> {
 
         let images = self.images_of(p);
         let text_box = self.text_box_of(p);
+        let has_text_box = text_box.is_some();
         let sect_pr = ppr.and_then(|x| x.child("w:sectPr"));
         if self.table_depth == 0 {
             if let Some(s) = sect_pr {
@@ -1199,9 +1223,13 @@ impl<'a> Reader<'a> {
                 stand.page_break = page_break;
                 self.out.push(stand);
             }
+            // A picture before the text of its paragraph (a mark before a label) comes first, and every picture takes the
+            // paragraph's alignment, as Word lays it out.
+            let align = ppr.and_then(|x| x.child("w:jc")).and_then(|n| n.attr("w:val")).map(jc).unwrap_or(0);
             for (k, im) in images.into_iter().enumerate() {
                 let mut para = Para::default();
                 para.image = Some(im);
+                para.align = align;
                 if k == 0 && first_index.is_none() && page_break {
                     para.page_break = true;
                     self.break_next = false;
@@ -1211,6 +1239,14 @@ impl<'a> Reader<'a> {
                 }
                 last_index = Some(self.out.len());
                 self.out.push(para);
+            }
+        }
+        if let (Some(t), true) = (first_index.filter(|_| text_emitted && !has_text_box), picture_first(p)) {
+            let n = self.out.len() - t - 1;
+            if n > 0 && self.out.len() > t + 1 && self.out[t + 1..].iter().all(|q| q.image.is_some()) {
+                let page_break = std::mem::take(&mut self.out[t].page_break);
+                self.out[t..].rotate_right(n);
+                self.out[t].page_break = page_break;
             }
         }
         if sect_pr.is_some() && self.table_depth == 0 {
@@ -1273,7 +1309,8 @@ impl<'a> Reader<'a> {
                 .or_else(|| p.all("wp:extent").into_iter().next())
                 .and_then(|e| e.attr("cx"))
                 .and_then(|v| v.parse::<f32>().ok());
-            let frac = cx.map(|cx| (cx / TEXT_WIDTH_EMU).clamp(0.1, 1.0)).unwrap_or(0.6);
+            // A small mark or icon keeps its own size: only a picture wider than the text is made smaller.
+            let frac = cx.map(|cx| (cx / TEXT_WIDTH_EMU).clamp(0.01, 1.0)).unwrap_or(0.6);
             let mut im = match Image::from_raw(bytes.to_vec(), frac) {
                 Some(im) => im,
                 None => Image {
@@ -2904,6 +2941,44 @@ mod tests {
             zip.write_all(body.as_bytes()).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    /// A small mark before a label (the Virek kit's "PROPOSAL" line): the picture keeps its own size, comes before the
+    /// text, and takes the paragraph's alignment.
+    #[test]
+    fn small_picture_before_text_keeps_size_and_order() {
+        let pic = |cx: u32| {
+            format!(
+                "<w:r><w:drawing><wp:inline><wp:extent cx=\"{cx}\" cy=\"{cx}\"/><a:graphic><a:graphicData><a:blip r:embed=\"rIdP\"/>\
+                 </a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+            )
+        };
+        let body = format!(
+            "<w:p>{}<w:r><w:t>PROPOSAL</w:t></w:r></w:p><w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>After</w:t></w:r>{}</w:p>",
+            pic(76200),
+            pic(2_000_000)
+        );
+        let base = make_docx(&body, &[], "<Relationship Id=\"rIdP\" Target=\"media/p.png\"/>");
+        // Add the picture part to the package.
+        let mut zr = zip::ZipArchive::new(Cursor::new(base)).unwrap();
+        let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..zr.len() {
+            let mut f = zr.by_index(i).unwrap();
+            let mut b = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut b).unwrap();
+            zw.start_file(f.name().unwrap().to_string(), opts).unwrap();
+            zw.write_all(&b).unwrap();
+        }
+        zw.start_file("word/media/p.png", opts).unwrap();
+        zw.write_all(&tiny_png()).unwrap();
+        let d = read(&zw.finish().unwrap().into_inner(), false, false).unwrap();
+        let kinds: Vec<&str> = d.paras.iter().map(|p| if p.image.is_some() { "pic" } else { "text" }).collect();
+        assert_eq!(kinds, ["pic", "text", "text", "pic"]);
+        let small = d.paras[0].image.as_ref().unwrap();
+        assert!(small.frac < 0.05, "a 6 pt mark stays small: {}", small.frac);
+        assert_eq!(d.paras[0].align, 0);
+        assert_eq!(d.paras[3].align, 1, "picture takes the paragraph's centre alignment");
     }
 
     #[test]

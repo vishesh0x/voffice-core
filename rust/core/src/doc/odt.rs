@@ -1297,6 +1297,8 @@ impl<'a> Reader<'a> {
         if let Img::Some(im) = img {
             let mut p = Para::default();
             p.image = Some(im);
+            // The picture takes the alignment of the paragraph it stands in.
+            p.align = make_text_para(self, Vec::new()).align;
             created.push(p);
         }
         for tb in boxes {
