@@ -831,8 +831,9 @@ pub fn cut_long_line(line: &str) -> Vec<(String, bool)> {
     while at < len {
         let mut end = (at + TEXT_LINE_CUT).min(len);
         if end < len {
-            // Last space before end (Kotlin lastIndexOf(' ', end - 1)).
-            let space = (0..end).rev().find(|&i| units[i as usize] == b' ' as u16);
+            // Last space before end (Kotlin lastIndexOf(' ', end - 1)); a space before
+            // `at` can never pass the 3/4 test below, so search this chunk only.
+            let space = (at..end).rev().find(|&i| units[i as usize] == b' ' as u16);
             match space {
                 Some(sp) if sp >= at + TEXT_LINE_CUT * 3 / 4 => end = sp + 1,
                 _ => {
@@ -842,7 +843,9 @@ pub fn cut_long_line(line: &str) -> Vec<(String, bool)> {
                 }
             }
         }
-        out.push((slice_utf16(line, at, end), at > 0));
+        // Decode just this chunk from the units already collected: slice_utf16 rescans the
+        // whole line per chunk, which made a 2 MB single line quadratic (~30 s to open).
+        out.push((String::from_utf16_lossy(&units[at as usize..end as usize]), at > 0));
         at = end;
     }
     out
