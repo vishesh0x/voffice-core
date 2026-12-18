@@ -311,33 +311,96 @@ pub fn detect_format(
     if html {
         return "html".into();
     }
-    if starts(&[0xFF, 0xD8, 0xFF])
-        || starts(&[0x89, 0x50, 0x4E, 0x47])
-        || starts(&[0x47, 0x49, 0x46])
-        || starts(&[0x52, 0x49, 0x46, 0x46])
-        || (head.len() >= 8 && &head[4..8] == b"ftyp")
-    {
+    if is_image_head(head, hint) {
         return "image".into();
     }
+    if is_other_binary_head(head) {
+        return "unsupported".into();
+    }
+    let office = matches!(hint, "pdf" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "doc" | "xls" | "ppt");
     if starts(&[0x50, 0x4B, 0x03, 0x04]) {
-        return zip_kind.unwrap_or(hint).into();
+        // A zip that names no Office or ODF kind: a damaged Office file keeps its name's kind (the reader then
+        // explains); an EPUB, an APK or a plain .zip cannot be opened here.
+        return match zip_kind {
+            Some(k) => k.into(),
+            None if office => hint.into(),
+            None => "unsupported".into(),
+        };
     }
     if starts(&[0xD0, 0xCF, 0x11, 0xE0]) {
-        return ole_kind.unwrap_or(hint).into();
+        return match ole_kind {
+            Some(k) => k.into(),
+            None if office => hint.into(),
+            None => "unsupported".into(), // an Outlook .msg, a Visio .vsd, a Thumbs.db
+        };
     }
     if let Some(f) = flat_kind {
         return f.into();
     }
+    // An empty spreadsheet, presentation or PDF (a file manager's "new file") goes to its own viewer, which
+    // explains; it does not open in the document editor. An empty document still opens as a blank text.
+    if head.is_empty() && matches!(hint, "xlsx" | "xls" | "ods" | "pptx" | "ppt" | "odp" | "pdf") {
+        return hint.into();
+    }
     if matches!(hint, "csv" | "md" | "txt") {
         return hint.into();
     }
-    if binary && matches!(hint, "pdf" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "doc" | "xls" | "ppt") {
+    if binary && office {
         return hint.into();
     }
     if hint == "html" {
         return "html".into();
     }
+    // Binary data with no known name (no extension, .bin, .dat, .exe ...) is not text: it used to open as
+    // garbage letters in the document editor.
+    if binary {
+        return "unsupported".into();
+    }
     "txt".into()
+}
+
+/// A picture the viewer can show: JPEG, PNG, GIF, WebP, BMP and HEIF / AVIF (ISO "ftyp" boxes with an image
+/// brand). Audio and video in the same containers (RIFF WAVE / AVI, MP4, MOV, 3GP) are not pictures.
+pub fn is_image_head(head: &[u8], hint: &str) -> bool {
+    let starts = |pat: &[u8]| head.len() >= pat.len() && &head[..pat.len()] == pat;
+    if starts(&[0xFF, 0xD8, 0xFF]) || starts(&[0x89, 0x50, 0x4E, 0x47]) || starts(b"GIF87a") || starts(b"GIF89a") {
+        return true;
+    }
+    if starts(b"RIFF") {
+        // Kotlin sends the first 16 bytes; with fewer, a RIFF file is a picture only when its name says so.
+        return if head.len() >= 12 { &head[8..12] == b"WEBP" } else { hint == "webp" };
+    }
+    if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        if head.len() < 12 {
+            return matches!(hint, "heic" | "heif" | "avif");
+        }
+        const IMAGE_BRANDS: [&[u8]; 10] = [b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis"];
+        return IMAGE_BRANDS.contains(&&head[8..12]);
+    }
+    // "BM" is also the start of ordinary words, so a bitmap needs its name or a valid header size.
+    if starts(b"BM") && head.len() >= 14 {
+        let size = u32::from_le_bytes([head[2], head[3], head[4], head[5]]);
+        let reserved = head[6..10].iter().all(|&b| b == 0);
+        return reserved && (hint == "bmp" || size > 26);
+    }
+    false
+}
+
+/// Files that are certainly not documents or pictures: archives, audio, video, programs, databases.
+/// They get a clear "can't open this type of file" message, not a PDF error or garbage letters.
+pub fn is_other_binary_head(head: &[u8]) -> bool {
+    let starts = |pat: &[u8]| head.len() >= pat.len() && &head[..pat.len()] == pat;
+    starts(b"RIFF")                       // WAVE, AVI (WebP is found before this)
+        || (head.len() >= 8 && &head[4..8] == b"ftyp") // MP4, MOV, 3GP, M4A (HEIF / AVIF found before)
+        || starts(&[0x1F, 0x8B])          // gzip
+        || starts(b"7z\xBC\xAF\x27\x1C")    // 7-Zip
+        || starts(b"Rar!\x1A\x07")         // RAR
+        || starts(b"OggS") || starts(b"fLaC") || starts(b"ID3") // audio
+        || starts(&[0x1A, 0x45, 0xDF, 0xA3]) // Matroska / WebM
+        || starts(&[0x7F, b'E', b'L', b'F']) // Linux / Android program
+        || starts(b"MZ\x90\x00")            // Windows program
+        || starts(b"SQLite format 3")
+        || starts(b"dex\n")                   // Android code
 }
 
 pub fn xml_escape(s: &str) -> String {

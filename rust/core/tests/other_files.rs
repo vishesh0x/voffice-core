@@ -120,3 +120,62 @@ fn long_markdown_lines_are_cut_and_saved_whole() {
     assert!(out.contains(&"x".repeat(50_000)), "the long code line is written back whole");
     assert_eq!(out.lines().filter(|l| l.len() > 10_000).count(), 2);
 }
+
+use documents_core::office_logic::detect_format;
+
+fn detect(name: &str, head: &[u8]) -> String {
+    detect_format(name, &head[..head.len().min(16)], false, None, None, None, looks_binary(head))
+}
+
+// P8, P10: pictures are found by their content; audio and video in the same containers are not pictures.
+#[test]
+fn pictures_and_media_are_told_apart() {
+    assert_eq!(detect("a", b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00"), "image");
+    assert_eq!(detect("a", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), "image");
+    assert_eq!(detect("a", b"GIF89a\x01\x00\x01\x00\x80\x00\x00"), "image");
+    assert_eq!(detect("a", b"RIFF\x24\x00\x00\x00WEBPVP8 "), "image");
+    assert_eq!(detect("a", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"), "image");
+    assert_eq!(detect("a", b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00"), "image");
+    assert_eq!(detect("a.bmp", b"BM\x36\x00\x0c\x00\x00\x00\x00\x00\x36\x00\x00\x00"), "image");
+    // Audio and video.
+    assert_eq!(detect("song.wav", b"RIFF\x24\x00\x00\x00WAVEfmt "), "unsupported");
+    assert_eq!(detect("clip.avi", b"RIFF\x24\x00\x00\x00AVI LIST"), "unsupported");
+    assert_eq!(detect("clip.mp4", b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"), "unsupported");
+    assert_eq!(detect("clip.mov", b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00"), "unsupported");
+    assert_eq!(detect("a.mp3", b"ID3\x03\x00\x00\x00\x00\x0f\x76"), "unsupported");
+    // A text file that starts with "BM" is still text.
+    assert_eq!(detect("notes.txt", b"BMW service notes for May"), "txt");
+    assert_eq!(detect("notes", b"BMW service notes for May"), "txt");
+}
+
+// C1, C2: archives, programs and binary data with no known name get a clear "can't open" in place of garbage
+// letters in the document editor or a PDF error.
+#[test]
+fn files_voffice_cannot_open_are_named_so() {
+    assert_eq!(detect("data", b"\x01\x02\x00\x00\x05\x06\x07\x08\x09"), "unsupported");
+    assert_eq!(detect("data.bin", b"\x01\x02\x00\x00\x05\x06\x07\x08\x09"), "unsupported");
+    assert_eq!(detect("log.txt.gz", b"\x1f\x8b\x08\x00\x00\x00\x00\x00"), "unsupported");
+    assert_eq!(detect("notes.txt", b"\x1f\x8b\x08\x00\x00\x00\x00\x00"), "unsupported");
+    assert_eq!(detect("a.7z", b"7z\xBC\xAF\x27\x1C\x00\x04"), "unsupported");
+    assert_eq!(detect("app", b"\x7fELF\x02\x01\x01\x00"), "unsupported");
+    assert_eq!(detect_format("book.epub", b"PK\x03\x04", false, None, None, None, true), "unsupported");
+    assert_eq!(detect_format("files.zip", b"PK\x03\x04", false, None, None, None, true), "unsupported");
+    assert_eq!(detect_format("mail.msg", &[0xD0, 0xCF, 0x11, 0xE0], false, None, None, None, true), "unsupported");
+    // A damaged Office file keeps its own reader, which explains what is wrong.
+    assert_eq!(detect_format("report.docx", b"PK\x03\x04", false, None, None, None, true), "docx");
+    assert_eq!(detect_format("old.xls", &[0xD0, 0xCF, 0x11, 0xE0], false, None, None, None, true), "xls");
+    // Text with no name, and text with a stray NUL under a text name, still open as text.
+    assert_eq!(detect("readme", b"Hello there, this is text"), "txt");
+    assert_eq!(detect("crash.log.txt", b"line one\n\x00\x00\x00"), "txt");
+    // BOM-less UTF-16 with no name is text.
+    let u16: Vec<u8> = "Hello, world".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    assert_eq!(detect("export", &u16), "txt");
+}
+
+// C3: an empty spreadsheet, presentation or PDF opens in its own viewer, not in the document editor.
+#[test]
+fn empty_files_keep_their_family() {
+    for (name, want) in [("a.xlsx", "xlsx"), ("a.ods", "ods"), ("a.pptx", "pptx"), ("a.pdf", "pdf"), ("a.docx", "txt"), ("a.txt", "txt"), ("a", "txt")] {
+        assert_eq!(detect(name, b""), want, "{name}");
+    }
+}
