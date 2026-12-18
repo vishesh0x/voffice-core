@@ -37,6 +37,8 @@ pub struct CellFmt {
     pub unlocked: bool,
     /// Borders: [left, right, top, bottom].
     pub border: [Border; 4],
+    /// Font size in half points (0 = the workbook's default size).
+    pub size: u16,
 }
 
 impl CellFmt {

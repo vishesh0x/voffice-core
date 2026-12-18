@@ -703,12 +703,19 @@ fn read_styles(pkg: &mut Pkg) -> Vec<(CellFmt, Option<String>)> {
     let codes: HashMap<i32, String> =
         root.all("numFmt").iter().filter_map(|n| Some((n.attr("numFmtId")?.parse().ok()?, n.attr("formatCode")?.to_string()))).collect();
     let theme = pkg.xml("xl/theme/theme1.xml").map(|t| theme_colors(&t)).unwrap_or_default();
-    // (bold, italic, underline, colour); a b/i/u element with val="0" or "false" turns it off.
+    // (bold, italic, underline, colour, size in half points); a b/i/u element with val="0" or "false" turns it off.
     let on = |n: Option<&Node>| n.is_some_and(|e| !matches!(e.attr("val"), Some("0") | Some("false") | Some("none")));
-    let fonts: Vec<(bool, bool, bool, u32)> = root
+    let half = |n: &Node| -> u16 {
+        n.child("sz").and_then(|s| s.attr("val")).and_then(|v| v.parse::<f32>().ok()).map_or(0, |v| (v * 2.0).round().clamp(2.0, 818.0) as u16)
+    };
+    let fonts: Vec<(bool, bool, bool, u32, u16)> = root
         .all("fonts")
         .first()
-        .map(|f| f.kids("font").map(|n| (on(n.child("b")), on(n.child("i")), on(n.child("u")), n.child("color").map(|c| color_of(c, &theme)).unwrap_or(0))).collect())
+        .map(|f| {
+            f.kids("font")
+                .map(|n| (on(n.child("b")), on(n.child("i")), on(n.child("u")), n.child("color").map(|c| color_of(c, &theme)).unwrap_or(0), half(n)))
+                .collect()
+        })
         .unwrap_or_default();
     let fills: Vec<u32> = root
         .all("fills")
@@ -747,9 +754,10 @@ fn read_styles(pkg: &mut Pkg) -> Vec<(CellFmt, Option<String>)> {
     let Some(xfs) = root.all("cellXfs").first().copied() else { return Vec::new() };
     xfs.kids("xf")
         .map(|xf| {
-            let font = fonts.get(xf.attr("fontId").and_then(|v| v.parse().ok()).unwrap_or(0usize)).copied().unwrap_or((false, false, false, 0));
-            // The default font's colour (usually theme text, i.e. black) is not a direct colour.
+            let font = fonts.get(xf.attr("fontId").and_then(|v| v.parse().ok()).unwrap_or(0usize)).copied().unwrap_or((false, false, false, 0, 0));
+            // The default font's colour (usually theme text, i.e. black) is not a direct colour; nor is its size.
             let base = fonts.first().map(|f| f.3).unwrap_or(0);
+            let base_size = fonts.first().map(|f| f.4).unwrap_or(0);
             let id: i32 = xf.attr("numFmtId").and_then(|v| v.parse().ok()).unwrap_or(0);
             let (num, custom) = num_code(id, codes.get(&id).map(String::as_str));
             let al = xf.child("alignment");
@@ -783,6 +791,7 @@ fn read_styles(pkg: &mut Pkg) -> Vec<(CellFmt, Option<String>)> {
                 rotation,
                 unlocked: matches!(xf.child("protection").and_then(|p| p.attr("locked")), Some("0" | "false")),
                 border: borders.get(xf.attr("borderId").and_then(|v| v.parse().ok()).unwrap_or(0usize)).copied().unwrap_or_default(),
+                size: if font.4 == base_size { 0 } else { font.4 },
             };
             (fmt, custom)
         })
@@ -873,15 +882,20 @@ const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relati
 const NS_PKG_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 /// The font of a cell format: bold, italic, underline and colour.
-fn font_key(f: &CellFmt) -> (bool, bool, bool, u32) {
-    (f.bold, f.italic, f.underline, f.color)
+/// Half points as Excel's size text: 40 is "20", 21 is "10.5".
+fn kt_half(z: u16) -> String {
+    if z % 2 == 0 { (z / 2).to_string() } else { format!("{}.5", z / 2) }
+}
+
+fn font_key(f: &CellFmt) -> (bool, bool, bool, u32, u16) {
+    (f.bold, f.italic, f.underline, f.color, f.size)
 }
 
 /// A cell format plus its custom number-format text (when the code is 16): the key of a cellXfs entry.
 type XfKey = (CellFmt, Option<String>);
 
 fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)]) -> String {
-    let mut fonts: Vec<(bool, bool, bool, u32)> = vec![(false, false, false, 0)];
+    let mut fonts: Vec<(bool, bool, bool, u32, u16)> = vec![(false, false, false, 0, 0)];
     for (f, _) in xfs {
         if !fonts.contains(&font_key(f)) {
             fonts.push(font_key(f));
@@ -918,12 +932,13 @@ fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)]) -> String
         s += "</numFmts>";
     }
     s += &format!("<fonts count=\"{}\">", fonts.len());
-    for (b, i, u, c) in &fonts {
+    for (b, i, u, c, z) in &fonts {
         s += &format!(
-            "<font>{}{}{}<sz val=\"11\"/>{}<name val=\"Calibri\"/></font>",
+            "<font>{}{}{}<sz val=\"{}\"/>{}<name val=\"Calibri\"/></font>",
             if *b { "<b/>" } else { "" },
             if *i { "<i/>" } else { "" },
             if *u { "<u/>" } else { "" },
+            if *z == 0 { "11".to_string() } else { kt_half(*z) },
             if *c != 0 { format!("<color rgb=\"{c:08X}\"/>") } else { String::new() }
         );
     }

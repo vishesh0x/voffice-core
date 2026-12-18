@@ -75,6 +75,7 @@ fn rich_workbook() -> Workbook {
             shrink: true,
             rotation: 45,
             unlocked: true,
+            size: 0,
             border: [
                 Border { style: 1, color: RED },
                 Border { style: 2, color: BLUE },
@@ -175,6 +176,7 @@ fn check_rich(wb: &Workbook, sparklines: bool) {
             shrink: true,
             rotation: 45,
             unlocked: true,
+            size: 0,
             border: [
                 Border { style: 1, color: RED },
                 Border { style: 2, color: BLUE },
@@ -414,4 +416,24 @@ fn reads_libreoffice_shapes() {
     assert_eq!(s.cond.len(), 2);
     assert_eq!((s.cond[0].kind, s.cond[0].v1.as_str(), s.cond[0].v2.as_str(), s.cond[0].fill), (1, "0", "", 0xFF63_8EC6));
     assert_eq!((s.cond[1].kind, s.cond[1].op, s.cond[1].v1.as_str()), (3, 2, "10,90"));
+}
+
+/// The Virek kit's invoice title ("INVOICE", 20 pt) showed at the normal size: cell font sizes were not read. A size other
+/// than the workbook's default is now kept through xlsx and ods, and a cell at the default size stays plain.
+#[test]
+fn font_sizes_round_trip() {
+    let mut s = Sheet::named("S");
+    s.set(0, 0, "INVOICE");
+    s.set_fmt(0, 0, CellFmt { size: 40, bold: true, ..Default::default() });
+    s.set(1, 0, "Half");
+    s.set_fmt(1, 0, CellFmt { size: 21, ..Default::default() });
+    s.set(2, 0, "Plain");
+    let wb = Workbook { sheets: vec![s] };
+    for back in [xlsx::read(&xlsx::write(&wb).unwrap()).unwrap(), ods::read(&ods::write(&wb).unwrap()).unwrap()] {
+        let sh = &back.sheets[0];
+        assert_eq!(sh.fmt_of(0, 0).size, 40);
+        assert!(sh.fmt_of(0, 0).bold);
+        assert_eq!(sh.fmt_of(1, 0).size, 21);
+        assert_eq!(sh.fmt_of(2, 0).size, 0);
+    }
 }

@@ -245,6 +245,8 @@ struct StyleDef {
     rotation: Option<i16>,
     unlocked: Option<bool>,
     border: [Option<crate::sheet::Border>; 4],
+    /// Font size in half points.
+    size: Option<u16>,
 }
 
 /// A data (number/date/time/…) style: the model format code, plus custom text when the code is 16.
@@ -481,6 +483,14 @@ fn collect_styles(root: &Node, maps: &mut StyleMaps) {
                     d.italic = t.attr("fo:font-style").map(|s| s == "italic" || s == "oblique");
                     d.underline = t.attr("style:text-underline-style").map(|u| u != "none");
                     d.color = t.attr("fo:color").and_then(hex_color);
+                    // The "Default" style's size is the workbook's own default, not a size of the cell.
+                    if name != "Default" {
+                        d.size = t
+                            .attr("fo:font-size")
+                            .and_then(|v| v.strip_suffix("pt"))
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .map(|v| (v * 2.0).round().clamp(2.0, 818.0) as u16);
+                    }
                 }
                 if let Some(p) = st.child("style:paragraph-properties") {
                     d.align = p.attr("fo:text-align").map(|a| match a {
@@ -554,6 +564,9 @@ fn resolve_fmt(name: &str, maps: &StyleMaps) -> (CellFmt, Option<String>) {
     for d in chain.iter().rev() {
         if let Some(b) = d.bold {
             f.bold = b;
+        }
+        if let Some(z) = d.size {
+            f.size = z;
         }
         if let Some(i) = d.italic {
             f.italic = i;
@@ -1903,13 +1916,14 @@ fn cell_style_xml(name: &str, f: &CellFmt, num_style: Option<&str>) -> String {
     if f.align != 0 {
         s += &format!("<style:paragraph-properties fo:text-align=\"{}\"/>", ["start", "start", "center", "end"][(f.align as usize).min(3)]);
     }
-    if f.bold || f.italic || f.underline || f.color != 0 {
+    if f.bold || f.italic || f.underline || f.color != 0 || f.size != 0 {
         s += &format!(
-            "<style:text-properties{}{}{}{}/>",
+            "<style:text-properties{}{}{}{}{}/>",
             if f.bold { " fo:font-weight=\"bold\"" } else { "" },
             if f.italic { " fo:font-style=\"italic\"" } else { "" },
             if f.underline { " style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"" } else { "" },
-            if f.color != 0 { format!(" fo:color=\"#{:06X}\"", f.color & 0x00FF_FFFF) } else { String::new() }
+            if f.color != 0 { format!(" fo:color=\"#{:06X}\"", f.color & 0x00FF_FFFF) } else { String::new() },
+            if f.size != 0 { format!(" fo:font-size=\"{}pt\"", f.size as f32 / 2.0) } else { String::new() }
         );
     }
     s + "</style:style>"

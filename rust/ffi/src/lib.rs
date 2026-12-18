@@ -94,6 +94,8 @@ pub struct CellFormat {
     pub border_bottom_color: i32,
     /// Custom number-format text (used when `num` is 16); empty for the built-in codes.
     pub num_fmt: String,
+    /// Font size in half points (0 = the workbook's default size).
+    pub size: i32,
 }
 
 impl From<core::CellFmt> for CellFormat {
@@ -107,6 +109,7 @@ impl From<core::CellFmt> for CellFormat {
             border_left_style: ls, border_left_color: lc, border_right_style: rs, border_right_color: rc,
             border_top_style: ts, border_top_color: tc, border_bottom_style: bs, border_bottom_color: bc,
             num_fmt: String::new(),
+            size: f.size as i32,
         }
     }
 }
@@ -122,6 +125,7 @@ impl From<CellFormat> for core::CellFmt {
             unlocked: f.unlocked,
             border: [b(f.border_left_style, f.border_left_color), b(f.border_right_style, f.border_right_color),
                      b(f.border_top_style, f.border_top_color), b(f.border_bottom_style, f.border_bottom_color)],
+            size: f.size.clamp(0, 818) as u16,
         }
     }
 }
