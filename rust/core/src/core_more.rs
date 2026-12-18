@@ -931,9 +931,24 @@ pub fn md_inline(s: &str) -> Vec<Run> {
         };
     }
     let starts = |k: usize, pat: &str| -> bool {
-        let p: Vec<char> = pat.chars().collect();
-        k + p.len() <= chars.len() && chars[k..k + p.len()] == p[..]
+        let mut j = k;
+        for c in pat.chars() {
+            if chars.get(j) != Some(&c) {
+                return false;
+            }
+            j += 1;
+        }
+        true
     };
+    // The next "](" and the next ")" at or after each position, found once: looking for them again at every
+    // "[" took time in the square of the line length (a line of 30,000 "[" took 6 s; a 1 MB line never ended).
+    let n = chars.len();
+    let mut next_close = vec![usize::MAX; n + 1];
+    let mut next_paren = vec![usize::MAX; n + 1];
+    for j in (0..n).rev() {
+        next_close[j] = if chars[j] == ']' && chars.get(j + 1) == Some(&'(') { j } else { next_close[j + 1] };
+        next_paren[j] = if chars[j] == ')' { j } else { next_paren[j + 1] };
+    }
     while k < chars.len() {
         let c = chars[k];
         if c == '\\' && k + 1 < chars.len() {
@@ -972,12 +987,8 @@ pub fn md_inline(s: &str) -> Vec<Run> {
             sb.push_str(&notes_sup(n));
             k += len;
         } else if c == '[' {
-            let rest: String = chars[k..].iter().collect();
-            let close = rest.find("](").map(|p| k + rest[..p].chars().count());
-            let end = close.and_then(|cl| {
-                let after: String = chars[cl..].iter().collect();
-                after.find(')').map(|p| cl + after[..p].chars().count())
-            });
+            let close = Some(next_close[k]).filter(|&c| c != usize::MAX);
+            let end = close.and_then(|cl| Some(next_paren[cl]).filter(|&e| e != usize::MAX));
             match (close, end) {
                 (Some(cl), Some(en)) if cl > k && en > cl => {
                     flush!();

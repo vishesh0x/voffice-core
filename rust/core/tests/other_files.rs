@@ -71,3 +71,30 @@ fn empty_text_files_open() {
         assert!(md.is_empty() && notes.is_empty());
     }
 }
+
+use documents_core::core_more::{doc_to_markdown, md_inline, TEXT_LINE_CUT};
+use std::time::{Duration, Instant};
+
+fn within<R>(limit: Duration, what: &str, f: impl FnOnce() -> R) -> R {
+    let start = Instant::now();
+    let r = f();
+    // Debug builds are slow; the limits are far above the time a linear pass takes and far below the old times.
+    assert!(start.elapsed() < limit, "{what} took {:?}", start.elapsed());
+    r
+}
+
+fn utf16(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+// M1: many "[" on one line took time in the square of the line length.
+#[test]
+fn many_brackets_are_fast() {
+    for line in ["[".repeat(200_000), "[a](".repeat(50_000), "[x] ](".repeat(30_000), "![".repeat(100_000)] {
+        let runs = within(Duration::from_secs(3), "md_inline", || md_inline(&line));
+        assert!(!runs.is_empty());
+    }
+    // Links still work.
+    let r = md_inline("see [the site](https://example.com) and [b](c)");
+    assert_eq!(r.iter().filter(|r| r.link.is_some()).count(), 2);
+}
