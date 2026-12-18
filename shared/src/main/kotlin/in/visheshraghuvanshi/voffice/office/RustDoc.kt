@@ -66,19 +66,27 @@ object RustDoc {
         val got = arrayOfNulls<Para>(n)
         for ((k, p) in d.paras.withIndex()) if (!p.standIn)
             got[k] = para(p.style, p.styleId, p.runs, p.align, p.image, p.table, p.before, p.after, p.line, p.indent, p.firstLine, p.pageBreak, p.level, p.joined, p.dropCap, p.sectionBreak, p.textBox)
-        // A stand-in is kept only when none of the pictures right after it is kept; it then takes the pending page break.
+        // Which stand-ins stay, which page breaks they take over and what the end trim drops is
+        // decided in the Rust core (core_more.rs); making the paragraphs stays here, because a
+        // picture the platform cannot read is only known here.
+        val plan = documents.core.rustDocPlan(
+            d.paras.map { it.standIn },
+            d.paras.map { it.image != null },
+            got.map { it != null },
+            d.paras.map { it.pageBreak },
+            d.paras.mapIndexed { k, p -> if (p.standIn) p.runs.all { it.text.isEmpty() } else got[k]?.text?.isEmpty() ?: true },
+            d.paras.mapIndexed { k, p -> if (p.standIn) false else got[k]?.isBlock ?: false },
+            d.paras.mapIndexed { k, p -> if (p.standIn) false else got[k]?.let { it.image != null || it.table != null } ?: false },
+            trimEnd,
+        )
         for ((k, p) in d.paras.withIndex()) {
-            if (!p.standIn) continue
-            var j = k + 1; var shown = false
-            while (j < n && d.paras[j].image != null && !d.paras[j].standIn) { if (got[j] != null) shown = true; j++ }
-            if (shown) continue
+            if (!p.standIn || !plan.keep[k]) continue
             got[k] = para(p.style, p.styleId, p.runs, p.align, null, null, p.before, p.after, p.line, p.indent, p.firstLine, p.pageBreak, p.level, p.joined)
-            if (p.pageBreak) for (q in j until n) { val r = got[q] ?: continue; if (r.image == null && r.table == null) { r.pageBreak = false; break } }
         }
+        for (k in 0 until n) if (plan.clearBreak[k]) got[k]?.pageBreak = false
         val paras = ArrayList<Para>(n)
         val at = IntArray(n) { -1 }   // index of each read paragraph in the model (pictures left out shift the rest)
-        for (k in 0 until n) { val q = got[k] ?: continue; at[k] = paras.size; paras += q }
-        if (trimEnd && paras.size < n) while (paras.size > 1 && paras.last().text.isEmpty() && !paras.last().isBlock) paras.removeAt(paras.lastIndex)
+        for (k in 0 until n) { if (!plan.keep[k]) continue; val q = got[k] ?: continue; at[k] = paras.size; paras += q }
         val pg = d.page
         val looks = DocLooks(d.byStyle.associateTo(LinkedHashMap()) { style(it.style) to it.look.kotlin() },
             d.byId.associateTo(LinkedHashMap()) { it.id to it.look.kotlin() }, PageSetup(pg.w, pg.h, pg.left, pg.right, pg.top, pg.bottom, pg.cols, pg.colGap, pg.lineNumbers))

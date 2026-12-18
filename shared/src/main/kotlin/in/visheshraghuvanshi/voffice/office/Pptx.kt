@@ -88,11 +88,9 @@ class SShape(val x: Float, val y: Float, val w: Float, val h: Float, val lines: 
 object Effects {
     const val FADE = 0; const val APPEAR = 1; const val FLY_IN = 2; const val ZOOM = 3; const val WIPE = 4
     val ALL = listOf(APPEAR, FADE, FLY_IN, ZOOM, WIPE)
-    /** PowerPoint presetID -> effect (Fly In 2, Appear 1, Fade 10, Wipe 22, Zoom 53 / 23 / 21). */
-    fun fromPptx(id: Int?): Int = when (id) { 1 -> APPEAR; 2, 42, 47 -> FLY_IN; 21, 23, 53 -> ZOOM; 22 -> WIPE; else -> FADE }
-    fun fromOdf(id: String?): Int = when (id?.removePrefix("ooo-entrance-")) {
-        "appear" -> APPEAR; "fly-in", "fly-in-slow", "ascend", "rise-up" -> FLY_IN; "zoom", "grow-and-turn", "fade-in-and-zoom" -> ZOOM
-        "wipe", "venetian-blinds" -> WIPE; else -> FADE }
+    /** PowerPoint presetID -> effect (Fly In 2, Appear 1, Fade 10, Wipe 22, Zoom 53 / 23 / 21). The mapping is in the Rust core. */
+    fun fromPptx(id: Int?): Int = documents.core.effectFromPptx(id)
+    fun fromOdf(id: String?): Int = documents.core.effectFromOdf(id)
 }
 /** A picture or shape added in this app (named "Voffice …" in the file; "Documents …" from earlier versions is recognised too) that can be moved, resized and recoloured. Sizes are fractions of the slide. */
 class SObject(val id: Int, val kind: String, val x: Float, val y: Float, val w: Float, val h: Float, val color: Int?, val aspect: Float,
@@ -182,17 +180,8 @@ object SlideLayouts {
      * layouts sensibly: the body lines are split between the two content boxes, headings fall back to the subtitle
      * text and the picture box to a placeholder word the user replaces by inserting a picture over it.
      */
-    internal fun textFor(layout: Int, box: Box, texts: List<String>): String {
-        texts.getOrNull(box.which)?.let { return it }
-        val body = texts.getOrNull(2).orEmpty().lines().filter { it.isNotBlank() }
-        return when (box.which) {
-            3 -> body.drop((body.size + 1) / 2).joinToString("\n")
-            2 -> if (layout == TWO_CONTENT || layout == COMPARISON) body.take((body.size + 1) / 2).joinToString("\n") else texts.getOrNull(2).orEmpty()
-            4, 5 -> texts.getOrNull(1).orEmpty()
-            6 -> "Picture"
-            else -> ""
-        }
-    }
+    internal fun textFor(layout: Int, box: Box, texts: List<String>): String =
+        documents.core.slideLayoutTextFor(layout, box.which, texts)
     internal class Box(val x: Float, val y: Float, val w: Float, val h: Float, val size: Float, val bold: Boolean, val center: Boolean, val bullet: Boolean, val which: Int)
 }
 class Deck(val slides: List<SlideM>, val wPt: Float = 960f, val hPt: Float = 540f)
@@ -235,16 +224,21 @@ val BThemes = listOf(
     BTheme("Highlighter", 0xFFF9F9F7.toInt(), 0xFF000000.toInt(), 0xFF333333.toInt(), 0xFFEDFE5E.toInt()),
 )
 
-fun outlineToDeck(slides: List<BSlide>, t: BTheme): Deck = Deck(slides.mapIndexed { i, s ->
-    val body = s.body.lines().filter { it.isNotBlank() }
-    val shapes = mutableListOf<SShape>()
-    if (i == 0 && body.isEmpty()) {
-        shapes += SShape(0.08f, 0.33f, 0.84f, 0.26f, listOf(SLine(s.title.ifBlank { "Title" }, 54f, true, color = t.title)), center = true)
-        shapes += SShape(0.42f, 0.62f, 0.16f, 0.014f, fill = t.accent)
-    } else {
-        shapes += SShape(0.06f, 0.07f, 0.88f, 0.2f, listOf(SLine(s.title.ifBlank { "Untitled" }, 38f, true, color = t.title)))
-        shapes += SShape(0.06f, 0.285f, 0.12f, 0.014f, fill = t.accent)
-        shapes += SShape(0.06f, 0.33f, 0.88f, 0.6f, body.map { SLine(it.trim(), 24f, bullet = true, color = t.body) })
+/** The deck an outline makes: the layout is decided in the Rust core; this copies it into the model. */
+fun outlineToDeck(slides: List<BSlide>, t: BTheme): Deck = Deck(
+    documents.core.outlineToDeckPlan(
+        slides.map { it.title }, slides.map { it.body }, slides.map { it.notes },
+        t.bg, t.title, t.body, t.accent,
+    ).mapIndexed { i, slide ->
+        SlideM(
+            slide.shapes.map { sh ->
+                SShape(
+                    sh.x, sh.y, sh.w, sh.h,
+                    sh.lines.map { l -> SLine(l.text, l.size, l.bold, bullet = l.bullet, color = l.color) },
+                    fill = sh.fill, center = sh.center,
+                )
+            },
+            slide.bg, slides[i].notes,
+        )
     }
-    SlideM(shapes, t.bg, s.notes)
-})
+)

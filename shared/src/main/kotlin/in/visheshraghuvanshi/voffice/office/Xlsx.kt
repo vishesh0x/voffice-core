@@ -5,22 +5,20 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
-fun colName(c: Int): String { var n = c + 1; val sb = StringBuilder(); while (n > 0) { val r = (n - 1) % 26; sb.insert(0, 'A' + r); n = (n - 1) / 26 }; return sb.toString() }
-fun colIndex(s: String): Int { var n = 0; for (ch in s) n = n * 26 + (ch - 'A' + 1); return n - 1 }
+// Cell references, Name Box resolution and the other sheet rules below are implemented in the
+// Rust core (rust/core/src/core_more.rs, refs.rs, numfmt.rs, value.rs); the observable Sheet /
+// Workbook state stays here and applies what Rust decides.
+fun colName(c: Int): String = documents.core.sheetColName(c)
+fun colIndex(s: String): Int = documents.core.sheetColIndex(s)
+/** The key of a cell in the model's maps: row in the high bits, column in the low 20. */
 fun cellKey(r: Int, c: Int): Long = (r.toLong() shl 20) or c.toLong()
-fun refName(r: Int, c: Int) = colName(c) + (r + 1)
-private val RefRe = Regex("^\\$?([A-Z]{1,3})\\$?(\\d{1,7})$")
-fun parseRef(s: String): Pair<Int, Int>? = RefRe.matchEntire(s.uppercase())?.let { (it.groupValues[2].toInt() - 1) to colIndex(it.groupValues[1]) }
+fun refName(r: Int, c: Int) = documents.core.cellRefName(r, c)
+fun parseRef(s: String): Pair<Int, Int>? =
+    documents.core.sheetParseRef(s).takeIf { it.size == 2 }?.let { it[0] to it[1] }
 
 /** Parses "A1", "A1:C9" or "$A$1:$C$9" (any corner order) into [r1, c1, r2, c2], or null. */
-fun parseRangeRef(s: String): List<Int>? {
-    val p = s.trim().split(':')
-    if (p.size !in 1..2) return null
-    val a = parseRef(p[0].trim()) ?: return null
-    val b = if (p.size == 2) parseRef(p[1].trim()) ?: return null else a
-    if (a.first < 0 || b.first < 0) return null
-    return listOf(minOf(a.first, b.first), minOf(a.second, b.second), maxOf(a.first, b.first), maxOf(a.second, b.second))
-}
+fun parseRangeRef(s: String): List<Int>? =
+    documents.core.sheetParseRangeRef(s).takeIf { it.size == 4 }
 
 /** Where a Name Box entry points: a range on [sheet] (null = the current sheet). */
 data class GoToTarget(val sheet: String?, val r1: Int, val c1: Int, val r2: Int, val c2: Int)
@@ -30,23 +28,9 @@ data class GoToTarget(val sheet: String?, val r1: Int, val c1: Int, val r2: Int,
  * "'My data'!$B$12:$D$20"), or a named range from [names] (name to a reference as above, as the Rust core stores them).
  * A name that is also a cell reference (e.g. "ABC1") is read as the reference, as in Excel. Null when nothing matches.
  */
-fun resolveGoTo(input: String, names: Map<String, String> = emptyMap()): GoToTarget? {
-    val t = input.trim().removePrefix("=")
-    if (t.isEmpty()) return null
-    parseRangeRef(t)?.let { return GoToTarget(null, it[0], it[1], it[2], it[3]) }
-    // Sheet-qualified: the sheet part is bare or single-quoted ('' is a quote inside it), then '!'.
-    val bang = t.indexOf('!')
-    if (bang > 0) {
-        val rawSheet = t.substring(0, bang).trim()
-        val sheet = if (rawSheet.length >= 2 && rawSheet.first() == '\'' && rawSheet.last() == '\'')
-            rawSheet.substring(1, rawSheet.length - 1).replace("''", "'") else rawSheet
-        parseRangeRef(t.substring(bang + 1))?.let { return GoToTarget(sheet, it[0], it[1], it[2], it[3]) }
-        return null
-    }
-    val named = names.entries.firstOrNull { it.key.equals(t, ignoreCase = true) }?.value ?: return null
-    val inner = resolveGoTo(named, emptyMap()) ?: return null
-    return inner
-}
+fun resolveGoTo(input: String, names: Map<String, String> = emptyMap()): GoToTarget? =
+    documents.core.resolveGoTo(input, names.keys.toList(), names.values.toList())
+        ?.let { GoToTarget(it.sheet, it.r1, it.c1, it.r2, it.c2) }
 
 class SheetErr(val code: String) { override fun toString() = code }
 
@@ -100,32 +84,20 @@ class SheetSnap(val cells: Map<Long, String>, val fmts: Map<Long, CellFmt>, val 
         const val UNDO_ENTRIES = 1_500_000
         /** Drops the oldest steps of [stack] beyond those limits, but always keeps the newest step. */
         fun <T> trim(stack: MutableList<Pair<T, SheetSnap>>) {
-            var total = stack.sumOf { it.second.size.toLong() }
-            while (stack.size > 1 && (stack.size > 40 || total > UNDO_ENTRIES)) total -= stack.removeAt(0).second.size
+            // How many oldest steps go is decided in the Rust core; the stack itself is state.
+            repeat(documents.core.snapTrimDrop(stack.map { it.second.size.toLong() })) { stack.removeAt(0) }
         }
     }
 }
 
 /**
- * A number with a built-in format [code] (see [CellFmt.num]). Codes 0..5 are done here (they run for every shown cell);
- * 6..15 go through the Rust core (numfmt.rs), which owns those formats. Code 16 needs the format text: see [Sheet.shown].
+ * A number with a built-in format [code] (see [CellFmt.num]), done by the Rust core
+ * (numfmt.rs, which owns every code). Code 16 needs the format text: see [Sheet.shown].
  */
-fun fmtNum(v: Double, code: Int): String = when (code) {
-    1 -> "%.2f".format(java.util.Locale.US, v)
-    2 -> "%.0f%%".format(java.util.Locale.US, v * 100)
-    3 -> "%,.0f".format(java.util.Locale.US, v)
-    4 -> "%,.2f".format(java.util.Locale.US, v)
-    5 -> dateText(v) ?: fmt(v)
-    in 6..15 -> documents.core.fmtNumCode(v, code)
-    else -> fmt(v)
-}
+fun fmtNum(v: Double, code: Int): String = documents.core.fmtNumCode(v, code)
 
-/** A day number (day 0 = 1899-12-30, as in Excel and LibreOffice) as "YYYY-MM-DD"; null outside year 1900..9999. Same as numfmt.rs. */
-fun dateText(v: Double): String? {
-    if (v.isNaN() || v < 0 || v > 2_958_465) return null
-    val d = java.time.LocalDate.of(1899, 12, 30).plusDays(kotlin.math.floor(v).toLong())
-    return "%04d-%02d-%02d".format(java.util.Locale.US, d.year, d.monthValue, d.dayOfMonth)
-}
+/** A day number (day 0 = 1899-12-30, as in Excel and LibreOffice) as "YYYY-MM-DD"; null outside year 1900..9999. */
+fun dateText(v: Double): String? = documents.core.dateText(v)
 
 /**
  * A conditional format: cells in r1..r2 × c1..c2 whose value meets the condition are drawn with [fill] / [color] (ARGB, 0 = unchanged)
@@ -147,27 +119,8 @@ data class CondRule(val r1: Int, val c1: Int, val r2: Int, val c2: Int, val op: 
         const val BETWEEN = 6; const val NOT_BETWEEN = 7; const val CONTAINS = 8; const val BLANK = 9; const val NOT_BLANK = 10
         /** Whether a cell with [value] (shown as [shown]) meets [op]. Empty cells only meet the blank rules; comparisons of text are
          *  case-insensitive, and an operand that is a formula (=…) is kept for the file but never matches here. */
-        fun meets(op: Int, v1: String, v2: String, value: Any, shown: String): Boolean {
-            if (op == BLANK) return shown.isBlank()
-            if (op == NOT_BLANK) return shown.isNotBlank()
-            if (shown.isEmpty()) return false
-            if (op == CONTAINS) return v1.isNotEmpty() && shown.contains(v1, ignoreCase = true)
-            if (v1.startsWith("=") || (op >= BETWEEN && v2.startsWith("="))) return false
-            val n = value as? Double; val a = v1.trim().toDoubleOrNull(); val b = v2.trim().toDoubleOrNull()
-            return when (op) {
-                EQ -> if (n != null && a != null) n == a else shown.equals(v1, ignoreCase = true)
-                NE -> if (n != null && a != null) n != a else !shown.equals(v1, ignoreCase = true)
-                else -> {
-                    if (n == null || a == null) return false
-                    when (op) {
-                        GT -> n > a; LT -> n < a; GE -> n >= a; LE -> n <= a
-                        BETWEEN -> b != null && n >= minOf(a, b) && n <= maxOf(a, b)
-                        NOT_BETWEEN -> b != null && (n < minOf(a, b) || n > maxOf(a, b))
-                        else -> false
-                    }
-                }
-            }
-        }
+        fun meets(op: Int, v1: String, v2: String, value: Any, shown: String): Boolean =
+            documents.core.condMeets(op, v1, v2, value as? Double, shown)
     }
 }
 
@@ -182,17 +135,8 @@ data class Validation(val r1: Int, val c1: Int, val r2: Int, val c2: Int, val ki
     companion object {
         const val LIST = 0; const val WHOLE = 1; const val DECIMAL = 2; const val TEXT_LENGTH = 3
         /** Whether [n] meets [op] against [a] (and [b]); bounds given as formulas cannot be checked here and pass. */
-        fun compare(op: Int, n: Double, a: String, b: String): Boolean {
-            val x = a.trim().toDoubleOrNull() ?: return true
-            val y = b.trim().toDoubleOrNull()
-            return when (op) {
-                CondRule.GT -> n > x; CondRule.LT -> n < x; CondRule.GE -> n >= x; CondRule.LE -> n <= x
-                CondRule.EQ -> n == x; CondRule.NE -> n != x
-                CondRule.BETWEEN -> y == null || n in minOf(x, y)..maxOf(x, y)
-                CondRule.NOT_BETWEEN -> y == null || n !in minOf(x, y)..maxOf(x, y)
-                else -> true
-            }
-        }
+        fun compare(op: Int, n: Double, a: String, b: String): Boolean =
+            documents.core.validationCompare(op, n, a, b)
     }
 }
 
@@ -247,8 +191,8 @@ class Sheet(var name: String) {
     fun setRowsHidden(r1: Int, r2: Int, hide: Boolean) = setHidden(hiddenRows, r1, r2, hide)
     fun setColsHidden(c1: Int, c2: Int, hide: Boolean) = setHidden(hiddenCols, c1, c2, hide)
     private fun setHidden(list: MutableList<Int>, a: Int, b: Int, hide: Boolean) {
-        val range = minOf(a, b)..maxOf(a, b)
-        if (hide) { for (i in range) if (i !in list) list += i; list.sort() } else list.removeAll { it in range }
+        val updated = documents.core.hiddenUpdate(list.toList(), a, b, hide)
+        list.clear(); list.addAll(updated)
     }
     /** AutoFilter: rows below its header row show only when they match every filtered column (same rule as sheet.rs). */
     var filter by androidx.compose.runtime.mutableStateOf<AutoFilter?>(null)
@@ -270,26 +214,20 @@ class Sheet(var name: String) {
     /** The choices of a list validation: its items, or the shown values of its range on this sheet (empty cells and repeats left out). */
     fun choices(v: Validation): List<String> {
         if (v.items.isNotEmpty()) return v.items
-        val ref = v.v1.removePrefix("=").replace("$", "")
-        if ('!' in ref) return emptyList()   // a list on another sheet: the sheet does not see the workbook
-        val parts = ref.split(':'); val a = parts[0]; val b = parts.getOrElse(1) { parts[0] }
-        val p = parseRef(a) ?: return emptyList(); val q = parseRef(b) ?: return emptyList()
+        // The range the choices come from is decided in the Rust core; reading the shown
+        // values of this sheet's cells stays here.
+        val range = documents.core.choicesRange(v.v1)
+        if (range.size != 4) return emptyList()
         val out = LinkedHashSet<String>()
-        for (r in minOf(p.first, q.first)..minOf(maxOf(p.first, q.first), minOf(p.first, q.first) + 999))
-            for (c in minOf(p.second, q.second)..maxOf(p.second, q.second)) shown(r, c).takeIf { it.isNotBlank() }?.let { out += it }
+        for (r in range[0]..range[2]) for (c in range[1]..range[3])
+            shown(r, c).takeIf { it.isNotBlank() }?.let { out += it }
         return out.toList()
     }
     /** The validation that refuses [text] in (r, c), or null when it is allowed. Clearing a cell and formulas are always allowed. */
     fun refusal(r: Int, c: Int, text: String): Validation? {
         val v = validationFor(r, c) ?: return null
-        val t = text.trim()
-        if (t.isEmpty() || t.startsWith("=")) return null
-        val ok = when (v.kind) {
-            Validation.LIST -> choices(v).let { ch -> ch.isEmpty() || ch.any { it.equals(t, ignoreCase = true) } }
-            Validation.WHOLE -> t.toDoubleOrNull()?.let { n -> n == Math.floor(n) && Validation.compare(v.op, n, v.v1, v.v2) } ?: false
-            Validation.DECIMAL -> t.toDoubleOrNull()?.let { n -> Validation.compare(v.op, n, v.v1, v.v2) } ?: false
-            else -> Validation.compare(v.op, t.length.toDouble(), v.v1, v.v2)
-        }
+        val ok = documents.core.validationOk(v.kind, v.op, v.v1, v.v2, text,
+            if (v.kind == Validation.LIST) choices(v) else emptyList())
         return if (ok) null else v
     }
     /** Merged ranges: the top-left cell holds the value and is drawn over the whole range (same as sheet.rs). */
@@ -306,10 +244,15 @@ class Sheet(var name: String) {
     }
     fun unmerge(r: Int, c: Int) { mergeCovering(r, c)?.let { merges.remove(it) } }
     fun rowVisible(r: Int): Boolean {
-        if (r in hiddenRows) return false
-        val f = filter ?: return true
-        return r <= f.row || r >= rows || (f.cols.all { (c, allowed) -> shown(r, c) in allowed }
-            && f.colorCols.all { cc -> val fmt = fmtOf(r, cc.col); (if (cc.font) fmt.color else fmt.fill) == cc.color })   // rows below the data stay shown
+        val f = filter
+        // The filter decision is in the Rust core; this gathers the row's shown texts and colours.
+        return documents.core.rowVisibleDecision(
+            r in hiddenRows, f != null, f?.row ?: 0, rows, r,
+            f?.cols?.values?.map { it.toList() } ?: emptyList(),
+            f?.cols?.keys?.map { shown(r, it) } ?: emptyList(),
+            f?.colorCols?.map { it.color } ?: emptyList(),
+            f?.colorCols?.map { cc -> val fmt = fmtOf(r, cc.col); if (cc.font) fmt.color else fmt.fill } ?: emptyList(),
+        )
     }
     fun fmtOf(r: Int, c: Int) = fmts[cellKey(r, c)] ?: CellFmt()
     /** How (r, c) is drawn: its own format with a matching conditional format's fill, text colour and bold on top. */
@@ -325,14 +268,11 @@ class Sheet(var name: String) {
         return if (f.num == 16 && f.numFmt.isNotEmpty()) documents.core.fmtCustom(v, f.numFmt) else fmtNum(v, f.num)
     }
     fun chartData(spec: ChartSpec): ChartData {
-        val first = spec.r1 + if (spec.header) 1 else 0
-        val multi = spec.c2 > spec.c1
-        val serCols = if (multi) (spec.c1 + 1..spec.c2).toList() else listOf(spec.c1)
-        val cats = (first..spec.r2).map { r -> if (multi) shown(r, spec.c1) else "${r - first + 1}" }
-        val series = serCols.mapIndexed { k, c ->
-            (if (spec.header) shown(spec.r1, c).ifBlank { "Series ${k + 1}" } else "Series ${k + 1}") to (first..spec.r2).map { r -> (value(r, c) as? Double) ?: 0.0 }
-        }
-        return ChartData(cats, series)
+        val shownGrid = (spec.r1..spec.r2).map { r -> (spec.c1..spec.c2).map { c -> shown(r, c) } }
+        val values = (spec.r1..spec.r2).map { r -> (spec.c1..spec.c2).map { c -> (value(r, c) as? Double) ?: 0.0 } }
+        val isNumber = (spec.r1..spec.r2).map { r -> (spec.c1..spec.c2).map { c -> value(r, c) is Double } }
+        val d = documents.core.chartDataPlan(spec.r1, spec.c1, spec.r2, spec.c2, spec.header, shownGrid, values, isNumber)
+        return ChartData(d.categories, d.seriesNames.zip(d.seriesValues))
     }
     fun raw(r: Int, c: Int) = cells[cellKey(r, c)] ?: ""
     fun set(r: Int, c: Int, v: String) {
@@ -459,8 +399,7 @@ class Workbook(val sheets: MutableList<Sheet>) {
     /** A copy of sheet [i] (cells, formats, widths, merges, freeze, filter, charts) inserted after it, named "Name (2)". */
     fun duplicateSheet(i: Int): Sheet? {
         val src = sheets.getOrNull(i) ?: return null
-        var k = 2; while (sheet("${src.name} ($k)") != null) k++
-        val c = Sheet("${src.name} ($k)").also { it.book = this }
+        val c = Sheet(documents.core.duplicateSheetName(src.name, sheets.map { it.name })).also { it.book = this }
         c.cells.putAll(src.cells); c.fmts.putAll(src.fmts); c.colWidths.putAll(src.colWidths); c.merges.addAll(src.merges); c.charts.addAll(src.charts); c.cond.addAll(src.cond); c.validations.addAll(src.validations)
         c.freezeRows = src.freezeRows; c.freezeCols = src.freezeCols; c.filter = src.filter
         // The copy is shown even when the original is hidden; the rest of the view state carries over.
@@ -489,7 +428,8 @@ class Workbook(val sheets: MutableList<Sheet>) {
         sheets.forEach { it.changedAll() }
     }
     /** A sheet name is usable when it is not empty, has no []:*?/\ and no other sheet has it. */
-    fun nameOk(name: String, except: Sheet? = null) = name.isNotBlank() && name.length <= 31 && name.none { it in "[]:*?/\\" } && sheets.none { it !== except && it.name.equals(name.trim(), ignoreCase = true) }
+    fun nameOk(name: String, except: Sheet? = null) =
+        documents.core.sheetNameOk(name, sheets.filter { it !== except }.map { it.name })
 }
 
 /** How a sheet name is written in a formula: bare when it is a plain word, otherwise in single quotes with ' doubled. */
@@ -498,30 +438,30 @@ fun sheetRefName(name: String): String = documents.core.sheetRefName(name)
 /** [f] with references to sheet [old] (any case, quoted or bare, followed by "!") pointing at [new] instead. */
 fun renameSheetRefs(f: String, old: String, new: String): String = documents.core.formulasRenameSheet(listOf(f), old, new)[0]
 
-/**
- * A number as typed in a cell: the rule of the Rust core's parse_number (value.rs), which formulas use for the same text. Kept here
- * because it runs for every shown cell, and a call into the native library per cell would cost more than the check.
- */
-fun parseNumber(s: String): Double? {
-    val t = s.trim()
-    when (t) { "" -> return null; "NaN" -> return Double.NaN; "Infinity", "+Infinity" -> return Double.POSITIVE_INFINITY; "-Infinity" -> return Double.NEGATIVE_INFINITY }
-    if (!t.all { it in '0'..'9' || it == '+' || it == '-' || it == '.' || it == 'e' || it == 'E' }) return null
-    return t.toDoubleOrNull()
-}
+/** A number as typed in a cell: the Rust core's parse_number rule (value.rs), which formulas use for the same text. */
+fun parseNumber(s: String): Double? = documents.core.sheetParseNumber(s)
 
 /** Cells of [s] whose text (the formula for formula cells) contains [q], ignoring case, row by row. */
 fun findCells(s: Sheet, q: String, limit: Int = Int.MAX_VALUE): List<Pair<Int, Int>> {
     if (q.isEmpty()) return emptyList()
-    return s.cells.entries.asSequence().filter { it.value.contains(q, ignoreCase = true) || s.shown((it.key shr 20).toInt(), (it.key and 0xFFFFF).toInt()).contains(q, ignoreCase = true) }
-        .map { (it.key shr 20).toInt() to (it.key and 0xFFFFF).toInt() }.toList().sortedWith(compareBy({ it.first }, { it.second })).let { if (it.size > limit) it.subList(0, limit) else it }
+    val entries = s.cells.entries.toList()
+    val keys = documents.core.findCellsPlan(
+        entries.map { it.key }, entries.map { it.value },
+        entries.map { s.shown((it.key shr 20).toInt(), (it.key and 0xFFFFF).toInt()) },
+        q, limit.toLong(),
+    )
+    return keys.map { (it shr 20).toInt() to (it and 0xFFFFF).toInt() }
 }
 
 /** Replaces [q] (ignoring case, literally) with [with] in every cell's text; returns how many cells changed. */
 fun replaceCells(s: Sheet, q: String, with: String): Int {
     if (q.isEmpty()) return 0
-    val rx = Regex(Regex.escape(q), RegexOption.IGNORE_CASE)
+    val entries = s.cells.entries.toList()
+    val replaced = documents.core.replaceCellsPlan(entries.map { it.value }, q, with)
     var n = 0
-    for ((k, v) in s.cells.entries.toList()) { val nv = rx.replace(v, Regex.escapeReplacement(with)); if (nv != v) { s.set((k shr 20).toInt(), (k and 0xFFFFF).toInt(), nv); n++ } }
+    entries.forEachIndexed { i, e ->
+        if (replaced[i] != e.value) { s.set((e.key shr 20).toInt(), (e.key and 0xFFFFF).toInt(), replaced[i]); n++ }
+    }
     return n
 }
 
@@ -551,15 +491,14 @@ private fun rewriteRows(s: Sheet, targets: List<Int>, sources: List<Int>, c1: In
  * a merged range overlaps (rows cannot move through it).
  */
 fun removeDuplicates(s: Sheet, r1: Int, c1: Int, r2: Int, c2: Int, header: Boolean): Int {
-    if (r2 <= r1) return 0
-    if (s.merges.any { it.overlaps(Merge(r1, c1, r2, c2)) }) return -1
+    // Which rows stay is decided in the Rust core; rewriting the rows stays here.
+    val shownRows = if (r2 > r1) (r1..r2).map { r -> (c1..c2).map { c -> s.shown(r, c) } } else emptyList()
+    val plan = documents.core.removeDuplicatesPlan(
+        shownRows, s.merges.flatMap { listOf(it.r1, it.c1, it.r2, it.c2) }, r1, c1, r2, c2, header)
+    if (plan.removed <= 0) return plan.removed
     val start = r1 + if (header) 1 else 0
-    val seen = HashSet<List<String>>(); val keep = ArrayList<Int>()
-    for (r in start..r2) if (seen.add((c1..c2).map { s.shown(r, it) })) keep += r
-    val removed = (r2 - start + 1) - keep.size
-    if (removed == 0) return 0
-    rewriteRows(s, (start..r2).toList(), keep + List(removed) { -1 }, c1, c2)
-    return removed
+    rewriteRows(s, (start..r2).toList(), plan.keep + List(plan.removed) { -1 }, c1, c2)
+    return plan.removed
 }
 
 /**
@@ -570,23 +509,17 @@ fun removeDuplicates(s: Sheet, r1: Int, c1: Int, r2: Int, c2: Int, header: Boole
 fun sortRowsBy(s: Sheet, keys: List<Pair<Int, Boolean>>, header: Boolean): Boolean {
     val start = if (header) 1 else 0; val end = s.rows - 1
     if (keys.isEmpty() || end - start < 1) return false
-    if (s.merges.any { it.r2 >= start && it.r1 <= end }) return false
-    val values = (start..end).associateWith { r -> keys.map { (c, _) -> s.value(r, c) } }
-    fun blank(v: Any) = v is String && v.isEmpty()
-    val order = (start..end).sortedWith { a, b ->
-        var out = 0
-        for ((i, key) in keys.withIndex()) {
-            val x = values.getValue(a)[i]; val y = values.getValue(b)[i]
-            if (blank(x) != blank(y)) { out = if (blank(x)) 1 else -1; break }
-            val o = when {
-                x is Double && y is Double -> x.compareTo(y)
-                x is Double -> -1; y is Double -> 1
-                else -> fmt(x).lowercase().compareTo(fmt(y).lowercase())
-            }
-            if (o != 0) { out = if (key.second) o else -o; break }
+    // The row order is decided in the Rust core from the evaluated values; rewriting stays here.
+    val values = (start..end).map { r ->
+        keys.map { (c, _) ->
+            val v = s.value(r, c)
+            documents.core.SortValueRec(v as? Double, v is String && v.isEmpty(), fmt(v))
         }
-        out
     }
+    val order = documents.core.sortRowsOrder(
+        values, keys.map { it.second },
+        s.merges.flatMap { listOf(it.r1, it.c1, it.r2, it.c2) }, start, end)
+    if (order.isEmpty()) return false
     if (order == (start..end).toList()) return true
     val lastCol = maxOf(s.cols, (s.fmts.keys.maxOfOrNull { (it and 0xFFFFF).toInt() } ?: -1) + 1,
         (s.comments.keys.maxOfOrNull { (it and 0xFFFFF).toInt() } ?: -1) + 1) - 1
@@ -595,72 +528,26 @@ fun sortRowsBy(s: Sheet, keys: List<Pair<Int, Boolean>>, header: Boolean): Boole
 }
 
 /** Splits [text] on [delim], honouring double-quoted parts (a doubled quote inside one is a quote). */
-fun splitDelimited(text: String, delim: Char): List<String> {
-    val out = ArrayList<String>(); val cell = StringBuilder(); var quoted = false; var i = 0
-    while (i < text.length) {
-        val ch = text[i]
-        when {
-            quoted && ch == '"' && i + 1 < text.length && text[i + 1] == '"' -> { cell.append('"'); i++ }
-            quoted && ch == '"' -> quoted = false
-            !quoted && ch == '"' && cell.isBlank() -> { cell.clear(); quoted = true }   // a quote after spaces still quotes
-            !quoted && ch == delim -> { out += cell.toString(); cell.clear() }
-            else -> cell.append(ch)
-        }
-        i++
-    }
-    out += cell.toString()
-    return out
-}
+fun splitDelimited(text: String, delim: Char): List<String> =
+    documents.core.splitDelimited(text, delim.toString())
 
 /**
  * Text to columns: splits each cell of column [c] in rows [r1]..[r2] on [delim] into the columns to its right
  * (overwriting them; formula cells and merged rows are left alone). Returns the widest split, in columns.
  */
 fun textToColumns(s: Sheet, r1: Int, c: Int, r2: Int, delim: Char): Int {
-    var widest = 1
-    for (r in r1..r2) {
-        val raw = s.raw(r, c)
-        if (raw.isEmpty() || raw.startsWith("=") || s.mergeCovering(r, c) != null) continue
-        val parts = splitDelimited(raw, delim).map { it.trim() }
-        if (parts.size < 2) continue
-        widest = maxOf(widest, parts.size)
-        parts.forEachIndexed { j, p -> s.set(r, c + j, p) }
-    }
-    return widest
+    val plan = documents.core.textToColumnsPlan(
+        (r1..r2).map { s.raw(it, c) },
+        (r1..r2).map { s.mergeCovering(it, c) != null },
+        delim.toString(),
+    )
+    plan.writes.forEach { s.set(r1 + it.r, c + it.c, it.value) }
+    return plan.widest
 }
-
-private val FillSeries = listOf(
-    listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"),
-    listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"),
-    listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"),
-    listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
-)
-private val TrailingNum = Regex("^(.*?)(\\d+)$")
 
 /** The series [seeds] start, extended to [n] entries: a numeric step from two numbers, a trailing number counting up,
  *  a month / weekday cycle, else the first seed repeated. Formulas are the caller's to offset, so they repeat as-is here. */
-fun fillSeries(seeds: List<String>, n: Int): List<String> {
-    if (seeds.isEmpty() || n <= 0) return emptyList()
-    val first = seeds[0]
-    val nums = seeds.map { parseNumber(it) }
-    if (nums.size >= 2 && nums[0] != null && nums[1] != null) {
-        val step = nums[1]!! - nums[0]!!
-        return (0 until n).map { fmt(nums[0]!! + step * it) }
-    }
-    FillSeries.firstOrNull { list -> list.any { it.equals(first.trim(), ignoreCase = true) } }?.let { list ->
-        val at = list.indexOfFirst { it.equals(first.trim(), ignoreCase = true) }
-        val titled = first.trim().firstOrNull()?.isUpperCase() == true
-        return (0 until n).map { val v = list[(at + it) % list.size]; if (titled) v else v.lowercase() }
-    }
-    TrailingNum.matchEntire(first.trim())?.let { m ->
-        val (prefix, digits) = m.destructured
-        val start = digits.toLongOrNull() ?: return@let
-        val second = seeds.getOrNull(1)?.let { TrailingNum.matchEntire(it.trim()) }
-        val step = if (second != null && second.groupValues[1] == prefix) (second.groupValues[2].toLongOrNull() ?: (start + 1)) - start else 1L
-        return (0 until n).map { prefix + (start + step * it).toString().padStart(digits.length, '0') }
-    }
-    return List(n) { first }
-}
+fun fillSeries(seeds: List<String>, n: Int): List<String> = documents.core.sheetFillSeries(seeds, n)
 
 /** Fills r1..r2 × c1..c2 downwards from its first row(s) (see [fillSeries]); a formula seed is copied with its
  *  references moved, as fill-down does. Returns how many cells were written. */
@@ -669,27 +556,16 @@ fun fillDown(s: Sheet, r1: Int, c1: Int, r2: Int, c2: Int): Int = fill(s, r1, c1
 fun fillRight(s: Sheet, r1: Int, c1: Int, r2: Int, c2: Int): Int = fill(s, r1, c1, r2, c2, down = false)
 
 private fun fill(s: Sheet, r1: Int, c1: Int, r2: Int, c2: Int, down: Boolean): Int {
-    val len = if (down) r2 - r1 + 1 else c2 - c1 + 1
-    if (len < 2) return 0
-    var written = 0
-    val lines = if (down) c1..c2 else r1..r2
-    for (line in lines) {
-        fun rawAt(i: Int) = if (down) s.raw(r1 + i, line) else s.raw(line, c1 + i)
-        // Two seeds when the second cell is filled and of the same kind, else one.
-        val seeds = if (rawAt(1).isNotEmpty() && !rawAt(0).startsWith("=") && !rawAt(1).startsWith("=")) listOf(rawAt(0), rawAt(1)) else listOf(rawAt(0))
-        if (seeds[0].isEmpty()) continue
-        val values = fillSeries(seeds, len)
-        for (i in seeds.size until len) {
-            val r = if (down) r1 + i else line; val c = if (down) line else c1 + i
-            val v = if (seeds[0].startsWith("=")) FormulaRefs.offset(seeds[0], if (down) i else 0, if (down) 0 else i) else values[i]
-            s.set(r, c, v); written++
-        }
-    }
-    return written
+    // Which cells get what is decided in the Rust core; writing them stays here.
+    val grid = (r1..r2).map { r -> (c1..c2).map { c -> s.raw(r, c) } }
+    val writes = documents.core.fillPlan(grid, down)
+    writes.forEach { s.set(r1 + it.r, c1 + it.c, it.value) }
+    return writes.size
 }
 
+/** A cell value as shown with the General format (the number formatting is numfmt.rs in the Rust core). */
 fun fmt(v: Any): String = when (v) {
-    is Double -> if (v == v.toLong().toDouble() && kotlin.math.abs(v) < 1e15) v.toLong().toString() else "%.10g".format(v).trimEnd('0').trimEnd('.').let { if (it.contains('e')) v.toString() else it }
+    is Double -> documents.core.fmtGeneral(v)
     is Boolean -> if (v) "TRUE" else "FALSE"
     else -> v.toString()
 }
@@ -712,6 +588,7 @@ object FormulaRefs {
 /**
  * Copy and paste of cell blocks. Other apps get and give tab-separated text (what Excel, LibreOffice and Google Sheets put on the
  * clipboard); a block copied here also keeps its formulas, which move with the paste like in other spreadsheets.
+ * The text form and the paste plans are made in the Rust core; writing the cells stays here.
  */
 object SheetClip {
     /** A copied block: raw cell contents (formulas included), where it came from, and the text given to other apps. */
@@ -719,70 +596,36 @@ object SheetClip {
 
     fun copy(s: Sheet, r1: Int, c1: Int, r2: Int, c2: Int): Block {
         val raw = (r1..r2).map { r -> (c1..c2).map { c -> s.raw(r, c) } }
-        val text = (r1..r2).joinToString("\n") { r -> (c1..c2).joinToString("\t") { c -> tsvCell(s.shown(r, c)) } }
+        val text = documents.core.clipText((r1..r2).map { r -> (c1..c2).map { c -> s.shown(r, c) } })
         val fmts = (r1..r2).map { r -> (c1..c2).map { c -> s.fmtOf(r, c) } }
         return Block(raw, r1, c1, text, fmts)
     }
 
-    private fun tsvCell(v: String) = if (v.any { it == '\t' || it == '\n' || it == '"' }) "\"" + v.replace("\"", "\"\"") + "\"" else v
-
     /** Tab-separated text as rows of cells; quoted cells may hold tabs, line breaks and doubled quotes. A final line break is ignored. */
-    fun parse(text: String): List<List<String>> {
-        val rows = ArrayList<List<String>>(); var row = ArrayList<String>(); val cell = StringBuilder(); var i = 0; var quoted = false
-        val t = text.replace("\r\n", "\n").removeSuffix("\n")
-        if (t.isEmpty()) return emptyList()
-        while (i < t.length) {
-            val ch = t[i]
-            when {
-                quoted && ch == '"' && i + 1 < t.length && t[i + 1] == '"' -> { cell.append('"'); i++ }
-                quoted && ch == '"' -> quoted = false
-                !quoted && ch == '"' && cell.isBlank() -> { cell.clear(); quoted = true }   // a quote after spaces still quotes
-                !quoted && ch == '\t' -> { row.add(cell.toString()); cell.clear() }
-                !quoted && ch == '\n' -> { row.add(cell.toString()); cell.clear(); rows.add(row); row = ArrayList() }
-                else -> cell.append(ch)
-            }
-            i++
-        }
-        row.add(cell.toString()); rows.add(row)
-        return rows
+    fun parse(text: String): List<List<String>> = documents.core.clipParse(text)
+
+    private fun paste(s: Sheet, r: Int, c: Int, text: String, own: Block?, mode: Int): Pair<Int, Int> {
+        val plan = documents.core.clipPastePlan(
+            text, own?.text, own?.raw ?: emptyList(), own?.r0 ?: 0, own?.c0 ?: 0, r, c, mode)
+        plan.writes.forEach { s.set(it.r, it.c, it.value) }
+        return plan.rows to plan.cols
     }
 
     /**
      * Pastes at ([r], [c]). When [text] is what [own] put on the clipboard, the raw cells are pasted and their formulas moved by the
      * distance from where they were copied; otherwise the text is pasted as values. Returns the pasted size (rows, columns).
      */
-    fun paste(s: Sheet, r: Int, c: Int, text: String, own: Block?): Pair<Int, Int> {
-        val cells: List<List<String>> = if (own != null && own.text == text) {
-            val moved = FormulaRefs.offsetAll(own.raw.flatten().filter { it.startsWith("=") }, r - own.r0, c - own.c0).iterator()
-            own.raw.map { row -> row.map { v -> if (v.startsWith("=")) moved.next() else v } }
-        } else parse(text)
-        cells.forEachIndexed { i, row -> row.forEachIndexed { j, v -> s.set(r + i, c + j, v) } }
-        return cells.size to (cells.maxOfOrNull { it.size } ?: 0)
-    }
+    fun paste(s: Sheet, r: Int, c: Int, text: String, own: Block?): Pair<Int, Int> =
+        paste(s, r, c, text, own, mode = 0)
 
     /** Paste special, values only: a block copied here pastes what its cells showed, not their formulas. */
-    fun pasteValues(s: Sheet, r: Int, c: Int, text: String, own: Block?): Pair<Int, Int> {
-        val cells = parse(if (own != null && own.text == text) own.text else text)
-        cells.forEachIndexed { i, row -> row.forEachIndexed { j, v -> s.set(r + i, c + j, v) } }
-        return cells.size to (cells.maxOfOrNull { it.size } ?: 0)
-    }
+    fun pasteValues(s: Sheet, r: Int, c: Int, text: String, own: Block?): Pair<Int, Int> =
+        paste(s, r, c, text, own, mode = 1)
 
     /** Paste special, transposed: rows become columns. A formula copied here moves by the distance from its own cell
      *  to the cell it lands in, as a transposed paste does. Returns the pasted size (rows, columns). */
-    fun pasteTransposed(s: Sheet, r: Int, c: Int, text: String, own: Block?): Pair<Int, Int> {
-        if (own != null && own.text == text) {
-            val h = own.raw.size; val w = own.raw.maxOfOrNull { it.size } ?: 0
-            for (i in 0 until h) for (j in 0 until w) {
-                val v = own.raw[i].getOrElse(j) { "" }
-                val nv = if (v.startsWith("=")) FormulaRefs.offset(v, (r + j) - (own.r0 + i), (c + i) - (own.c0 + j)) else v
-                s.set(r + j, c + i, nv)
-            }
-            return w to h
-        }
-        val cells = parse(text); val w = cells.maxOfOrNull { it.size } ?: 0
-        for (i in cells.indices) for (j in 0 until w) s.set(r + j, c + i, cells[i].getOrElse(j) { "" })
-        return w to cells.size
-    }
+    fun pasteTransposed(s: Sheet, r: Int, c: Int, text: String, own: Block?): Pair<Int, Int> =
+        paste(s, r, c, text, own, mode = 2)
 
     /** Paste special, formats only: the copied block's looks land on the cells at ([r], [c]); values stay. False when
      *  the clipboard does not hold a block copied here. */

@@ -217,18 +217,18 @@ interface DeckDoc {
     /** Gives table [id] a style ([SlideTableStyles]; "none" removes it): header row and banded rows in that colour. */
     fun setTableStyle(slide: Int, id: Int, style: String): Boolean = false
 
-    /** How often [find] appears in the slides' editable text (case ignored). */
-    fun countMatches(find: String): Int = if (find.isEmpty()) 0 else Regex(Regex.escape(find), RegexOption.IGNORE_CASE).let { r ->
-        deck().slides.sumOf { s -> s.shapes.sumOf { sh -> sh.lines.filter { it.ref != null }.sumOf { r.findAll(it.words).count() } } } }
+    /** How often [find] appears in the slides' editable text (case ignored). The matching is in the Rust core. */
+    fun countMatches(find: String): Int =
+        documents.core.findMatches(editableLines().map { it.words }, find, false, false, Int.MAX_VALUE.toLong()).size
+
     /** Replaces every [find] (case ignored) in the slides' editable text; returns how many were replaced. */
     fun replaceAll(find: String, replacement: String): Int {
-        if (find.isEmpty()) return 0
-        val r = Regex(Regex.escape(find), RegexOption.IGNORE_CASE); var n = 0
-        deck().slides.forEach { s -> s.shapes.forEach { sh -> sh.lines.filter { it.ref != null }.forEach { l ->
-            val c = r.findAll(l.words).count()
-            if (c > 0) { n += c; setText(l, r.replace(l.words, Regex.escapeReplacement(replacement))) }
-        } } }
-        return n
+        val lines = editableLines()
+        val r = documents.core.findReplaceTexts(lines.map { it.words }, find, replacement, false, false)
+        lines.forEachIndexed { i, l -> if (r.texts[i] != l.words) setText(l, r.texts[i]) }
+        return r.count
     }
-}
 
+    private fun editableLines(): List<SLine> =
+        deck().slides.flatMap { s -> s.shapes.flatMap { sh -> sh.lines.filter { it.ref != null } } }
+}

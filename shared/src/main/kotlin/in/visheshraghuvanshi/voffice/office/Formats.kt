@@ -3,7 +3,13 @@ package `in`.visheshraghuvanshi.voffice.office
 import java.io.InputStream
 import java.io.OutputStream
 
-/** One place that knows every supported file extension. Legacy binaries (.doc/.xls/.ppt) are read-only; saving writes a modern copy. */
+/**
+ * One place that knows every supported file extension. Legacy binaries (.doc/.xls/.ppt) are read-only; saving writes a modern copy.
+ *
+ * Every decision — detection rules, which reader/writer a format or name takes, what a zip/OLE package names
+ * itself — is in the Rust core (`office_logic.rs` + `office_more.rs`). What stays here is the stream work:
+ * opening the file again for each probe and handing bytes to the readers.
+ */
 object Formats {
     val legacy = setOf("doc", "xls", "ppt")
     fun ext(name: String): String = documents.core.formatExt(name)
@@ -16,10 +22,10 @@ object Formats {
     fun detect(name: String, open: () -> InputStream?): String {
         val hint = documents.core.formatVariant(ext(name)) ?: ext(name)
         val head = runCatching { open()?.use { it.readUpTo(8) } }.getOrNull() ?: return hint
-        fun starts(vararg b: Int) = head.size >= b.size && b.indices.all { head[it] == b[it].toByte() }
-        val zip = starts(0x50, 0x4B, 0x03, 0x04)
-        val ole = starts(0xD0, 0xCF, 0x11, 0xE0)
-        val known = zip || ole || starts(0x25, 0x50, 0x44, 0x46) || starts(0x7B, 0x5C, 0x72, 0x74, 0x66)
+        val probes = documents.core.formatProbes(head)
+        val zip = probes and 1 != 0
+        val ole = probes and 2 != 0
+        val known = probes and 4 != 0
         // Gather the probes the Rust decision needs; the rules themselves are in the Rust core.
         return documents.core.detectFormat(
             name, head,
@@ -43,26 +49,26 @@ object Formats {
         documents.core.looksBinary(b)
     }.getOrDefault(false)
 
-    /** ODF names itself in its first entry ("mimetype"); OOXML in [Content_Types].xml. Only the first entries are read. */
+    /**
+     * ODF names itself in its first entry ("mimetype"); OOXML in [Content_Types].xml. Only the first entries are read.
+     * Entries are gathered one at a time and the Rust decision is asked after each, so the scan stops exactly
+     * where it used to (a naming entry ends it, known or not).
+     */
     private fun zipKind(open: () -> InputStream?): String? = runCatching {
         open()?.use { input ->
             java.util.zip.ZipInputStream(input).use { z ->
+                val names = ArrayList<String>()
+                val contents = ArrayList<String>()
                 var e = z.nextEntry; var seen = 0
                 while (e != null && seen++ < 40) {
-                    when {
-                        e.name == "mimetype" -> {
-                            val m = String(z.readBounded(200) ?: ByteArray(0))
-                            return@use when { m.contains("opendocument.text") -> "odt"; m.contains("opendocument.presentation") -> "odp"; m.contains("opendocument.spreadsheet") -> "ods"; else -> null }
-                        }
-                        e.name == "[Content_Types].xml" -> {
-                            val m = String(z.readBounded(2_000_000) ?: ByteArray(0))
-                            return@use when { m.contains("wordprocessingml") || m.contains("ms-word.") -> "docx"; m.contains("presentationml") || m.contains("ms-powerpoint.") -> "pptx"
-                                m.contains("spreadsheetml") || m.contains("ms-excel.") -> "xlsx"; else -> null }
-                        }
-                        e.name.startsWith("word/") -> return@use "docx"
-                        e.name.startsWith("ppt/") -> return@use "pptx"
-                        e.name.startsWith("xl/") -> return@use "xlsx"
+                    names += e.name
+                    contents += when (e.name) {
+                        "mimetype" -> String(z.readBounded(200) ?: ByteArray(0))
+                        "[Content_Types].xml" -> String(z.readBounded(2_000_000) ?: ByteArray(0))
+                        else -> ""
                     }
+                    val kind = documents.core.zipPackageKind(names, contents)
+                    if (kind != null || e.name == "mimetype" || e.name == "[Content_Types].xml") return@use kind
                     e = z.nextEntry
                 }
                 null
@@ -76,7 +82,15 @@ object Formats {
     private fun oleKind(open: () -> InputStream?): String? = runCatching {
         val bytes = open()?.use { it.readBounded(200_000_000) } ?: return null
         val cfb = Cfb(bytes)
-        when { cfb.open("WordDocument") != null -> "doc"; cfb.open("PowerPoint Document") != null -> "ppt"; cfb.open("Workbook") != null || cfb.open("Book") != null -> "xls"; else -> null }
+        // Probed in the old short-circuit order; the decision table itself is Rust.
+        val names = ArrayList<String>()
+        if (cfb.open("WordDocument") != null) names += "WordDocument"
+        else if (cfb.open("PowerPoint Document") != null) names += "PowerPoint Document"
+        else {
+            if (cfb.open("Workbook") != null) names += "Workbook"
+            else if (cfb.open("Book") != null) names += "Book"
+        }
+        documents.core.olePackageKind(names)
     }.getOrNull()
 
     /**
@@ -102,27 +116,28 @@ object Formats {
 
     /** Reads a document of a detected [format] (see [detect]). */
     fun readDoc(input: InputStream, format: String, rejectChanges: Boolean = false, keepChanges: Boolean = false): DocModel = input.use { i ->
-        when (format) {
-            "docx" -> Docx.read(i, rejectChanges, keepChanges)
-            "odt" -> Odf.readOdt(i, rejectChanges)
-            "rtf" -> RustDoc.readRtf(i.readBytes())
-            "doc" -> legacy { Legacy.readDoc(i.readBytes()) }
-            "html" -> RustDoc.fromHtml(decodeText(i.readBoundedOrThrow()))
-            "md" -> Docx.readText(i, true)
+        when (documents.core.readDocKind(format)) {
+            0 -> Docx.read(i, rejectChanges, keepChanges)
+            1 -> Odf.readOdt(i, rejectChanges)
+            2 -> RustDoc.readRtf(i.readBytes())
+            3 -> legacy { Legacy.readDoc(i.readBytes()) }
+            4 -> RustDoc.fromHtml(decodeText(i.readBoundedOrThrow()))
+            5 -> Docx.readText(i, true)
             else -> Docx.readText(i, false)
         }
     }
 
     fun writeDoc(doc: DocModel, name: String, os: OutputStream) {
+        val plan = documents.core.writeDocPlan(name)
         // Only .docx keeps tracked changes; other formats get the text with them accepted.
-        val m = if (ext(name) in setOf("docx", "")) doc else doc.accepted()
-        when (ext(name)) {
-            "md" -> os.write(Docx.toMarkdown(m).toByteArray())
-            "txt" -> os.write(Docx.toPlain(m).toByteArray())
-            "odt" -> Odf.writeOdt(m, os)
-            "rtf" -> os.write(RustDoc.writeRtf(m))
-            "html", "htm", "xhtml" -> os.write(Html.write(m, name.substringBeforeLast('.')).toByteArray())
-            "epub" -> os.write(RustDoc.toEpub(m, name.substringBeforeLast('.').ifBlank { "Document" },
+        val m = if (plan.accept) doc.accepted() else doc
+        when (plan.action) {
+            0 -> os.write(Docx.toMarkdown(m).toByteArray())
+            1 -> os.write(Docx.toPlain(m).toByteArray())
+            2 -> Odf.writeOdt(m, os)
+            3 -> os.write(RustDoc.writeRtf(m))
+            4 -> os.write(Html.write(m, plan.title).toByteArray())
+            5 -> os.write(RustDoc.toEpub(m, plan.epubTitle,
                 modifiedUtc = java.time.Instant.now().toString().substringBefore('.') + "Z"))
             else -> Docx.write(m, os)
         }
@@ -130,15 +145,15 @@ object Formats {
 
     /** Reads a sheet of a detected [format]: xlsx / ods / csv are decoded by the Rust core; the legacy .xls reader is still Kotlin. */
     fun readSheet(input: InputStream, format: String): Workbook = input.use { i ->
-        when (format) {
-            "csv" -> RustCore.readCsv(decodeText(i.readBoundedOrThrow()).toByteArray(Charsets.UTF_8))
-            "ods" -> i.readBoundedOrThrow().let { b -> RustCore.readOds(if (FlatOdf.kind(b) != null) FlatOdf.toZip(b) else b) }
-            "xls" -> legacy { Legacy.readXls(i.readBoundedOrThrow()) }
+        when (documents.core.readSheetKind(format)) {
+            0 -> RustCore.readCsv(decodeText(i.readBoundedOrThrow()).toByteArray(Charsets.UTF_8))
+            1 -> i.readBoundedOrThrow().let { b -> RustCore.readOds(if (FlatOdf.kind(b) != null) FlatOdf.toZip(b) else b) }
+            2 -> legacy { Legacy.readXls(i.readBoundedOrThrow()) }
             else -> RustCore.readXlsx(i.readBoundedOrThrow())
         }
     }
 
     fun writeSheet(wb: Workbook, name: String, os: OutputStream) {
-        os.write(when (ext(name)) { "csv" -> RustCore.writeCsv(wb.sheets[0]); "ods" -> RustCore.writeOds(wb); else -> RustCore.writeXlsx(wb) })
+        os.write(when (documents.core.writeSheetKind(name)) { 0 -> RustCore.writeCsv(wb.sheets[0]); 1 -> RustCore.writeOds(wb); else -> RustCore.writeXlsx(wb) })
     }
 }

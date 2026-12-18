@@ -5,21 +5,36 @@ Kotlin/Compose stays as the Android UI shell; platform APIs (camera, files, prin
 behind interfaces. Everything else moves to `rust/core`, exposed through `rust/ffi` (UniFFI: Kotlin + Swift today,
 WASM possible later).
 
-## Where we are (LOC, 2026-12-17)
+## Where we are (LOC, counted 2026-12-17 after the core_more pass; parallel passes were still landing)
 
 | Area | LOC | Class |
 |---|---:|---|
-| `rust/core/src` | ~44,800 | logic (done) |
-| `rust/ffi/src` | ~4,000 | glue (thin wrappers only) |
-| `shared/` Kotlin | ~8,400 | mixed, see below |
-| `app/` Kotlin non-UI (`core/` + `office/`) | ~2,800 | mostly platform + rendering |
-| `app/` Kotlin UI | ~13,700 | UI (stays) |
+| `rust/core/src` | 83,773 | logic (incl. in-file unit tests) |
+| `rust/ffi/src` | 7,218 | glue (thin wrappers only) |
+| `shared/` Kotlin (`shared/src/main`, excl. generated bindings) | 4,232 | model/state + FFI glue, see classification below |
+| `shared/` generated UniFFI bindings | 26,784 | generated, not counted as Kotlin logic |
+| `app/` Kotlin non-UI (`core/` 2,546 + `office/` 956) | 3,502 | mostly platform + rendering |
+| `app/` Kotlin UI (`ui/` 17,881 + `MainActivity`/`VofficeApp` 234) | 18,115 | UI (stays) |
 
-Logic share in Rust, counting Rust vs shared Kotlin + app non-UI: **~81% before round 1, ~82% after**.
-Round 2 ported the next small-logic tranche (~190 Kotlin LOC deleted, ~870 Rust LOC incl. tests added).
-A raw recount during round 2 reads lower (~79%) only because parallel feature work grew the Kotlin
-codecs/UI faster than the ports shrank them; the percentage that matters moves with the codec ports.
-The remaining Kotlin logic is concentrated in the office codecs/models.
+Logic share in Rust, counting `rust/core/src` vs shared Kotlin + app non-UI:
+83,773 / (83,773 + 4,232 + 3,502) = **~92% raw**. The raw share understates the logic share:
+most of the remaining shared Kotlin is observable model/state and record-copying glue (below),
+and `rust/core/src` carries its unit tests. Earlier milestones: ~81% before round 1, ~82% after;
+round 2 ported the next small-logic tranche (~190 Kotlin LOC deleted, ~870 Rust LOC incl. tests).
+
+**core_more pass (this audit):** the remaining pure logic in `shared/core/*.kt` and in the model
+files `office/{Docx,DocxPart2,Xlsx,Pptx,PptxPart2,RustCore,RustDoc,RustDeck}.kt` moved to
+`rust/core/src/core_more.rs` (2,689 LOC incl. tests) behind `rust/ffi/src/core_more.rs`
+(~770 LOC of wrappers/records). Kotlin API identical; owned Kotlin files 3,642→3,276 LOC net
+(delegation glue and comments added back) (Docx 691→606, DocxPart2 179→62, Xlsx 796→639, Pptx 250→244, PptxPart2 find/replace
+delegated, PlatformLogic 170→164, PageChars 57→54, RustDoc stand-in decision delegated).
+What remains in those files is classified per file below.
+
+**office_more pass:** the remaining logic in `office/{Templates,Html,DocLook,PdfConvert,SheetCalc,Xml,MailMerge,PlainText,Formats}.kt`
+moved to `rust/core/src/office_more.rs` (2,481 LOC incl. 14 unit tests) behind `rust/ffi/src/office_more.rs`
+(346 LOC). Kotlin API identical; owned Kotlin files 1,199→678 LOC net. `Html.write` was ported
+byte-identically rather than switched to the richer `docs::html` writer (different markup/title/stylesheet,
+so saved .html files do not change). What remains in those files is classified per file below.
 
 ## Inventory of Kotlin logic, classified
 
@@ -27,8 +42,9 @@ The remaining Kotlin logic is concentrated in the office codecs/models.
 | Module | LOC | State |
 |---|---:|---|
 | `shared/core/BatchGate, BookSplit, BusinessCard, ScanNames, Reflow, PageChars, OcrScript, ScanQuality` | ~310 | **Ported this pass** to `rust/core/src/logic.rs`; Kotlin API unchanged, delegates via UniFFI. Rust unit tests mirror the Kotlin tests, which now act as parity tests. |
-| `shared/office/Formats` (detection), `PlainText`, `MailMerge`, `Picture` (header parsing), `Xml` helpers (`esc`, `FlatOdf.kind`), `shared/core/PlatformLogic` (sort/search/zip/font) | ~800 | **Ported round 2** to `rust/core/src/office_logic.rs` + `platform_logic.rs`; Kotlin API unchanged, delegates via UniFFI. `Formats.detect` keeps its stream opener in Kotlin (gathers zip/ole/flat/html/binary probes); every decision rule is Rust. `Html.write` still Kotlin (Rust `docToHtml` exists via RustDoc; switching changes output, docs-owned), `Templates` is content data over Kotlin models, `UndoStack<T>` stays (state container). |
-| `shared/office/DocLook, SlideLook, SlideFx` (look/style resolution) | ~540 | Portable; slides style partly in Rust already (`slides/style.rs`). |
+| `shared/office/Formats` (detection), `PlainText`, `MailMerge`, `Picture` (header parsing), `Xml` helpers (`esc`, `FlatOdf.kind`), `shared/core/PlatformLogic` (sort/search/zip/font) | ~800 | **Ported round 2** to `rust/core/src/office_logic.rs` + `platform_logic.rs`; Kotlin API unchanged, delegates via UniFFI. `Formats.detect` keeps its stream opener in Kotlin (gathers zip/ole/flat/html/binary probes); every decision rule is Rust. `UndoStack<T>` stays (state container). Remnants of all of these (plus `Templates`, `Html.write`, `PdfConvert`) were ported in the office_more pass, below. |
+| `shared/office/DocLook` (look resolution) | 71 | **Ported (office_more)**: font family/light resolution and `PageSetup.sane` are Rust; `Look`/`PageSetup`/`DocLooks` model types and the `Default` content table stay (creating a document must not need the native library; Rust carries the same table as `Looks::default_looks`). `SlideLook`/`SlideFx` are editor value constructors over `slides/style.rs`. |
+| `shared/core/PlatformLogic` (`ZipFiles.dedupeName`), `PageChars.text`; `office/Docx` (`Runs` edit/tracked/resolve/toggle, `TextCase`, find/replace/count, `DocLists`, `Notes`, `TableData` sort/transpose/merge-plan/fractions/auto-fit/shift-keys, bookmark cleaning, caption numbering, custom-style names, word count); `office/DocxPart2` (text/Markdown read, `mdInline`, `toMarkdown`, `toPlain`, long-line cutting); `office/Xlsx` (refs, Name Box, `fmtNum`/`dateText`/`fmt`/`parseNumber` via numfmt/value, `CondRule.meets`, validation compare/refusal/choices-range, row-visible and chart-data decisions, find/replace cells, remove-duplicates and multi-key sort orders, `splitDelimited`, text-to-columns, `fillSeries`/fill plans, `SheetClip` text/parse/paste plans, sheet-name rules, undo-trim count, hidden-list update); `office/Pptx` (`Effects` mapping, `SlideLayouts.textFor`, `outlineToDeck` layout); `office/PptxPart2` (`DeckDoc` find/replace); `office/RustDoc` (stand-in/page-break/trim decision) | 366 net deleted | **Ported (core_more pass)** to `rust/core/src/core_more.rs`; Kotlin API unchanged, delegates via UniFFI. Decision/transformation parts only: observable state application stays in Kotlin. Offsets stay UTF-16 units; regex case folding stays ASCII-only, as Java's. |
 | `app/core/PdfAnnotOps` geometry, `ImageProc` layout maths (ID-card sheet, warp corners), `ContentIndex` ranking, `Files` kind/extension tables | ~600 | Portable once extracted from Android types (Bitmap/Uri). Do with the scanner/PDF passes. |
 
 ### Codecs — the big block (docs/slides agents own this pass)
@@ -38,9 +54,64 @@ The remaining Kotlin logic is concentrated in the office codecs/models.
 | `shared/office/Odf` | ~520 | **Ported (codec #1)**: `rust/core/src/doc/odt.rs` (~3,070 LOC incl. tests, ODT+FODT); Kotlin `Odf.readOdt/writeOdt` delegate, doc codec + `OdtLooks` deleted. ODP helpers ported in codec #2. |
 | `shared/office/Pptx + Part2 + Part3, PptxRead` | ~2,740 | **Ported (codec #2)**: `rust/core/src/slides/pptx.rs` (~6,330 LOC incl. tests) + `slides/model.rs` deck model/editor contract; Kotlin `Pptx.read/write` and `PptxDoc` delegate via the FFI `DeckHandle`, reader/editor/writer deleted. Model + `DeckDoc` interface remain. |
 | `shared/office/Odp, OdpRead` | ~1,980 | **Ported (codec #2)**: `rust/core/src/slides/odp.rs` (~6,080 LOC incl. tests, ODP+FODP); Kotlin `Odp.write`, `Odf.readOdp` and `OdpDoc` delegate via `DeckHandle`, reader/editor/writer deleted. `SlideFx`/`SlideLook` shrank to editor value constructors. |
-| `shared/office/PptRead, Legacy` | ~870 | Legacy .ppt/.doc/.xls OLE2 readers. |
-| `shared/office/Xlsx` | ~450 | Sheet model glue; engine + XLSX/ODS/CSV codecs already Rust. |
-| `shared/office/PdfConvert, SheetCalc, RustCore, RustDoc` | ~510 | Mostly glue to Rust already; shrinks as codecs move. |
+| `shared/office/PptRead, Legacy` | ~870 | **Ported (codec #3)**: `rust/core/src/legacy.rs` (~2,480 LOC incl. tests) — OLE2/CFB, .doc/.wps, .xls BIFF+formula tokens, .ppt outline+full deck; Kotlin 868→116 thin delegates. |
+| `shared/office/Xlsx` | 639 | Sheet model/state + glue after core_more; engine + XLSX/ODS/CSV codecs and sheet ops already Rust. |
+| `shared/office/PdfConvert, SheetCalc, RustCore, RustDoc` | ~510 | **PdfConvert ported (office_more)** (toDoc/toWorkbook/toDeck/compare/Myers/report/heading/cleanCell). `SheetCalc` is engine-lifetime/change-tracking state + FFI seam; its packed formula-value decoder is Rust since office_more. `RustDoc.model`'s stand-in decision is Rust since core_more; record copying stays. |
+
+### Per-file classification after core_more (owned files audited)
+
+- `core/BatchGate, BookSplit, BusinessCard, OcrScript, Reflow, ScanNames, ScanQuality` — glue to
+  `logic.rs` + model records/constants. `BatchGate` holds shot state only.
+- `core/PageChars` — page data + glue; selection geometry and text extraction are Rust.
+- `core/PdfBackend, ScanBackend` — interfaces (the FFI seam). `core/PdfTypes` — model records;
+  trivial derived predicates (`isDate`, `valid`) stay with the record.
+- `core/PlatformLogic` — glue to `platform_logic.rs`/`core_more.rs`; `UndoStack<T>` is a generic
+  state container (stays), `ZipFiles.zipStreaming` is stream IO glue over Rust naming/safety
+  rules, `ArchiveEntry` is a model record.
+- `core/RustPdf, RustScan, ScanTools` — FFI glue (record conversion, enum mapping, dispatch);
+  no decision logic. Coercions (`coerceAtLeast(0)`, masking rgb) are boundary adaptation.
+- `office/Docx` — observable model (`Para`, `DocModel`, `TableData`, `ImageBlock`, snapshots,
+  `DocHistory` state container) + predicates on model values (`PStyle.outline/heading`,
+  `Run.sameFmt/formatted/has/with`, `ImageBlock.aspect`, selection clamping in `Para`) +
+  `Runs.apply` (Kotlin lambda over Rust slice/norm) + `Find.regex` (builds the platform
+  `Regex` for highlight callers; matching itself is Rust) + `ImageBlock.from` (platform picture
+  codec seam). All operations delegate to Rust.
+- `office/DocxPart2` — glue: stream bounds, record→model copying; text/Markdown logic is Rust.
+- `office/Xlsx` — observable model (`Sheet`, `Workbook`, snapshots, value cache) + state
+  application of Rust plans (`rewriteRows`, paste/fill writes, merge/hidden list application) +
+  model predicates (`covers`, `overlaps`, `cellKey` key encoding, `lookOf` copy, `shown`/`value`
+  dispatch to Rust formatting/engine). All rules/decisions delegate to Rust.
+- `office/Pptx` — model records + content data (`BThemes`, `SlideFonts`, layout/shape fallback
+  tables used only when the native library cannot load; geometry itself is Rust) + `SlideM`
+  build-step caching (identity-sensitive state) + predicates (`isLine`, `clicks`, `effectAt`).
+- `office/PptxPart2` — `DeckDoc` interface with no-op/default fallbacks for formats that cannot
+  edit in place; find/replace matching is Rust, applying `setText` stays.
+- `office/RustCore, RustDeck` — record-copying glue to the Rust engines/codecs; no logic.
+  `office/RustDoc` — same, plus the stand-in decision now delegated (above).
+
+### Per-file classification after office_more (owned files audited)
+
+- `office/Templates` — id lists (content data, so the picker needs no native library) + record→model
+  copying. All template content generation (docs, sheets incl. formulas/formats/chart, decks) is Rust.
+- `office/Html` — one delegating call; the writer is Rust, byte-identical to the old Kotlin output.
+- `office/DocLook` — model types + `Default` content table + map lookups over the observable model
+  (`of`/`body`, same rule as Rust `Looks::of`) + `textWidth` derived accessor (render-loop read;
+  same formula in Rust). Family/light/sane resolution is Rust.
+- `office/PdfConvert` — delegating calls + enum/record mapping; `outlineToDeck` model construction
+  stays with the deck model. All conversion/comparison logic is Rust.
+- `office/SheetCalc` — state (engine lifetime, weak maps, change tracking, lock) + FFI seam
+  (cell-key packing, `SheetErr` wrapping). Calculation and value decoding are Rust.
+- `office/Xml` — platform seam: XmlPullParser setup, the `Node` DOM its remaining readers walk
+  (legacy .ppt, slide glue), bounded stream/zip-container reading (`readZip`/`readUpTo`/`readBounded`,
+  zip writing in `FlatOdf.toZip`). Flat-ODF conversion, `esc`, `FlatOdf.kind`/`mimeOf` and the
+  flat-vs-zip head classification are Rust.
+- `office/MailMerge` — `FIELD` regex (public placeholder definition) + gathering shown cell values
+  (may calculate). Field names, records, fill, run-level fill and the whole merge are Rust.
+- `office/PlainText` — gathering shown cell values / shape texts + reader dispatch execution.
+  Assembly and the format→reader decision are Rust.
+- `office/Formats` — stream probing (reopening the file per probe, bounded entry reads, OLE stream
+  probes in the old short-circuit order) + reader/writer execution + `legacy` exception wrapping.
+  Every decision (probes needed, zip/OLE naming, read/write dispatch, titles) is Rust.
 
 ### Model/state — needs a design decision, not a mechanical port
 Document/sheet/deck models (`DocModel`, `Sheet`, `DeckDoc`, …) are Compose snapshot state so screens observe
@@ -65,7 +136,7 @@ portable and should move to Rust with the PDF-export-in-core work), `FormatsAndr
 these are the FFI seam, they stay thin.
 
 ### UI — stays
-All of `app/ui` (~13,700 LOC Compose), `MainActivity`, `VofficeApp`.
+All of `app/ui` (17,881 LOC Compose), `MainActivity`, `VofficeApp`.
 
 ## Sequenced plan
 
@@ -77,8 +148,10 @@ All of `app/ui` (~13,700 LOC Compose), `MainActivity`, `VofficeApp`.
    port reader, then writer, run corpus + complex-file tests against both, delete Kotlin. Effort: L per codec
    family. This is ~4,900 LOC and moves the Rust share to ~93%.
 3. **Small shared logic** — round 2 done for `Formats`, `MailMerge`, `PlainText` snippet, `Picture`,
-   `Xml` helpers, `PlatformLogic`. Remaining: `Templates` (content), `Html.write` (output-changing
-   switch to Rust), look resolution (`DocLook`/`SlideLook`/`SlideFx`, codec-adjacent).
+   `Xml` helpers, `PlatformLogic`; core_more done for the model-file logic; office_more done for
+   `Templates`, `Html.write` (byte-identical port, not the output-changing `docToHtml` switch),
+   `DocLook` resolution, `PdfConvert`, and the `SheetCalc`/`Xml`/`MailMerge`/`PlainText`/`Formats`
+   remnants (above).
 4. **App-core pure parts** (annotation geometry, image layout maths, content ranking, kind tables): extract
    from Android types, port. S–M. → ~98%.
 5. **Render layout maths** (DocRender/SheetRender pagination) into Rust with PDF export in core: M–L, also

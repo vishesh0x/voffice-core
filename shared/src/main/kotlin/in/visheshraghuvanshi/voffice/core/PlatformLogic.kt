@@ -112,16 +112,10 @@ object ZipFiles {
      * The name is used as given; callers pass an already-safe name.
      */
     fun dedupeName(name: String, taken: MutableSet<String>): String {
-        if (taken.add(name.lowercase())) return name
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
-        var i = 1
-        while (true) {
-            val cand = "$base ($i)$ext"
-            if (taken.add(cand.lowercase())) return cand
-            i++
-        }
+        // The naming rule is in the Rust core (core_more.rs); [taken] is the caller's state.
+        val unique = documents.core.dedupeName(name, taken.toList())
+        taken.add(unique.lowercase())
+        return unique
     }
 
     /**

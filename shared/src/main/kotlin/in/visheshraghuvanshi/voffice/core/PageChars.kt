@@ -27,11 +27,8 @@ class PageChars(val cps: IntArray, val boxes: Array<NRect?>) {
     }
 
     /** The text of [range], with line breaks where the lines end. */
-    fun text(range: IntRange): String {
-        val sb = StringBuilder()
-        for (i in range) if (i in cps.indices) sb.appendCodePoint(cps[i])
-        return sb.toString().trim()
-    }
+    fun text(range: IntRange): String =
+        if (range.isEmpty()) "" else documents.core.pageCharsText(cps.toList(), range.first, range.last)
 
     /** One box per line of [range]: the boxes of its characters joined, split at line breaks (as the Rust core does for search). */
     fun lineBoxes(range: IntRange): List<NRect> {

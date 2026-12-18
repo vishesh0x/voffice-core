@@ -2,14 +2,15 @@ package `in`.visheshraghuvanshi.voffice.office
 
 import documents.core.BookEngine
 import documents.core.CellEntry
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * The link between the editable [Sheet]s and the Rust workbook engine (rust/core/src/book.rs) that calculates them. Each workbook
  * (or a sheet that belongs to none) has one native [BookEngine]. Typed cells are sent to it as they change; edits that replace many
  * cells (undo, structural edits, renames) send the whole sheet again. The engine is built lazily, on the first formula value asked
  * for, so a sheet without formulas never copies its cells into native memory.
+ *
+ * This is state and FFI-seam glue (engine lifetime, change tracking, locking); the calculation itself and the
+ * packed-value decoding are Rust.
  */
 internal object SheetCalc {
     /** Serialises every call into the native engines and the bookkeeping below. */
@@ -103,19 +104,15 @@ internal object SheetCalc {
         s.changedAll()
     }
 
-    /** Reads [buf] from BookEngine.formula_values: per cell its row and column (u32) and a tagged value, little-endian. */
+    /** Reads [buf] from BookEngine.formula_values (decoded by the Rust core): the values by cell key. */
     private fun decode(buf: ByteArray): Map<Long, Any> {
-        val b = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
         val out = HashMap<Long, Any>()
-        fun text(): String { val len = b.int; val t = String(buf, b.position(), len, Charsets.UTF_8); b.position(b.position() + len); return t }
-        while (b.hasRemaining()) {
-            val r = b.int.toLong(); val c = b.int.toLong()
-            out[(r shl 20) or c] = when (val tag = b.get().toInt()) {
-                0 -> b.double
-                1 -> text()
-                2 -> b.get().toInt() != 0
-                3 -> SheetErr(text())
-                else -> error("bad value tag $tag")
+        for (v in documents.core.decodeFormulaValues(buf)) {
+            out[(v.row.toLong() shl 20) or v.col.toLong()] = when (v.kind) {
+                0 -> v.num
+                1 -> v.text
+                2 -> v.flag
+                else -> SheetErr(v.text)
             }
         }
         return out

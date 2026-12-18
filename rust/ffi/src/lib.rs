@@ -5,11 +5,17 @@ use std::sync::{Arc, Mutex};
 
 uniffi::setup_scaffolding!();
 
+mod core_more;
+pub use core_more::*;
 mod doc;
+mod legacy;
+pub use legacy::*;
 mod logic;
 pub use logic::*;
 mod office_logic;
 pub use office_logic::*;
+mod office_more;
+pub use office_more::*;
 mod docs;
 mod pdf_more;
 mod scan;

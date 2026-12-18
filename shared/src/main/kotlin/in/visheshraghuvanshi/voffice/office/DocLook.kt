@@ -4,6 +4,11 @@ package `in`.visheshraghuvanshi.voffice.office
  * How a paragraph style looks in a particular document: its font family name, size, colour (ARGB, 0 = automatic, i.e. black on the
  * page), weight and slant, space before and after (points), line spacing (multiple of single), alignment (-1 = the paragraph's own,
  * 0 left, 1 centre, 2 right, 3 justify) and an optional rule under the paragraph (its colour, 0 = none; Word's Title style has one).
+ *
+ * These are model types (the observable document holds them); the resolution logic — which generic face a font name
+ * is drawn with, light weights, sane page geometry — is in the Rust core (`office_more.rs`). [DocLooks.Default] is
+ * content data and stays here, so creating a document never needs the native library; the Rust codecs carry the
+ * same table as `Looks::default_looks`.
  */
 data class Look(
     val font: String = "Calibri", val sizePt: Float = 11f, val color: Int = 0, val bold: Boolean = false, val italic: Boolean = false,
@@ -18,6 +23,7 @@ data class PageSetup(val wPt: Float = 595.3f, val hPt: Float = 841.9f, val left:
                      val cols: Int = 1, val colGap: Float = 36f,
                      /** Line numbers in the margin (every line, restarting each page in print). */
                      val lineNumbers: Boolean = false) {
+    // A derived accessor of the model, read in render loops; the same formula is PageSetup::text_width in Rust.
     val textWidth get() = (wPt - left - right).coerceAtLeast(72f)
 
     /**
@@ -25,16 +31,9 @@ data class PageSetup(val wPt: Float = 595.3f, val hPt: Float = 841.9f, val left:
      * wider than the text. Sizes stay within 1–60 inches, margins leave at least an inch of text, the gap at most a third of it.
      */
     fun sane(): PageSetup {
-        fun ok(v: Float, d: Float, lo: Float, hi: Float) = if (v.isNaN() || v.isInfinite()) d else v.coerceIn(lo, hi)
-        val w = ok(wPt, 595.3f, 72f, 4320f); val h = ok(hPt, 841.9f, 72f, 4320f)
-        var l = ok(left, 72f, 0f, w); var r = ok(right, 72f, 0f, w)
-        if (w - l - r < 72f) { val k = ((w - 72f) / (l + r).coerceAtLeast(1f)).coerceIn(0f, 1f); l *= k; r *= k }
-        var t = ok(top, 72f, 0f, h); var b = ok(bottom, 72f, 0f, h)
-        if (h - t - b < 72f) { val k = ((h - 72f) / (t + b).coerceAtLeast(1f)).coerceIn(0f, 1f); t *= k; b *= k }
-        val c = cols.coerceIn(1, 4)
-        val gap = ok(colGap, 36f, 0f, (w - l - r) / 3f)
-        val s = PageSetup(w, h, l, r, t, b, c, gap, lineNumbers)
-        return if (s == this) this else s
+        val s = documents.core.pageSetupSane(documents.core.DocPage(wPt, hPt, left, right, top, bottom, cols, colGap, lineNumbers))
+        val out = PageSetup(s.w, s.h, s.left, s.right, s.top, s.bottom, s.cols, s.colGap, s.lineNumbers)
+        return if (out == this) this else out
     }
 }
 
@@ -44,6 +43,7 @@ data class PageSetup(val wPt: Float = 595.3f, val hPt: Float = 841.9f, val left:
  */
 class DocLooks(val byStyle: Map<PStyle, Look>, val byId: Map<String, Look> = emptyMap(), val page: PageSetup = PageSetup()) {
     val body: Look get() = byStyle[PStyle.BODY] ?: Look()
+    // Map lookups over the observable model (the Rust Looks::of is the same rule over the plain model).
     fun of(p: Para): Look = p.styleId?.let { byId[it] } ?: byStyle[p.style] ?: body
 
     companion object {
@@ -63,16 +63,9 @@ class DocLooks(val byStyle: Map<PStyle, Look>, val byId: Map<String, Look> = emp
             PStyle.H6 to Look(font = "Calibri Light", sizePt = 11f, color = 0xFF595959.toInt(), before = 2f, after = 0f),
         ))
 
-        /** Font family names that are drawn with a serif or monospace face (devices rarely have the exact font). */
-        private val serif = listOf("times", "cambria", "georgia", "garamond", "book antiqua", "palatino", "serif", "baskerville", "bodoni", "century",
-            "constantia", "minion", "caslon", "didot", "liberation serif", "dejavu serif", "noto serif", "source serif", "libre baskerville", "merriweather", "lora", "pt serif", "droid serif", "tinos")
-        private val mono = listOf("courier", "consolas", "menlo", "monaco", "mono", "lucida console", "source code", "inconsolata", "fira code", "cousine")
-        /** 0 sans-serif, 1 serif, 2 monospace. */
-        fun family(name: String?): Int {
-            val n = name?.lowercase() ?: return 0
-            return when { mono.any { n.contains(it) } -> 2; serif.any { n.contains(it) } -> 1; else -> 0 }
-        }
+        /** 0 sans-serif, 1 serif, 2 monospace: the generic face a font family name is drawn with. */
+        fun family(name: String?): Int = documents.core.docFontFamily(name)
         /** Light weights ("Calibri Light", "Segoe UI Light") are drawn lighter. */
-        fun isLight(name: String?) = name?.lowercase()?.let { it.contains("light") || it.contains("thin") } == true
+        fun isLight(name: String?): Boolean = documents.core.docFontIsLight(name)
     }
 }

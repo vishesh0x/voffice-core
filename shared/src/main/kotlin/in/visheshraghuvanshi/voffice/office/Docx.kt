@@ -10,6 +10,12 @@ import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+/** A [Run] as the Rust core's record, and back (the run operations live in core_more.rs). */
+internal fun Run.ffi() = documents.core.DocRun(text, b, i, u, size, color, font, strike, hl, va, link, rev, uStyle, spacing, smallCaps)
+internal fun documents.core.DocRun.kotlinRun() = Run(text, b, i, u, size, color, font, strike, hl, va, link, rev, uStyle, spacing, smallCaps)
+internal fun List<Run>.ffi() = map { it.ffi() }
+internal fun List<documents.core.DocRun>.kotlinRuns() = map { it.kotlinRun() }
+
 enum class PStyle(val label: String) { BODY("Body"), TITLE("Title"), SUBTITLE("Subtitle"), H1("Heading 1"), H2("Heading 2"), H3("Heading 3"), H4("Heading 4"),
     BULLET("Bulleted list"), NUMBER("Numbered list"), QUOTE("Quote"), CODE("Code"),
     // Appended after CODE so the ordinals of the styles above (sent to the Rust core) never change.
@@ -49,76 +55,44 @@ data class Run(val text: String, val b: Boolean = false, val i: Boolean = false,
     fun with(attr: Int, v: Boolean) = when (attr) { 0 -> copy(b = v); 1 -> copy(i = v); else -> copy(u = v) }
 }
 
-/** Run-level rich text operations (offsets are character positions in the paragraph text). */
+/**
+ * Run-level rich text operations (offsets are character positions in the paragraph text).
+ * Implemented in the Rust core (`rust/core/src/core_more.rs`); [apply] stays here because it
+ * takes a Kotlin lambda, over the Rust slice/norm.
+ */
 object Runs {
-    fun plain(l: List<Run>) = l.joinToString("") { it.text }
-    fun norm(l: List<Run>): List<Run> {
-        val out = ArrayList<Run>()
-        for (r in l) { if (r.text.isEmpty()) continue; val last = out.lastOrNull(); if (last != null && last.sameFmt(r)) out[out.lastIndex] = last.copy(text = last.text + r.text) else out += r }
-        return out
-    }
-    fun slice(l: List<Run>, from: Int, to: Int): List<Run> {
-        val out = ArrayList<Run>(); var o = 0
-        for (r in l) {
-            val s = maxOf(from, o); val e = minOf(to, o + r.text.length)
-            if (s < e) out += r.copy(text = r.text.substring(s - o, e - o))
-            o += r.text.length
-        }
-        return out
-    }
-    fun formatAt(l: List<Run>, pos: Int): Run {
-        var o = 0; var last = Run("")
-        for (r in l) { if (pos <= o + r.text.length && pos > o) return r; if (pos == o && o == 0) return r; o += r.text.length; last = r }
-        return last
-    }
+    fun plain(l: List<Run>) = documents.core.runsPlain(l.ffi())
+    fun norm(l: List<Run>): List<Run> = documents.core.runsNorm(l.ffi()).kotlinRuns()
+    fun slice(l: List<Run>, from: Int, to: Int): List<Run> = documents.core.runsSlice(l.ffi(), from, to).kotlinRuns()
+    fun formatAt(l: List<Run>, pos: Int): Run = documents.core.runsFormatAt(l.ffi(), pos).kotlinRun()
     /** Applies a text change while keeping formatting: diff by common prefix/suffix. */
-    fun edit(runs: List<Run>, new: String, pending: Run?): List<Run> {
-        val old = plain(runs); if (old == new) return runs
-        var p = 0; while (p < old.length && p < new.length && old[p] == new[p]) p++
-        var s = 0; while (s < old.length - p && s < new.length - p && old[old.length - 1 - s] == new[new.length - 1 - s]) s++
-        val ins = new.substring(p, new.length - s)
-        val before = slice(runs, 0, p); val after = slice(runs, old.length - s, old.length)
-        // Replacing text takes the format of the first replaced character (overwriting an italic word stays italic); a pure insertion
-        // takes the format of the character before it, so typing at the end of a bold word stays bold.
-        val replacing = old.length - s - p > 0
-        val base = pending ?: when { replacing -> formatAt(runs, p + 1); p > 0 -> formatAt(runs, p); else -> runs.firstOrNull() ?: Run("") }
-        return norm(before + (if (ins.isEmpty()) emptyList() else listOf(base.copy(text = ins, rev = if (base.rev == 2) 0 else base.rev))) + after)
-    }
+    fun edit(runs: List<Run>, new: String, pending: Run?): List<Run> =
+        documents.core.runsEdit(runs.ffi(), new, pending?.ffi()).kotlinRuns()
 
     /**
      * The same change with Track Changes on: removed text is kept and marked deleted (text this author inserted is simply removed),
      * typed text is marked inserted. [new] is the text as the editor shows it (deleted text included); [selEnd] is where the cursor
      * was. Returns the runs and where the cursor goes: before the deleted text after Backspace, after it otherwise.
      */
-    fun editTracked(runs: List<Run>, new: String, pending: Run?, selEnd: Int): Pair<List<Run>, Int> {
-        val old = plain(runs); if (old == new) return runs to selEnd
-        var p = 0; while (p < old.length && p < new.length && old[p] == new[p]) p++
-        var s = 0; while (s < old.length - p && s < new.length - p && old[old.length - 1 - s] == new[new.length - 1 - s]) s++
-        val ins = new.substring(p, new.length - s); val b = old.length - s
-        val kept = slice(runs, p, b).filter { it.rev != 1 }.map { it.copy(rev = 2) }
-        val base = pending ?: when { b > p -> formatAt(runs, p + 1); p > 0 -> formatAt(runs, p); else -> runs.firstOrNull() ?: Run("") }
-        val out = norm(slice(runs, 0, p) + kept + (if (ins.isEmpty()) emptyList() else listOf(base.copy(text = ins, rev = 1))) + slice(runs, b, old.length))
-        val keptLen = kept.sumOf { it.text.length }
-        val cursor = if (ins.isEmpty() && selEnd == b && b > p) p else p + keptLen + ins.length
-        return out to cursor
-    }
+    fun editTracked(runs: List<Run>, new: String, pending: Run?, selEnd: Int): Pair<List<Run>, Int> =
+        documents.core.runsEditTracked(runs.ffi(), new, pending?.ffi(), selEnd).let { it.runs.kotlinRuns() to it.cursor }
     /** Runs with their tracked changes accepted (insertions kept, deletions gone) or rejected (the opposite). */
-    fun resolve(runs: List<Run>, accept: Boolean): List<Run> =
-        norm(runs.filter { it.rev != (if (accept) 2 else 1) }.map { if (it.rev != 0) it.copy(rev = 0) else it })
-    fun allHave(runs: List<Run>, from: Int, to: Int, attr: Int): Boolean { val sl = slice(runs, from, to); return sl.isNotEmpty() && sl.all { it.has(attr) } }
+    fun resolve(runs: List<Run>, accept: Boolean): List<Run> = documents.core.runsResolve(runs.ffi(), accept).kotlinRuns()
+    fun allHave(runs: List<Run>, from: Int, to: Int, attr: Int): Boolean = documents.core.runsAllHave(runs.ffi(), from, to, attr)
     /** Applies [f] to the runs between [from] and [to]. */
     fun apply(runs: List<Run>, from: Int, to: Int, f: (Run) -> Run): List<Run> {
         val len = plain(runs).length
         return norm(slice(runs, 0, from) + slice(runs, from, to).map(f) + slice(runs, to, len))
     }
     /** Toggles bold(0)/italic(1)/underline(2) over a range. */
-    fun toggle(runs: List<Run>, from: Int, to: Int, attr: Int): List<Run> {
-        val on = !allHave(runs, from, to, attr); val len = plain(runs).length
-        return norm(slice(runs, 0, from) + slice(runs, from, to).map { it.with(attr, on) } + slice(runs, to, len))
-    }
+    fun toggle(runs: List<Run>, from: Int, to: Int, attr: Int): List<Run> =
+        documents.core.runsToggle(runs.ffi(), from, to, attr).kotlinRuns()
 }
 
-/** Find options shared by documents. */
+/**
+ * Find options shared by documents. The matching itself is in the Rust core (see
+ * [DocModel.matches]); this only builds the platform [Regex] for callers that highlight with it.
+ */
 object Find {
     /** The pattern for [find] (literal text); whole words means no letter, digit or underscore touches it (works for any script). */
     fun regex(find: String, matchCase: Boolean, wholeWords: Boolean): Regex? {
@@ -128,36 +102,17 @@ object Find {
     }
 }
 
-/** Word's Change Case. Every mode keeps the text's length, so formatting stays on the same characters. */
+/** Word's Change Case. Every mode keeps the text's length, so formatting stays on the same characters.
+ *  Implemented in the Rust core (`rust/core/src/core_more.rs`). */
 enum class TextCase { SENTENCE, LOWER, UPPER, TITLE, TOGGLE;
-    fun apply(t: String): String = when (this) {
-        LOWER -> t.map { it.lowercaseChar() }.joinToString("")
-        UPPER -> t.map { it.uppercaseChar() }.joinToString("")
-        TOGGLE -> t.map { if (it.isUpperCase()) it.lowercaseChar() else it.uppercaseChar() }.joinToString("")
-        TITLE -> buildString { var start = true; for (c in t) { append(if (start) c.uppercaseChar() else c.lowercaseChar()); start = !c.isLetterOrDigit() && c != '\'' && c != '’' } }
-        SENTENCE -> buildString { var start = true; for (c in t) { append(if (start && c.isLetter()) c.uppercaseChar() else if (c.isLetter()) c.lowercaseChar() else c); if (c.isLetter()) start = false; if (c == '.' || c == '!' || c == '?' || c == '\n' || c == '।') start = true } }
-    }
+    fun apply(t: String): String = documents.core.textCaseApply(t, ordinal)
     companion object {
         /** Changes the case of [from] until [to] in [runs]; each character keeps its own format. */
-        fun change(runs: List<Run>, from: Int, to: Int, case: TextCase): List<Run> {
-            val text = Runs.plain(runs); val a = from.coerceIn(0, text.length); val b = to.coerceIn(a, text.length)
-            // Sentence and title case look at what comes before, so the whole text is cased and only the range is taken.
-            val cased = case.apply(text.substring(0, b)).substring(a)
-            var o = 0; val out = ArrayList<Run>()
-            for (r in runs) {
-                val s = maxOf(a, o); val e = minOf(b, o + r.text.length)
-                if (s < e) out += r.copy(text = r.text.substring(0, s - o) + cased.substring(s - a, e - a) + r.text.substring(e - o)) else out += r
-                o += r.text.length
-            }
-            return Runs.norm(out)
-        }
+        fun change(runs: List<Run>, from: Int, to: Int, case: TextCase): List<Run> =
+            documents.core.textCaseChange(runs.ffi(), from, to, case.ordinal).kotlinRuns()
         /** The word around [pos] (for Change Case with nothing selected). */
-        fun wordAt(text: String, pos: Int): IntRange {
-            var a = pos.coerceIn(0, text.length); var b = a
-            while (a > 0 && text[a - 1].isLetterOrDigit()) a--
-            while (b < text.length && text[b].isLetterOrDigit()) b++
-            return a until b
-        }
+        fun wordAt(text: String, pos: Int): IntRange =
+            documents.core.textCaseWordAt(text, pos).let { it[0] until it[1] }
     }
 }
 
@@ -210,24 +165,22 @@ class TableData(rows: List<List<String>>, borders: Boolean = true, widths: List<
     var repeatHeader by mutableStateOf(false)
     fun spanAt(r: Int, c: Int): Pair<Int, Int> = spans[richKey(r, c)] ?: (1 to 1)
     /** The top-left cell covering (r, c), or null when (r, c) is not covered by a merge. */
-    fun coveredBy(r: Int, c: Int): Pair<Int, Int>? {
-        for ((k, s) in spans) { val sr = k shr 16; val sc = k and 0xFFFF
-            if ((sr != r || sc != c) && r in sr until sr + s.first && c in sc until sc + s.second) return sr to sc }
-        return null
-    }
+    fun coveredBy(r: Int, c: Int): Pair<Int, Int>? =
+        documents.core.tableCoveredBy(spans.keys.toList(), spans.values.flatMap { listOf(it.first, it.second) }, r, c)
+            .takeIf { it.size == 2 }?.let { it[0] to it[1] }
     fun isCovered(r: Int, c: Int) = coveredBy(r, c) != null
     /** Merges the rectangle starting at (r, c); covered cells' text is appended to the top-left cell. */
     fun mergeCells(r: Int, c: Int, rowSpan: Int, colSpan: Int) {
-        val rs = rowSpan.coerceIn(1, (rowCount - r).coerceAtLeast(1)); val cs = colSpan.coerceIn(1, (colCount - c).coerceAtLeast(1))
+        // The clamped spans and the merged text are decided in the Rust core; the state changes stay here.
+        val plan = documents.core.tableMergePlan(cells.map { it.toList() }, r, c, rowSpan, colSpan)
+        val rs = plan.rowSpan; val cs = plan.colSpan
         if (rs == 1 && cs == 1) return
         splitCell(r, c)
-        val extra = ArrayList<String>()
         for (rr in r until r + rs) for (cc in c until c + cs) if (rr != r || cc != c) {
-            cells.getOrNull(rr)?.getOrNull(cc)?.takeIf { it.isNotBlank() }?.let { extra += it }
             cells.getOrNull(rr)?.let { if (cc in it.indices) it[cc] = "" }
             rich.remove(richKey(rr, cc))
         }
-        if (extra.isNotEmpty()) { val cur = cells[r][c]; cells[r][c] = (listOf(cur) + extra).filter { it.isNotBlank() }.joinToString("\n"); rich.remove(richKey(r, c)) }
+        plan.text?.let { cells[r][c] = it; rich.remove(richKey(r, c)) }
         spans[richKey(r, c)] = rs to cs
     }
     /** Unmerges the cell at (r, c) (or the merge covering it). */
@@ -236,7 +189,7 @@ class TableData(rows: List<List<String>>, borders: Boolean = true, widths: List<
     val rowCount get() = cells.size
     val colCount get() = cells.maxOfOrNull { it.size } ?: 0
     /** Each column's share of the table width (sums to 1). */
-    fun fractions(): List<Float> { val n = colCount; if (widths.size != n || n == 0) return List(n) { 1f / n.coerceAtLeast(1) }; val t = widths.sum(); return widths.map { it / t } }
+    fun fractions(): List<Float> = documents.core.tableFractions(widths.toList(), colCount)
     /**
      * The cells' own paragraphs as read from the file (fonts, sizes, colours, headings, alignment), keyed by [richKey]. A cell shows
      * and saves them for as long as its text is the same; once the text is edited the cell is plain text in the body style.
@@ -245,59 +198,44 @@ class TableData(rows: List<List<String>>, borders: Boolean = true, widths: List<
     /** The formatted paragraphs of cell [r], [c], or null when it has none or its text was edited. */
     fun richAt(r: Int, c: Int): List<Para>? = rich[richKey(r, c)]?.takeIf { ps -> richText(ps) == cells.getOrNull(r)?.getOrNull(c) }
     private fun shift(row: Boolean, at: Int, by: Int) {
-        val moved = rich.entries.associate { (k, v) ->
-            val r = k shr 16; val c = k and 0xFFFF; val i = if (row) r else c
-            (if (by < 0 && i == at) -1 else if (i >= at) richKey(if (row) r + by else r, if (row) c else c + by) else k) to v
-        }
-        rich.clear(); for ((k, v) in moved) if (k >= 0) rich[k] = v
+        val entries = rich.entries.toList()
+        val moved = documents.core.tableShiftKeys(entries.map { it.key }, row, at, by)
+        rich.clear(); entries.forEachIndexed { i, e -> if (moved[i] >= 0) rich[moved[i]] = e.value }
     }
     fun addRow(at: Int = cells.size) { val i = at.coerceIn(0, cells.size); shift(true, i, 1); cells.add(i, mutableStateListOf<String>().also { r -> repeat(colCount) { r.add("") } }) }
     fun addCol(at: Int = colCount) {
-        if (widths.size == colCount && widths.isNotEmpty()) widths.add(at.coerceIn(0, widths.size), widths.average().toFloat())
+        documents.core.tableColWidthInsert(widths.toList(), at, colCount)?.let { widths.clear(); widths.addAll(it) }
         shift(false, at.coerceIn(0, colCount), 1)
         cells.forEach { r -> r.add(at.coerceIn(0, r.size), "") }
     }
     fun delRow(i: Int) { if (cells.size > 1 && i in cells.indices) { cells.removeAt(i); shift(true, i, -1) } }
     fun delCol(i: Int) { if (colCount > 1) { if (widths.size == colCount && i in widths.indices) widths.removeAt(i); cells.forEach { r -> if (i in r.indices) r.removeAt(i) }; shift(false, i, -1) } }
-    /** Sorts the rows by column [col] (numbers numerically, text case-insensitively); [header] keeps the first row in place. */
+    /** Sorts the rows by column [col] (numbers numerically, text case-insensitively); [header] keeps the first row in place.
+     *  The row order is decided in the Rust core; applying it to the observable cells stays here. */
     fun sortBy(col: Int, ascending: Boolean = true, header: Boolean = true) {
         if (cells.size < 2 || col !in 0 until colCount) return
-        val head = if (header) cells.first().toList() else null
-        val body = (if (header) cells.drop(1) else cells.toList()).map { it.toList() }
-        fun num(row: List<String>) = row.getOrElse(col) { "" }.trim().toDoubleOrNull()
-        val sorted = body.sortedWith { a, b ->
-            val na = num(a); val nb = num(b)
-            val c = when {
-                na != null && nb != null -> na.compareTo(nb)
-                na != null -> -1 // numbers before text, as in Word/Excel sort
-                nb != null -> 1
-                else -> a.getOrElse(col) { "" }.trim().lowercase().compareTo(b.getOrElse(col) { "" }.trim().lowercase())
-            }
-            if (ascending) c else -c
-        }
+        val rows = cells.map { it.toList() }
+        val order = documents.core.tableSortOrder(rows, col, ascending, header)
         rich.clear() // row order changed: formatted cells no longer line up with their text
         cells.clear()
-        (listOfNotNull(head) + sorted).forEach { r -> cells.add(mutableStateListOf<String>().also { it.addAll(r) }) }
+        order.forEach { r -> cells.add(mutableStateListOf<String>().also { it.addAll(rows[r]) }) }
     }
 
     /** Turns rows into columns and columns into rows. Column widths reset to equal. */
     fun transpose() {
-        val rows = cells.map { it.toList() }; val cols = colCount
+        val rows = documents.core.tableTranspose(cells.map { it.toList() })
         rich.clear(); widths.clear(); cells.clear()
-        for (c in 0 until cols) cells.add(mutableStateListOf<String>().also { r -> rows.forEach { r.add(it.getOrElse(c) { "" }) } })
+        rows.forEach { r -> cells.add(mutableStateListOf<String>().also { it.addAll(r) }) }
     }
 
     /** Sets column widths from the longest cell text in each column (clamped so one long cell cannot starve the rest). */
     fun autoFitWidths() {
-        val cols = colCount; if (cols == 0) return
-        val w = (0 until cols).map { c ->
-            val longest = cells.maxOfOrNull { it.getOrElse(c) { "" }.lines().maxOfOrNull { l -> l.length } ?: 0 } ?: 0
-            (longest + 2).toFloat().coerceIn(6f, 42f)
-        }
+        if (colCount == 0) return
+        val w = documents.core.tableAutoFit(cells.map { it.toList() })
         widths.clear(); widths.addAll(w)
     }
 
-    fun plain() = cells.joinToString("\n") { it.joinToString("\t") }
+    fun plain() = documents.core.tablePlain(cells.map { it.toList() })
     fun copy() = snap().toTable()
     fun snap() = TableSnap(cells.map { it.toList() }, borders, widths.toList().ifEmpty { null }, HashMap(rich),
         HashMap(spans), HashMap(shading), HashMap(textDir), cellPad, borderStyle, repeatHeader)
@@ -305,7 +243,8 @@ class TableData(rows: List<List<String>>, borders: Boolean = true, widths: List<
         fun blank(rows: Int, cols: Int) = TableData(List(rows) { List(cols) { "" } })
         fun richKey(r: Int, c: Int) = (r shl 16) or (c and 0xFFFF)
         /** A cell's text made from its paragraphs (pictures in cells are not kept). */
-        fun richText(ps: List<Para>) = ps.filter { it.image == null && it.table == null }.joinToString("\n") { it.text }
+        fun richText(ps: List<Para>) =
+            documents.core.tableRichText(ps.map { it.text }, ps.map { it.image != null || it.table != null })
     }
 }
 
@@ -434,30 +373,20 @@ data class ParaSnap(val style: PStyle, val styleId: String?, val runs: List<Run>
 fun Para.snap() = ParaSnap(style, styleId, runs, align, image, image?.frac ?: 0f, table?.snap(), before, after, line, indent, firstLine, pageBreak, level, joined,
     dropCap, sectionBreak, textBox?.copy())
 
-/** Multi-level lists: each level's label, and the numbers of numbered paragraphs (each level counts on its own, as in Word). */
+/** Multi-level lists: each level's label, and the numbers of numbered paragraphs (each level counts on its own, as in Word).
+ *  Implemented in the Rust core (`rust/core/src/doc/mod.rs` lists, reached through core_more). */
 object DocLists {
     const val MAX = 8
     fun isList(p: Para) = !p.isBlock && (p.style == PStyle.BULLET || p.style == PStyle.NUMBER)
-    fun bullet(level: Int) = listOf("•", "◦", "▪")[level % 3]
+    fun bullet(level: Int) = documents.core.docListBullet(level)
     /** Word's default multi-level numbering: 1. a. i. repeating. */
-    fun number(level: Int, n: Int): String = when (level % 3) { 0 -> "$n."; 1 -> alpha(n) + "."; else -> roman(n) + "." }
-    fun label(p: Para, n: Int) = when (p.style) { PStyle.BULLET -> bullet(p.level); PStyle.NUMBER -> number(p.level, n); else -> "" }
+    fun number(level: Int, n: Int): String = documents.core.docListNumber(level, n)
+    fun label(p: Para, n: Int) = documents.core.docListLabel(p.style.ordinal, p.level, n)
     /** The number of each paragraph in [ps] (0 for paragraphs that are not numbered). A deeper item does not end its parent's list. */
-    fun numbers(ps: List<Para>): IntArray {
-        val out = IntArray(ps.size); val counters = IntArray(MAX + 1)
-        for ((i, p) in ps.withIndex()) {
-            if (!isList(p)) { counters.fill(0); continue }
-            val l = p.level.coerceIn(0, MAX)
-            for (k in l + 1..MAX) counters[k] = 0
-            if (p.style == PStyle.NUMBER) { counters[l]++; out[i] = counters[l] } else counters[l] = 0
-        }
-        return out
-    }
-    fun alpha(n: Int): String { var x = n; val sb = StringBuilder(); while (x > 0) { sb.insert(0, 'a' + (x - 1) % 26); x = (x - 1) / 26 }; return sb.toString() }
-    fun roman(n: Int): String {
-        val v = intArrayOf(1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1); val r = arrayOf("m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i")
-        var x = n; val sb = StringBuilder(); for (i in v.indices) while (x >= v[i]) { sb.append(r[i]); x -= v[i] }; return sb.toString()
-    }
+    fun numbers(ps: List<Para>): IntArray =
+        documents.core.docListNumbers(ps.map { it.style.ordinal }, ps.map { it.level }, ps.map { it.isBlock }).toIntArray()
+    fun alpha(n: Int): String = documents.core.docListAlpha(n)
+    fun roman(n: Int): String = documents.core.docListRoman(n)
 }
 
 /**
@@ -467,22 +396,13 @@ object DocLists {
 object Notes {
     private const val SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹"
     val MARK = Regex("[⁰¹²³⁴⁵⁶⁷⁸⁹]+")
-    fun sup(n: Int) = n.toString().map { SUP[it - '0'] }.joinToString("")
-    fun number(mark: String): Int = mark.map { SUP.indexOf(it) }.joinToString("").toIntOrNull() ?: 0
+    fun sup(n: Int) = documents.core.notesSup(n)
+    fun number(mark: String): Int = documents.core.notesNumber(mark)
     const val PAGE = "{PAGE}"; const val PAGES = "{PAGES}"
-    fun fields(text: String, page: Int, pages: Int) = text.replace(PAGE, page.toString()).replace(PAGES, pages.toString())
+    fun fields(text: String, page: Int, pages: Int) = documents.core.notesFields(text, page, pages)
     /** Splits [text] into plain pieces and footnote marks of notes 1..[count] (other superscript digits stay text): (text, note) pairs. */
-    fun split(text: String, count: Int): List<Pair<String, Int>> {
-        if (count == 0) return listOf(text to 0)
-        val out = ArrayList<Pair<String, Int>>(); var at = 0
-        for (m in MARK.findAll(text)) {
-            val n = number(m.value); if (n !in 1..count) continue
-            if (m.range.first > at) out += text.substring(at, m.range.first) to 0
-            out += m.value to n; at = m.range.last + 1
-        }
-        if (at < text.length || out.isEmpty()) out += text.substring(at) to 0
-        return out
-    }
+    fun split(text: String, count: Int): List<Pair<String, Int>> =
+        documents.core.notesSplit(text, count).map { it.text to it.note }
 }
 
 /** A comment on a paragraph: who wrote it and when (ISO 8601 text, may be ""), what it says, and the words it is about ([quote]). */
@@ -548,8 +468,7 @@ class DocModel(paras: List<Para> = listOf(Para()), looks: DocLooks = DocLooks.De
 
     /** Adds (or moves) bookmark [name] to paragraph [para]; names are Word's: letters, digits, underscore, no spaces. */
     fun setBookmark(name: String, para: Para): String {
-        val clean = name.trim().replace(Regex("[^A-Za-z0-9_]"), "_").take(40).ifEmpty { "Bookmark" }
-        val fixed = if (clean.first().isDigit()) "_$clean" else clean
+        val fixed = documents.core.bookmarkClean(name)
         bookmarks.removeAll { it.name.equals(fixed, ignoreCase = true) }
         bookmarks += Bookmark(fixed, para)
         return fixed
@@ -557,7 +476,7 @@ class DocModel(paras: List<Para> = listOf(Para()), looks: DocLooks = DocLooks.De
     fun bookmarkAt(name: String): Int { val b = bookmarks.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: return -1; return paras.indexOfFirst { it === b.para } }
 
     /** Styles the user created (in [DocLooks.byId] but not a file standard id), by name. */
-    fun customStyles(): List<String> = looks.byId.keys.filter { it.startsWith(CUSTOM_PREFIX) }.map { it.removePrefix(CUSTOM_PREFIX) }.sorted()
+    fun customStyles(): List<String> = documents.core.customStyleNames(looks.byId.keys.toList())
     /** Creates a named style from [look] (usually the current paragraph's look) and returns its style id. */
     fun createCustomStyle(name: String, look: Look): String {
         val clean = name.trim().ifEmpty { "My Style" }
@@ -578,7 +497,7 @@ class DocModel(paras: List<Para> = listOf(Para()), looks: DocLooks = DocLooks.De
      * can point at it. Returns the bookmark name. [kind] is the label word ("Figure", "Table", "Equation"...).
      */
     fun addCaption(kind: String, text: String, after: Int = paras.lastIndex): String {
-        val n = paras.count { it.styleId == CAPTION_ID && it.text.startsWith("$kind ") } + 1
+        val n = documents.core.captionNumber(paras.map { it.styleId }, paras.map { it.text }, kind)
         val cap = Para(PStyle.BODY, listOf(Run("$kind $n", b = true), Run(if (text.isBlank()) "" else ": $text")))
         cap.styleId = CAPTION_ID; cap.align = 1
         paras.add((after + 1).coerceIn(0, paras.size), cap)
@@ -607,27 +526,23 @@ class DocModel(paras: List<Para> = listOf(Para()), looks: DocLooks = DocLooks.De
             })
         }
     }
-    val wordCount get() = paras.sumOf { p -> Docx.words(p.runs) + (p.table?.plain()?.let { Docx.words(listOf(Run(it))) } ?: 0) }
+    val wordCount get() = documents.core.docWordCount(paras.flatMap { p -> listOf(p.text) + listOfNotNull(p.table?.plain()) })
     /** Matches of [find] in the paragraphs' text; [matchCase] and [wholeWords] as in Word's Find options. */
     fun countMatches(find: String, matchCase: Boolean = false, wholeWords: Boolean = false): Int =
-        Find.regex(find, matchCase, wholeWords)?.let { r -> paras.sumOf { r.findAll(it.text).count() } } ?: 0
+        documents.core.findMatches(paras.map { it.text }, find, matchCase, wholeWords, Int.MAX_VALUE.toLong()).size
 
     /** Replaces every match; formatting around each change is kept (Runs.edit). Returns how many were replaced. */
     fun replaceAll(find: String, replacement: String, matchCase: Boolean = false, wholeWords: Boolean = false): Int {
-        val r = Find.regex(find, matchCase, wholeWords) ?: return 0
-        var n = 0
-        for (p in paras) { val c = r.findAll(p.text).count(); if (c > 0) { n += c; p.setText(r.replace(p.text, java.util.regex.Matcher.quoteReplacement(replacement))) } }
-        return n
+        val r = documents.core.findReplaceTexts(paras.map { it.text }, find, replacement, matchCase, wholeWords)
+        paras.forEachIndexed { i, p -> if (r.texts[i] != p.text) p.setText(r.texts[i]) }
+        return r.count
     }
 
     /** Every match in document order as (paragraph, start, end). */
-    fun matches(find: String, matchCase: Boolean = false, wholeWords: Boolean = false, limit: Int = Int.MAX_VALUE): List<Triple<Int, Int, Int>> {
-        val r = Find.regex(find, matchCase, wholeWords) ?: return emptyList()
+    fun matches(find: String, matchCase: Boolean = false, wholeWords: Boolean = false, limit: Int = Int.MAX_VALUE): List<Triple<Int, Int, Int>> =
         // Stops at [limit]: one letter in a long document can match millions of times, and each match is an object.
-        val out = ArrayList<Triple<Int, Int, Int>>()
-        for ((i, p) in paras.withIndex()) for (h in r.findAll(p.text)) { if (out.size >= limit) return out; out += Triple(i, h.range.first, h.range.last + 1) }
-        return out
-    }
+        documents.core.findMatches(paras.map { it.text }, find, matchCase, wholeWords, limit.toLong())
+            .map { Triple(it.para, it.start, it.end) }
 
     /** Replaces one match (paragraph [para], [start] until [end]) with [replacement], keeping the formatting around it. */
     fun replaceAt(para: Int, start: Int, end: Int, replacement: String) {

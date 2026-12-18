@@ -7,14 +7,17 @@
 
 pub mod book;
 mod stack;
+pub mod core_more;
 pub mod csv;
 pub mod doc;
 pub mod epub;
 pub mod formula_help;
 pub mod docs;
 pub mod imaging;
+pub mod legacy;
 pub mod logic;
 pub mod office_logic;
+pub mod office_more;
 pub mod platform_logic;
 pub mod number_format;
 pub mod numfmt;
