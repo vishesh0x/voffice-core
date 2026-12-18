@@ -709,3 +709,166 @@ pub fn set_entry(entries: &mut Entries, name: &str, bytes: Vec<u8>) {
         entries.push((name.into(), bytes));
     }
 }
+
+/// Makes a deck read from a file safe to draw, whatever the file said: every number finite and in a range the screens
+/// can draw, every table rectangular, no crop that leaves nothing of a picture. A damaged or crafted file (a font size of
+/// 0 or -12, a rotation of 10^12 degrees, a crop of more than the whole picture, NaN in a chart) otherwise gives infinite
+/// sizes, empty bitmaps or exceptions in the drawing code. Values that are already sane are not changed.
+pub fn sanitize(deck: &mut Deck) {
+    let ok = |v: f32| v.is_finite();
+    if !ok(deck.w_pt) || !ok(deck.h_pt) || deck.w_pt < 1.0 || deck.h_pt < 1.0 {
+        let d = Deck::default();
+        deck.w_pt = d.w_pt;
+        deck.h_pt = d.h_pt;
+    }
+    for s in &mut deck.slides {
+        for sh in &mut s.shapes {
+            sanitize_shape(sh);
+        }
+    }
+}
+
+/// A position (fraction of the slide) that can be drawn: finite, and not more than ten slides away.
+fn pos(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-10.0, 10.0) } else { 0.0 }
+}
+/// A size (fraction of the slide): finite, not negative, at most ten slides.
+fn extent(v: f32) -> f32 {
+    if v.is_finite() { v.abs().min(10.0) } else { 0.0 }
+}
+fn angle(v: f32) -> f32 {
+    if v.is_finite() { v.rem_euclid(360.0) } else { 0.0 }
+}
+fn clean_crop(c: Option<SCrop>) -> Option<SCrop> {
+    let c = c?;
+    let f = |v: f32| if v.is_finite() { v.clamp(-1.0, 0.99) } else { 0.0 };
+    let c = SCrop { left: f(c.left), top: f(c.top), right: f(c.right), bottom: f(c.bottom) };
+    // A crop that takes the whole picture (or more) is a damaged file: the whole picture is shown instead of nothing.
+    if c.left + c.right >= 0.99 || c.top + c.bottom >= 0.99 {
+        return None;
+    }
+    Some(c)
+}
+
+fn sanitize_shape(sh: &mut SShape) {
+    sh.x = pos(sh.x);
+    sh.y = pos(sh.y);
+    sh.w = extent(sh.w);
+    sh.h = extent(sh.h);
+    sh.rotation = angle(sh.rotation);
+    // PowerPoint's widest line is 1584 pt.
+    sh.line_w = if sh.line_w.is_finite() { sh.line_w.clamp(0.0, 1584.0) } else { 0.0 };
+    if sh.adj.iter().any(|a| !a.is_finite()) {
+        sh.adj.clear();
+    }
+    for l in &mut sh.lines {
+        // Font sizes PowerPoint allows: 1 to 4000 pt. No size or a nonsense one: the usual body size.
+        l.size_pt = if !l.size_pt.is_finite() || l.size_pt <= 0.0 { 18.0 } else { l.size_pt.clamp(1.0, 4000.0) };
+        l.spacing = if !l.spacing.is_finite() || l.spacing <= 0.0 { 1.0 } else { l.spacing.clamp(0.1, 10.0) };
+        l.level = l.level.clamp(0, 8);
+    }
+    if let Some(t) = &mut sh.table {
+        if t.is_empty() || t.iter().all(|r| r.is_empty()) {
+            sh.table = None;
+            sh.table_fill = None;
+        } else {
+            let cols = t.iter().map(|r| r.len()).max().unwrap_or(0);
+            for r in t.iter_mut() {
+                r.resize(cols, String::new());
+            }
+            if let Some(f) = &mut sh.table_fill {
+                f.resize(t.len(), Vec::new());
+                for r in f.iter_mut() {
+                    r.resize(cols, None);
+                }
+            }
+        }
+    }
+    sh.crop = clean_crop(sh.crop);
+    if sh.image.as_ref().is_some_and(|p| p.width <= 0 || p.height <= 0) {
+        sh.image = None;
+    }
+    if let Some(c) = &mut sh.chart {
+        for (_, vals) in &mut c.series {
+            for v in vals.iter_mut() {
+                if !v.is_finite() {
+                    *v = 0.0;
+                }
+            }
+        }
+    }
+}
+
+/// The same for the objects of a slide (the selection boxes the editor draws and moves).
+pub fn sanitize_objects(objs: &mut [SObject]) {
+    for o in objs {
+        o.x = pos(o.x);
+        o.y = pos(o.y);
+        o.w = extent(o.w);
+        o.h = extent(o.h);
+        o.rotation = angle(o.rotation);
+        o.aspect = if o.aspect.is_finite() && o.aspect > 0.0 { o.aspect } else { 1.0 };
+        o.crop = clean_crop(o.crop);
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    /// Values from damaged or crafted files: each becomes one that the screens can draw.
+    #[test]
+    fn nonsense_values_become_drawable() {
+        let mut d = Deck { w_pt: f32::NAN, h_pt: 0.0, slides: vec![SlideM::default()] };
+        let line = |sz: f32| SLine { size_pt: sz, spacing: f32::INFINITY, level: 99, ..Default::default() };
+        d.slides[0].shapes.push(SShape {
+            x: f32::NAN,
+            y: 1e12,
+            w: -0.5,
+            h: f32::INFINITY,
+            rotation: 1.6e12,
+            line_w: -7.8e6,
+            adj: vec![f32::NAN, 1.0],
+            lines: vec![line(0.0), line(-12.0), line(1e6), line(24.0)],
+            table: Some(vec![vec!["a".into(), "b".into()], vec!["c".into()]]),
+            table_fill: Some(vec![vec![None]]),
+            crop: Some(SCrop { left: 1.0, top: 1.0, right: 1.0, bottom: 1.0 }),
+            chart: Some(SChart { series: vec![("s".into(), vec![1.0, f64::NAN, f64::INFINITY])], ..Default::default() }),
+            ..Default::default()
+        });
+        sanitize(&mut d);
+        assert_eq!((d.w_pt, d.h_pt), (960.0, 540.0));
+        let s = &d.slides[0].shapes[0];
+        assert_eq!((s.x, s.y, s.w, s.h), (0.0, 10.0, 0.5, 0.0));
+        assert!((0.0..360.0).contains(&s.rotation));
+        assert_eq!(s.line_w, 0.0);
+        assert!(s.adj.is_empty());
+        let sizes: Vec<f32> = s.lines.iter().map(|l| l.size_pt).collect();
+        assert_eq!(sizes, vec![18.0, 18.0, 4000.0, 24.0]);
+        assert!(s.lines.iter().all(|l| l.spacing == 1.0 && l.level == 8));
+        assert_eq!(s.table.as_ref().unwrap()[1], vec!["c".to_string(), String::new()]);
+        assert_eq!(s.table_fill.as_ref().unwrap().len(), 2);
+        assert!(s.table_fill.as_ref().unwrap().iter().all(|r| r.len() == 2));
+        assert_eq!(s.crop, None);
+        assert_eq!(s.chart.as_ref().unwrap().series[0].1, vec![1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn sane_values_stay() {
+        let sh = SShape {
+            x: 0.1,
+            y: -0.2,
+            w: 0.5,
+            h: 0.25,
+            rotation: 30.0,
+            line_w: 2.0,
+            lines: vec![SLine::new("x", 32.0)],
+            crop: Some(SCrop { left: 0.1, top: -0.1, right: 0.2, bottom: 0.0 }),
+            ..Default::default()
+        };
+        let mut d = Deck { w_pt: 720.0, h_pt: 540.0, slides: vec![SlideM { shapes: vec![sh.clone()], ..Default::default() }] };
+        sanitize(&mut d);
+        assert_eq!(d.slides[0].shapes[0], sh);
+        assert_eq!((d.w_pt, d.h_pt), (720.0, 540.0));
+    }
+}

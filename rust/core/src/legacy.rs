@@ -1410,7 +1410,9 @@ impl PptReader {
         if slides.is_empty() {
             slides.push(SlideM::default());
         }
-        Ok((Deck { slides, w_pt: self.slide_w as f32 / 8.0, h_pt: self.slide_h as f32 / 8.0 }, self.undrawable))
+        let mut d = Deck { slides, w_pt: self.slide_w as f32 / 8.0, h_pt: self.slide_h as f32 / 8.0 };
+        crate::slides::model::sanitize(&mut d);
+        Ok((d, self.undrawable))
     }
 
     fn slide_list(&mut self, r: &Rec) {

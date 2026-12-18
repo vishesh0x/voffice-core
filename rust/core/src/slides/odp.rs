@@ -15,7 +15,7 @@ use super::arrange::{bounds, reorder, resize_group, Rect, ZMove};
 use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::geom;
 use super::layout::{self, LayoutBox, Role};
-use super::model::{
+use super::model::{sanitize, sanitize_objects, 
     connectors, effects, entry_map, fill_color, media, read_entries, set_entry, write_entries, Caps, Deck,
     DeckEditor, Entries, ImageInput, LineFmt, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SShape,
     SlideM,
@@ -2963,6 +2963,7 @@ impl DeckEditor for OdpDoc {
                 }
             }
         }
+        sanitize(&mut deck);
         deck
     }
 
@@ -3045,133 +3046,138 @@ impl DeckEditor for OdpDoc {
     }
 
     fn objects(&mut self, slide: i32) -> Vec<SObject> {
-        let Some(page) = self.page(slide).cloned() else { return Vec::new() };
-        let (pw, ph) = (self.page_w, self.page_h);
-        let mut out = Vec::new();
-        for i in 0..page.children.len() {
-            let n = &page.children[i];
-            if !Self::editable(n) {
-                continue;
-            }
-            let Some(id) = Self::id_for(&page, i) else { continue };
-            if n.name == "draw:g" {
-                if let Some(b) = group_box(n) {
+        // Boxes from the file are made safe to draw and move (see model::sanitize).
+        let mut objs = (|| -> Vec<SObject> {
+            let Some(page) = self.page(slide).cloned() else { return Vec::new() };
+            let (pw, ph) = (self.page_w, self.page_h);
+            let mut out = Vec::new();
+            for i in 0..page.children.len() {
+                let n = &page.children[i];
+                if !Self::editable(n) {
+                    continue;
+                }
+                let Some(id) = Self::id_for(&page, i) else { continue };
+                if n.name == "draw:g" {
+                    if let Some(b) = group_box(n) {
+                        out.push(SObject {
+                            id,
+                            kind: "group".into(),
+                            x: b.x / pw,
+                            y: b.y / ph,
+                            w: b.w / pw,
+                            h: b.h / ph,
+                            color: None,
+                            aspect: if b.h > 0.0 { b.w / b.h } else { 1.0 },
+                            outline: None,
+                            rotation: 0.0,
+                            from_file: !Self::is_mine(n),
+                            label: n.all("text:p").iter().map(|p| plain(p)).collect::<Vec<_>>().join(" ").trim().chars().take(40).collect(),
+                            flip_h: false,
+                            flip_v: false,
+                            head: 0,
+                            tail: 0,
+                            link: Self::link_of_node(n),
+                            media: None,
+                            alt_text: None,
+                            crop: None,
+                            connector: None,
+                        });
+                    }
+                    continue;
+                }
+                if n.name == "draw:connector" {
+                    let x1 = pt(n.attr("svg:x1")).unwrap_or(0.0);
+                    let y1 = pt(n.attr("svg:y1")).unwrap_or(0.0);
+                    let x2 = pt(n.attr("svg:x2")).unwrap_or(0.0);
+                    let y2 = pt(n.attr("svg:y2")).unwrap_or(0.0);
+                    let g = self.graphic_props(n).cloned();
                     out.push(SObject {
                         id,
-                        kind: "group".into(),
-                        x: b.x / pw,
-                        y: b.y / ph,
-                        w: b.w / pw,
-                        h: b.h / ph,
-                        color: None,
-                        aspect: if b.h > 0.0 { b.w / b.h } else { 1.0 },
+                        kind: self.kind_of(n),
+                        x: x1.min(x2) / pw,
+                        y: y1.min(y2) / ph,
+                        w: (x2 - x1).abs() / pw,
+                        h: (y2 - y1).abs() / ph,
+                        color: g.as_ref().and_then(|g| g.attr("svg:stroke-color")).and_then(rgb),
+                        aspect: 1.0,
                         outline: None,
                         rotation: 0.0,
                         from_file: !Self::is_mine(n),
-                        label: n.all("text:p").iter().map(|p| plain(p)).collect::<Vec<_>>().join(" ").trim().chars().take(40).collect(),
-                        flip_h: false,
-                        flip_v: false,
+                        label: String::new(),
+                        flip_h: x2 < x1,
+                        flip_v: y2 < y1,
                         head: 0,
                         tail: 0,
                         link: Self::link_of_node(n),
                         media: None,
-                        alt_text: None,
+                        alt_text: alt_of(n),
                         crop: None,
-                        connector: None,
+                        connector: Self::connector_of_node(&page, n),
                     });
+                    continue;
                 }
-                continue;
-            }
-            if n.name == "draw:connector" {
-                let x1 = pt(n.attr("svg:x1")).unwrap_or(0.0);
-                let y1 = pt(n.attr("svg:y1")).unwrap_or(0.0);
-                let x2 = pt(n.attr("svg:x2")).unwrap_or(0.0);
-                let y2 = pt(n.attr("svg:y2")).unwrap_or(0.0);
+                let (Some(w), Some(h)) = (pt(n.attr("svg:width")), pt(n.attr("svg:height"))) else { continue };
                 let g = self.graphic_props(n).cloned();
+                let kind = if n.name == "draw:frame" && n.child("table:table").is_some() {
+                    "table".to_string()
+                } else if n.name == "draw:frame" && n.child("draw:object").is_some() {
+                    "chart".to_string()
+                } else if n.name == "draw:frame" && n.attr("presentation:class").is_some() && n.child("draw:image").is_none() {
+                    "text".to_string()
+                } else if n.name == "draw:ellipse" {
+                    "ellipse".to_string()
+                } else {
+                    self.kind_of(n)
+                };
+                let line_end = |key: &str| -> i32 {
+                    g.as_ref()
+                        .and_then(|g| g.attr(key))
+                        .map(|name| {
+                            let props = vec![("draw:stroke".to_string(), "solid".to_string()), (key.to_string(), name.to_string())];
+                            style::style_from_odf(&props)
+                                .line
+                                .map(|l| if key == "draw:marker-start" { l.head } else { l.tail } as i32)
+                                .unwrap_or(0)
+                        })
+                        .unwrap_or(0)
+                };
                 out.push(SObject {
                     id,
-                    kind: self.kind_of(n),
-                    x: x1.min(x2) / pw,
-                    y: y1.min(y2) / ph,
-                    w: (x2 - x1).abs() / pw,
-                    h: (y2 - y1).abs() / ph,
-                    color: g.as_ref().and_then(|g| g.attr("svg:stroke-color")).and_then(rgb),
-                    aspect: 1.0,
-                    outline: None,
+                    kind,
+                    x: pt(n.attr("svg:x")).unwrap_or(0.0) / pw,
+                    y: pt(n.attr("svg:y")).unwrap_or(0.0) / ph,
+                    w: w / pw,
+                    h: h / ph,
+                    color: g
+                        .as_ref()
+                        .filter(|g| g.attr("draw:fill") == Some("solid"))
+                        .and_then(|g| g.attr("draw:fill-color"))
+                        .and_then(rgb)
+                        .or_else(|| style_fill(&self.root, n.attr("draw:style-name"))),
+                    aspect: if h > 0.0 { w / h } else { 1.0 },
+                    outline: g
+                        .as_ref()
+                        .filter(|g| g.attr("draw:stroke") == Some("solid"))
+                        .and_then(|g| g.attr("svg:stroke-color"))
+                        .and_then(rgb),
                     rotation: 0.0,
                     from_file: !Self::is_mine(n),
-                    label: String::new(),
-                    flip_h: x2 < x1,
-                    flip_v: y2 < y1,
-                    head: 0,
-                    tail: 0,
+                    label: n.all("text:p").iter().map(|p| plain(p)).collect::<Vec<_>>().join(" ").trim().chars().take(40).collect(),
+                    flip_h: n.child("draw:enhanced-geometry").and_then(|e| e.attr("draw:mirror-horizontal")) == Some("true"),
+                    flip_v: n.child("draw:enhanced-geometry").and_then(|e| e.attr("draw:mirror-vertical")) == Some("true"),
+                    head: line_end("draw:marker-start"),
+                    tail: line_end("draw:marker-end"),
                     link: Self::link_of_node(n),
-                    media: None,
+                    media: self.media_of_node(n),
                     alt_text: alt_of(n),
-                    crop: None,
-                    connector: Self::connector_of_node(&page, n),
+                    crop: if n.child("draw:image").is_some() { self.crop_of_node(n) } else { None },
+                    connector: None,
                 });
-                continue;
             }
-            let (Some(w), Some(h)) = (pt(n.attr("svg:width")), pt(n.attr("svg:height"))) else { continue };
-            let g = self.graphic_props(n).cloned();
-            let kind = if n.name == "draw:frame" && n.child("table:table").is_some() {
-                "table".to_string()
-            } else if n.name == "draw:frame" && n.child("draw:object").is_some() {
-                "chart".to_string()
-            } else if n.name == "draw:frame" && n.attr("presentation:class").is_some() && n.child("draw:image").is_none() {
-                "text".to_string()
-            } else if n.name == "draw:ellipse" {
-                "ellipse".to_string()
-            } else {
-                self.kind_of(n)
-            };
-            let line_end = |key: &str| -> i32 {
-                g.as_ref()
-                    .and_then(|g| g.attr(key))
-                    .map(|name| {
-                        let props = vec![("draw:stroke".to_string(), "solid".to_string()), (key.to_string(), name.to_string())];
-                        style::style_from_odf(&props)
-                            .line
-                            .map(|l| if key == "draw:marker-start" { l.head } else { l.tail } as i32)
-                            .unwrap_or(0)
-                    })
-                    .unwrap_or(0)
-            };
-            out.push(SObject {
-                id,
-                kind,
-                x: pt(n.attr("svg:x")).unwrap_or(0.0) / pw,
-                y: pt(n.attr("svg:y")).unwrap_or(0.0) / ph,
-                w: w / pw,
-                h: h / ph,
-                color: g
-                    .as_ref()
-                    .filter(|g| g.attr("draw:fill") == Some("solid"))
-                    .and_then(|g| g.attr("draw:fill-color"))
-                    .and_then(rgb)
-                    .or_else(|| style_fill(&self.root, n.attr("draw:style-name"))),
-                aspect: if h > 0.0 { w / h } else { 1.0 },
-                outline: g
-                    .as_ref()
-                    .filter(|g| g.attr("draw:stroke") == Some("solid"))
-                    .and_then(|g| g.attr("svg:stroke-color"))
-                    .and_then(rgb),
-                rotation: 0.0,
-                from_file: !Self::is_mine(n),
-                label: n.all("text:p").iter().map(|p| plain(p)).collect::<Vec<_>>().join(" ").trim().chars().take(40).collect(),
-                flip_h: n.child("draw:enhanced-geometry").and_then(|e| e.attr("draw:mirror-horizontal")) == Some("true"),
-                flip_v: n.child("draw:enhanced-geometry").and_then(|e| e.attr("draw:mirror-vertical")) == Some("true"),
-                head: line_end("draw:marker-start"),
-                tail: line_end("draw:marker-end"),
-                link: Self::link_of_node(n),
-                media: self.media_of_node(n),
-                alt_text: alt_of(n),
-                crop: if n.child("draw:image").is_some() { self.crop_of_node(n) } else { None },
-                connector: None,
-            });
-        }
-        out
+            out
+        })();
+        sanitize_objects(&mut objs);
+        objs
     }
 
     fn add_picture(&mut self, slide: i32, img: &ImageInput) -> bool {

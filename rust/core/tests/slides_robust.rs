@@ -1,0 +1,282 @@
+//! Slide files that are damaged, crafted, or written by other producers: each case is made from
+//! `fixtures/slides/base.pptx` (written by python-pptx, see `make_base.py`) by one change, then opened, read, saved and
+//! opened again through the real `.pptx` editor. Every deck must be safe to draw (see `drawable`), and the content that
+//! the change did not touch must still be there. The full list of cases is in voffice-robustness/slides.md.
+
+use documents_core::slides::model::{read_entries, write_entries, Deck, DeckEditor, Entries};
+use documents_core::slides::pptx::PptxDoc;
+use std::time::{Duration, Instant};
+
+fn base() -> Entries {
+    let b = std::fs::read(format!("{}/tests/fixtures/slides/base.pptx", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    read_entries(&b).unwrap()
+}
+fn get(e: &Entries, name: &str) -> String {
+    String::from_utf8(e.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}")).1.clone()).unwrap()
+}
+fn put(e: &mut Entries, name: &str, s: impl Into<Vec<u8>>) {
+    let b = s.into();
+    match e.iter_mut().find(|(n, _)| n == name) {
+        Some(slot) => slot.1 = b,
+        None => e.push((name.into(), b)),
+    }
+}
+fn edit(e: &mut Entries, name: &str, from: &str, to: &str) {
+    let s = get(e, name);
+    assert!(s.contains(from), "{name} has no {from}");
+    put(e, name, s.replacen(from, to, 1));
+}
+fn drop_part(e: &mut Entries, name: &str) {
+    e.retain(|(n, _)| n != name);
+}
+fn rename(e: &mut Entries, from: &str, to: &str) {
+    e.iter_mut().find(|(n, _)| n == from).unwrap().0 = to.into();
+}
+
+const S1: &str = "ppt/slides/slide1.xml";
+const S3: &str = "ppt/slides/slide3.xml";
+const S4: &str = "ppt/slides/slide4.xml";
+const PRES: &str = "ppt/presentation.xml";
+const PRES_RELS: &str = "ppt/_rels/presentation.xml.rels";
+
+/// Every number of the deck can be drawn.
+fn drawable(d: &Deck) -> Result<(), String> {
+    let f = |v: f32| v.is_finite();
+    if !(f(d.w_pt) && f(d.h_pt) && (7.0..=15_000.0).contains(&d.w_pt) && (7.0..=15_000.0).contains(&d.h_pt)) {
+        return Err(format!("slide size {} x {}", d.w_pt, d.h_pt));
+    }
+    for (i, s) in d.slides.iter().enumerate() {
+        for sh in &s.shapes {
+            let at = format!("slide {i} {}", sh.geom);
+            for v in [sh.x, sh.y, sh.w, sh.h, sh.rotation, sh.line_w] {
+                if !f(v) || v.abs() > 1000.0 {
+                    return Err(format!("{at}: {v}"));
+                }
+            }
+            if sh.w < 0.0 || sh.h < 0.0 || !(0.0..360.0).contains(&sh.rotation) || sh.line_w < 0.0 {
+                return Err(format!("{at}: box {} {} rot {} line {}", sh.w, sh.h, sh.rotation, sh.line_w));
+            }
+            for l in &sh.lines {
+                if !(1.0..=4000.0).contains(&l.size_pt) || !f(l.spacing) || l.spacing <= 0.0 || !(0..=8).contains(&l.level) {
+                    return Err(format!("{at}: line {} {} {}", l.size_pt, l.spacing, l.level));
+                }
+            }
+            if let Some(t) = &sh.table {
+                let w = t.first().map_or(0, |r| r.len());
+                if w == 0 || t.iter().any(|r| r.len() != w) {
+                    return Err(format!("{at}: table not rectangular"));
+                }
+            }
+            if let Some(c) = &sh.crop {
+                if c.left + c.right >= 1.0 || c.top + c.bottom >= 1.0 {
+                    return Err(format!("{at}: crop {c:?}"));
+                }
+            }
+            if sh.chart.as_ref().is_some_and(|c| c.series.iter().any(|(_, v)| v.iter().any(|x| !x.is_finite()))) {
+                return Err(format!("{at}: chart value"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Opens, reads every slide's objects, saves and opens the save again, on a thread with the small stack that
+/// Android gives its worker threads. Returns the deck as first read.
+fn open(e: &Entries) -> Result<Deck, String> {
+    let bytes = write_entries(e, false);
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            let mut doc = PptxDoc::from_bytes(&bytes)?;
+            let d = doc.deck();
+            drawable(&d)?;
+            for i in 0..d.slides.len() {
+                let _ = doc.objects(i as i32);
+            }
+            let saved = doc.write();
+            let mut again = PptxDoc::from_bytes(&saved).map_err(|e| format!("the saved file does not open: {e}"))?;
+            let d2 = again.deck();
+            if d2.slides.len() != d.slides.len() {
+                return Err(format!("saving changed the slide count {} -> {}", d.slides.len(), d2.slides.len()));
+            }
+            Ok(d)
+        })
+        .unwrap()
+        .join()
+        .map_err(|_| "panic".to_string())?
+}
+fn texts(d: &Deck) -> Vec<String> {
+    d.slides.iter().flat_map(|s| s.shapes.iter()).flat_map(|s| s.lines.iter()).map(|l| l.text.clone()).collect()
+}
+fn ok_with(e: &Entries, want_slides: usize, want_text: &[&str]) -> Deck {
+    let d = open(e).unwrap();
+    assert_eq!(d.slides.len(), want_slides);
+    let t = texts(&d);
+    for w in want_text {
+        assert!(t.iter().any(|x| x.contains(w)), "{w} missing from {t:?}");
+    }
+    d
+}
+
+#[test]
+fn the_base_file_opens_whole() {
+    let d = ok_with(&base(), 5, &["Title ONE", "Level two", "Rounded", "G2", "Link here", "Last slide"]);
+    assert_eq!(d.slides[0].notes, "Notes for slide one");
+}
+
+/// Relationship targets as other producers write them ("./x", "../ppt/x", "\", other case, "%20"): the slide and
+/// its notes were lost before.
+#[test]
+fn slide_targets_in_other_spellings_are_found() {
+    for target in ["./slides/slide1.xml", "../ppt/slides/slide1.xml", "slides\\slide1.xml", "Slides/Slide1.xml", "/ppt/slides/slide1.xml"] {
+        let mut e = base();
+        edit(&mut e, PRES_RELS, "Target=\"slides/slide1.xml\"", &format!("Target=\"{target}\""));
+        let d = ok_with(&e, 5, &["Title ONE"]);
+        assert_eq!(d.slides[0].notes, "Notes for slide one", "{target}");
+    }
+    let mut e = base();
+    rename(&mut e, S1, "ppt/slides/slide 1.xml");
+    rename(&mut e, "ppt/slides/_rels/slide1.xml.rels", "ppt/slides/_rels/slide 1.xml.rels");
+    edit(&mut e, PRES_RELS, "Target=\"slides/slide1.xml\"", "Target=\"slides/slide%201.xml\"");
+    ok_with(&e, 5, &["Title ONE"]);
+}
+
+/// No list of slides, an empty one, or no presentation relationships: the slide parts are shown in order (before:
+/// "This presentation has no slides" or "Broken .pptx").
+#[test]
+fn slides_are_found_without_the_slide_list() {
+    let mut a = base();
+    let p = get(&a, PRES);
+    let (i, j) = (p.find("<p:sldIdLst>").unwrap(), p.find("</p:sldIdLst>").unwrap() + "</p:sldIdLst>".len());
+    put(&mut a, PRES, format!("{}{}", &p[..i], &p[j..]));
+    let mut b = base();
+    put(&mut b, PRES, format!("{}<p:sldIdLst/>{}", &p[..i], &p[j..]));
+    let mut c = base();
+    drop_part(&mut c, PRES_RELS);
+    let mut d = base();
+    drop_part(&mut d, PRES);
+    for e in [a, b, c, d] {
+        let deck = ok_with(&e, 5, &["Title ONE", "Last slide"]);
+        assert_eq!(texts(&deck).last().unwrap(), "Last slide", "slides in number order");
+    }
+}
+
+/// A slide listed twice is shown once (deleting one copy deleted the part of the other, and the save was broken).
+#[test]
+fn a_slide_listed_twice_is_shown_once() {
+    let mut e = base();
+    edit(&mut e, PRES, "</p:sldIdLst>", "<p:sldId id=\"999\" r:id=\"rId7\"/></p:sldIdLst>");
+    ok_with(&e, 5, &["Title ONE"]);
+}
+
+/// A slide cut short keeps the shapes before the cut; a slide with a bad character keeps all its text.
+#[test]
+fn damaged_slide_xml_keeps_what_can_be_read() {
+    let mut e = base();
+    let s = get(&e, S3);
+    put(&mut e, S3, s[..s.find("G2").unwrap()].to_string());
+    ok_with(&e, 5, &["Rounded", "Arrow", "Last slide"]);
+    let mut e = base();
+    edit(&mut e, S1, "Title ONE", "a&#x1;b&#xD800;c");
+    ok_with(&e, 5, &["a\u{FFFD}b\u{FFFD}c"]);
+}
+
+/// 200,000 nested elements and 3,000 nested groups overflowed the stack and stopped the app.
+#[test]
+fn deeply_nested_slides_open() {
+    let mut e = base();
+    let n = 200_000;
+    edit(&mut e, S3, "</p:spTree>", &format!("{}{}</p:spTree>", "<a:x>".repeat(n), "</a:x>".repeat(n)));
+    ok_with(&e, 5, &["Rounded"]);
+    let mut e = base();
+    let g = |i: usize| format!("<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"9{i}\" name=\"g\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"100\" cy=\"100\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"100\" cy=\"100\"/></a:xfrm></p:grpSpPr>");
+    let deep: String = (0..3000).map(g).collect();
+    edit(&mut e, S3, "</p:spTree>", &format!("{deep}{}</p:spTree>", "</p:grpSp>".repeat(3000)));
+    ok_with(&e, 5, &["Rounded"]);
+}
+
+/// Slide sizes that cannot be real gave infinite or zero shape boxes.
+#[test]
+fn impossible_slide_sizes_get_the_standard_size() {
+    for size in ["cx=\"0\" cy=\"0\"", "cx=\"-9144000\" cy=\"-6858000\"", "cx=\"99999999999999\" cy=\"1\"", "cx=\"wide\" cy=\"tall\"", "cx=\"NaN\" cy=\"inf\"", "cx=\"1\" cy=\"1\""] {
+        let mut e = base();
+        edit(&mut e, PRES, "cx=\"12191695\" cy=\"6858000\"", size);
+        let d = ok_with(&e, 5, &["Title ONE"]);
+        assert_eq!((d.w_pt.round(), d.h_pt.round()), (960.0, 540.0), "{size}");
+    }
+    // A real but unusual size stays: a 56 x 1 inch banner.
+    let mut e = base();
+    edit(&mut e, PRES, "cx=\"12191695\" cy=\"6858000\"", "cx=\"51206400\" cy=\"914400\"");
+    assert_eq!(open(&e).unwrap().w_pt.round(), 4032.0);
+}
+
+/// Numbers from a damaged or crafted slide: each one is made drawable.
+#[test]
+fn nonsense_numbers_in_a_slide_are_made_drawable() {
+    let cases: Vec<(&str, &str, &str)> = vec![
+        (S1, "<a:r><a:t>Title ONE", "<a:r><a:rPr sz=\"0\"/><a:t>Title ONE"),
+        (S1, "<a:r><a:t>Title ONE", "<a:r><a:rPr sz=\"-1200\"/><a:t>Title ONE"),
+        (S1, "<a:r><a:t>Title ONE", "<a:r><a:rPr sz=\"99999999\"/><a:t>Title ONE"),
+        ("ppt/slides/slide2.xml", "<a:bodyPr/>", "<a:bodyPr><a:normAutofit fontScale=\"0\" lnSpcReduction=\"100000\"/></a:bodyPr>"),
+        ("ppt/slides/slide2.xml", "<a:bodyPr/>", "<a:bodyPr><a:normAutofit fontScale=\"-50000\"/></a:bodyPr>"),
+        ("ppt/slides/slide2.xml", "<a:pPr lvl=\"1\"/>", "<a:pPr lvl=\"99\"><a:lnSpc><a:spcPct val=\"99999999\"/></a:lnSpc></a:pPr>"),
+        (S3, "rot=\"1800000\"", "rot=\"99999999999999999\""),
+        (S3, "<a:off x=\"914400\" y=\"914400\"/><a:ext cx=\"2743200\" cy=\"1828800\"/>", "<a:off x=\"9223372036854775807\" y=\"-9223372036854775808\"/><a:ext cx=\"9223372036854775807\" cy=\"-5\"/>"),
+        (S3, "<a:off x=\"914400\" y=\"914400\"/>", "<a:off x=\"abc\" y=\"NaN\"/>"),
+        (S3, "</a:prstGeom>", "</a:prstGeom><a:ln w=\"-99999999999\"/>"),
+        (S4, "<a:stretch>", "<a:srcRect l=\"100000\" r=\"100000\" t=\"100000\" b=\"100000\"/><a:stretch>"),
+        (S4, "<a:stretch>", "<a:srcRect l=\"60000\" r=\"60000\" t=\"-500000\" b=\"abc\"/><a:stretch>"),
+    ];
+    for (part, from, to) in cases {
+        let mut e = base();
+        edit(&mut e, part, from, to);
+        let d = open(&e).unwrap_or_else(|err| panic!("{to}: {err}"));
+        assert_eq!(d.slides.len(), 5);
+    }
+}
+
+#[test]
+fn tables_and_charts_with_holes_are_made_drawable() {
+    // A row with a cell less than the others.
+    let mut e = base();
+    let s = get(&e, S4);
+    let (i, j) = (s.find("<a:tc>").unwrap(), s.find("</a:tc>").unwrap() + "</a:tc>".len());
+    put(&mut e, S4, format!("{}{}", &s[..i], &s[j..]));
+    let d = ok_with(&e, 5, &[]);
+    let t = d.slides[3].shapes.iter().find_map(|s| s.table.clone()).unwrap();
+    assert!(t.iter().all(|r| r.len() == 3));
+    // Values that are not numbers.
+    let mut e = base();
+    let c = "ppt/charts/chart1.xml";
+    let s = get(&e, c).replacen("<c:v>1</c:v>", "<c:v>NaN</c:v>", 1).replacen("<c:v>2</c:v>", "<c:v>1e400</c:v>", 1);
+    put(&mut e, c, s);
+    ok_with(&e, 5, &[]);
+}
+
+/// A slide with 30,000 shapes took minutes (a search per shape); it must open in seconds.
+#[test]
+fn a_slide_with_many_shapes_opens_quickly() {
+    let mut e = base();
+    let sp: String = (0..30_000)
+        .map(|i| format!("<p:sp><p:nvSpPr><p:cNvPr id=\"{}\" name=\"s\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"{}\" y=\"0\"/><a:ext cx=\"1000\" cy=\"1000\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>", 1000 + i, i * 100))
+        .collect();
+    edit(&mut e, S3, "</p:spTree>", &format!("{sp}</p:spTree>"));
+    let t = Instant::now();
+    let bytes = write_entries(&e, false);
+    let mut doc = PptxDoc::from_bytes(&bytes).unwrap();
+    let d = doc.deck();
+    assert!(d.slides[2].shapes.len() > 30_000);
+    // Debug builds are slow; the phone runs a release build, about ten times faster.
+    assert!(t.elapsed() < Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 5 }), "{:?}", t.elapsed());
+}
+
+/// A package that is not a presentation, or is empty, gives an error and no panic.
+#[test]
+fn not_a_presentation_is_an_error() {
+    for bytes in [Vec::new(), b"<html><body>no</body></html>".to_vec(), vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0]] {
+        assert!(PptxDoc::from_bytes(&bytes).is_err());
+    }
+    let mut e = base();
+    e.retain(|(n, _)| !n.starts_with("ppt/"));
+    assert!(PptxDoc::from_bytes(&write_entries(&e, false)).is_err());
+}

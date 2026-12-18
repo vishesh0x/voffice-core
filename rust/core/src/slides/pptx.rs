@@ -21,7 +21,7 @@
 use super::arrange::{self, Rect as ARect, ZMove};
 use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::layout::{self, LayoutBox, Role};
-use super::model::{
+use super::model::{sanitize, sanitize_objects, 
     connectors, effects, media, read_entries, set_entry, write_entries, Caps, Deck, DeckEditor,
     Entries, ImageInput, LineFmt, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SShape, SlideM,
 };
@@ -109,7 +109,61 @@ fn resolve(base: &str, target: &str) -> String {
     parts.join("/")
 }
 fn entry<'a>(entries: &'a Entries, name: &str) -> Option<&'a [u8]> {
-    entries.iter().find(|(n, _)| n == name).map(|(_, b)| b.as_slice())
+    match entries.iter().find(|(n, _)| n == name) {
+        Some((_, b)) => Some(b.as_slice()),
+        None => loose_entry(entries, name).map(|i| entries[i].1.as_slice()),
+    }
+}
+/// A part name as other producers may write it, made comparable: "\\" as "/", "%20" decoded, "." and ".." resolved,
+/// no leading "/", lower case. Office itself treats part names this way (they are URIs and case-insensitive).
+fn loose_name(name: &str) -> String {
+    let name = name.replace('\\', "/");
+    let bytes = name.as_bytes();
+    let mut dec = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                dec.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        dec.push(bytes[i]);
+        i += 1;
+    }
+    let dec = String::from_utf8_lossy(&dec).to_lowercase();
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in dec.split('/') {
+        match seg {
+            ".." => {
+                parts.pop();
+            }
+            "." | "" => {}
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+/// The index of the part that `name` means when no part has exactly that name (see [loose_name]).
+fn loose_entry(entries: &Entries, name: &str) -> Option<usize> {
+    let want = loose_name(name);
+    if want.is_empty() {
+        return None;
+    }
+    // Only names that end the same way are compared in full: this runs for every part that is looked up and absent.
+    let last = want.rsplit('/').next().unwrap_or(&want).as_bytes();
+    entries.iter().position(|(n, _)| {
+        let b = n.as_bytes();
+        b.len() >= last.len() && b[b.len() - last.len()..].eq_ignore_ascii_case(last) && loose_name(n) == want
+    })
+}
+/// The real name of the part that `name` means, so that a save replaces it instead of adding a second copy.
+fn real_name(entries: &Entries, name: &str) -> Option<String> {
+    if entries.iter().any(|(n, _)| n == name) {
+        return Some(name.to_string());
+    }
+    loose_entry(entries, name).map(|i| entries[i].0.clone())
 }
 fn remove_entry(entries: &mut Entries, name: &str) {
     entries.retain(|(n, _)| n != name);
@@ -1575,40 +1629,85 @@ impl PptxDoc {
         })
     }
 
-    pub fn try_new(entries: Entries) -> Result<PptxDoc, String> {
-        let pres = entry(&entries, "ppt/presentation.xml")
-            .ok_or_else(|| "Not a .pptx file".to_string())
-            .and_then(|b| xml::parse(b).map_err(|_| "Not a .pptx file".to_string()))?;
-        let pres_rels = entry(&entries, "ppt/_rels/presentation.xml.rels")
-            .ok_or_else(|| "Broken .pptx (no relationships)".to_string())
-            .and_then(|b| xml::parse(b).map_err(|_| "Broken .pptx (no relationships)".to_string()))?;
+    pub fn try_new(mut entries: Entries) -> Result<PptxDoc, String> {
+        // Part names as other producers write them ("PPT/Presentation.xml", "ppt\\presentation.xml") are given the
+        // standard names the rest of the reader uses.
+        for std_name in ["ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "[Content_Types].xml", "_rels/.rels"] {
+            if let Some(real) = real_name(&entries, std_name) {
+                if real != std_name {
+                    if let Some(e) = entries.iter_mut().find(|(n, _)| *n == real) {
+                        e.0 = std_name.to_string();
+                    }
+                }
+            }
+        }
+        // Slide parts that are in the package, in number order: the slides to show when the list of slides is
+        // missing or names none that can be read.
+        let mut found: Vec<(u32, String)> = entries
+            .iter()
+            .filter_map(|(n, _)| {
+                let l = loose_name(n);
+                let num = l.strip_prefix("ppt/slides/slide")?.strip_suffix(".xml")?;
+                Some((num.parse().ok()?, n.clone()))
+            })
+            .collect();
+        found.sort();
+        let pres = match entry(&entries, "ppt/presentation.xml").map(xml::parse_lenient) {
+            Some(Ok(p)) if p.name.ends_with("presentation") => p,
+            // A package with slides but no readable presentation part: the slides are shown, and a save writes a new
+            // presentation part for them.
+            _ if !found.is_empty() => xml::parse(format!("<p:presentation {NS}><p:sldIdLst/></p:presentation>").as_bytes())?,
+            _ => return Err("Not a .pptx file".to_string()),
+        };
+        let mut pres_rels = match entry(&entries, "ppt/_rels/presentation.xml.rels").map(xml::parse_lenient) {
+            Some(Ok(r)) => r,
+            _ if !found.is_empty() => xml::parse(format!("<Relationships xmlns=\"{REL_NS}\"/>").as_bytes())?,
+            _ => return Err("Broken .pptx (no relationships)".to_string()),
+        };
         let mut pres = pres;
         if first_all(&pres, "p:sldIdLst").is_none() {
             pres.add(Node::new("p:sldIdLst", &[]));
         }
-        let sz = first_all(&pres, "p:sldSz");
-        let w_e = sz.and_then(|s| attr_f(s, "cx")).unwrap_or(12192000.0);
-        let h_e = sz.and_then(|s| attr_f(s, "cy")).unwrap_or(6858000.0);
+        let (w_e, h_e) = slide_size_emu(first_all(&pres, "p:sldSz"));
         let rel: HashMap<Option<String>, Option<String>> = pres_rels
             .kids("Relationship")
             .map(|r| (r.attr("Id").map(|s| s.to_string()), r.attr("Target").map(|s| s.to_string())))
             .collect();
-        let mut slides = Vec::new();
+        let mut slides: Vec<Src> = Vec::new();
+        let mut rels_dirty = false;
         if let Some(lst) = first_all(&pres, "p:sldIdLst") {
             for id in lst.kids("p:sldId") {
                 let Some(Some(t)) = rel.get(&id.attr("r:id").map(|s| s.to_string())) else { continue };
-                let key = if let Some(t) = t.strip_prefix('/') { t.to_string() } else { format!("ppt/{t}") };
-                if let Some(bytes) = entry(&entries, &key) {
-                    if let Ok(root) = xml::parse(bytes) {
-                        slides.push(Src { key, root, id_node: id.clone() });
-                    }
+                let Some(key) = real_name(&entries, &resolve("ppt/presentation.xml", t)) else { continue };
+                // The same slide listed twice is shown once: editing or deleting one copy would break the other.
+                if slides.iter().any(|s| s.key == key) {
+                    rels_dirty = true;
+                    continue;
                 }
+                if let Some(root) = entry(&entries, &key).and_then(|b| xml::parse_lenient(b).ok()) {
+                    slides.push(Src { key, root, id_node: id.clone() });
+                }
+            }
+        }
+        if slides.is_empty() {
+            // The list of slides is missing, empty or names no slide that can be read: the slide parts in the package
+            // are shown in number order, and a save lists them again.
+            let mut next_id = 256u32;
+            for (i, (_, key)) in found.iter().enumerate() {
+                let Some(root) = entry(&entries, key).and_then(|b| xml::parse_lenient(b).ok()) else { continue };
+                let rid = format!("rIdVofSlide{}", i + 1);
+                let target = key.strip_prefix("ppt/").map_or_else(|| format!("/{key}"), |t| t.to_string());
+                pres_rels.add(Node::new("Relationship", &[("Id", &rid), ("Type", &format!("{REL_TYPE}/slide")), ("Target", &target)]));
+                let id_node = Node::new("p:sldId", &[("id", &next_id.to_string()), ("r:id", &rid)]);
+                next_id += 1;
+                slides.push(Src { key: key.clone(), root, id_node });
+                rels_dirty = true;
             }
         }
         if slides.is_empty() {
             return Err("This presentation has no slides.".into());
         }
-        Ok(PptxDoc {
+        let mut doc = PptxDoc {
             entries,
             pres,
             pres_rels,
@@ -1617,10 +1716,14 @@ impl PptxDoc {
             slides,
             dirty: HashSet::new(),
             imgs: HashMap::new(),
-            rels_dirty: false,
+            rels_dirty,
             version: 0,
             refs: RefRegistry::default(),
-        })
+        };
+        if rels_dirty {
+            doc.sync_sld_id_lst();
+        }
+        Ok(doc)
     }
 
     pub fn from_bytes(data: &[u8]) -> Result<PptxDoc, String> {
@@ -1817,6 +1920,21 @@ fn xfrm_xml(x: i64, y: i64, cx: i64, cy: i64) -> String {
 }
 const FILLS: [&str; 6] = ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"];
 
+/// The slide size in EMU from `p:sldSz`. A size that is missing, not a number, zero, negative or far outside what
+/// PowerPoint allows (1 to 56 inches) cannot be the real one: shapes would be drawn at infinite or near-zero size.
+/// Such a size is replaced by the standard 16:9 one (13.333 x 7.5 inches).
+fn slide_size_emu(sz: Option<&Node>) -> (f32, f32) {
+    const DEFAULT: (f32, f32) = (12_192_000.0, 6_858_000.0);
+    // 0.1 inch to 200 inches: wider than PowerPoint's own limits, so files from other producers keep their size.
+    let ok = |v: f32| v.is_finite() && (91_440.0..=182_880_000.0).contains(&v);
+    let w = sz.and_then(|s| attr_f(s, "cx"));
+    let h = sz.and_then(|s| attr_f(s, "cy"));
+    match (w, h) {
+        (Some(w), Some(h)) if ok(w) && ok(h) => (w, h),
+        _ => DEFAULT,
+    }
+}
+
 /// Reads a whole `.pptx` package (the Kotlin `Pptx.read`).
 pub fn read(data: &[u8]) -> Result<Deck, String> {
     Ok(PptxDoc::from_bytes(data)?.deck())
@@ -1872,10 +1990,18 @@ impl DeckEditor for PptxDoc {
                         .collect()
                 })
                 .unwrap_or_default();
-            let tree_children: Vec<Node> = first_all(&s.root, "p:spTree").map_or(Vec::new(), |t| t.children.clone());
+            // Shape id to its node, made once: a search per shape took minutes on a slide with 30,000 shapes.
+            let mut by_id: HashMap<i32, &Node> = HashMap::new();
+            if let Some(t) = first_all(&s.root, "p:spTree") {
+                for n in t.children.iter().filter(|n| editable(n)) {
+                    if let Some(id) = id_of(n) {
+                        by_id.entry(id).or_insert(n);
+                    }
+                }
+            }
             for sh in &mut m.shapes {
                 if let Some(id) = sh.key {
-                    if let Some(n) = tree_children.iter().find(|n| editable(n) && id_of(n) == Some(id)) {
+                    if let Some(n) = by_id.get(&id) {
                         sh.link = link_of_node(&rels, n);
                     }
                 }
@@ -1896,7 +2022,9 @@ impl DeckEditor for PptxDoc {
                 anims: pptx_anims(&s.root),
             });
         }
-        Deck { slides: out, w_pt: w_e / EMU, h_pt: h_e / EMU }
+        let mut d = Deck { slides: out, w_pt: w_e / EMU, h_pt: h_e / EMU };
+        sanitize(&mut d);
+        d
     }
 
     fn set_text(&mut self, ref_id: i64, text: &str) {
@@ -2013,121 +2141,126 @@ impl DeckEditor for PptxDoc {
     }
 
     fn objects(&mut self, slide: i32) -> Vec<SObject> {
-        let slide = slide as usize;
-        let Self { entries, imgs, slides, w_e, h_e, .. } = self;
-        let (w_e, h_e) = (*w_e, *h_e);
-        let Some(s) = slides.get(slide) else { return Vec::new() };
-        let Some(tree) = first_all(&s.root, "p:spTree") else { return Vec::new() };
-        let nodes: Vec<Node> = tree.children.iter().filter(|n| editable(n)).cloned().collect();
-        let needs_drawn = nodes.iter().any(|n| {
-            xfrm_of(n).and_then(|x| x.child("a:ext")).and_then(|e| attr_f(e, "cx")).is_none()
-        });
-        let drawn: Vec<SShape> = if needs_drawn {
-            let mut reader = Reader::new(entries, w_e, h_e, imgs, None);
-            reader.slide(&s.key, &s.root).shapes
-        } else {
-            Vec::new()
-        };
-        let rels: HashMap<String, (String, Option<String>)> = entry(entries, &rel_key_of(&s.key))
-            .and_then(|b| xml::parse(b).ok())
-            .map(|root| {
-                root.kids("Relationship")
-                    .filter_map(|r| {
-                        Some((
-                            r.attr("Id")?.to_string(),
-                            (r.attr("Target").unwrap_or("").to_string(), r.attr("Type").map(|t| t.to_string())),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut out = Vec::new();
-        for n in &nodes {
-            let Some(id) = id_of(n) else { continue };
-            let xf = xfrm_of(n);
-            let off = xf.and_then(|x| x.child("a:off"));
-            let ext = xf.and_then(|x| x.child("a:ext"));
-            // A placeholder without its own position sits where its layout puts it: use the drawn box.
-            let bx: [f32; 4] = match ext.and_then(|e| attr_f(e, "cx")) {
-                Some(cx) => {
-                    let cy = ext.and_then(|e| attr_f(e, "cy")).unwrap_or(0.0);
-                    [
-                        off.and_then(|o| attr_f(o, "x")).unwrap_or(0.0) / w_e,
-                        off.and_then(|o| attr_f(o, "y")).unwrap_or(0.0) / h_e,
-                        cx / w_e,
-                        cy / h_e,
-                    ]
-                }
-                None => {
-                    let g: Vec<&SShape> = drawn.iter().filter(|sh| sh.key == Some(id)).collect();
-                    if g.is_empty() {
-                        continue;
-                    }
-                    let x0 = g.iter().map(|sh| sh.x).fold(f32::INFINITY, f32::min);
-                    let y0 = g.iter().map(|sh| sh.y).fold(f32::INFINITY, f32::min);
-                    let x1 = g.iter().map(|sh| sh.x + sh.w).fold(f32::NEG_INFINITY, f32::max);
-                    let y1 = g.iter().map(|sh| sh.y + sh.h).fold(f32::NEG_INFINITY, f32::max);
-                    [x0, y0, x1 - x0, y1 - y0]
-                }
-            };
-            let ph = n.child("p:nvSpPr").and_then(|p| p.child("p:nvPr")).and_then(|p| p.child("p:ph"));
-            let media = if n.name == "p:pic" {
-                let poster = poster_of(entries, &s.key, n);
-                media_of_entries(entries, &s.key, n, poster)
-            } else {
-                None
-            };
-            let kind = if let Some(m) = &media {
-                if m.kind == media::AUDIO { "audio".into() } else { "video".into() }
-            } else if n.name == "p:pic" {
-                "picture".into()
-            } else if n.name == "p:grpSp" {
-                "group".into()
-            } else if n.name == "p:cxnSp" {
-                n.child("p:spPr")
-                    .and_then(|p| p.child("a:prstGeom"))
-                    .and_then(|g| g.attr("prst"))
-                    .unwrap_or("line")
-                    .to_string()
-            } else if n.name == "p:graphicFrame" {
-                if n.all("a:tbl").is_empty() { "chart".into() } else { "table".into() }
-            } else if ph.is_some() || first_all(n, "p:cNvSpPr").and_then(|p| p.attr("txBox")) == Some("1") {
-                "text".into()
-            } else {
-                n.child("p:spPr")
-                    .and_then(|p| p.child("a:prstGeom"))
-                    .and_then(|g| g.attr("prst"))
-                    .unwrap_or("custom")
-                    .to_string()
-            };
-            let sp_pr = n.child("p:spPr");
-            let label: String = n.all("a:t").iter().map(|t| t.text.as_str()).collect::<String>().trim().chars().take(40).collect();
-            let ar = if bx[3] > 0.0 { bx[2] * w_e / (bx[3] * h_e) } else { 1.0 };
-            out.push(SObject {
-                id,
-                kind,
-                x: bx[0],
-                y: bx[1],
-                w: bx[2],
-                h: bx[3],
-                color: rgb_of(sp_pr.and_then(|p| p.child("a:solidFill"))),
-                aspect: ar,
-                outline: rgb_of(sp_pr.and_then(|p| p.child("a:ln")).and_then(|l| l.child("a:solidFill"))),
-                rotation: xf.and_then(|x| attr_f(x, "rot")).unwrap_or(0.0) / 60000.0,
-                from_file: !is_mine(n),
-                label,
-                flip_h: xf.is_some_and(|x| x.attr("flipH") == Some("1")),
-                flip_v: xf.is_some_and(|x| x.attr("flipV") == Some("1")),
-                head: line_end(sp_pr.and_then(|p| p.child("a:ln")).and_then(|l| l.child("a:headEnd"))),
-                tail: line_end(sp_pr.and_then(|p| p.child("a:ln")).and_then(|l| l.child("a:tailEnd"))),
-                link: link_of_node(&rels, n),
-                media,
-                alt_text: alt_of(n),
-                crop: if n.name == "p:pic" { crop_of_node(n) } else { None },
-                connector: connector_of_node(n),
+        // Boxes from the file are made safe to draw and move (see model::sanitize).
+        let mut objs = (|| -> Vec<SObject> {
+            let slide = slide as usize;
+            let Self { entries, imgs, slides, w_e, h_e, .. } = self;
+            let (w_e, h_e) = (*w_e, *h_e);
+            let Some(s) = slides.get(slide) else { return Vec::new() };
+            let Some(tree) = first_all(&s.root, "p:spTree") else { return Vec::new() };
+            let nodes: Vec<Node> = tree.children.iter().filter(|n| editable(n)).cloned().collect();
+            let needs_drawn = nodes.iter().any(|n| {
+                xfrm_of(n).and_then(|x| x.child("a:ext")).and_then(|e| attr_f(e, "cx")).is_none()
             });
-        }
-        out
+            let drawn: Vec<SShape> = if needs_drawn {
+                let mut reader = Reader::new(entries, w_e, h_e, imgs, None);
+                reader.slide(&s.key, &s.root).shapes
+            } else {
+                Vec::new()
+            };
+            let rels: HashMap<String, (String, Option<String>)> = entry(entries, &rel_key_of(&s.key))
+                .and_then(|b| xml::parse(b).ok())
+                .map(|root| {
+                    root.kids("Relationship")
+                        .filter_map(|r| {
+                            Some((
+                                r.attr("Id")?.to_string(),
+                                (r.attr("Target").unwrap_or("").to_string(), r.attr("Type").map(|t| t.to_string())),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut out = Vec::new();
+            for n in &nodes {
+                let Some(id) = id_of(n) else { continue };
+                let xf = xfrm_of(n);
+                let off = xf.and_then(|x| x.child("a:off"));
+                let ext = xf.and_then(|x| x.child("a:ext"));
+                // A placeholder without its own position sits where its layout puts it: use the drawn box.
+                let bx: [f32; 4] = match ext.and_then(|e| attr_f(e, "cx")) {
+                    Some(cx) => {
+                        let cy = ext.and_then(|e| attr_f(e, "cy")).unwrap_or(0.0);
+                        [
+                            off.and_then(|o| attr_f(o, "x")).unwrap_or(0.0) / w_e,
+                            off.and_then(|o| attr_f(o, "y")).unwrap_or(0.0) / h_e,
+                            cx / w_e,
+                            cy / h_e,
+                        ]
+                    }
+                    None => {
+                        let g: Vec<&SShape> = drawn.iter().filter(|sh| sh.key == Some(id)).collect();
+                        if g.is_empty() {
+                            continue;
+                        }
+                        let x0 = g.iter().map(|sh| sh.x).fold(f32::INFINITY, f32::min);
+                        let y0 = g.iter().map(|sh| sh.y).fold(f32::INFINITY, f32::min);
+                        let x1 = g.iter().map(|sh| sh.x + sh.w).fold(f32::NEG_INFINITY, f32::max);
+                        let y1 = g.iter().map(|sh| sh.y + sh.h).fold(f32::NEG_INFINITY, f32::max);
+                        [x0, y0, x1 - x0, y1 - y0]
+                    }
+                };
+                let ph = n.child("p:nvSpPr").and_then(|p| p.child("p:nvPr")).and_then(|p| p.child("p:ph"));
+                let media = if n.name == "p:pic" {
+                    let poster = poster_of(entries, &s.key, n);
+                    media_of_entries(entries, &s.key, n, poster)
+                } else {
+                    None
+                };
+                let kind = if let Some(m) = &media {
+                    if m.kind == media::AUDIO { "audio".into() } else { "video".into() }
+                } else if n.name == "p:pic" {
+                    "picture".into()
+                } else if n.name == "p:grpSp" {
+                    "group".into()
+                } else if n.name == "p:cxnSp" {
+                    n.child("p:spPr")
+                        .and_then(|p| p.child("a:prstGeom"))
+                        .and_then(|g| g.attr("prst"))
+                        .unwrap_or("line")
+                        .to_string()
+                } else if n.name == "p:graphicFrame" {
+                    if n.all("a:tbl").is_empty() { "chart".into() } else { "table".into() }
+                } else if ph.is_some() || first_all(n, "p:cNvSpPr").and_then(|p| p.attr("txBox")) == Some("1") {
+                    "text".into()
+                } else {
+                    n.child("p:spPr")
+                        .and_then(|p| p.child("a:prstGeom"))
+                        .and_then(|g| g.attr("prst"))
+                        .unwrap_or("custom")
+                        .to_string()
+                };
+                let sp_pr = n.child("p:spPr");
+                let label: String = n.all("a:t").iter().map(|t| t.text.as_str()).collect::<String>().trim().chars().take(40).collect();
+                let ar = if bx[3] > 0.0 { bx[2] * w_e / (bx[3] * h_e) } else { 1.0 };
+                out.push(SObject {
+                    id,
+                    kind,
+                    x: bx[0],
+                    y: bx[1],
+                    w: bx[2],
+                    h: bx[3],
+                    color: rgb_of(sp_pr.and_then(|p| p.child("a:solidFill"))),
+                    aspect: ar,
+                    outline: rgb_of(sp_pr.and_then(|p| p.child("a:ln")).and_then(|l| l.child("a:solidFill"))),
+                    rotation: xf.and_then(|x| attr_f(x, "rot")).unwrap_or(0.0) / 60000.0,
+                    from_file: !is_mine(n),
+                    label,
+                    flip_h: xf.is_some_and(|x| x.attr("flipH") == Some("1")),
+                    flip_v: xf.is_some_and(|x| x.attr("flipV") == Some("1")),
+                    head: line_end(sp_pr.and_then(|p| p.child("a:ln")).and_then(|l| l.child("a:headEnd"))),
+                    tail: line_end(sp_pr.and_then(|p| p.child("a:ln")).and_then(|l| l.child("a:tailEnd"))),
+                    link: link_of_node(&rels, n),
+                    media,
+                    alt_text: alt_of(n),
+                    crop: if n.name == "p:pic" { crop_of_node(n) } else { None },
+                    connector: connector_of_node(n),
+                });
+            }
+            out
+        })();
+        sanitize_objects(&mut objs);
+        objs
     }
 
     fn add_picture(&mut self, slide: i32, img: &ImageInput) -> bool {
