@@ -12,7 +12,8 @@ rust-version = "1.89"
 opt-level = "z"     # smallest code: this ships inside the APK
 lto = true
 codegen-units = 1
-panic = "abort"
+# No panic = "abort": UniFFI catches a panic at the edge of each call and gives Kotlin an
+# InternalException, so a fault in one file stops that action, not the whole app.
 strip = true
 
 # The core runs the formula engine for live sheet editing: "s" is about 1.3x faster than "z" there for about 30 KB more per ABI.

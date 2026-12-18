@@ -773,3 +773,29 @@ pub fn custom_style_names(ids: Vec<String>) -> Vec<String> {
 pub fn hidden_update(list: Vec<i32>, a: i32, b: i32, hide: bool) -> Vec<i32> {
     cm::hidden_update(&list, a, b, hide)
 }
+
+/// Panics on purpose. Tests call it to check that a panic in the core reaches Kotlin as an
+/// exception and does not stop the app (the release profile must not use panic = "abort").
+#[uniffi::export]
+pub fn panic_probe() {
+    panic!("panic probe");
+}
+
+#[cfg(test)]
+mod panic_tests {
+    /// The release profile keeps unwinding, so the UniFFI edge can catch a panic.
+    #[test]
+    fn release_profile_does_not_abort_on_panic() {
+        let toml = include_str!("../../Cargo.toml");
+        let release = toml.split("[profile.release]").nth(1).unwrap_or("");
+        let release = release.split("\n[").next().unwrap_or("");
+        assert!(!release.lines().any(|l| l.trim_start().starts_with("panic") && l.contains("abort")), "panic = \"abort\" in [profile.release]");
+    }
+
+    /// A panic is caught at the call edge and does not go past it.
+    #[test]
+    fn panic_probe_is_caught() {
+        let r = std::panic::catch_unwind(super::panic_probe);
+        assert!(r.is_err());
+    }
+}
