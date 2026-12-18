@@ -209,3 +209,101 @@ fn unchanged_text_saves_byte_for_byte() {
     let form = text_form(fixture!("cp1252.txt"));
     assert_eq!(decode_text(&encode_text("café Ж\n", form)), "café Ж\r\n");
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fuzzing: random and mutated text, Markdown and HTML through every reader of this family. No input may panic,
+// take long, or break the rules the editor depends on. The seed is fixed, so a failure can be repeated.
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// Pieces that the readers treat in a special way, glued at random.
+const TOKENS: &[&str] = &[
+    "*", "**", "_", "__", "~~", "`", "```", "~~~", "[", "]", "(", ")", "](", "![", "[^1]", "[^9999]: n", "[^0]", "#", "## ",
+    "###### ", "- ", "* ", "+ ", "1. ", "2) ", "> ", "| a | b |", "|---|---|", "\\", "\n", "\r", "\r\n", "\t", "    ",
+    "\u{2028}", "\u{FEFF}", "<b>", "</b>", "<p>", "<div>", "</div>", "<table><tr><td>", "<!--", "-->", "<![CDATA[", "<script>",
+    "&amp;", "&#x1F600;", "&#99999999;", "<a href=\"", "\"", "é", "Ж", "😀", "\u{0301}", "مرحبا", "a", "word ", " ",
+];
+
+fn random_text(r: &mut Rng, len: usize) -> String {
+    (0..len).map(|_| TOKENS[r.below(TOKENS.len())]).collect()
+}
+
+#[test]
+fn fuzz_text_markdown_and_html_readers() {
+    let mut r = Rng(0x5EED_CAFE_F00D);
+    for round in 0..3000 {
+        let n = 1 + r.below(200);
+        let text = random_text(&mut r, n);
+        let start = Instant::now();
+        for markdown in [false, true] {
+            let (paras, notes) = read_text_doc(&text, markdown);
+            assert!(notes.len() <= 9_999, "round {round}");
+            for p in &paras {
+                assert!(p.runs.iter().map(|x| utf16(&x.text)).sum::<usize>() <= TEXT_LINE_CUT as usize || !p.table.is_empty(), "round {round}");
+            }
+            let _ = if markdown { doc_to_markdown(&paras, &notes) } else { doc_to_plain(&paras, &notes) };
+        }
+        let _ = md_inline(&text);
+        let _ = documents_core::docs::html::from_html(&text);
+        assert!(start.elapsed() < Duration::from_secs(2), "round {round} took {:?}: {text:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn fuzz_bytes_through_decode_and_detect() {
+    let mut r = Rng(0xD1CE_0BAD_5EED);
+    let seeds: Vec<&[u8]> = vec![
+        fixture!("utf8-bom.txt"), fixture!("utf16le-nobom.txt"), fixture!("cp1252.txt"), fixture!("rtl-emoji.txt"), fixture!("controls.txt"),
+        b"\x89PNG\r\n\x1a\n", b"RIFF\x00\x00\x00\x00WEBP", b"PK\x03\x04", b"%PDF-1.7", b"{\\rtf1",
+    ];
+    for round in 0..5000 {
+        let mut b = seeds[r.below(seeds.len())].to_vec();
+        for _ in 0..1 + r.below(8) {
+            match r.below(4) {
+                0 if !b.is_empty() => { let i = r.below(b.len()); b[i] = r.next() as u8; }
+                1 => { let i = r.below(b.len() + 1); b.insert(i, r.next() as u8); }
+                2 if !b.is_empty() => { let i = r.below(b.len()); b.truncate(i); }
+                _ => b.extend((0..r.below(16)).map(|_| r.next() as u8)),
+            }
+        }
+        let text = decode_text(&b);
+        let form = text_form(&b);
+        let _ = detect("x", &b);
+        let _ = detect("x.txt", &b);
+        // Text that the editor writes back (LF line ends) always reads back as the same text in its own form.
+        let clean: String = text.replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+        let back = decode_text(&encode_text(&clean, form));
+        let back = back.strip_prefix('\u{FEFF}').unwrap_or(&back).replace("\r\n", "\n").replace('\r', "\n");
+        let clean = clean.strip_prefix('\u{FEFF}').unwrap_or(&clean).to_string();
+        if !clean.contains('\0') && !clean.is_empty() {
+            assert_eq!(back, clean, "round {round}: {b:?}");
+        }
+    }
+}
+
+// The plain text editor model gives back the exact text for any text without CR or Unicode separators.
+#[test]
+fn fuzz_plain_text_round_trip() {
+    let mut r = Rng(0xABCD_1234_EF01);
+    for round in 0..2000 {
+        let n = 1 + r.below(300);
+        let text: String = random_text(&mut r, n).replace(['\r', '\u{2028}', '\u{2029}'], "").trim_start_matches('\u{FEFF}').to_string();
+        let (paras, notes) = read_text_doc(&text, false);
+        assert_eq!(doc_to_plain(&paras, &notes), text, "round {round}");
+    }
+    // Also with lines far past the cut.
+    let long = format!("{}\n{}", "abc ".repeat(5000), "x".repeat(9001));
+    let (paras, notes) = read_text_doc(&long, false);
+    assert_eq!(doc_to_plain(&paras, &notes), long);
+}
