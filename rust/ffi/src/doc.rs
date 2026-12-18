@@ -205,10 +205,10 @@ pub struct DocFontData { pub family: String, pub bold: bool, pub italic: bool, p
 
 /// A header or footer picture (with its tab place: 0 left, 1 centre, 2 right) and line colour ("" for no line).
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
-pub struct DocHfArt { pub pic: Option<DocImage>, pub slot: i32, pub rule: String }
+pub struct DocHfArt { pub pic: Option<DocImage>, pub slot: i32, pub rule: String, pub font: String, pub color: String, pub size: f32 }
 
-fn art_out(a: d::HfArt) -> DocHfArt { DocHfArt { pic: a.pic.map(image_out), slot: a.slot, rule: a.rule } }
-fn art_in(a: DocHfArt) -> d::HfArt { d::HfArt { pic: a.pic.map(image_in), slot: a.slot, rule: a.rule } }
+fn art_out(a: d::HfArt) -> DocHfArt { DocHfArt { pic: a.pic.map(image_out), slot: a.slot, rule: a.rule, font: a.font, color: a.color, size: a.size } }
+fn art_in(a: DocHfArt) -> d::HfArt { d::HfArt { pic: a.pic.map(image_in), slot: a.slot, rule: a.rule, font: a.font, color: a.color, size: a.size } }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct DocBookmark { pub name: String, pub para: Option<u32> }

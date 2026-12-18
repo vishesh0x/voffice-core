@@ -684,6 +684,10 @@ pub struct HfArt {
     pub slot: i32,
     /// The colour ("RRGGBB") of the line under the header or over the footer; "" for no line.
     pub rule: String,
+    /// The font, colour ("RRGGBB") and size in points of the header or footer text; "", "" and 0 for the defaults.
+    pub font: String,
+    pub color: String,
+    pub size: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

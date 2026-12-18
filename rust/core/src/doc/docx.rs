@@ -931,6 +931,18 @@ fn hf_art(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Node
         .and_then(|b| xml::parse(b).ok())
         .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
         .unwrap_or_default();
+    // The look of the text: the first run that has text gives it.
+    if let Some(rpr) = paras.iter().flat_map(|p| p.all("w:r")).find(|r| r.all("w:t").iter().any(|t| !trim(&t.text).is_empty())).and_then(|r| r.child("w:rPr")) {
+        if let Some(f) = rpr.child("w:rFonts").and_then(|f| f.attr("w:ascii").or(f.attr("w:hAnsi"))) {
+            art.font = f.to_string();
+        }
+        if let Some(c) = rpr.child("w:color").and_then(|c| c.attr("w:val")).filter(|c| c.len() == 6 && c.chars().all(|ch| ch.is_ascii_hexdigit())) {
+            art.color = c.to_uppercase();
+        }
+        if let Some(sz) = rpr.child("w:sz").and_then(|s| s.attr("w:val")).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0 && *v < 400.0) {
+            art.size = sz / 2.0;
+        }
+    }
     for p in &paras {
         // Tabs before the picture and in the whole paragraph give its tab place.
         fn walk<'a>(n: &'a Node, tabs: &mut usize, found: &mut Option<(&'a Node, &'a Node, usize)>, container: Option<&'a Node>, depth: usize) {
@@ -2650,7 +2662,7 @@ fn hf_xml_art(tag: &str, text: &str, watermark: &str, width_tw: i32, art: &HfArt
 /// A header or footer run, with its tabs as Word tabs.
 /// A header or footer run in which HF_PIC becomes the picture of `art`.
 fn hf_run_art(t: &str, art: &HfArt, width_tw: i32) -> String {
-    let Some(im) = art.pic.as_ref().filter(|_| t.contains(HF_PIC)) else { return hf_run(t) };
+    let Some(im) = art.pic.as_ref().filter(|_| t.contains(HF_PIC)) else { return hf_run_look(t, art) };
     let cx = ((width_tw as f32 * 635.0) * im.frac.clamp(0.01, 1.0)).round() as i64;
     let cy = (cx as f32 / image_aspect(im).max(0.01)).round() as i64;
     let draw = format!(
@@ -2659,12 +2671,29 @@ fn hf_run_art(t: &str, art: &HfArt, width_tw: i32) -> String {
          <pic:blipFill><a:blip r:embed=\"rIdHfPic\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
          <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
     );
-    t.split(HF_PIC).map(|p| if p.is_empty() { String::new() } else { hf_run(p) }).collect::<Vec<_>>().join(&draw)
+    t.split(HF_PIC).map(|p| if p.is_empty() { String::new() } else { hf_run_look(p, art) }).collect::<Vec<_>>().join(&draw)
 }
 
 fn hf_run(t: &str) -> String {
+    hf_run_look(t, &HfArt::default())
+}
+
+/// A header or footer run, with the font, colour and size of the header's text where the file gave them.
+fn hf_run_look(t: &str, art: &HfArt) -> String {
     let inner = t.split('\t').map(|p| if p.is_empty() { String::new() } else { format!("<w:t xml:space=\"preserve\">{}</w:t>", esc(p)) }).collect::<Vec<_>>().join("<w:tab/>");
-    format!("<w:r>{inner}</w:r>")
+    let mut rpr = String::new();
+    if !art.font.is_empty() {
+        let f = esc(&art.font);
+        rpr.push_str(&format!("<w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:cs=\"{f}\" w:eastAsia=\"{f}\"/>"));
+    }
+    if !art.color.is_empty() {
+        rpr.push_str(&format!("<w:color w:val=\"{}\"/>", esc(&art.color)));
+    }
+    if art.size > 0.0 {
+        let hp = (art.size * 2.0).round() as i32;
+        rpr.push_str(&format!("<w:sz w:val=\"{hp}\"/><w:szCs w:val=\"{hp}\"/>"));
+    }
+    if rpr.is_empty() { format!("<w:r>{inner}</w:r>") } else { format!("<w:r><w:rPr>{rpr}</w:rPr>{inner}</w:r>") }
 }
 
 fn watermark_xml(text: &str) -> String {
@@ -3490,6 +3519,19 @@ mod tests {
         assert_eq!(d.paras.len(), 2);
         assert!(d.paras[0].image.is_some() && d.paras[0].mark.is_none());
         assert!(d.paras.iter().all(|p| p.mark.is_none()));
+    }
+
+    /// The kit's header text "VS-PRO · V1.0" is 7 pt IBM Plex Mono in grey. The page drew it in the app's default font.
+    #[test]
+    fn header_text_look_is_kept() {
+        let hdr = "<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p><w:r><w:rPr><w:rFonts w:ascii=\"IBM Plex Mono\" w:hAnsi=\"IBM Plex Mono\"/>\
+            <w:color w:val=\"6e6a60\"/><w:sz w:val=\"14\"/></w:rPr><w:t>VS-PRO</w:t></w:r></w:p></w:hdr>";
+        let body = "<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rH\"/></w:sectPr>";
+        let d = read(&make_docx(body, &[("word/header1.xml", hdr)], "<Relationship Id=\"rH\" Target=\"header1.xml\"/>"), false, false).unwrap();
+        for d in [d.clone(), read(&write(&d), false, false).unwrap()] {
+            assert_eq!(d.header, "VS-PRO");
+            assert_eq!((d.header_art.font.as_str(), d.header_art.color.as_str(), d.header_art.size), ("IBM Plex Mono", "6E6A60", 7.0));
+        }
     }
 
     #[test]
