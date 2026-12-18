@@ -238,8 +238,9 @@ impl DocxLooks {
         }
         let mut l = self.base.clone();
         for st in chain {
-            l = self.apply_para(l, st.child("w:pPr"));
+            // Run properties first: an exact line height is turned into a multiple of the style's own font size.
             l = self.apply_run(l, st.child("w:rPr"));
+            l = self.apply_para(l, st.child("w:pPr"));
         }
         l
     }
@@ -3099,6 +3100,22 @@ mod tests {
         assert_eq!(t.lines, want);
         let back = read(&write(&d), false, false).unwrap();
         assert_eq!(back.paras.iter().find_map(|p| p.table.as_ref()).unwrap().lines, want);
+    }
+
+    /// The Virek kit's title style has a 26 pt font and an exact 31 pt line. The line was taken against the 10 pt body
+    /// size (2.6 lines), so a title that wraps on a phone had a large gap between its lines.
+    #[test]
+    fn exact_line_uses_the_styles_own_font_size() {
+        let styles = "<?xml version=\"1.0\"?><w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+            <w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"20\"/></w:rPr></w:rPrDefault></w:docDefaults>\
+            <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>\
+            <w:style w:type=\"paragraph\" w:styleId=\"Title\"><w:name w:val=\"Title\"/><w:basedOn w:val=\"Normal\"/>\
+            <w:pPr><w:spacing w:line=\"620\" w:lineRule=\"exact\"/></w:pPr><w:rPr><w:sz w:val=\"52\"/></w:rPr></w:style></w:styles>";
+        let body = "<w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr><w:r><w:t>Project brief and onboarding</w:t></w:r></w:p>";
+        let d = read(&make_docx(body, &[("word/styles.xml", styles)], ""), false, false).unwrap();
+        let l = d.looks.of(&d.paras[0]);
+        assert_eq!(l.size_pt, 26.0);
+        assert!((l.line - 31.0 / (26.0 * 1.17)).abs() < 0.01, "line {}", l.line);
     }
 
     /// The Virek kit's lists use "–" and "·" marks; the app showed its own "•". The marks of the list that most
