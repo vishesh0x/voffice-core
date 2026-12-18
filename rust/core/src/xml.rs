@@ -125,6 +125,11 @@ fn to_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(text.replacen("encoding=\"UTF-16\"", "encoding=\"UTF-8\"", 1).replacen("encoding='UTF-16'", "encoding='UTF-8'", 1).into_bytes())
 }
 
+/// The deepest element nesting that the tree keeps. Real documents nest about 60 levels (tables in tables, text boxes in
+/// drawings). Deeper elements are kept one beside the other at this level, so their text stays but the tree, and every reader
+/// that walks it, stays shallow: a file nested 200,000 levels deep used up the stack and stopped the app.
+pub const MAX_DEPTH: usize = 256;
+
 pub fn parse(bytes: &[u8]) -> Result<Node, String> {
     let wide = to_utf8(bytes);
     let bytes = wide.as_deref().unwrap_or(bytes);
@@ -132,9 +137,18 @@ pub fn parse(bytes: &[u8]) -> Result<Node, String> {
     let mut stack: Vec<Node> = Vec::new();
     let mut root: Option<Node> = None;
     let mut buf = Vec::new();
+    // End tags still to come for elements that were closed early at MAX_DEPTH.
+    let mut early = 0usize;
     loop {
         match reader.read_event_into(&mut buf).map_err(|e| format!("XML error: {e}"))? {
-            Event::Start(e) => stack.push(element(&e)),
+            Event::Start(e) => {
+                if stack.len() >= MAX_DEPTH {
+                    let n = stack.pop().expect("MAX_DEPTH > 0");
+                    stack.last_mut().expect("MAX_DEPTH > 1").push_child(n);
+                    early += 1;
+                }
+                stack.push(element(&e));
+            }
             Event::Empty(e) => {
                 let n = element(&e);
                 match stack.last_mut() {
@@ -143,10 +157,14 @@ pub fn parse(bytes: &[u8]) -> Result<Node, String> {
                 }
             }
             Event::End(_) => {
-                let n = stack.pop().ok_or("unbalanced XML")?;
-                match stack.last_mut() {
-                    Some(p) => p.push_child(n),
-                    None => root = Some(n),
+                if early > 0 {
+                    early -= 1;
+                } else {
+                    let n = stack.pop().ok_or("unbalanced XML")?;
+                    match stack.last_mut() {
+                        Some(p) => p.push_child(n),
+                        None => root = Some(n),
+                    }
                 }
             }
             Event::Text(t) => {
@@ -378,5 +396,30 @@ mod encoding_tests {
         // Windows-1252, as the declaration says.
         let cp: &[u8] = b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><a><b>\x80 caf\xe9</b></a>";
         assert_eq!(parse(cp).unwrap().child("b").unwrap().text, "\u{20AC} caf\u{e9}");
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    fn depth(n: &Node) -> usize {
+        1 + n.children.iter().map(depth).max().unwrap_or(0)
+    }
+
+    /// A file nested 200,000 levels deep used up the stack and stopped the app; the tree now stays at MAX_DEPTH and the text stays.
+    #[test]
+    fn very_deep_nesting_is_kept_shallow_with_its_text() {
+        let n = 200_000;
+        let xml = format!("<r>{}<t>deep</t>{}<t>after</t></r>", "<x>".repeat(n), "</x>".repeat(n));
+        let root = parse(xml.as_bytes()).unwrap();
+        assert!(depth(&root) <= MAX_DEPTH + 1);
+        let texts: Vec<&str> = root.all("t").iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["deep", "after"]);
+        // Siblings that close at the limit stay in order, and the document still parses as balanced.
+        let xml = format!("<r>{}<a>1</a><b>2</b>{}</r>", "<x>".repeat(MAX_DEPTH), "</x>".repeat(MAX_DEPTH));
+        let root = parse(xml.as_bytes()).unwrap();
+        let ab: Vec<&str> = root.all_local("a").into_iter().chain(root.all_local("b")).map(|n| n.text.as_str()).collect();
+        assert_eq!(ab, ["1", "2"]);
     }
 }

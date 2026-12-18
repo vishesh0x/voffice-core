@@ -1138,24 +1138,7 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:line" | "draw:custom-shape" => {
-                    // A shape standing between paragraphs (anchored to the page or a paragraph).
-                    let mut created: Vec<Para> = Vec::new();
-                    if let Img::Some(im) = self.image_in(c, true) {
-                        let mut p = Para::default();
-                        p.image = Some(im);
-                        created.push(p);
-                    }
-                    for tb in self.text_boxes_in(c, true) {
-                        let mut p = Para::default();
-                        p.text_box = Some(tb);
-                        created.push(p);
-                    }
-                    let first = if created.is_empty() { None } else { Some(self.paras.len()) };
-                    self.paras.extend(created);
-                    let orphans = std::mem::take(&mut self.orphan_bookmarks);
-                    self.attach_bookmarks(&orphans, first);
-                }
+                "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:line" | "draw:custom-shape" => self.shape_block(c),
                 "text:list" => {
                     let nested = list.is_some();
                     if nested {
@@ -1179,6 +1162,27 @@ impl<'a> Reader<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// A shape standing between paragraphs (anchored to the page or a paragraph). Its own function, so that the frame of
+    /// [Self::block], which calls itself once for each level of lists and sections, stays small.
+    #[inline(never)]
+    fn shape_block(&mut self, c: &Node) {
+        let mut created: Vec<Para> = Vec::new();
+        if let Img::Some(im) = self.image_in(c, true) {
+            let mut p = Para::default();
+            p.image = Some(im);
+            created.push(p);
+        }
+        for tb in self.text_boxes_in(c, true) {
+            let mut p = Para::default();
+            p.text_box = Some(tb);
+            created.push(p);
+        }
+        let first = if created.is_empty() { None } else { Some(self.paras.len()) };
+        self.paras.extend(created);
+        let orphans = std::mem::take(&mut self.orphan_bookmarks);
+        self.attach_bookmarks(&orphans, first);
     }
 
     fn paragraph(&mut self, c: &Node, list: Option<&str>) {
