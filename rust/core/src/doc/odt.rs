@@ -2636,11 +2636,11 @@ mod tests {
     use super::*;
 
     fn corpus(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/../../shared/src/test/resources/corpus/{name}", env!("CARGO_MANIFEST_DIR"))).expect("corpus file")
+        std::fs::read(format!("{}/tests/fixtures/corpus/{name}", env!("CARGO_MANIFEST_DIR"))).expect("corpus file")
     }
 
     fn complex(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/../../shared/src/test/resources/complex/{name}", env!("CARGO_MANIFEST_DIR"))).expect("complex file")
+        std::fs::read(format!("{}/tests/fixtures/complex/{name}", env!("CARGO_MANIFEST_DIR"))).expect("complex file")
     }
 
     fn texts(d: &Doc) -> Vec<String> {

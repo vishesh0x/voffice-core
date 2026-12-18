@@ -1,45 +1,55 @@
 # Voffice Core
 
-The shared logic of [Voffice](https://github.com/vishesh0x/voffice-android), the private office suite: documents,
-spreadsheets, presentations, PDF tools and a document scanner, all on device. This repository holds everything that is
-not platform UI, so each platform app (Android today; desktop later) adds only its screens, rendering and file handling.
+The Rust engine of [Voffice](https://github.com/vishesh0x/voffice-android), the private office suite: documents,
+spreadsheets, presentations, PDF tools and a document scanner, all on device. This repository is **pure Rust**
+(since 2026-12-18): every format codec and all logic live here, exposed to platform apps through UniFFI
+(`rust/ffi`), so Android (Kotlin), macOS/iOS (Swift) and Linux each add only their screens, rendering, model/state
+and file handling.
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 ## Layout
 
-- `shared/`: plain Kotlin/JVM, no Android classes. Document, sheet and slide models; readers and writers for every
-  format (docx, doc, odt, fodt, rtf, txt, md, pptx, ppt, odp, fodp, xlsx, xls, ods, fods, csv); format detection; the
-  Kotlin side of the Rust core. Pictures stay encoded (`Picture`) and the platform decodes them when drawing.
-  A platform app depends on this module plus `jna` and `kxml2` (Android supplies its own JNA AAR and XmlPull parser).
-- `rust/`: the native core (spreadsheet engine and codecs, PDF tools, imaging, scan clean-up), exposed to Kotlin and
-  Swift through UniFFI (`rust/ffi`). See `rust/README.md`.
+- `rust/core` (`documents-core`): the engine — spreadsheet formulas (553 functions) and XLSX/ODS/CSV codecs,
+  DOCX/ODT/RTF/HTML/EPUB and PPTX/ODP codecs, legacy .doc/.xls/.ppt/.wps readers, PDF operations, scanner imaging.
+- `rust/ffi` (`documents-ffi`): thin UniFFI wrapper; builds the `.so` / `.a` and generates Kotlin/Swift bindings.
+- `rust/build-android.sh`, `rust/build-host.sh`: build the native libraries + generate bindings (callers pass the
+  output directories; defaults land in `rust/build/`).
+- `VERSION`: the core version platform apps declare against (`voffice.coreVersion` in voffice-android).
+- `docs/`: architecture, API, testing, migration history.
+
+History: this code began in the `voffice` monorepo, then lived here next to a Kotlin `shared/` module
+(models + UniFFI glue). On 2026-12-18 that module moved to
+[voffice-android](https://github.com/vishesh0x/voffice-android) (`shared/` there), leaving this repository pure
+Rust. The move was a relocation, not a rewrite; git history for the Kotlin module is in this repository's past
+and in voffice-android from the move on.
 
 ## Used by
 
-- [voffice-android](https://github.com/vishesh0x/voffice-android) includes `shared/` as its `:shared` Gradle module,
-  from a sibling checkout of this repository or from its `voffice-core` git submodule. Its `gradle.properties` sets
-  `voffice.jniLibsDir` (where the Rust core's Android libraries are written) and `voffice.corpusDir` (the corpus its
-  copy of the format tests opens); standalone, the libraries land in `shared/build/jniLibs` and the tests open the
-  corpus copy in `shared/src/test/resources/corpus`.
+- [voffice-android](https://github.com/vishesh0x/voffice-android) consumes this repository as a git submodule
+  (or a sibling checkout for development): its `settings.gradle.kts` resolves the checkout
+  (`-PvofficeCoreDir`, `$VOFFICE_CORE_DIR`, sibling `../voffice-core`, then the submodule), its `:shared` module
+  runs `rust/build-android.sh` / `build-host.sh`, and `VERSION` here is checked against `voffice.coreVersion`
+  there (warn by default, fail with `-Pvoffice.strictCoreVersion=true` in CI).
+- macOS/iOS (Swift) and Linux apps will consume the same `rust/ffi` surface with generated Swift bindings and a
+  static library / XCFramework; no Kotlin is involved.
 
 ## Building and tests
 
-`./gradlew` needs a full JDK 17-25 and Rust 1.89 or newer (rustup). The shared JVM tests build only the host Rust
-library (`-PhostOnly=true`, no Android NDK or cargo-ndk needed); building the Android native libraries additionally
-needs `cargo-ndk` and the Android NDK r30 (30.0.16248370, see `voffice.ndkVersion` in `gradle.properties`). The build
-scripts check each prerequisite and say what is missing. Dependency and plugin versions for every repository live in
-`gradle/libs.versions.toml` here; app repositories point their version catalog at that file.
+Needs Rust 1.89 or newer (rustup). No JDK, Gradle or Android SDK is needed for this repository itself.
 
 ```
-./gradlew :shared:test -PhostOnly=true   # shared module on a plain JVM: engines, codecs, every corpus format
-cd rust && cargo test --workspace        # Rust core
+cd rust && cargo test --workspace   # engine, codecs, PDF, imaging: the whole core
+bash rust/build-host.sh             # host library + Kotlin bindings into rust/build/bindings/kotlin
 ```
 
-See `docs/API.md` for the public API a platform app consumes, `docs/TESTING.md` for what is covered,
-`docs/ARCHITECTURE.md` for how the repositories fit together,
-and `docs/PROJECT_STATUS.md` for the history (both carried over from the original
-monorepo, where this code lived next to the Android app).
+Building the Android native libraries additionally needs `cargo-ndk` and the Android NDK r30 (30.0.16248370);
+`rust/build-android.sh` checks each prerequisite and says what is missing. CI also generates the Swift bindings
+to prove that surface keeps working.
+
+See `docs/API.md` for the FFI surface a platform app consumes, `docs/TESTING.md` for what is covered,
+`docs/ARCHITECTURE.md` for how the repositories fit together, and `docs/PROJECT_STATUS.md` /
+`docs/RUST_MIGRATION.md` for the history.
 
 ## Licence
 

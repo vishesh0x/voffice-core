@@ -9,8 +9,7 @@ build/
 *.jks
 # Rust core
 rust/target/
-shared/build/
-shared/src/rust/kotlin/documents/
+rust/build/
 
 # Build outputs and packaged copies never belong in the repository
 *.zip

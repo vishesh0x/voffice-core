@@ -1,5 +1,8 @@
 # Project status
 
+> Note (2026-12-18): the Kotlin `shared/` module moved to voffice-android and this repository became pure Rust. References below to `shared/` in core are historical.
+
+
 _Honest snapshot. Since round 43 the app is compiled and unit-tested in the authoring environment (Android SDK 37, NDK 30, both flavours,
 debug and R8 release). It has still never been run on a device or emulator here (no KVM), so “unverified” now means “not run on a device”._
 

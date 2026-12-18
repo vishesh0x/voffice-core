@@ -7,8 +7,8 @@
 #        and rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
 set -euo pipefail
 cd "$(dirname "$0")"
-GEN="${1:-../shared/src/rust/kotlin}"
-JNI="${2:-../shared/build/jniLibs}"
+GEN="${1:-build/bindings/kotlin}"
+JNI="${2:-build/jniLibs}"
 ABIS="${ABIS:-arm64-v8a armeabi-v7a x86_64 x86}"
 
 fail() { echo "native core: $1" >&2; exit 1; }
@@ -24,10 +24,10 @@ command -v cargo-ndk >/dev/null 2>&1 || fail "cargo-ndk not found. Install it wi
 # ../local.properties (sdk.dir) or the default install location.
 if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}/toolchains/llvm" ]; then
   unset ANDROID_NDK_HOME
-  # local.properties lives in the app repository root: one level up when voffice-core is built on its own, two when it
-  # is a submodule of voffice-android.
+  # local.properties lives in the app repository root: two levels up when voffice-core is a submodule of
+  # voffice-android, or in the sibling voffice-android checkout; ../ covers a core-local copy.
   sdk_props=""
-  for props in ../local.properties ../../local.properties; do
+  for props in ../local.properties ../../local.properties ../../voffice-android/local.properties; do
     # Skip missing files: with pipefail, sed on a missing file would abort the script (exit 2)
     # before the next candidate is tried (the submodule layout has no ../local.properties).
     [ -f "$props" ] || continue

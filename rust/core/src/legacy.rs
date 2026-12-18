@@ -2268,10 +2268,10 @@ mod tests {
     use super::*;
 
     fn corpus(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/../../shared/src/test/resources/corpus/{name}", env!("CARGO_MANIFEST_DIR"))).expect("corpus file")
+        std::fs::read(format!("{}/tests/fixtures/corpus/{name}", env!("CARGO_MANIFEST_DIR"))).expect("corpus file")
     }
     fn complex(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/../../shared/src/test/resources/complex/{name}", env!("CARGO_MANIFEST_DIR"))).expect("complex file")
+        std::fs::read(format!("{}/tests/fixtures/complex/{name}", env!("CARGO_MANIFEST_DIR"))).expect("complex file")
     }
     fn doc_text(d: &Doc) -> String {
         d.paras.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n")

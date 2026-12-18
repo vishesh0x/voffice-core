@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Builds the native core for this computer only and generates the UniFFI Kotlin bindings.
 #   usage: build-host.sh [kotlin-out-dir]
-# This is the desktop/shared-test path: no Android NDK, no cargo-ndk, no Android targets. The Android libraries are
-# build-android.sh's job; Gradle chooses between them with -PhostOnly=true (see shared/build.gradle.kts).
+# This is the host/shared-test path: no Android NDK, no cargo-ndk, no Android targets. The Android libraries are
+# build-android.sh's job; Gradle chooses between them with -PhostOnly=true (see voffice-android/shared/build.gradle.kts).
 # Needs: rustup toolchain >= 1.89.
 set -euo pipefail
 cd "$(dirname "$0")"
-GEN="${1:-../shared/src/rust/kotlin}"
+GEN="${1:-build/bindings/kotlin}"
 
 fail() { echo "native core (host): $1" >&2; exit 1; }
 

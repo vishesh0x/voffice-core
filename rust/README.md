@@ -1,6 +1,8 @@
 # Native core (Rust)
 
-Pure-Rust implementation of the parts of Documents that are pure logic, shared with the Kotlin app through
+This repository is pure Rust since 2026-12-18 (the Kotlin `shared/` module moved to voffice-android); sections below that describe Kotlin fallbacks are historical.
+
+Pure-Rust implementation of the parts of Documents that are pure logic, shared with platform apps (Kotlin/Swift) through
 [UniFFI](https://mozilla.github.io/uniffi-rs/). It is **required**: every app build compiles it, and the app has no fallback.
 
 | Crate | What it is |
@@ -31,8 +33,8 @@ In Android Studio, SDK Manager > SDK Tools, install "NDK (Side by side)". The sc
 ```
 The Rust core is always part of the app now (there is no longer a `-PuseRust` switch and no PDFBox or OpenCV fallback). The script checks each prerequisite and says which one is missing.
 
-A block at the end of `app/build.gradle.kts` runs `rust/build-android.sh` before every build (ABIs follow `-Pabis`, default all four: `arm64-v8a,armeabi-v7a,x86_64,x86`; use `-Pabis=arm64-v8a` for quick builds), writes the
-libraries to `app/src/rust/jniLibs` and generates the Kotlin bindings into `shared/src/rust/kotlin/documents/core` (the task is `:shared:buildRustCore`); the glue (`RustCore.kt`, `RustScan.kt`, `RustPdf.kt`) is in the shared module, and JNA comes from the app (Android AAR) or from a desktop app (jar). (The bindings are generated from an unstripped build for your computer, because UniFFI reads them from a library's symbol table and the stripped release libraries have none.) A release library is about 1.7 MB per ABI with everything in it.
+The `:shared:buildRustCore` task in voffice-android runs `rust/build-android.sh` before every build (ABIs follow `-Pabis`, default all four: `arm64-v8a,armeabi-v7a,x86_64,x86`; use `-Pabis=arm64-v8a` for quick builds), writes the
+libraries to `app/src/rust/jniLibs` and generates the Kotlin bindings into `shared/src/rust/kotlin/documents/core` in voffice-android (the task is `:shared:buildRustCore` there); the glue (`RustCore.kt`, `RustScan.kt`, `RustPdf.kt`) is in voffice-android's shared module, and JNA comes from the app (Android AAR). (The bindings are generated from an unstripped build for your computer, because UniFFI reads them from a library's symbol table and the stripped release libraries have none.) A release library is about 1.7 MB per ABI with everything in it.
 
 ## Shared test cases
 `rust/testdata/engine_cases.tsv` holds engine cases (cells and expected displayed text). The Rust test `core/tests/shared_cases.rs`

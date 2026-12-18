@@ -1,5 +1,8 @@
 # Roadmap
 
+> Note (2026-12-18): the Kotlin `shared/` module moved to voffice-android and this repository became pure Rust. References below to `shared/` in core are historical.
+
+
 Deliberately not in the current split; each item is a project of its own, in rough order.
 
 ## Platforms (after core/android are settled)

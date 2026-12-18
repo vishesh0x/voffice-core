@@ -2849,11 +2849,11 @@ pub fn write(m: &Doc) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const REPORT: &[u8] = include_bytes!("../../../../shared/src/test/resources/corpus/report.docx");
-    const LO_REPORT: &[u8] = include_bytes!("../../../../shared/src/test/resources/corpus/lo-report.docx");
-    const COMMENTS: &[u8] = include_bytes!("../../../../shared/src/test/resources/corpus/comments.docx");
-    const HF_NOTES: &[u8] = include_bytes!("../../../../shared/src/test/resources/corpus/hf-notes.docx");
-    const COMPLEX: &[u8] = include_bytes!("../../../../shared/src/test/resources/complex/complex.docx");
+    const REPORT: &[u8] = include_bytes!("../../tests/fixtures/corpus/report.docx");
+    const LO_REPORT: &[u8] = include_bytes!("../../tests/fixtures/corpus/lo-report.docx");
+    const COMMENTS: &[u8] = include_bytes!("../../tests/fixtures/corpus/comments.docx");
+    const HF_NOTES: &[u8] = include_bytes!("../../tests/fixtures/corpus/hf-notes.docx");
+    const COMPLEX: &[u8] = include_bytes!("../../tests/fixtures/complex/complex.docx");
 
     fn text_of(d: &Doc) -> String {
         let mut s = String::new();

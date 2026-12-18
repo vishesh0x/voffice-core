@@ -5562,7 +5562,7 @@ mod tests {
     use crate::slides::style::{Dash, Line, Shadow};
 
     fn res(dir: &str, name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/../../shared/src/test/resources/{dir}/{name}", env!("CARGO_MANIFEST_DIR"))).expect("fixture")
+        std::fs::read(format!("{}/tests/fixtures/{dir}/{name}", env!("CARGO_MANIFEST_DIR"))).expect("fixture")
     }
     fn corpus(name: &str) -> Vec<u8> {
         res("corpus", name)

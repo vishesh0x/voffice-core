@@ -1,5 +1,8 @@
 # Rust migration: 100% logic in Rust
 
+> Note (2026-12-18): the Kotlin `shared/` module moved to voffice-android and this repository became pure Rust. References below to `shared/` in core are historical.
+
+
 Goal: every platform build (Android today; Linux/Mac/iOS/Web later) shares **one** implementation of all logic.
 Kotlin/Compose stays as the Android UI shell; platform APIs (camera, files, printing, ML Kit, PdfRenderer) stay
 behind interfaces. Everything else moves to `rust/core`, exposed through `rust/ffi` (UniFFI: Kotlin + Swift today,
