@@ -371,3 +371,30 @@ fn merged_cells_round_trip_in_ods() {
     assert_eq!(cell(&back.sheets[0], "B2"), "JANUARY");
     assert_eq!(cell(&back.sheets[0], "H3"), "S");
 }
+
+/// A number style that asks for billions of digits must not take all memory: the digit counts are capped.
+#[test]
+fn huge_digit_counts_are_capped() {
+    let content = format!(
+        r##"{OPEN}<office:automatic-styles>
+<number:number-style style:name="N9"><number:number number:decimal-places="4000000000" number:min-decimal-places="4000000000" number:min-integer-digits="4000000000"/></number:number-style>
+<number:number-style style:name="N8"><number:scientific-number number:decimal-places="4000000000" number:min-exponent-digits="4000000000"/></number:number-style>
+<number:number-style style:name="N7"><number:fraction number:min-numerator-digits="4000000000" number:min-denominator-digits="4000000000"/></number:number-style>
+<style:style style:name="ce1" style:family="table-cell" style:data-style-name="N9"/>
+<style:style style:name="ce2" style:family="table-cell" style:data-style-name="N8"/>
+<style:style style:name="ce3" style:family="table-cell" style:data-style-name="N7"/>
+</office:automatic-styles>
+<office:body><office:spreadsheet><table:table table:name="S"><table:table-row>
+ <table:table-cell table:style-name="ce1" office:value-type="float" office:value="1.5"><text:p>1.5</text:p></table:table-cell>
+ <table:table-cell table:style-name="ce2" office:value-type="float" office:value="2"><text:p>2</text:p></table:table-cell>
+ <table:table-cell table:style-name="ce3" office:value-type="float" office:value="0.5"><text:p>1/2</text:p></table:table-cell>
+</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"##
+    );
+    let wb = ods::read(&build_content(&content)).unwrap();
+    let sh = &wb.sheets[0];
+    for c in 0..3 {
+        let text = sh.num_fmt_text.get(&(0, c)).cloned().unwrap_or_default();
+        assert!(text.len() < 200, "format of column {c} is {} bytes long", text.len());
+        assert!(sh.display(0, c).len() < 200);
+    }
+}

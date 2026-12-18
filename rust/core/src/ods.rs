@@ -311,12 +311,21 @@ fn border_of(value: &str) -> Option<crate::sheet::Border> {
     Some(crate::sheet::Border { style, color })
 }
 
+/// The most digits a format part may ask for. A file can say "min-integer-digits=4000000000";
+/// without a cap the pattern alone would take gigabytes of memory.
+const MAX_DIGITS: u32 = 30;
+
+/// A digit count from a number-style attribute, capped at MAX_DIGITS.
+fn digits(n: &Node, attr: &str) -> Option<u32> {
+    n.attr(attr).and_then(|v| v.trim().parse::<u32>().ok()).map(|d| d.min(MAX_DIGITS))
+}
+
 /// The Excel-style pattern of a <number:number> element ("#,##0.00"); "General" when it carries no precision.
 fn number_pattern(n: &Node) -> String {
-    let places: Option<u32> = n.attr("number:decimal-places").and_then(|v| v.parse().ok());
-    let min_places: u32 = n.attr("number:min-decimal-places").and_then(|v| v.parse().ok()).unwrap_or_else(|| places.unwrap_or(0));
+    let places: Option<u32> = digits(n, "number:decimal-places");
+    let min_places: u32 = digits(n, "number:min-decimal-places").unwrap_or_else(|| places.unwrap_or(0));
     let group = n.attr("number:grouping") == Some("true");
-    let min_int: u32 = n.attr("number:min-integer-digits").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let min_int: u32 = digits(n, "number:min-integer-digits").unwrap_or(1);
     if places.is_none() && !group {
         return "General".to_string();
     }
@@ -366,13 +375,13 @@ fn num_format_text(def: &Node, all: &HashMap<String, &Node>, depth: u32) -> Stri
             "number:currency-symbol" => out += child.text.trim(),
             "number:number" => out += &number_pattern(child),
             "number:scientific-number" => {
-                let places: u32 = child.attr("number:decimal-places").and_then(|v| v.parse().ok()).unwrap_or(2);
-                let exp: u32 = child.attr("number:min-exponent-digits").and_then(|v| v.parse().ok()).unwrap_or(2);
+                let places: u32 = digits(child, "number:decimal-places").unwrap_or(2);
+                let exp: u32 = digits(child, "number:min-exponent-digits").unwrap_or(2);
                 out += &format!("0.{}E+{}", "0".repeat(places as usize), "0".repeat(exp.max(1) as usize));
             }
             "number:fraction" => {
-                let num: u32 = child.attr("number:min-numerator-digits").and_then(|v| v.parse().ok()).unwrap_or(1);
-                let den: u32 = child.attr("number:min-denominator-digits").and_then(|v| v.parse().ok()).unwrap_or(1);
+                let num: u32 = digits(child, "number:min-numerator-digits").unwrap_or(1);
+                let den: u32 = digits(child, "number:min-denominator-digits").unwrap_or(1);
                 match child.attr("number:denominator-value") {
                     Some(d) => out += &format!("# {}/{d}", "?".repeat(num.max(1) as usize)),
                     None => out += &format!("# {}/{}", "?".repeat(num.max(1) as usize), "?".repeat(den.max(1) as usize)),
