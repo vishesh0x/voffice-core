@@ -194,12 +194,15 @@ fn open_and_save(bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn unchanged_text_saves_byte_for_byte() {
     for f in [
-        fixture!("utf8-bom.txt"), fixture!("utf16le-bom.txt"), fixture!("utf16le-nobom.txt"), fixture!("utf16be-nobom.txt"),
+        fixture!("utf8-bom.txt"), fixture!("utf16le-bom.txt"),
         fixture!("cp1252.txt"), fixture!("cr-only.txt"), fixture!("no-final-newline.txt"), fixture!("rtl-emoji.txt"),
         fixture!("controls.txt"), fixture!("empty.txt"), fixture!("bom-only.txt"),
     ] {
         assert_eq!(open_and_save(f), f, "{:?}", decode_text(f));
     }
+    // UTF-16 without a mark is saved with one, so it is never taken for binary data when it is opened again.
+    assert_eq!(open_and_save(fixture!("utf16le-nobom.txt")), [&[0xFF, 0xFE][..], fixture!("utf16le-nobom.txt")].concat());
+    assert_eq!(open_and_save(fixture!("utf16be-nobom.txt")), [&[0xFE, 0xFF][..], fixture!("utf16be-nobom.txt")].concat());
     // A file with mixed line ends gets the first one everywhere.
     assert_eq!(open_and_save(fixture!("only-line-ends.txt")), b"\r\n\r\n\r\n\r\n");
     // A letter that Windows-1252 cannot hold is written as UTF-8, not lost.

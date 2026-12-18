@@ -243,7 +243,8 @@ pub fn text_form(b: &[u8]) -> i32 {
 }
 
 /// [text] (lines ended by LF, as the editor writes them) in the [form] of [text_form]. Text that Windows-1252
-/// cannot hold (a letter added in another script) is written as UTF-8, so no letter is lost.
+/// cannot hold (a letter added in another script) is written as UTF-8, so no letter is lost. UTF-16 always
+/// gets a byte-order mark, so the saved file is always read back as UTF-16.
 pub fn encode_text(text: &str, form: i32) -> Vec<u8> {
     let text = match (form >> 3) & 3 {
         1 => std::borrow::Cow::Owned(text.replace('\n', "\r\n")),
@@ -255,7 +256,9 @@ pub fn encode_text(text: &str, form: i32) -> Vec<u8> {
     match form & 3 {
         1 | 2 => {
             let be = form & 3 == 2;
-            if bom {
+            // UTF-16 is always written with its mark: without it, text in other scripts can no longer be told
+            // from binary data when the file is opened again.
+            {
                 out.extend_from_slice(if be { &[0xFE, 0xFF] } else { &[0xFF, 0xFE] });
             }
             for u in text.encode_utf16() {
