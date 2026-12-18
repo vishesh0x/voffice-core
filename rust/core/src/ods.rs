@@ -705,11 +705,22 @@ fn collect_cols<'a>(node: &'a Node, depth: u8, group_hidden: bool, out: &mut Vec
 
 /// Reads an .ods file.
 pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not an OpenDocument file: {e}"))?;
+    // A damaged list of parts at the end of the file: the parts are read from their own headers instead.
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok();
+    let salvaged: HashMap<String, Vec<u8>> = if zip.is_none() { crate::zip_salvage::salvage(bytes).into_iter().collect() } else { HashMap::new() };
+    if zip.is_none() && salvaged.is_empty() {
+        return Err("Not an OpenDocument file".into());
+    }
     let mut part = |name: &str| -> Option<Node> {
-        let f = zip.by_name(name).ok()?;
-        let mut v = Vec::new();
-        f.take(MAX_PART).read_to_end(&mut v).ok()?;
+        let v = match zip.as_mut() {
+            Some(zip) => {
+                let f = zip.by_name(name).ok()?;
+                let mut v = Vec::new();
+                f.take(MAX_PART).read_to_end(&mut v).ok()?;
+                v
+            }
+            None => salvaged.get(name)?.clone(),
+        };
         xml::parse(&v).ok()
     };
     let content = part("content.xml").ok_or("Not an OpenDocument file")?;

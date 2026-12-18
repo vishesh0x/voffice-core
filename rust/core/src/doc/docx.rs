@@ -1065,48 +1065,8 @@ fn read_zip(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
         Err(_) => {}
     }
     let mut files = ZipFiles::default();
-    let le16 = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize;
-    let le32 = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
-    let find = |from: usize, sig: &[u8]| data.get(from..).and_then(|d| d.windows(4).position(|w| w == sig)).map(|p| p + from);
-    let mut pos = 0;
-    while let Some(at) = find(pos, b"PK\x03\x04") {
-        pos = at + 4;
-        if data.len() < at + 30 {
-            break;
-        }
-        let h = &data[at..];
-        let start = at + 30 + le16(h, 26) + le16(h, 28);
-        // A part written as a stream (LibreOffice does this) gives its size after its bytes, in a record that starts
-        // "PK\x07\x08" and repeats the size: the first such record whose size fits marks the end of the part.
-        let found = if le16(h, 6) & 8 == 0 {
-            Some((le32(h, 18), le32(h, 22), le32(h, 14)))
-        } else {
-            let mut p = start;
-            loop {
-                match find(p, b"PK\x07\x08") {
-                    Some(d) if data.len() >= d + 16 && le32(data, d + 8) == d - start => break Some((d - start, le32(data, d + 12), le32(data, d + 4))),
-                    Some(d) => p = d + 1,
-                    None => break None,
-                }
-            }
-        };
-        let Some((size, full, crc)) = found else { continue };
-        let options = zip::ZipReadOptions::new()
-            .override_compressed_size(size as u64)
-            .override_uncompressed_size(full as u64)
-            .override_crc(crc as u32);
-        let mut cur = Cursor::new(&data[at..]);
-        if let Ok(Some(mut entry)) = zip::read::read_zipfile_from_stream_with_options(&mut cur, options) {
-            if !entry.is_dir() {
-                let name = entry.name().map(|n| n.into_owned()).unwrap_or_default();
-                // A part whose bytes are damaged is left out; the other parts are kept.
-                let mut bytes = Vec::new();
-                if entry.by_ref().take(ZipFiles::MAX_ENTRY + 1).read_to_end(&mut bytes).is_ok() {
-                    files.add(name, &mut bytes.as_slice())?;
-                }
-            }
-        }
-        pos = pos.max(start.saturating_add(size));
+    for (name, bytes) in crate::zip_salvage::salvage(data) {
+        files.add(name, &mut bytes.as_slice())?;
     }
     if files.out.is_empty() {
         return Err(DocError("Not a .docx file".into()));

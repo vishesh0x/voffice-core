@@ -37,6 +37,7 @@ pub mod sheet_tools;
 pub mod slides;
 pub mod value;
 pub mod xlsx;
+pub mod zip_salvage;
 
 mod funcs;
 mod parser;

@@ -632,14 +632,25 @@ pub mod connectors {
 
 /// Reads a zip package into ordered entries, with the Kotlin `readZip` limits (a zip bomb fails the whole read).
 pub fn read_entries(data: &[u8]) -> Result<Entries, String> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+    // A damaged list of parts: the parts are read from their own headers, as the old Kotlin reader did.
+    let salvaged = |e: String| {
+        let parts = crate::zip_salvage::salvage(data);
+        if parts.is_empty() { Err(e) } else { Ok(parts) }
+    };
+    let mut zip = match zip::ZipArchive::new(Cursor::new(data)) {
+        Ok(z) => z,
+        Err(e) => return salvaged(e.to_string()),
+    };
     if zip.len() > 20_000 {
         return Err("Too many files inside the package".into());
     }
     let mut out: Entries = Vec::new();
     let mut total: u64 = 0;
     for i in 0..zip.len() {
-        let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+        let mut f = match zip.by_index(i) {
+            Ok(f) => f,
+            Err(e) => return salvaged(e.to_string()),
+        };
         if f.is_dir() {
             continue;
         }

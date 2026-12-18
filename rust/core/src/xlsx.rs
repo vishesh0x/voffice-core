@@ -19,16 +19,34 @@ pub struct Workbook {
 
 const MAX_PART: u64 = 512 * 1024 * 1024; // guards against zip bombs
 
-struct Pkg<'a> {
-    zip: zip::ZipArchive<Cursor<&'a [u8]>>,
+/// The package's parts: read from the zip when asked, or all at once from their own headers when the list of parts at
+/// the end of the file is damaged.
+enum Pkg<'a> {
+    Zip(zip::ZipArchive<Cursor<&'a [u8]>>),
+    Salvaged(HashMap<String, Vec<u8>>),
 }
 
-impl Pkg<'_> {
+impl<'a> Pkg<'a> {
+    fn open(bytes: &'a [u8]) -> Result<Self, String> {
+        match zip::ZipArchive::new(Cursor::new(bytes)) {
+            Ok(z) => Ok(Pkg::Zip(z)),
+            Err(e) => {
+                let parts: HashMap<String, Vec<u8>> = crate::zip_salvage::salvage(bytes).into_iter().collect();
+                if parts.is_empty() { Err(e.to_string()) } else { Ok(Pkg::Salvaged(parts)) }
+            }
+        }
+    }
+
     fn get(&mut self, name: &str) -> Option<Vec<u8>> {
-        let f = self.zip.by_name(name).ok()?;
-        let mut v = Vec::new();
-        f.take(MAX_PART).read_to_end(&mut v).ok()?;
-        Some(v)
+        match self {
+            Pkg::Zip(zip) => {
+                let f = zip.by_name(name).ok()?;
+                let mut v = Vec::new();
+                f.take(MAX_PART).read_to_end(&mut v).ok()?;
+                Some(v)
+            }
+            Pkg::Salvaged(parts) => parts.get(name).cloned(),
+        }
     }
 
     fn xml(&mut self, name: &str) -> Option<Node> {
@@ -40,8 +58,7 @@ impl Pkg<'_> {
 
 /// Reads an .xlsx file.
 pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
-    let zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not an .xlsx file: {e}"))?;
-    let mut pkg = Pkg { zip };
+    let mut pkg = Pkg::open(bytes).map_err(|e| format!("Not an .xlsx file: {e}"))?;
     let wb = pkg.xml("xl/workbook.xml").ok_or("Not an .xlsx file")?;
     let rels: HashMap<String, String> = pkg
         .xml("xl/_rels/workbook.xml.rels")

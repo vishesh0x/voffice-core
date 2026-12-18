@@ -150,14 +150,17 @@ fn package(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
         }
         return Err(DocError("Not a document package".into()));
     }
+    // A damaged list of parts: the parts are read from their own headers, as ZipInputStream did (nothing readable: no
+    // entries, so no content.xml either).
+    let salvaged = || crate::zip_salvage::salvage(data).into_iter().collect::<HashMap<_, _>>();
     let mut zip = match zip::ZipArchive::new(Cursor::new(data)) {
         Ok(z) => z,
-        Err(_) => return Ok(HashMap::new()), // as ZipInputStream: no entries, so no content.xml either
+        Err(_) => return Ok(salvaged()),
     };
     let mut out: HashMap<String, Vec<u8>> = HashMap::new();
     let mut total: u64 = 0;
     for i in 0..zip.len() {
-        let f = zip.by_index(i).map_err(|e| DocError(e.to_string()))?;
+        let Ok(f) = zip.by_index(i) else { return Ok(salvaged()) };
         if f.is_dir() {
             continue;
         }
