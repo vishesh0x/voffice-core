@@ -1042,36 +1042,76 @@ fn field_text(p: &Node) -> String {
 
 /// Every file of a zip package, with the Kotlin `readZip` limits (a zip bomb fails instead of exhausting memory).
 fn read_zip(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
-    const MAX_ENTRY: u64 = 64_000_000;
-    const MAX_TOTAL: u64 = 256_000_000;
-    const MAX_ENTRIES: usize = 20_000;
-    let mut zip = match zip::ZipArchive::new(Cursor::new(data)) {
-        Ok(z) => z,
-        Err(_) => return Err(DocError("Not a .docx file".into())),
-    };
-    let mut out: HashMap<String, Vec<u8>> = HashMap::new();
-    let mut total: u64 = 0;
-    for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| DocError(e.to_string()))?;
+    // The list at the end of the package (the central directory) names every file. When that list is damaged, as in a cut
+    // or corrupted download, the files are read one after another from their own headers instead, as the old Kotlin reader did.
+    let mut files = ZipFiles::default();
+    let listed = (|| -> Result<Result<(), DocError>, zip::result::ZipError> {
+        let mut zip = zip::ZipArchive::new(Cursor::new(data))?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name().map(|n| n.into_owned()).unwrap_or_default();
+            if let Err(e) = files.add(name, &mut entry) {
+                return Ok(Err(e));
+            }
+        }
+        Ok(Ok(()))
+    })();
+    match listed {
+        Ok(Ok(())) => return Ok(files.out),
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {}
+    }
+    let mut files = ZipFiles::default();
+    let mut cur = Cursor::new(data);
+    while let Ok(Some(mut entry)) = zip::read::read_zipfile_from_stream(&mut cur) {
         if entry.is_dir() {
             continue;
         }
         let name = entry.name().map(|n| n.into_owned()).unwrap_or_default();
-        if out.len() >= MAX_ENTRIES && !out.contains_key(&name) {
+        // A file whose bytes are damaged ends the reading; the files before it are kept.
+        let mut bytes = Vec::new();
+        if entry.by_ref().take(ZipFiles::MAX_ENTRY + 1).read_to_end(&mut bytes).is_err() {
+            break;
+        }
+        files.add(name, &mut bytes.as_slice())?;
+    }
+    if files.out.is_empty() {
+        return Err(DocError("Not a .docx file".into()));
+    }
+    Ok(files.out)
+}
+
+/// The files read from a package so far, and the limits that stop a zip bomb.
+#[derive(Default)]
+struct ZipFiles {
+    out: HashMap<String, Vec<u8>>,
+    total: u64,
+}
+
+impl ZipFiles {
+    const MAX_ENTRY: u64 = 64_000_000;
+    const MAX_TOTAL: u64 = 256_000_000;
+    const MAX_ENTRIES: usize = 20_000;
+
+    fn add(&mut self, name: String, entry: &mut dyn Read) -> Result<(), DocError> {
+        if self.out.len() >= Self::MAX_ENTRIES && !self.out.contains_key(&name) {
             return Err(DocError("Too many files inside the package".into()));
         }
         let mut bytes = Vec::new();
-        entry.by_ref().take(MAX_ENTRY + 1).read_to_end(&mut bytes).map_err(|e| DocError(e.to_string()))?;
-        if bytes.len() as u64 > MAX_ENTRY {
+        entry.take(Self::MAX_ENTRY + 1).read_to_end(&mut bytes).map_err(|e| DocError(e.to_string()))?;
+        if bytes.len() as u64 > Self::MAX_ENTRY {
             return Err(DocError(format!("“{name}” inside the package is too large to open")));
         }
-        total += bytes.len() as u64;
-        if total > MAX_TOTAL {
+        self.total += bytes.len() as u64;
+        if self.total > Self::MAX_TOTAL {
             return Err(DocError("The package is too large to open".into()));
         }
-        out.insert(name, bytes);
+        self.out.insert(name, bytes);
+        Ok(())
     }
-    Ok(out)
 }
 
 struct Reader<'a> {
@@ -3433,6 +3473,24 @@ mod tests {
         let mut f = vec![0u8, 1, 0, 0];
         f.extend((0..96u8).map(|i| i.wrapping_mul(7).wrapping_add(seed)));
         f
+    }
+
+    /// A download that was cut or changed at the end damages the list of files at the end of the package. The old Kotlin
+    /// reader read each file from its own header and opened such a file; the Rust reader said "Not a .docx file".
+    #[test]
+    fn a_damaged_file_list_still_opens() {
+        let good = make_docx("<w:p><w:r><w:t>Still here</w:t></w:r></w:p>", &[], "");
+        let text = |d: &Doc| d.paras.iter().flat_map(|p| p.runs.iter().map(|r| r.text.clone())).collect::<String>();
+        // The end record's signature is broken: no central directory can be found.
+        let mut bad = good.clone();
+        let end = bad.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+        bad[end + 1] = b'X';
+        assert_eq!(text(&read(&bad, false, false).unwrap()), "Still here");
+        // The end of the package is cut off.
+        let cut = &good[..good.len() - 30];
+        assert_eq!(text(&read(cut, false, false).unwrap()), "Still here");
+        // Bytes that are no package at all are still refused.
+        assert!(read(b"not a zip", false, false).is_err());
     }
 
     /// The Virek kit embeds its fonts (Funnel Sans, Funnel Display, IBM Plex Mono). The app did not read them, so
