@@ -54,7 +54,17 @@ object OldRtf {
         val rowEdges = ArrayList<Int>(); var tableEdges: List<Int>? = null; var cellBorder = false; var tableLines = false
         fun flush() {
             if (sb.isNotEmpty()) {
-                runs += Run(sb.toString(), cur.b, cur.i, cur.u, size = if (cur.fs > 0) cur.fs / 2f else 0f, color = colors.getOrElse(cur.cf) { 0 },
+                // Runs.norm is Rust now and Rust strings hold no lone surrogate (the Rust reader puts
+                // U+FFFD there, as DocDump compares); do the same here so the oracle can still run.
+                val text = buildString(sb.length) {
+                    var k = 0
+                    while (k < sb.length) {
+                        val c = sb[k]
+                        if (c.isHighSurrogate() && k + 1 < sb.length && sb[k + 1].isLowSurrogate()) { append(c); append(sb[k + 1]); k += 2; continue }
+                        append(if (c.isSurrogate()) '\uFFFD' else c); k++
+                    }
+                }
+                runs += Run(text, cur.b, cur.i, cur.u, size = if (cur.fs > 0) cur.fs / 2f else 0f, color = colors.getOrElse(cur.cf) { 0 },
                     font = fonts[if (cur.f >= 0) cur.f else deff], strike = cur.strike, hl = colors.getOrElse(cur.hl) { 0 }, va = cur.va, link = cur.link)
                 sb.clear()
             }

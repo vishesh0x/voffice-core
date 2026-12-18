@@ -539,10 +539,20 @@ class DocModel(paras: List<Para> = listOf(Para()), looks: DocLooks = DocLooks.De
     }
 
     /** Every match in document order as (paragraph, start, end). */
-    fun matches(find: String, matchCase: Boolean = false, wholeWords: Boolean = false, limit: Int = Int.MAX_VALUE): List<Triple<Int, Int, Int>> =
+    fun matches(find: String, matchCase: Boolean = false, wholeWords: Boolean = false, limit: Int = Int.MAX_VALUE): List<Triple<Int, Int, Int>> {
         // Stops at [limit]: one letter in a long document can match millions of times, and each match is an object.
-        documents.core.findMatches(paras.map { it.text }, find, matchCase, wholeWords, limit.toLong())
-            .map { Triple(it.para, it.start, it.end) }
+        // Paragraphs cross to Rust in batches, so a small limit in a huge document does not copy every paragraph's text.
+        if (limit <= 0) return emptyList()
+        val out = ArrayList<Triple<Int, Int, Int>>()
+        var at = 0
+        while (at < paras.size && out.size < limit) {
+            val batch = paras.subList(at, minOf(paras.size, at + 256))
+            for (hit in documents.core.findMatches(batch.map { it.text }, find, matchCase, wholeWords, (limit - out.size).toLong()))
+                out += Triple(at + hit.para, hit.start, hit.end)
+            at += batch.size
+        }
+        return out
+    }
 
     /** Replaces one match (paragraph [para], [start] until [end]) with [replacement], keeping the formatting around it. */
     fun replaceAt(para: Int, start: Int, end: Int, replacement: String) {
