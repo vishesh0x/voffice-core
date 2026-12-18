@@ -600,7 +600,9 @@ fn fmt_datetime(a: f64, section: &str) -> String {
             }
             'd' | 'D' => {
                 let n = run(&chars, i, ch);
-                out.push_str(&if n >= 2 { format!("{d:02}") } else { format!("{d}") });
+                // ddd is the short day name, dddd the full one (Excel, any letter case).
+                let wd = (a.floor() as i64 + epoch() + 4).rem_euclid(7) as usize; // 1970-01-01 was a Thursday
+                out.push_str(&match n { 1 => format!("{d}"), 2 => format!("{d:02}"), 3 => DAYS[wd][..3].to_string(), _ => DAYS[wd].to_string() });
                 i += n;
             }
             'h' | 'H' => {
@@ -619,8 +621,14 @@ fn fmt_datetime(a: f64, section: &str) -> String {
                 // m after h (or before s) is minutes; otherwise month.
                 let next = chars.get(i + n).copied();
                 let minutes = seen_hour || next == Some(':');
-                let val = if minutes { mi } else { mo };
-                out.push_str(&if n >= 2 { format!("{val:02}") } else { format!("{val}") });
+                if !minutes && n >= 3 {
+                    // mmm is the short month name, mmmm the full one, mmmmm its first letter (Excel, any letter case).
+                    let name = MONTHS[(mo - 1).clamp(0, 11) as usize];
+                    out.push_str(match n { 3 => &name[..3], 4 => name, _ => &name[..1] });
+                } else {
+                    let val = if minutes { mi } else { mo };
+                    out.push_str(&if n >= 2 { format!("{val:02}") } else { format!("{val}") });
+                }
                 i += n;
             }
             'a' | 'A' if section[i..].to_ascii_lowercase().starts_with("am/pm") => {
@@ -635,6 +643,9 @@ fn fmt_datetime(a: f64, section: &str) -> String {
     }
     out
 }
+
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 fn run(chars: &[char], i: usize, ch: char) -> usize {
     let mut n = 0;
@@ -672,6 +683,11 @@ mod custom_tests {
         assert_eq!(fmt_custom(0.256, "0.0%"), "25.6%");
         assert_eq!(fmt_custom(42.0, "\"Rs. \"#,##0"), "Rs. 42");
         assert_eq!(fmt_custom(44927.0, "dd/mm/yyyy"), "01/01/2023");
+        // Month and day names, in any letter case (the Virek invoices use "DD MMM YYYY").
+        assert_eq!(fmt_custom(46402.0, "DD MMM YYYY"), "15 Jan 2027");
+        assert_eq!(fmt_custom(46402.0, "dddd, d mmmm yyyy"), "Friday, 15 January 2027");
+        assert_eq!(fmt_custom(46402.0, "ddd mmmmm"), "Fri J");
+        assert_eq!(fmt_custom(0.5, "hh:mm"), "12:00");
         assert_eq!(fmt_custom(0.75, "h:mm AM/PM"), "6:00 PM");
         assert_eq!(fmt_custom(2.25, "# ??/??"), "2 1/4");
         assert_eq!(fmt_custom(1234567.0, "0.0,,"), "1.2");
