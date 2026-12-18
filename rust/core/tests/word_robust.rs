@@ -183,3 +183,14 @@ fn vertical_merges_end_where_the_file_ends_them() {
     let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
     assert_eq!(t.spans, vec![((0, 0), (2, 1))]);
 }
+
+// ------------------------------------------------------------------ 3.12: space counts
+
+/// word.md 3.12: `<text:s text:c="4000000000"/>` asked for 4 GB of spaces (out of memory stops the app).
+#[test]
+fn a_huge_space_count_in_odt_is_capped() {
+    let d = read_odt(odt_body(r#"<text:p>a<text:s text:c="4000000000"/>b<text:s text:c="-3"/>c<text:s text:c="3"/>d</text:p><text:h>h<text:s text:c="99999999999999999999"/>i</text:h>"#)).unwrap();
+    let t = text(&d);
+    assert!(t.len() < 5000, "{} chars", t.len());
+    assert!(t.starts_with('a') && t.contains("b c   d"), "{t:?}");
+}

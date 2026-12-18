@@ -83,6 +83,12 @@ fn position(v: Option<&str>) -> i32 {
     }
 }
 
+/// The number of spaces that a text:s stands for. A file can claim 4,000,000,000 (out of memory stops the app): more than
+/// 1,000 in one place is never what the file means, so the count is capped there.
+fn spaces(c: &Node) -> usize {
+    c.attr("text:c").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1).clamp(1, 1000) as usize
+}
+
 /// Plain text of a paragraph-like node (keeps spaces/tabs); notes, annotations and picture alt text are not text.
 fn ptext(n: &Node) -> String {
     let mut sb = String::new();
@@ -92,7 +98,7 @@ fn ptext(n: &Node) -> String {
             Item::Child(i) => {
                 let c = &n.children[*i];
                 match c.name.as_str() {
-                    "text:s" => sb.push_str(&" ".repeat(c.attr("text:c").and_then(|v| v.parse().ok()).unwrap_or(1))),
+                    "text:s" => sb.push_str(&" ".repeat(spaces(c))),
                     "text:tab" => sb.push('\t'),
                     "text:line-break" => sb.push(' '),
                     "text:note" | "office:annotation" | "svg:desc" | "svg:title" => {}
@@ -116,7 +122,7 @@ fn field_text(n: &Node) -> String {
                     "text:page-number" => sb.push_str(notes::PAGE),
                     "text:page-count" => sb.push_str(notes::PAGES),
                     "text:tab" => sb.push('\t'),
-                    "text:s" => sb.push_str(&" ".repeat(c.attr("text:c").and_then(|v| v.parse().ok()).unwrap_or(1))),
+                    "text:s" => sb.push_str(&" ".repeat(spaces(c))),
                     "svg:desc" | "svg:title" => {} // a picture's alt text, not text on the page
                     _ => sb.push_str(&field_text(c)),
                 }
@@ -960,7 +966,7 @@ impl<'a> Reader<'a> {
                             lf.link = c.attr("xlink:href").map(|v| v.to_string());
                             self.inline(c, &lf, out);
                         }
-                        "text:s" => out.push(f.run(" ".repeat(c.attr("text:c").and_then(|v| v.parse().ok()).unwrap_or(1)))),
+                        "text:s" => out.push(f.run(" ".repeat(spaces(c)))),
                         "text:tab" => out.push(f.run("\t".into())),
                         "text:line-break" => out.push(f.run("\n".into())),
                         "text:bookmark" | "text:bookmark-start" => {
