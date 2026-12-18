@@ -559,6 +559,8 @@ pub struct Looks {
     pub by_style: Vec<(PStyle, Look)>,
     pub by_id: Vec<(String, Look)>,
     pub page: PageSetup,
+    /// The file's own bullet mark for each list level ("" where it gives none). Empty: the app's marks.
+    pub bullets: Vec<String>,
 }
 
 impl Looks {
@@ -600,6 +602,16 @@ impl Looks {
             ],
             by_id: Vec::new(),
             page: PageSetup::default(),
+            bullets: Vec::new(),
+        }
+    }
+
+    /// The bullet mark for a list level: the file's own mark when it has one, else the app's.
+    pub fn bullet(&self, level: i32) -> String {
+        let l = level.clamp(0, lists::MAX) as usize;
+        match self.bullets.get(l) {
+            Some(b) if !b.is_empty() => b.clone(),
+            _ => lists::bullet(level).to_string(),
         }
     }
 }

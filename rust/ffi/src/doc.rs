@@ -188,6 +188,8 @@ pub struct DocData {
     pub footnotes: Vec<String>,
     pub bookmarks: Vec<DocBookmark>,
     pub sections: Vec<DocSection>,
+    /// The file's own bullet mark for each list level ("" where it gives none); empty for the app's marks.
+    pub bullets: Vec<String>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -359,6 +361,7 @@ fn look_in(l: DocLook) -> d::Look {
 }
 
 pub(crate) fn doc_out(m: d::Doc) -> DocData {
+    let bullets = m.looks.bullets;
     let p = m.looks.page;
     DocData {
         paras: m.paras.into_iter().map(para_out).collect(),
@@ -381,6 +384,7 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         footnotes: m.footnotes,
         bookmarks: m.bookmarks.into_iter().map(|b| DocBookmark { name: b.name, para: b.para.map(|i| i as u32) }).collect(),
         sections: m.sections.into_iter().map(|s| DocSection { header: s.header, footer: s.footer }).collect(),
+        bullets,
     }
 }
 
@@ -390,6 +394,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
         by_style: m.by_style.into_iter().map(|s| (d::PStyle::from_index(s.style), look_in(s.look))).collect(),
         by_id: m.by_id.into_iter().map(|s| (s.id, look_in(s.look))).collect(),
         page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers },
+        bullets: m.bullets,
     };
     let mut doc = d::Doc::new(m.paras.into_iter().map(para_in).collect(), looks);
     doc.header = m.header;

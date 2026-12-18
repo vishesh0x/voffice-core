@@ -775,7 +775,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         (PStyle::Bullet, body.clone()),
         (PStyle::Number, body),
     ];
-    let mut doc = Doc::new(paras, Looks { by_style, by_id: Vec::new(), page });
+    let mut doc = Doc::new(paras, Looks { by_style, by_id: Vec::new(), page, bullets: Vec::new() });
     doc.header = kt::trim(&r.header).to_string();
     doc.footer = kt::trim(&r.footer).to_string();
     doc.first_header = kt::trim(&r.first_header).to_string();
@@ -1149,7 +1149,7 @@ pub fn write(m0: &Doc) -> Vec<u8> {
         sb.push_str(&format!("\\sa120\\fs{fs} "));
         let li = 720 + 360 * p.level.clamp(0, lists::MAX);
         if p.style == PStyle::Bullet {
-            let ch = lists::bullet(p.level).encode_utf16().next().unwrap() as i32;
+            let ch = m.looks.bullet(p.level).encode_utf16().next().unwrap_or(0x2022) as i32;
             sb.push_str(&format!("{{\\pntext \\u{ch}?\\tab}}{{\\*\\pn\\pnlvlblt\\pnindent360{{\\pntxtb \\u{ch}?}}}}\\fi-360\\li{li} "));
         } else if p.style == PStyle::Number {
             sb.push_str(&format!(

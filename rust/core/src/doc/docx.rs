@@ -355,7 +355,7 @@ impl DocxLooks {
                 (s, look)
             })
             .collect();
-        Looks { by_style, by_id, page: self.page.clone() }
+        Looks { by_style, by_id, page: self.page.clone(), bullets: Vec::new() }
     }
 }
 
@@ -600,10 +600,20 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     // through its own w:numPr or through its style's.
     let numbering = z.get("word/numbering.xml").and_then(|b| xml::parse(b).ok());
     let mut abstract_fmt: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut abstract_text: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut num_to_abstract: HashMap<String, String> = HashMap::new();
     if let Some(num) = &numbering {
         for a in num.kids("w:abstractNum") {
             if let Some(id) = a.attr("w:abstractNumId") {
+                abstract_text.insert(
+                    id.to_string(),
+                    a.kids("w:lvl")
+                        .filter_map(|l| {
+                            let t = l.child("w:lvlText").and_then(|n| n.attr("w:val"))?;
+                            Some((l.attr("w:ilvl").unwrap_or("0").to_string(), t.to_string()))
+                        })
+                        .collect(),
+                );
                 abstract_fmt.insert(
                     id.to_string(),
                     a.kids("w:lvl")
@@ -657,13 +667,15 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         section_src: Vec::new(),
         break_next: false,
         table_depth: 0,
+        bullet_uses: HashMap::new(),
     };
     for child in &body.children {
         reader.walk(child, 0);
     }
-    let Reader { notes, out, para_of, bookmark_src, section_src, .. } = reader;
+    let Reader { notes, out, para_of, bookmark_src, section_src, bullet_uses, .. } = reader;
 
     let mut doc = Doc::new(out, looks.looks());
+    doc.looks.bullets = file_bullets(&bullet_uses, &abstract_fmt, &abstract_text);
     doc.footnotes = notes;
     doc.tracked_changes = tracked;
     if let Some(a) = author {
@@ -874,6 +886,8 @@ struct Reader<'a> {
     section_src: Vec<&'a Node>,
     break_next: bool,
     table_depth: usize,
+    /// How many bullet paragraphs use each abstract list, to find the file's main bullet marks.
+    bullet_uses: HashMap<String, usize>,
 }
 
 /// One piece of a paragraph's inline content, with the hyperlink it sits in and its tracked-change mark.
@@ -908,19 +922,24 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn list_kind(&self, num_id: Option<&str>, ilvl: Option<&str>) -> Option<PStyle> {
+    fn list_kind(&mut self, num_id: Option<&str>, ilvl: Option<&str>) -> Option<PStyle> {
         let num_id = num_id?;
         if num_id == "0" {
             return None;
         }
-        let fmt = self
-            .num_to_abstract
-            .get(num_id)
+        let abs = self.num_to_abstract.get(num_id);
+        let fmt = abs
             .and_then(|a| self.abstract_fmt.get(a))
             .and_then(|m| m.get(ilvl.unwrap_or("0")))
             .map(|s| s.as_str())
             .unwrap_or("bullet");
-        Some(if fmt == "bullet" || fmt == "none" { PStyle::Bullet } else { PStyle::Number })
+        let bullet = fmt == "bullet" || fmt == "none";
+        if bullet {
+            if let Some(a) = abs {
+                *self.bullet_uses.entry(a.clone()).or_insert(0) += 1;
+            }
+        }
+        Some(if bullet { PStyle::Bullet } else { PStyle::Number })
     }
 
     fn walk(&mut self, n: &'a Node, depth: usize) {
@@ -994,8 +1013,8 @@ impl<'a> Reader<'a> {
         let num_pr = ppr.and_then(|x| x.child("w:numPr"));
         let list = if let Some(np) = num_pr {
             self.list_kind(np.child("w:numId").and_then(|n| n.attr("w:val")), np.child("w:ilvl").and_then(|n| n.attr("w:val")))
-        } else if let Some((id, lvl)) = self.style_num.get(&sty) {
-            self.list_kind(Some(id), lvl.as_deref())
+        } else if let Some((id, lvl)) = self.style_num.get(&sty).cloned() {
+            self.list_kind(Some(&id), lvl.as_deref())
         } else if sty.contains("listbullet") || sty.contains("list bullet") {
             Some(PStyle::Bullet)
         } else if sty.contains("listnumber") || sty.contains("list number") {
@@ -2402,7 +2421,52 @@ fn watermark_xml(text: &str) -> String {
     )
 }
 
-fn numbering_xml() -> String {
+/// The bullet marks of the list that most bullet paragraphs use, one for each level ("" where the
+/// file gives no mark). Symbol-font marks become the Unicode mark that looks the same. Empty when no
+/// paragraph is a bullet.
+fn file_bullets(
+    uses: &HashMap<String, usize>,
+    fmt: &HashMap<String, HashMap<String, String>>,
+    text: &HashMap<String, HashMap<String, String>>,
+) -> Vec<String> {
+    let Some((main, _)) = uses.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))) else {
+        return Vec::new();
+    };
+    (0..=lists::MAX)
+        .map(|l| {
+            let k = l.to_string();
+            let is_bullet = fmt.get(main).and_then(|m| m.get(&k)).map_or(false, |f| f == "bullet");
+            let t = text.get(main).and_then(|m| m.get(&k)).map(|t| t.as_str()).unwrap_or("");
+            if is_bullet { bullet_mark(t) } else { String::new() }
+        })
+        .collect()
+}
+
+/// A list mark as Unicode: Word's Symbol and Wingdings marks are private-use characters or plain
+/// letters that only look like bullets in those fonts.
+pub(crate) fn bullet_mark(t: &str) -> String {
+    let t = t.trim();
+    let mut cs = t.chars();
+    let (Some(c), None) = (cs.next(), cs.next()) else {
+        return t.chars().take(4).collect();
+    };
+    match c as u32 {
+        0xF0B7 | 0xF06C | 0xF09F | 0xF0A1 => "•".into(),
+        0xF0A7 | 0xF06E | 0xF0A2 => "▪".into(),
+        0xF0D8 => "➢".into(),
+        0xF0FC => "✓".into(),
+        0xF076 => "❖".into(),
+        0xF0A8 | 0xF071 => "□".into(),
+        0xF0E0 => "➔".into(),
+        0xF02D => "–".into(),
+        0xF000..=0xF0FF => "•".into(),
+        _ if c == 'o' => "◦".into(),
+        _ if c == '§' => "▪".into(),
+        _ => c.to_string(),
+    }
+}
+
+fn numbering_xml(looks: &Looks) -> String {
     let mut sb = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
     );
@@ -2410,7 +2474,7 @@ fn numbering_xml() -> String {
     for l in 0..=lists::MAX {
         sb.push_str(&format!(
             "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"{}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{}\" w:hanging=\"360\"/></w:pPr></w:lvl>",
-            lists::bullet(l),
+            esc(&looks.bullet(l)),
             720 + 360 * l
         ));
     }
@@ -2891,7 +2955,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         put!("word/footnotes.xml", f);
     }
     put!("word/styles.xml", styles_xml(m));
-    put!("word/numbering.xml", numbering_xml());
+    put!("word/numbering.xml", numbering_xml(&m.looks));
     for (k, im) in images.iter().enumerate() {
         entries.push((format!("word/media/image{}.{}", k + 1, image_ext(im)), im.bytes.clone()));
     }
@@ -2991,6 +3055,34 @@ mod tests {
         assert_eq!(t.lines, want);
         let back = read(&write(&d), false, false).unwrap();
         assert_eq!(back.paras.iter().find_map(|p| p.table.as_ref()).unwrap().lines, want);
+    }
+
+    /// The Virek kit's lists use "–" and "·" marks; the app showed its own "•". The marks of the list that most
+    /// bullet paragraphs use are kept, also in a saved copy, and Symbol-font marks become Unicode.
+    #[test]
+    fn file_bullet_marks_are_kept() {
+        let numbering = "<?xml version=\"1.0\"?><w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+            <w:abstractNum w:abstractNumId=\"1\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u{25CF}\"/></w:lvl></w:abstractNum>\
+            <w:abstractNum w:abstractNumId=\"2\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u{2013}\"/></w:lvl>\
+            <w:lvl w:ilvl=\"1\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u{F0B7}\"/></w:lvl>\
+            <w:lvl w:ilvl=\"2\"><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%3.\"/></w:lvl></w:abstractNum>\
+            <w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"2\"/></w:num></w:numbering>";
+        let item = |num: u32, lvl: u32, t: &str| {
+            format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{lvl}\"/><w:numId w:val=\"{num}\"/></w:numPr></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>")
+        };
+        let body = format!("{}{}{}{}", item(2, 0, "a"), item(2, 0, "b"), item(2, 1, "c"), item(1, 0, "d"));
+        let d = read(&make_docx(&body, &[("word/numbering.xml", numbering)], ""), false, false).unwrap();
+        assert_eq!(d.looks.bullet(0), "\u{2013}");
+        assert_eq!(d.looks.bullet(1), "\u{2022}");
+        // Level 2 is a number in the file: the app's own mark stands in.
+        assert_eq!(d.looks.bullet(2), lists::bullet(2));
+        let back = read(&write(&d), false, false).unwrap();
+        assert_eq!(back.looks.bullet(0), "\u{2013}");
+        assert_eq!(back.looks.bullet(1), "\u{2022}");
+        assert_eq!(bullet_mark("o"), "\u{25E6}");
+        assert_eq!(bullet_mark("\u{F0A7}"), "\u{25AA}");
+        // A file with no bullets keeps the app's marks.
+        assert!(read(&make_docx(&item(9, 0, "x"), &[], ""), false, false).unwrap().looks.bullets.is_empty());
     }
 
     /// A small mark before a label (the Virek kit's "PROPOSAL" line): the picture keeps its own size, comes before the

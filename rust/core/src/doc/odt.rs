@@ -684,7 +684,7 @@ impl OdtLooks {
             (PStyle::Number, named(&["List_20_Number", "Numbering_20_1", "List_20_Paragraph", "List"]).or_else(|| named(&["Standard"])).unwrap_or_else(|| self.base.clone())),
         ];
         let by_id = self.order.iter().map(|n| (n.clone(), self.look(Some(n)))).collect();
-        Looks { by_style, by_id, page: self.page.clone() }
+        Looks { by_style, by_id, page: self.page.clone(), bullets: Vec::new() }
     }
 }
 
@@ -1659,7 +1659,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     if line_numbers {
         page.line_numbers = true;
     }
-    let looks = Looks { by_style: base_looks.by_style, by_id, page };
+    let looks = Looks { by_style: base_looks.by_style, by_id, page, bullets: Vec::new() };
     let mut doc = Doc::new(reader.paras, looks);
     doc.footnotes = reader.notes;
     doc.comments = reader.comments;
@@ -2309,7 +2309,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         auto.push_str(&format!(
             "<text:list-level-style-bullet text:level=\"{}\" text:bullet-char=\"{}\">{}</text:list-level-style-bullet>",
             l + 1,
-            lists::bullet(l),
+            esc(&doc.looks.bullet(l)),
             level_props(l)
         ));
     }
