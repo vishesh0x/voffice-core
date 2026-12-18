@@ -249,6 +249,16 @@ pub struct Table {
     pub cell_pad: f32,
     pub border_style: i32,
     pub repeat_header: bool,
+    /// The file's own lines, in the order top, left, bottom, right, inside horizontal, inside vertical. Empty: every line
+    /// follows `borders` and `border_style`.
+    pub lines: Vec<Edge>,
+}
+
+/// One table line: `width` in points (0 = no line) and `color` ARGB (0 = the text colour).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Edge {
+    pub width: f32,
+    pub color: i32,
 }
 
 impl Table {
@@ -256,7 +266,7 @@ impl Table {
     pub fn new(rows: Vec<Vec<String>>, borders: bool, widths: Option<Vec<f32>>) -> Table {
         let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
         let widths = widths.filter(|l| l.len() == cols && l.iter().all(|&w| w > 0.0)).unwrap_or_default();
-        Table { rows, borders, widths, rich: Vec::new(), spans: Vec::new(), shading: Vec::new(), text_dir: Vec::new(), cell_pad: 5.0, border_style: 0, repeat_header: false }
+        Table { rows, borders, widths, rich: Vec::new(), spans: Vec::new(), shading: Vec::new(), text_dir: Vec::new(), cell_pad: 5.0, border_style: 0, repeat_header: false, lines: Vec::new() }
     }
 
     pub fn col_count(&self) -> usize {

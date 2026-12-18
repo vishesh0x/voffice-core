@@ -77,7 +77,13 @@ pub struct DocTable {
     pub cell_pad: f32,
     pub border_style: i32,
     pub repeat_header: bool,
+    /// The file's own lines: top, left, bottom, right, inside horizontal, inside vertical; empty = `borders` / `border_style`.
+    pub lines: Vec<DocEdge>,
 }
+
+/// One table line: `width` in points (0 = no line), `color` ARGB (0 = the text colour).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocEdge { pub width: f32, pub color: i32 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct DocCellSpan { pub row: u32, pub col: u32, pub row_span: u32, pub col_span: u32 }
@@ -256,6 +262,7 @@ fn table_out(t: d::Table) -> DocTable {
         cell_pad: t.cell_pad,
         border_style: t.border_style,
         repeat_header: t.repeat_header,
+        lines: t.lines.into_iter().map(|e| DocEdge { width: e.width, color: e.color }).collect(),
     }
 }
 
@@ -271,6 +278,7 @@ fn table_in(t: DocTable) -> d::Table {
         cell_pad: t.cell_pad,
         border_style: t.border_style,
         repeat_header: t.repeat_header,
+        lines: t.lines.into_iter().map(|e| d::Edge { width: e.width, color: e.color }).collect(),
     }
 }
 

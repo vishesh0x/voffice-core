@@ -19,7 +19,7 @@
 //!   checkbox content controls read as ☐/☑. The Kotlin reader dropped equation text; checkbox glyphs it
 //!   kept only as the literal run text Word writes.
 
-use super::{lists, notes, rich_text, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
+use super::{lists, notes, rich_text, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox, Edge};
 use crate::xml::{self, esc, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -1545,7 +1545,24 @@ impl<'a> Reader<'a> {
             cell_pad = Some(w / 20.0);
         }
         let border_val = tbl_pr.and_then(|x| x.child("w:tblBorders")).and_then(|b| b.child("w:top")).and_then(|n| n.attr("w:val"));
+        // Each line as the file draws it (the Virek kit: a dark top rule, light lines inside, no outer sides).
+        let lines: Vec<Edge> = match tbl_pr.and_then(|x| x.child("w:tblBorders")) {
+            Some(b) if !cells_off => [("w:top", "w:top"), ("w:left", "w:start"), ("w:bottom", "w:bottom"), ("w:right", "w:end"), ("w:insideH", "w:insideH"), ("w:insideV", "w:insideV")]
+                .iter()
+                .map(|(a, alt)| {
+                    let side = b.child(a).or_else(|| b.child(alt));
+                    if !visible(side) {
+                        return Edge::default();
+                    }
+                    let side = side.unwrap();
+                    let eighths = f32_of(side.attr("w:sz")).unwrap_or(4.0);
+                    Edge { width: (eighths / 8.0).clamp(0.25, 6.0), color: side.attr("w:color").map(hex_color).unwrap_or(0) }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut table = Table::new(rows, table_lines && !cells_off, widths);
+        table.lines = lines;
         table.rich = rich;
         table.spans = spans.into_iter().filter(|(_, s)| s.0 > 1 || s.1 > 1).collect();
         table.spans.sort();
@@ -2235,8 +2252,16 @@ fn table_xml(m: &Doc, t: &Table) -> String {
     let pad = round(t.cell_pad * 20.0);
     let pad_v = round(t.cell_pad * 10.0);
     let mut sb = format!("<w:tbl><w:tblPr><w:tblW w:w=\"{total}\" w:type=\"dxa\"/><w:tblBorders>");
-    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-        sb.push_str(&format!("<w:{side} {line}/>"));
+    for (k, side) in ["top", "left", "bottom", "right", "insideH", "insideV"].iter().enumerate() {
+        match t.lines.get(k).filter(|_| t.borders && t.lines.len() == 6) {
+            // The table's own line for this side.
+            Some(e) if e.width > 0.0 => {
+                let color = if e.color == 0 { "auto".to_string() } else { hex(e.color) };
+                sb.push_str(&format!("<w:{side} w:val=\"{style_val}\" w:sz=\"{}\" w:space=\"0\" w:color=\"{color}\"/>", round(e.width * 8.0).max(2)));
+            }
+            Some(_) => sb.push_str(&format!("<w:{side} w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>")),
+            None => sb.push_str(&format!("<w:{side} {line}/>")),
+        }
     }
     sb.push_str(&format!(
         "</w:tblBorders><w:tblCellMar><w:top w:w=\"{pad_v}\" w:type=\"dxa\"/><w:left w:w=\"{pad}\" w:type=\"dxa\"/><w:bottom w:w=\"{pad_v}\" w:type=\"dxa\"/><w:right w:w=\"{pad}\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>"
@@ -2941,6 +2966,31 @@ mod tests {
             zip.write_all(body.as_bytes()).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    /// Each table line as the file draws it (the Virek kit: a dark 1 pt top rule, light lines inside, no outer sides), kept
+    /// through a save.
+    #[test]
+    fn table_lines_read_per_side_and_round_trip() {
+        let body = "<w:tbl><w:tblPr><w:tblBorders><w:top w:val=\"single\" w:color=\"15140F\" w:sz=\"8\"/>\
+            <w:left w:val=\"none\" w:color=\"FFFFFF\" w:sz=\"0\"/><w:bottom w:val=\"single\" w:color=\"D9D5CB\" w:sz=\"4\"/>\
+            <w:right w:val=\"nil\"/><w:insideH w:val=\"none\" w:sz=\"0\"/><w:insideV w:val=\"single\" w:color=\"auto\" w:sz=\"4\"/>\
+            </w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>\
+            <w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+        let d = read(&make_docx(body, &[], ""), false, false).unwrap();
+        let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+        assert!(t.borders);
+        let want = [
+            Edge { width: 1.0, color: 0xFF15_140Fu32 as i32 },
+            Edge::default(),
+            Edge { width: 0.5, color: 0xFFD9_D5CBu32 as i32 },
+            Edge::default(),
+            Edge::default(),
+            Edge { width: 0.5, color: 0 },
+        ];
+        assert_eq!(t.lines, want);
+        let back = read(&write(&d), false, false).unwrap();
+        assert_eq!(back.paras.iter().find_map(|p| p.table.as_ref()).unwrap().lines, want);
     }
 
     /// A small mark before a label (the Virek kit's "PROPOSAL" line): the picture keeps its own size, comes before the
