@@ -190,7 +190,17 @@ pub struct DocData {
     pub sections: Vec<DocSection>,
     /// The file's own bullet mark for each list level ("" where it gives none); empty for the app's marks.
     pub bullets: Vec<String>,
+    /// The picture and line of the header and of the footer.
+    pub header_art: DocHfArt,
+    pub footer_art: DocHfArt,
 }
+
+/// A header or footer picture (with its tab place: 0 left, 1 centre, 2 right) and line colour ("" for no line).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocHfArt { pub pic: Option<DocImage>, pub slot: i32, pub rule: String }
+
+fn art_out(a: d::HfArt) -> DocHfArt { DocHfArt { pic: a.pic.map(image_out), slot: a.slot, rule: a.rule } }
+fn art_in(a: DocHfArt) -> d::HfArt { d::HfArt { pic: a.pic.map(image_in), slot: a.slot, rule: a.rule } }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct DocBookmark { pub name: String, pub para: Option<u32> }
@@ -385,6 +395,8 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         bookmarks: m.bookmarks.into_iter().map(|b| DocBookmark { name: b.name, para: b.para.map(|i| i as u32) }).collect(),
         sections: m.sections.into_iter().map(|s| DocSection { header: s.header, footer: s.footer }).collect(),
         bullets,
+        header_art: art_out(m.header_art),
+        footer_art: art_out(m.footer_art),
     }
 }
 
@@ -413,6 +425,8 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     doc.footnotes = m.footnotes;
     doc.bookmarks = m.bookmarks.into_iter().map(|b| d::Bookmark { name: b.name, para: b.para.map(|i| i as usize) }).collect();
     doc.sections = m.sections.into_iter().map(|s| d::SectionProps { header: s.header, footer: s.footer }).collect();
+    doc.header_art = art_in(m.header_art);
+    doc.footer_art = art_in(m.footer_art);
     doc
 }
 

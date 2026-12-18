@@ -654,6 +654,20 @@ pub struct Doc {
     pub footnotes: Vec<String>,
     pub bookmarks: Vec<Bookmark>,
     pub sections: Vec<SectionProps>,
+    /// The picture and line of the header (the header text alone cannot hold them).
+    pub header_art: HfArt,
+    /// The picture and line of the footer.
+    pub footer_art: HfArt,
+}
+
+/// A picture and a line in a header or footer, for example a logo at the left and a thin line under the header.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct HfArt {
+    pub pic: Option<Image>,
+    /// The tab place of the picture, as `notes::tab_parts` numbers them: 0 left, 1 centre, 2 right.
+    pub slot: i32,
+    /// The colour ("RRGGBB") of the line under the header or over the footer; "" for no line.
+    pub rule: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -683,6 +697,8 @@ impl Doc {
             footnotes: Vec::new(),
             bookmarks: Vec::new(),
             sections: Vec::new(),
+            header_art: HfArt::default(),
+            footer_art: HfArt::default(),
         }
     }
 

@@ -19,7 +19,7 @@
 //!   checkbox content controls read as ☐/☑. The Kotlin reader dropped equation text; checkbox glyphs it
 //!   kept only as the literal run text Word writes.
 
-use super::{lists, notes, rich_text, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox, Edge};
+use super::{lists, notes, rich_text, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox, Edge, HfArt};
 use crate::xml::{self, esc, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -713,6 +713,17 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     };
     doc.header = part("w:headerReference");
     doc.footer = part("w:footerReference");
+    // The logo and the line of the default header and footer.
+    let art = |tag: &str, header: bool| -> HfArt {
+        let Some(sect) = sect else { return HfArt::default() };
+        let refs: Vec<&Node> = sect.kids(tag).collect();
+        match refs.iter().find(|r| r.attr("w:type") == Some("default")).or_else(|| refs.iter().find(|r| r.attr("w:type") != Some("first"))) {
+            Some(r) => hf_art(&z, &rels, r, header),
+            None => HfArt::default(),
+        }
+    };
+    doc.header_art = art("w:headerReference", true);
+    doc.footer_art = art("w:footerReference", false);
     // Earlier sections: each ending sectPr carries its own header/footer; the model's header/footer are
     // section 0's when there are section breaks, and sections[i] is section i+1's.
     if !section_src.is_empty() {
@@ -782,6 +793,70 @@ fn hf_text(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Nod
     // Tabs stay: they put the text at the left, centre or right (a logo before a tab is not kept).
     let text = text.trim_matches(|c: char| c != '\t' && c.is_whitespace());
     if text.chars().all(|c| c.is_whitespace()) { String::new() } else { text.to_string() }
+}
+
+/// The picture and the line of a header or footer part: the first picture with its tab place, and the line under the
+/// header's last paragraph (or over the footer's first paragraph).
+fn hf_art(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Node, header: bool) -> HfArt {
+    let mut art = HfArt::default();
+    let Some(target) = r.attr("r:id").and_then(|id| rels.get(id)) else { return art };
+    let Some(root) = part_bytes(z, target).and_then(|b| xml::parse(b).ok()) else { return art };
+    let paras = root.all("w:p");
+    // The line: a paragraph border under the header or over the footer.
+    let edge = if header { paras.last().and_then(|p| p.child("w:pPr")?.child("w:pBdr")?.child("w:bottom")) } else { paras.first().and_then(|p| p.child("w:pPr")?.child("w:pBdr")?.child("w:top")) };
+    if let Some(e) = edge {
+        if !matches!(e.attr("w:val"), None | Some("none") | Some("nil")) {
+            let c = e.attr("w:color").unwrap_or("auto");
+            art.rule = if c.len() == 6 && c.chars().all(|ch| ch.is_ascii_hexdigit()) { c.to_uppercase() } else { "000000".to_string() };
+        }
+    }
+    // The part's own relationships ("header1.xml" has "_rels/header1.xml.rels" beside it).
+    let (dir, name) = match target.trim_start_matches('/').rsplit_once('/') { Some((d, n)) => (format!("{d}/"), n.to_string()), None => (String::new(), target.to_string()) };
+    let rels_path = if target.starts_with('/') { format!("{}_rels/{name}.rels", dir) } else { format!("word/{dir}_rels/{name}.rels") };
+    let part_rels: HashMap<String, String> = z
+        .get(&rels_path)
+        .and_then(|b| xml::parse(b).ok())
+        .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
+        .unwrap_or_default();
+    for p in &paras {
+        // Tabs before the picture and in the whole paragraph give its tab place.
+        fn walk<'a>(n: &'a Node, tabs: &mut usize, found: &mut Option<(&'a Node, &'a Node, usize)>, container: Option<&'a Node>, depth: usize) {
+            if depth > 200 { return; }
+            for c in &n.children {
+                match c.name.as_str() {
+                    "w:pPr" | "w:rPr" | "mc:Fallback" => {}
+                    "w:tab" | "w:ptab" => *tabs += 1,
+                    // A tab can also be a tab character in the text.
+                    "w:t" => *tabs += c.text.matches('\t').count(),
+                    "wp:inline" | "wp:anchor" => walk(c, tabs, found, Some(c), depth + 1),
+                    "a:blip" => {
+                        if found.is_none() {
+                            if let Some(cn) = container { *found = Some((c, cn, *tabs)); }
+                        }
+                    }
+                    _ => walk(c, tabs, found, container, depth + 1),
+                }
+            }
+        }
+        let mut tabs = 0;
+        let mut found = None;
+        walk(p, &mut tabs, &mut found, None, 0);
+        let Some((blip, container, before)) = found else { continue };
+        let Some(bytes) = blip.attr("r:embed").and_then(|id| part_rels.get(id)).and_then(|t| {
+            if let Some(abs) = t.strip_prefix('/') { z.get(abs) } else { z.get(&format!("word/{dir}{t}")) }
+        }) else { continue };
+        let cx = container.child("wp:extent").and_then(|e| e.attr("cx")).and_then(|v| v.parse::<f32>().ok());
+        let frac = cx.map(|cx| (cx / TEXT_WIDTH_EMU).clamp(0.01, 1.0)).unwrap_or(0.2);
+        let Some(im) = Image::from_raw(bytes.clone(), frac) else { continue };
+        art.pic = Some(im);
+        art.slot = match tabs {
+            0 => 1,
+            1 => if before == 0 { 0 } else { 2 },
+            _ => before.min(2) as i32,
+        };
+        break;
+    }
+    art
 }
 
 /// A header / footer paragraph as text, with PAGE / NUMPAGES fields (simple or complex) as {PAGE} / {PAGES}.
@@ -2360,14 +2435,41 @@ fn table_xml(m: &Doc, t: &Table) -> String {
 
 /// A header / footer as WordprocessingML paragraphs: centred lines, {PAGE} / {PAGES} as fields.
 fn hf_xml(tag: &str, text: &str, watermark: &str, width_tw: i32) -> String {
+    hf_xml_art(tag, text, watermark, width_tw, &HfArt::default())
+}
+
+/// The place of a header or footer picture in the text: a character the runs turn into the picture.
+const HF_PIC: char = '\u{E000}';
+
+/// A header or footer part with its picture (relationship "rIdHfPic") and its line.
+fn hf_xml_art(tag: &str, text: &str, watermark: &str, width_tw: i32, art: &HfArt) -> String {
     let mut ps = String::new();
-    for line in text.split('\n') {
+    let mut lines: Vec<String> = text.split('\n').map(|l| l.to_string()).collect();
+    if art.pic.is_some() {
+        // The picture goes at the start of the text of its tab place on the first line.
+        let line = &lines[0];
+        let tabs = line.matches('\t').count();
+        let seg = match tabs { 0 => 0, 1 => if art.slot <= 0 { 0 } else { 1 }, n => (art.slot.max(0) as usize).min(n).min(2) };
+        let mut parts: Vec<String> = line.split('\t').map(|p| p.to_string()).collect();
+        parts[seg].insert(0, HF_PIC);
+        lines[0] = parts.join("\t");
+    }
+    let rule = |top: bool| -> String {
+        if art.rule.is_empty() { return String::new(); }
+        let side = if top { "top" } else { "bottom" };
+        format!("<w:pBdr><w:{side} w:val=\"single\" w:color=\"{}\" w:sz=\"4\" w:space=\"6\"/></w:pBdr>", esc(&art.rule))
+    };
+    let n_lines = lines.len();
+    for (k, line) in lines.iter().enumerate() {
+        let line = line.as_str();
+        // The line goes under the header's last paragraph and over the footer's first.
+        let bdr = if tag == "hdr" && k + 1 == n_lines { rule(false) } else if tag == "ftr" && k == 0 { rule(true) } else { String::new() };
         // Text at tab stops: left, then centre and right stops, as notes::tab_parts reads it back.
         match line.matches('\t').count() {
-            0 => ps.push_str("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>"),
-            1 => ps.push_str(&format!("<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:pos=\"{width_tw}\"/></w:tabs></w:pPr>")),
+            0 => ps.push_str(&format!("<w:p><w:pPr>{bdr}<w:jc w:val=\"center\"/></w:pPr>")),
+            1 => ps.push_str(&format!("<w:p><w:pPr>{bdr}<w:tabs><w:tab w:val=\"right\" w:pos=\"{width_tw}\"/></w:tabs></w:pPr>")),
             _ => ps.push_str(&format!(
-                "<w:p><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"{}\"/><w:tab w:val=\"right\" w:pos=\"{width_tw}\"/></w:tabs></w:pPr>",
+                "<w:p><w:pPr>{bdr}<w:tabs><w:tab w:val=\"center\" w:pos=\"{}\"/><w:tab w:val=\"right\" w:pos=\"{width_tw}\"/></w:tabs></w:pPr>",
                 width_tw / 2
             )),
         }
@@ -2382,25 +2484,43 @@ fn hf_xml(tag: &str, text: &str, watermark: &str, width_tw: i32) -> String {
                 (None, None) => break,
             };
             if at > 0 {
-                ps.push_str(&hf_run(&rest[..at]));
+                ps.push_str(&hf_run_art(&rest[..at], art, width_tw));
             }
             ps.push_str(&format!("<w:fldSimple w:instr=\" {instr} \"><w:r><w:t>1</w:t></w:r></w:fldSimple>"));
             rest = &rest[at + tok.len()..];
         }
         if !rest.is_empty() {
-            ps.push_str(&hf_run(rest));
+            ps.push_str(&hf_run_art(rest, art, width_tw));
         }
         ps.push_str("</w:p>");
     }
     let mark = if trim(watermark).is_empty() { String::new() } else { watermark_xml(watermark) };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:{tag} xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
-         xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\">{mark}{ps}</w:{tag}>"
+         xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" \
+         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
+         xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+         xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">{mark}{ps}</w:{tag}>"
     )
 }
 
 /// Word's text watermark: a WordArt shape behind the text, silver and half transparent, at 315°.
 /// A header or footer run, with its tabs as Word tabs.
+/// A header or footer run in which HF_PIC becomes the picture of `art`.
+fn hf_run_art(t: &str, art: &HfArt, width_tw: i32) -> String {
+    let Some(im) = art.pic.as_ref().filter(|_| t.contains(HF_PIC)) else { return hf_run(t) };
+    let cx = ((width_tw as f32 * 635.0) * im.frac.clamp(0.01, 1.0)).round() as i64;
+    let cy = (cx as f32 / image_aspect(im).max(0.01)).round() as i64;
+    let draw = format!(
+        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"9001\" name=\"Logo\"/>\
+         <a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Logo\"/><pic:cNvPicPr/></pic:nvPicPr>\
+         <pic:blipFill><a:blip r:embed=\"rIdHfPic\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+         <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+    );
+    t.split(HF_PIC).map(|p| if p.is_empty() { String::new() } else { hf_run(p) }).collect::<Vec<_>>().join(&draw)
+}
+
 fn hf_run(t: &str) -> String {
     let inner = t.split('\t').map(|p| if p.is_empty() { String::new() } else { format!("<w:t xml:space=\"preserve\">{}</w:t>", esc(p)) }).collect::<Vec<_>>().join("<w:tab/>");
     format!("<w:r>{inner}</w:r>")
@@ -2551,8 +2671,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let breaks = m.paras.iter().filter(|p| p.section_break).count();
     let n_sec = sec_heads.len().max(breaks + 1);
     let multi_sec = n_sec > 1;
-    let has_header = sec_heads.iter().any(|h| !trim(h.0).is_empty()) || !trim(&m.watermark).is_empty();
-    let has_footer = sec_heads.iter().any(|h| !trim(h.1).is_empty());
+    let art_used = |a: &HfArt| !multi_sec && (a.pic.is_some() || !a.rule.is_empty());
+    let has_header = sec_heads.iter().any(|h| !trim(h.0).is_empty()) || !trim(&m.watermark).is_empty() || art_used(&m.header_art);
+    let has_footer = sec_heads.iter().any(|h| !trim(h.1).is_empty()) || art_used(&m.footer_art);
     let first = m.first_page;
     let comments: Vec<&Comment> = m.comments.iter().filter(|c| c.para.is_some_and(|i| i < m.paras.len())).collect();
     let ln_num = if m.looks.page.line_numbers { "<w:lnNumType w:countBy=\"1\" w:restart=\"newPage\"/>" } else { "" };
@@ -2591,6 +2712,14 @@ pub fn write(m: &Doc) -> Vec<u8> {
         let e = image_ext(im);
         if e != "png" && e != "jpeg" && !exts.contains(&e) {
             exts.push(e);
+        }
+    }
+    for a in [&m.header_art, &m.footer_art] {
+        if let Some(im) = a.pic.as_ref().filter(|_| !multi_sec) {
+            let e = image_ext(im);
+            if e != "png" && e != "jpeg" && !exts.contains(&e) {
+                exts.push(e);
+            }
         }
     }
     for e in &exts {
@@ -2938,10 +3067,23 @@ pub fn write(m: &Doc) -> Vec<u8> {
     }
     let tw = (m.looks.page.text_width() * 20.0).round() as i32;
     if !multi_sec && has_header {
-        put!("word/header1.xml", hf_xml("hdr", &m.header, &m.watermark, tw));
+        put!("word/header1.xml", hf_xml_art("hdr", &m.header, &m.watermark, tw, &m.header_art));
     }
     if !multi_sec && has_footer {
-        put!("word/footer1.xml", hf_xml("ftr", &m.footer, "", tw));
+        put!("word/footer1.xml", hf_xml_art("ftr", &m.footer, "", tw, &m.footer_art));
+    }
+    // A header or footer picture is a part of its own, named in the header's or footer's relationships.
+    for (part, a, name) in [("header1", &m.header_art, "hdrpic"), ("footer1", &m.footer_art, "ftrpic")] {
+        let Some(im) = a.pic.as_ref() else { continue };
+        if multi_sec || (part == "header1" && !has_header) || (part == "footer1" && !has_footer) {
+            continue;
+        }
+        let ext = image_ext(im);
+        put!(&format!("word/_rels/{part}.xml.rels"), format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+             <Relationship Id=\"rIdHfPic\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/{name}.{ext}\"/></Relationships>"
+        ));
+        entries.push((format!("word/media/{name}.{ext}"), im.bytes.clone()));
     }
     if multi_sec {
         for i in 0..n_sec {
@@ -3075,6 +3217,64 @@ mod tests {
         let back = read(&write(&d), false, false).unwrap();
         assert_eq!(back.header, d.header);
         assert_eq!(back.footer, d.footer);
+    }
+
+    /// The Virek kit's header has a logo picture before a tab and a thin line under it; its footer has a line over it. The
+    /// app showed neither. Both are read, with the logo's tab place, and kept through a save.
+    #[test]
+    fn header_logo_and_lines_are_kept() {
+        let w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+            xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+            xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
+            xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"";
+        let hdr = format!(
+            "<w:hdr {w}><w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:color=\"D9D5CB\" w:sz=\"4\" w:space=\"8\"/></w:pBdr>\
+             <w:tabs><w:tab w:val=\"right\" w:pos=\"9638\"/></w:tabs></w:pPr>\
+             <w:r><w:drawing><wp:inline><wp:extent cx=\"1114425\" cy=\"171450\"/><a:graphic><a:graphicData><a:blip r:embed=\"rId0\"/>\
+             </a:graphicData></a:graphic></wp:inline></w:drawing></w:r><w:r><w:t xml:space=\"preserve\">\tVS-PRO</w:t></w:r></w:p></w:hdr>"
+        );
+        let ftr = format!("<w:ftr {w}><w:p><w:pPr><w:pBdr><w:top w:val=\"single\" w:color=\"auto\" w:sz=\"4\"/></w:pBdr></w:pPr><w:r><w:t>Virek</w:t></w:r></w:p></w:ftr>");
+        let body = "<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rH\"/>\
+            <w:footerReference w:type=\"default\" r:id=\"rF\"/></w:sectPr>";
+        let rels = "<Relationship Id=\"rH\" Target=\"header1.xml\"/><Relationship Id=\"rF\" Target=\"footer1.xml\"/>";
+        let hrels = "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+            <Relationship Id=\"rId0\" Target=\"media/logo.png\"/></Relationships>";
+        // make_docx takes text parts; the picture is added to the package afterwards.
+        let base = make_docx(body, &[("word/header1.xml", &hdr), ("word/footer1.xml", &ftr), ("word/_rels/header1.xml.rels", hrels)], rels);
+        let mut zin = zip::ZipArchive::new(Cursor::new(base)).unwrap();
+        let mut zout = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..zin.len() {
+            let mut f = zin.by_index(i).unwrap();
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            let name = f.name().unwrap().to_string();
+            zout.start_file(name, opts).unwrap();
+            zout.write_all(&b).unwrap();
+        }
+        zout.start_file("word/media/logo.png", opts).unwrap();
+        zout.write_all(&tiny_png()).unwrap();
+        let bytes = zout.finish().unwrap().into_inner();
+        let d = read(&bytes, false, false).unwrap();
+        assert_eq!(d.header, "\tVS-PRO");
+        let pic = d.header_art.pic.as_ref().expect("header logo");
+        assert_eq!(pic.bytes, tiny_png());
+        assert!((pic.frac - 1_114_425.0 / TEXT_WIDTH_EMU).abs() < 0.001);
+        assert_eq!(d.header_art.slot, 0);
+        assert_eq!(d.header_art.rule, "D9D5CB");
+        assert!(d.footer_art.pic.is_none());
+        assert_eq!(d.footer_art.rule, "000000");
+        let back = read(&write(&d), false, false).unwrap();
+        assert_eq!(back.header, d.header);
+        assert_eq!(back.header_art.slot, 0);
+        assert_eq!(back.header_art.rule, "D9D5CB");
+        assert_eq!(back.header_art.pic.as_ref().map(|p| p.bytes.clone()), Some(tiny_png()));
+        assert_eq!(back.footer_art.rule, "000000");
+        // A picture with no text after it is still kept.
+        let mut only = d.clone();
+        only.header = String::new();
+        let back = read(&write(&only), false, false).unwrap();
+        assert!(back.header_art.pic.is_some());
     }
 
     /// Each table line as the file draws it (the Virek kit: a dark 1 pt top rule, light lines inside, no outer sides), kept
