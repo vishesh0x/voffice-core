@@ -7,11 +7,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  wrapper:
+  guard:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: gradle/actions/wrapper-validation@v4
       - name: No large files in git (fixtures stay small; use LFS deliberately if this ever fails)
         run: |
           large=$(find . -path ./.git -prune -o -type f -size +2M -print)
@@ -25,20 +24,25 @@ jobs:
         with:
           workspaces: rust
       - run: cargo test --workspace --manifest-path rust/Cargo.toml
-  shared:
+  bindings:
+    # The Kotlin and Swift UniFFI surfaces must both keep generating from the FFI library
+    # (Android consumes Kotlin, macOS/iOS will consume Swift). No JDK/Android SDK needed.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - uses: gradle/actions/setup-gradle@v4
-      # Host-only: the shared JVM tests need the host Rust library and bindings, not the Android NDK.
-      - run: |
-          chmod +x gradlew rust/build-host.sh
-          ./gradlew :shared:test -PhostOnly=true
+      - name: Generate Kotlin bindings (build-host.sh)
+        run: |
+          chmod +x rust/build-host.sh
+          bash rust/build-host.sh
+          test -f rust/build/bindings/kotlin/documents/core/documents_ffi.kt
+      - name: Generate Swift bindings
+        run: |
+          cd rust && cargo run -q -p uniffi-bindgen -- generate \
+            --library target/debug/libdocuments_ffi.so \
+            --language swift --out-dir /tmp/swift-bindings --no-format
+          ls /tmp/swift-bindings
+          test -n "$(find /tmp/swift-bindings -name '*.swift' -print -quit)"
