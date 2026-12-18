@@ -41,3 +41,33 @@ fn mostly_utf8_keeps_its_letters() {
     // Text with no valid UTF-8 sequence at all is still Windows-1252.
     assert_eq!(decode_text(&[b'c', b'a', b'f', 0xE9, b' ', 0xE8]), "café è");
 }
+
+use documents_core::core_more::{read_text_doc, TextPara};
+
+fn texts(paras: &[TextPara]) -> Vec<String> {
+    paras.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect()
+}
+
+// T8, T9, T10: CRLF, LF, a lone CR and U+2028 / U+2029 all end a line, in text and in Markdown.
+#[test]
+fn every_line_end_starts_a_line() {
+    let cr = decode_text(fixture!("cr-only.txt"));
+    assert_eq!(texts(&read_text_doc(&cr, false).0), ["first", "second", "third", ""]);
+    assert_eq!(texts(&read_text_doc(&cr, true).0), ["first", "second", "third"]);
+    let mixed = decode_text(fixture!("mixed-ends.txt"));
+    assert_eq!(texts(&read_text_doc(&mixed, false).0), ["one", "two", "three", "four", "five", "six", ""]);
+    // A CRLF pair is one line end, not two.
+    assert_eq!(texts(&read_text_doc("a\r\n\r\nb", false).0), ["a", "", "b"]);
+}
+
+// T11: empty files, a BOM alone and line ends alone open as empty paragraphs and never fail.
+#[test]
+fn empty_text_files_open() {
+    for f in [fixture!("empty.txt"), fixture!("bom-only.txt"), fixture!("only-line-ends.txt")] {
+        let s = decode_text(f);
+        let (plain, _) = read_text_doc(&s, false);
+        assert!(texts(&plain).iter().all(|t| t.is_empty()), "{s:?}");
+        let (md, notes) = read_text_doc(&s, true);
+        assert!(md.is_empty() && notes.is_empty());
+    }
+}

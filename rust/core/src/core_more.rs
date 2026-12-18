@@ -1021,11 +1021,38 @@ fn footnote_ref(chars: &[char], k: usize) -> Option<(i32, usize)> {
     n.parse::<i32>().ok().map(|n| (n, j + 1 - k))
 }
 
+/// The lines of a text file. A line ends at CRLF, LF, a lone CR (old Mac files) or the Unicode line and
+/// paragraph separators (U+2028, U+2029), so a file with any of these does not open as one long paragraph.
+pub fn text_lines(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut it = text.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        match c {
+            '\n' | '\u{2028}' | '\u{2029}' => {
+                out.push(&text[start..i]);
+                start = i + c.len_utf8();
+            }
+            '\r' => {
+                out.push(&text[start..i]);
+                start = i + 1;
+                if let Some(&(_, '\n')) = it.peek() {
+                    it.next();
+                    start += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
 /// `Docx.readText` after decoding: plain text lines (long ones cut, marked joined) or Markdown.
 /// Returns the paragraphs and the footnote texts.
 pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>) {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let lines = text_lines(text);
     if !markdown {
         let paras = lines
             .iter()
