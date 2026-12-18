@@ -225,6 +225,19 @@ pub struct SparklineRec {
     pub markers: bool,
 }
 
+/// A picture over the grid (a logo and the like): top-left at cell (row, col) plus dx/dy; lengths in EMU (914400 to the inch).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct SheetPicRec {
+    pub row: u32,
+    pub col: u32,
+    pub dx: i64,
+    pub dy: i64,
+    pub cx: i64,
+    pub cy: i64,
+    pub data: Vec<u8>,
+    pub ext: String,
+}
+
 /// A cell note (comment) on a sheet. (The PDF `CommentRec` is a different record.)
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct SheetCommentRec {
@@ -606,6 +619,16 @@ impl SheetEngine {
         self.with(|s| s.sparklines = list.into_iter().map(|sp| core::Sparkline {
             r: sp.r, c: sp.c, kind: sp.kind.min(2), r1: sp.r1.min(sp.r2), c1: sp.c1.min(sp.c2),
             r2: sp.r1.max(sp.r2), c2: sp.c1.max(sp.c2), color: sp.color, markers: sp.markers }).collect())
+    }
+
+    /// Pictures over the grid.
+    pub fn pictures(&self) -> Vec<SheetPicRec> {
+        self.with(|s| s.pictures.iter().map(|p| SheetPicRec { row: p.row, col: p.col, dx: p.dx, dy: p.dy, cx: p.cx, cy: p.cy, data: p.data.clone(), ext: p.ext.clone() }).collect())
+    }
+    /// Replaces the pictures; one with no size or no bytes is dropped.
+    pub fn set_pictures(&self, list: Vec<SheetPicRec>) {
+        self.with(|s| s.pictures = list.into_iter().filter(|p| p.cx > 0 && p.cy > 0 && !p.data.is_empty()).map(|p| core::SheetPic {
+            row: p.row, col: p.col, dx: p.dx.max(0), dy: p.dy.max(0), cx: p.cx, cy: p.cy, data: p.data, ext: p.ext }).collect())
     }
 
     /// The workbook names this sheet evaluates with (the same list on every sheet of a workbook).

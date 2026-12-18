@@ -6,7 +6,7 @@
 //! Everything else in a loaded file (other chart kinds, images, threaded comments…) is not kept when saved again.
 
 use crate::refs::{col_name, parse_ref, ref_name};
-use crate::sheet::{Border, CellFmt, ChartSpec, Sheet};
+use crate::sheet::{Border, CellFmt, ChartSpec, Sheet, SheetPic};
 use crate::value::{parse_number, Value};
 use crate::xml::{self, esc, Node};
 use std::collections::HashMap;
@@ -231,6 +231,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             read_comments(&mut pkg, &target, &mut sh);
             read_sparklines(&doc, &theme, &mut sh);
             read_charts(&mut pkg, &target, &mut sh);
+            read_pictures(&mut pkg, &target, &mut sh);
         }
         sheets.push(sh);
     }
@@ -874,6 +875,85 @@ fn read_charts(pkg: &mut Pkg, sheet_path: &str, sh: &mut Sheet) {
     }
 }
 
+/// Column width in EMU (Excel's default column is 8.43 characters, about 64 px).
+fn col_emu(sh: &Sheet, c: u32) -> i64 {
+    let chars = sh.col_width(c).unwrap_or(8.43);
+    ((chars * 7.0 + 5.0).round() as i64) * 9525
+}
+
+/// Row height in EMU (the default row is 15 pt).
+fn row_emu(sh: &Sheet, r: u32) -> i64 {
+    (sh.row_heights.get(&r).copied().unwrap_or(15.0) * 12700.0) as i64
+}
+
+/// (col, colOff, row, rowOff) of an anchor's `from` or `to` element.
+fn anchor_cell(n: &Node) -> (u32, i64, u32, i64) {
+    let num = |tag: &str| n.all_local(tag).first().map(|v| v.text.trim().to_string()).unwrap_or_default();
+    (num("col").parse().unwrap_or(0), num("colOff").parse().unwrap_or(0), num("row").parse().unwrap_or(0), num("rowOff").parse().unwrap_or(0))
+}
+
+/// Reads the pictures of a sheet's drawing (one-cell, two-cell and absolute anchors). Charts are read by `read_charts`.
+fn read_pictures(pkg: &mut Pkg, sheet_path: &str, sh: &mut Sheet) {
+    let Some(sheet_xml) = pkg.xml(sheet_path) else { return };
+    let Some(draw_id) = sheet_xml.all_local("drawing").first().and_then(|d| d.attr_local("id")).map(str::to_string) else { return };
+    let Some(draw_path) = rels_of(pkg, sheet_path).get(&draw_id).cloned() else { return };
+    let Some(drawing) = pkg.xml(&draw_path) else { return };
+    let drels = rels_of(pkg, &draw_path);
+    let local = |n: &Node| n.name.rsplit(':').next().unwrap_or("").to_string();
+    for anchor in &drawing.children {
+        let kind = local(anchor);
+        if !matches!(kind.as_str(), "oneCellAnchor" | "twoCellAnchor" | "absoluteAnchor") {
+            continue;
+        }
+        let Some(pic) = anchor.children.iter().find(|c| local(c) == "pic") else { continue };
+        let Some(path) = pic.all_local("blip").first().and_then(|b| b.attr_local("embed")).and_then(|id| drels.get(id)).cloned() else { continue };
+        let Some(data) = pkg.get(&path) else { continue };
+        let ext = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
+        let ext_node = anchor.children.iter().find(|c| local(c) == "ext");
+        let size = |n: Option<&Node>| n.map(|e| (e.attr("cx").and_then(|v| v.parse().ok()).unwrap_or(0i64), e.attr("cy").and_then(|v| v.parse().ok()).unwrap_or(0i64)));
+        let xfrm = pic.all_local("xfrm").first().and_then(|x| x.all_local("ext").first().copied()).and_then(|e| size(Some(e))).filter(|s| s.0 > 0 && s.1 > 0);
+        let from = anchor.children.iter().find(|c| local(c) == "from").map(anchor_cell);
+        let (col, dx, row, dy) = match (kind.as_str(), from) {
+            ("absoluteAnchor", _) | (_, None) => {
+                let pos = anchor.children.iter().find(|c| local(c) == "pos");
+                let x: i64 = pos.and_then(|p| p.attr("x")).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let y: i64 = pos.and_then(|p| p.attr("y")).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let (mut c, mut rx) = (0u32, x);
+                while c < 16384 && rx >= col_emu(sh, c) {
+                    rx -= col_emu(sh, c);
+                    c += 1;
+                }
+                let (mut r, mut ry) = (0u32, y);
+                while r < 1_048_576 && ry >= row_emu(sh, r) {
+                    ry -= row_emu(sh, r);
+                    r += 1;
+                }
+                (c, rx, r, ry)
+            }
+            (_, Some(f)) => f,
+        };
+        let (cx, cy) = match kind.as_str() {
+            "twoCellAnchor" => {
+                let to = anchor.children.iter().find(|c| local(c) == "to").map(anchor_cell);
+                match (to, xfrm) {
+                    (Some((c2, dx2, r2, dy2)), _) if c2 >= col && r2 >= row => {
+                        let w: i64 = (col..c2).map(|c| col_emu(sh, c)).sum::<i64>() - dx + dx2;
+                        let h: i64 = (row..r2).map(|r| row_emu(sh, r)).sum::<i64>() - dy + dy2;
+                        (w.max(1), h.max(1))
+                    }
+                    (_, Some(x)) => x,
+                    _ => continue,
+                }
+            }
+            _ => match size(ext_node).filter(|s| s.0 > 0 && s.1 > 0).or(xfrm) {
+                Some(s) => s,
+                None => continue,
+            },
+        };
+        sh.pictures.push(SheetPic { row, col, dx, dy, cx, cy, data, ext });
+    }
+}
+
 // ------------------------------------------------------------------ writing
 
 const HDR: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
@@ -1093,13 +1173,20 @@ pub fn chart_xml(sheet_name: &str, spec: &ChartSpec) -> String {
     format!("{HDR}<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"{NS_R}\"><c:chart>{title}<c:plotArea><c:layout/>{plot}{ax}</c:plotArea><c:legend><c:legendPos val=\"b\"/></c:legend><c:plotVisOnly val=\"1\"/></c:chart></c:chartSpace>")
 }
 
-fn drawing_xml(count: usize, first_row: u32, col: u32) -> String {
+fn drawing_xml(count: usize, first_row: u32, col: u32, pics: &[SheetPic]) -> String {
     let mut s = format!("{HDR}<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"{NS_R}\">");
     for k in 0..count as u32 {
         let r0 = first_row + k * 17;
         s += &format!("<xdr:twoCellAnchor><xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{r0}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>", col + 8, r0 + 16);
         s += &format!("<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm>", k + 2, k + 1);
         s += &format!("<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart r:id=\"rId{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>", k + 1);
+    }
+    // Pictures come after the charts; their relationship ids follow the charts' ids.
+    for (k, p) in pics.iter().enumerate() {
+        let id = count + k + 1;
+        s += &format!("<xdr:oneCellAnchor><xdr:from><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:from><xdr:ext cx=\"{}\" cy=\"{}\"/>", p.col, p.dx, p.row, p.dy, p.cx, p.cy);
+        s += &format!("<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{}\" name=\"Picture {}\"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"rId{id}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>", count + k + 2, k + 1);
+        s += &format!("<xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>", p.cx, p.cy);
     }
     s + "</xdr:wsDr>"
 }
@@ -1504,7 +1591,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     }
     types += &ct("/xl/styles.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
     for (si, s) in wb.sheets.iter().enumerate() {
-        if !s.charts.is_empty() {
+        if !s.charts.is_empty() || !s.pictures.is_empty() {
             types += &ct(&format!("/xl/drawings/drawing{}.xml", si + 1), "application/vnd.openxmlformats-officedocument.drawing+xml");
         }
         if !s.comments.is_empty() {
@@ -1513,6 +1600,12 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     }
     for i in 1..=cn {
         types += &ct(&format!("/xl/charts/chart{i}.xml"), "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
+    }
+    let mut pic_exts: Vec<String> = wb.sheets.iter().flat_map(|s| s.pictures.iter().map(|p| pic_ext(&p.ext))).collect();
+    pic_exts.sort();
+    pic_exts.dedup();
+    for e in &pic_exts {
+        types += &format!("<Default Extension=\"{e}\" ContentType=\"{}\"/>", pic_mime(e));
     }
     types += "</Types>";
     put("[Content_Types].xml", &types)?;
@@ -1582,15 +1675,16 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     put("xl/styles.xml", &format!("{HDR}{}", styles_xml(&xfs, &fills, &dxfs)))?;
     for (si, s) in wb.sheets.iter().enumerate() {
         let max_c = s.cols().max(s.fmt_entries().iter().map(|e| e.1 + 1).max().unwrap_or(0));
-        let drawing_id = if s.charts.is_empty() { None } else { Some("rId1") };
+        let has_drawing = !s.charts.is_empty() || !s.pictures.is_empty();
+        let drawing_id = if has_drawing { Some("rId1") } else { None };
         let legacy_id = if s.comments.is_empty() { None } else { Some("rId3") };
         put(
             &format!("xl/worksheets/sheet{}.xml", si + 1),
             &worksheet_xml(s, &wb.sheets, &xfs, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id),
         )?;
-        if !s.charts.is_empty() || !s.comments.is_empty() {
+        if has_drawing || !s.comments.is_empty() {
             let mut rels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
-            if !s.charts.is_empty() {
+            if has_drawing {
                 rels += &format!("<Relationship Id=\"rId1\" Type=\"{NS_R}/drawing\" Target=\"../drawings/drawing{}.xml\"/>", si + 1);
             }
             if !s.comments.is_empty() {
@@ -1603,11 +1697,14 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
             put(&format!("xl/comments{}.xml", si + 1), &comments_xml(s))?;
             put(&format!("xl/drawings/vmlDrawing{}.vml", si + 1), &vml_xml(s))?;
         }
-        if !s.charts.is_empty() {
-            put(&format!("xl/drawings/drawing{}.xml", si + 1), &drawing_xml(s.charts.len(), 1, max_c + 1))?;
+        if has_drawing {
+            put(&format!("xl/drawings/drawing{}.xml", si + 1), &drawing_xml(s.charts.len(), 1, max_c + 1, &s.pictures))?;
             let mut drels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
             for k in 0..s.charts.len() {
                 drels += &format!("<Relationship Id=\"rId{}\" Type=\"{NS_R}/chart\" Target=\"../charts/chart{}.xml\"/>", k + 1, chart_no[&(si, k)]);
+            }
+            for (k, p) in s.pictures.iter().enumerate() {
+                drels += &format!("<Relationship Id=\"rId{}\" Type=\"{NS_R}/image\" Target=\"../media/s{}p{}.{}\"/>", s.charts.len() + k + 1, si + 1, k + 1, pic_ext(&p.ext));
             }
             put(&format!("xl/drawings/_rels/drawing{}.xml.rels", si + 1), &(drels + "</Relationships>"))?;
             for (k, spec) in s.charts.iter().enumerate() {
@@ -1615,8 +1712,32 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
             }
         }
     }
+    drop(put);
+    for (si, s) in wb.sheets.iter().enumerate() {
+        for (k, p) in s.pictures.iter().enumerate() {
+            z.start_file(format!("xl/media/s{}p{}.{}", si + 1, k + 1, pic_ext(&p.ext)), opts).map_err(|e| e.to_string())?;
+            z.write_all(&p.data).map_err(|e| e.to_string())?;
+        }
+    }
     let cur = z.finish().map_err(|e| e.to_string())?;
     Ok(cur.into_inner())
+}
+
+/// A safe file extension for a picture part ("jpg" becomes "jpeg"; anything unknown becomes "png").
+fn pic_ext(ext: &str) -> String {
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "jpeg".into(),
+        e @ ("png" | "gif" | "bmp" | "tiff" | "webp" | "emf" | "wmf") => e.into(),
+        _ => "png".into(),
+    }
+}
+
+fn pic_mime(ext: &str) -> String {
+    match ext {
+        "emf" => "image/x-emf".into(),
+        "wmf" => "image/x-wmf".into(),
+        e => format!("image/{e}"),
+    }
 }
 
 #[cfg(test)]

@@ -142,6 +142,20 @@ impl ChartSpec {
     }
 }
 
+/// A picture that floats over the grid, such as a logo. The top-left corner is at cell (`row`, `col`) plus `dx`/`dy`;
+/// all lengths are in EMU (914400 to the inch). `ext` is the file type ("png", "jpeg", ...).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SheetPic {
+    pub row: u32,
+    pub col: u32,
+    pub dx: i64,
+    pub dy: i64,
+    pub cx: i64,
+    pub cy: i64,
+    pub data: Vec<u8>,
+    pub ext: String,
+}
+
 /// Data behind a chart: category labels and named series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartData {
@@ -155,6 +169,8 @@ pub struct Sheet {
     cells: CellMap<String>,
     fmts: CellMap<CellFmt>,
     pub charts: Vec<ChartSpec>,
+    /// Pictures over the grid (a logo and the like).
+    pub pictures: Vec<SheetPic>,
     /// Column widths that differ from the default, in characters of the default font (Excel's unit).
     col_widths: HashMap<u32, f32>,
     /// Frozen rows at the top and columns at the left (they stay in view while scrolling).

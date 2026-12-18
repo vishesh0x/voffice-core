@@ -211,3 +211,50 @@ fn merged_cells_round_trip_and_move_with_rows_and_columns() {
     s.delete_row(5); // A5:A7 shrinks to a single cell and goes
     assert_eq!(s.merges, vec![[2, 1, 2, 6]]);
 }
+
+/// A logo in a one-cell anchor (as the Virek invoices have it) is read with its cell, size and bytes,
+/// and a save writes it back. Before, the picture was dropped on read.
+#[test]
+fn sheet_logo_picture_is_kept() {
+    let png: Vec<u8> = b"\x89PNG\r\n\x1a\nfake-image-bytes".to_vec();
+    let parts: Vec<(&str, Vec<u8>)> = vec![
+        ("xl/workbook.xml", br#"<workbook xmlns="m" xmlns:r="r"><sheets><sheet name="Invoice" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_vec()),
+        ("xl/_rels/workbook.xml.rels", br#"<Relationships><Relationship Id="rId1" Type="x" Target="/xl/worksheets/sheet1.xml"/></Relationships>"#.to_vec()),
+        ("xl/worksheets/sheet1.xml", br#"<worksheet xmlns:r="r"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c></row></sheetData><drawing r:id="rId1"/></worksheet>"#.to_vec()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", br#"<Relationships><Relationship Type="d" Target="/xl/drawings/drawing1.xml" Id="rId1"/></Relationships>"#.to_vec()),
+        ("xl/drawings/drawing1.xml", br#"<wsDr xmlns="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><oneCellAnchor><from><col>1</col><colOff>0</colOff><row>1</row><rowOff>0</rowOff></from><ext cx="1676400" cy="257175"/><pic><nvPicPr><cNvPr id="1" name="Image 1"/><cNvPicPr/></nvPicPr><blipFill><a:blip xmlns:a="a" xmlns:r="r" r:embed="rId1"/></blipFill><spPr/></pic><clientData/></oneCellAnchor></wsDr>"#.to_vec()),
+        ("xl/drawings/_rels/drawing1.xml.rels", br#"<Relationships><Relationship Type="i" Target="/xl/media/image1.png" Id="rId1"/></Relationships>"#.to_vec()),
+        ("xl/media/image1.png", png.clone()),
+    ];
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (n, b) in &parts {
+        z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b).unwrap();
+    }
+    let bytes = z.finish().unwrap().into_inner();
+    let wb = xlsx::read(&bytes).unwrap();
+    let p = &wb.sheets[0].pictures;
+    assert_eq!(p.len(), 1, "the logo must be read");
+    assert_eq!((p[0].row, p[0].col, p[0].cx, p[0].cy), (1, 1, 1676400, 257175));
+    assert_eq!(p[0].data, png);
+    assert_eq!(p[0].ext, "png");
+    let again = xlsx::read(&xlsx::write(&wb).unwrap()).unwrap();
+    assert_eq!(again.sheets[0].pictures, wb.sheets[0].pictures, "a save must keep the logo");
+}
+
+#[test]
+fn two_cell_picture_and_chart_share_a_drawing() {
+    let mut s = Sheet::named("S");
+    put(&mut s, "A1", "Month");
+    put(&mut s, "B1", "Sales");
+    put(&mut s, "A2", "Jan");
+    put(&mut s, "B2", "5");
+    s.charts.push(ChartSpec { kind: 0, r1: 0, c1: 0, r2: 1, c2: 1, header: true, title: "T".into() });
+    s.pictures.push(documents_core::SheetPic { row: 3, col: 2, dx: 9525, dy: 0, cx: 914400, cy: 457200, data: vec![1, 2, 3], ext: "jpg".into() });
+    let wb = xlsx::read(&xlsx::write(&Workbook { sheets: vec![s] }).unwrap()).unwrap();
+    assert_eq!(wb.sheets[0].charts.len(), 1);
+    let p = &wb.sheets[0].pictures;
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].row, p[0].col, p[0].dx, p[0].cx, p[0].cy), (3, 2, 9525, 914400, 457200));
+    assert_eq!(p[0].ext, "jpeg");
+}

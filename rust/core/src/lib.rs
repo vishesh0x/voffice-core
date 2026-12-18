@@ -44,5 +44,5 @@ mod xml;
 
 pub use book::Book;
 pub use refs::{col_index, col_name, parse_ref, ref_name, rename_sheet_refs, sheet_ref_name};
-pub use sheet::{AutoFilter, Border, CellFmt, ChartData, ChartSpec, CondRule, Sheet, Sparkline, Validation};
+pub use sheet::{AutoFilter, Border, CellFmt, ChartData, ChartSpec, CondRule, Sheet, SheetPic, Sparkline, Validation};
 pub use value::Value;
