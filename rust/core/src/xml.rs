@@ -131,6 +131,22 @@ fn to_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
 pub const MAX_DEPTH: usize = 256;
 
 pub fn parse(bytes: &[u8]) -> Result<Node, String> {
+    parse_with(bytes, false)
+}
+
+/// Like [parse], but a part that is cut short or damaged keeps what was read before the damage: the elements still
+/// open are closed at that point. For readers that show what they can of a damaged file (slides). Err only when no
+/// element was read at all.
+pub fn parse_lenient(bytes: &[u8]) -> Result<Node, String> {
+    parse_with(bytes, true)
+}
+
+/// A character XML 1.0 allows in text (a saved file with any other is refused by Office).
+fn xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+}
+
+fn parse_with(bytes: &[u8], lenient: bool) -> Result<Node, String> {
     let wide = to_utf8(bytes);
     let bytes = wide.as_deref().unwrap_or(bytes);
     let mut reader = Reader::from_reader(bytes);
@@ -139,8 +155,29 @@ pub fn parse(bytes: &[u8]) -> Result<Node, String> {
     let mut buf = Vec::new();
     // End tags still to come for elements that were closed early at MAX_DEPTH.
     let mut early = 0usize;
+    // Closes the elements still open (a lenient read that stopped early).
+    fn close(stack: &mut Vec<Node>, root: &mut Option<Node>) {
+        while let Some(n) = stack.pop() {
+            match stack.last_mut() {
+                Some(p) => p.push_child(n),
+                None => *root = Some(n),
+            }
+        }
+    }
     loop {
-        match reader.read_event_into(&mut buf).map_err(|e| format!("XML error: {e}"))? {
+        let ev = match reader.read_event_into(&mut buf) {
+            Ok(ev) => ev,
+            Err(e) => {
+                if lenient && (root.is_some() || !stack.is_empty()) {
+                    if root.is_none() {
+                        close(&mut stack, &mut root);
+                    }
+                    break;
+                }
+                return Err(format!("XML error: {e}"));
+            }
+        };
+        match ev {
             Event::Start(e) => {
                 if stack.len() >= MAX_DEPTH {
                     let n = stack.pop().expect("MAX_DEPTH > 0");
@@ -175,13 +212,16 @@ pub fn parse(bytes: &[u8]) -> Result<Node, String> {
             // Since quick-xml 0.38, `&amp;` and `&#38;` arrive as their own events.
             Event::GeneralRef(r) => {
                 if let Some(p) = stack.last_mut() {
-                    let ch = r.resolve_char_ref().map_err(|e| format!("XML error: {e}"))?;
-                    match ch {
-                        Some(c) => p.push_text(c.encode_utf8(&mut [0u8; 4])),
-                        None => match quick_xml::escape::resolve_predefined_entity(&r) {
+                    // A reference to a character that XML does not allow (&#1;, &#xD800;) is shown as U+FFFD instead of
+                    // failing the whole part, as Office does.
+                    match r.resolve_char_ref() {
+                        Ok(Some(c)) if !xml_char(c) => p.push_text("\u{FFFD}"),
+                        Ok(Some(c)) => p.push_text(c.encode_utf8(&mut [0u8; 4])),
+                        Ok(None) => match quick_xml::escape::resolve_predefined_entity(&r) {
                             Some(s) => p.push_text(s),
                             None => p.push_text(&format!("&{};", &*r)),
                         },
+                        Err(_) => p.push_text("\u{FFFD}"),
                     }
                 }
             }
@@ -190,7 +230,12 @@ pub fn parse(bytes: &[u8]) -> Result<Node, String> {
                     p.push_text(&t.xml10_content());
                 }
             }
-            Event::Eof => break,
+            Event::Eof => {
+                if lenient && root.is_none() {
+                    close(&mut stack, &mut root);
+                }
+                break;
+            }
             _ => {}
         }
         buf.clear();
@@ -421,5 +466,34 @@ mod depth_tests {
         let root = parse(xml.as_bytes()).unwrap();
         let ab: Vec<&str> = root.all_local("a").into_iter().chain(root.all_local("b")).map(|n| n.text.as_str()).collect();
         assert_eq!(ab, ["1", "2"]);
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    /// A reference to a character that XML does not allow failed the whole part (a slide disappeared).
+    #[test]
+    fn bad_character_reference_becomes_a_replacement_mark() {
+        let n = parse(b"<a><t>x&#x1;y&#xD800;z</t></a>").unwrap();
+        assert_eq!(n.child("t").unwrap().text, "x\u{FFFD}y\u{FFFD}z");
+    }
+
+    /// A part cut short keeps what came before the cut in the lenient read; the strict read still refuses it.
+    #[test]
+    fn lenient_read_keeps_a_truncated_part() {
+        let cut = b"<sld><tree><sp><t>one</t></sp><sp><t>tw";
+        assert!(parse(cut).is_err());
+        let n = parse_lenient(cut).unwrap();
+        let ts = n.all("t");
+        assert_eq!(ts[0].text, "one");
+        assert_eq!(ts.len(), 2);
+        // Damage in the middle: everything before it.
+        let bad = b"<sld><t>ok</t><t>bad</x></sld>";
+        assert!(parse(bad).is_err());
+        assert_eq!(parse_lenient(bad).unwrap().all("t")[0].text, "ok");
+        assert!(parse_lenient(b"not xml").is_err());
+        assert!(parse_lenient(b"").is_err());
     }
 }
