@@ -98,7 +98,36 @@ fn element(e: &BytesStart) -> Node {
 }
 
 /// Parses a document and returns its root element.
+/// XML written in UTF-16 (a byte-order mark, or "<" with a zero byte beside it), or declared as Windows-1252 or Latin-1 and
+/// not valid UTF-8, as UTF-8, which the parser reads. The XML standard allows these and the old Kotlin readers opened them;
+/// None for UTF-8 text.
+fn to_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (le, body) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (true, rest),
+        [0xFE, 0xFF, rest @ ..] => (false, rest),
+        [b'<', 0, ..] => (true, bytes),
+        [0, b'<', ..] => (false, bytes),
+        _ => {
+            if std::str::from_utf8(bytes).is_ok() {
+                return None;
+            }
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).to_ascii_lowercase();
+            let decl = head.split("?>").next().unwrap_or("");
+            if !["windows-1252", "iso-8859-1", "latin1", "us-ascii", "cp1252"].iter().any(|e| decl.contains(e)) {
+                return None;
+            }
+            return Some(bytes.iter().map(|b| crate::office_logic::cp1252(*b)).collect::<String>().into_bytes());
+        }
+    };
+    let units = body.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) });
+    let text: String = char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')).collect();
+    // The declaration still names UTF-16; the parser reads the bytes as they are, which are now UTF-8.
+    Some(text.replacen("encoding=\"UTF-16\"", "encoding=\"UTF-8\"", 1).replacen("encoding='UTF-16'", "encoding='UTF-8'", 1).into_bytes())
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Node, String> {
+    let wide = to_utf8(bytes);
+    let bytes = wide.as_deref().unwrap_or(bytes);
     let mut reader = Reader::from_reader(bytes);
     let mut stack: Vec<Node> = Vec::new();
     let mut root: Option<Node> = None;
@@ -328,5 +357,26 @@ mod tests {
     fn rejects_garbage() {
         assert!(parse(b"not xml at all").is_err());
         assert!(parse(b"<a><b></a>").is_err());
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::*;
+
+    /// XML in UTF-16 or Windows-1252 (allowed by the standard) opened in the old Kotlin reader; the Rust parser failed on it.
+    #[test]
+    fn utf16_and_windows_1252_xml_are_read() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a><b>wide é 😀</b></a>";
+        let be: Vec<u8> = [0xFEu8, 0xFF].into_iter().chain(xml.encode_utf16().flat_map(|u| u.to_be_bytes())).collect();
+        let le: Vec<u8> = xml.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        for b in [be, le] {
+            let n = parse(&b).unwrap();
+            assert_eq!(n.child("b").unwrap().text, "wide é 😀");
+        }
+        assert!(to_utf8(b"<a/>").is_none());
+        // Windows-1252, as the declaration says.
+        let cp: &[u8] = b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><a><b>\x80 caf\xe9</b></a>";
+        assert_eq!(parse(cp).unwrap().child("b").unwrap().text, "\u{20AC} caf\u{e9}");
     }
 }

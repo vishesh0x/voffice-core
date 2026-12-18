@@ -117,7 +117,7 @@ pub fn format_opens_as_copy(name: &str, format: &str) -> bool {
 }
 
 /// Windows-1252 byte to char (undefined bytes become U+FFFD, as Java's decoder does).
-fn cp1252(b: u8) -> char {
+pub(crate) fn cp1252(b: u8) -> char {
     const HIGH: [char; 32] = [
         '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
         '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}', '\u{017D}', '\u{FFFD}',
