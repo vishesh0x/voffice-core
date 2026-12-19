@@ -306,3 +306,12 @@ fn csv_write_quotes_cr() {
     s.set(0, 1, " lead");
     assert_eq!(csv::write(&s), "\"a\rb\", lead\n");
 }
+
+#[test]
+fn utf16_text_without_bom() {
+    use documents_core::office_logic::decode_text;
+    let le: Vec<u8> = "a,b\n1,2\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    assert_eq!(decode_text(&le), "a,b\n1,2\n");
+    let be: Vec<u8> = "a\tb\n".encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+    assert_eq!(decode_text(&be), "a\tb\n");
+}
