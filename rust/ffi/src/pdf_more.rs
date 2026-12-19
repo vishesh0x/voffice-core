@@ -83,6 +83,13 @@ pub fn pdf_protection_unsupported(input: String) -> Result<bool, CoreError> {
     Ok(core::pdf::unlock(&read(&input)?, "").err().as_deref() == Some(core::pdf::UNSUPPORTED_PROTECTION))
 }
 
+/// True when the file's form has an XFA part (Adobe LiveCycle). With no normal fields, the app says that Voffice
+/// cannot fill it, instead of "no form fields".
+#[uniffi::export]
+pub fn pdf_has_xfa(input: String) -> Result<bool, CoreError> {
+    core::pdf_forms::has_xfa(&read(&input)?).map_err(invalid)
+}
+
 /// A link: `uri` (http, https or mailto only) or `target` page (zero-based, -1 for none).
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct PdfLinkRec {
@@ -521,6 +528,8 @@ mod tests {
         assert!(pdf_protection_unsupported(dir.join("encrypt_pubsec.pdf").to_string_lossy().into()).unwrap());
         assert!(!pdf_protection_unsupported(dir.join("encrypt_aes_256_userpw.pdf").to_string_lossy().into()).unwrap());
         assert!(!pdf_protection_unsupported(dir.join("good_minimal.pdf").to_string_lossy().into()).unwrap());
+        assert!(pdf_has_xfa(dir.join("form_xfa_only.pdf").to_string_lossy().into()).unwrap());
+        assert!(!pdf_has_xfa(dir.join("form_mixed.pdf").to_string_lossy().into()).unwrap());
     }
 
     #[test]
