@@ -81,12 +81,27 @@ pub(crate) fn load(bytes: &[u8]) -> Result<Document, String> {
     load_with(bytes, "")
 }
 
+/// The most bytes one picture may inflate to (a larger one is a decompression bomb, and would stop the app).
+const MAX_PICTURE: usize = 128 << 20;
+
+/// The message when a tool would write a file that lost pages: the file is damaged in a way that the tool cannot mend.
+pub const UNSAFE_SAVE: &str = "Voffice cannot change this file because it is damaged: the result would lose pages. You can still read it";
+
+/// Writes the document, and checks the result: it must open again with the same pages. A damaged page that lopdf
+/// could not read would otherwise vanish from the saved file without a word.
 pub(crate) fn save(mut doc: Document) -> Result<Vec<u8>, String> {
+    let pages: Vec<ObjectId> = doc.get_pages().values().copied().collect();
+    if pages.is_empty() || pages.iter().any(|id| !matches!(doc.objects.get(id), Some(Object::Dictionary(_)))) {
+        return Err(UNSAFE_SAVE.into());
+    }
     doc.prune_objects();
     doc.renumber_objects();
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(err)?;
-    Ok(out)
+    match Document::load_mem(&out) {
+        Ok(back) if back.get_pages().len() == pages.len() => Ok(out),
+        _ => Err(UNSAFE_SAVE.into()),
+    }
 }
 
 /// Removes the encryption (the output opens without a password).
