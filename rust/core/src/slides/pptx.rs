@@ -55,7 +55,23 @@ fn hex(c: i32) -> String {
     format!("{:06X}", c & 0xFF_FFFF)
 }
 fn attr_f(n: &Node, k: &str) -> Option<f32> {
-    n.attr(k).and_then(|v| v.parse().ok())
+    n.attr(k).and_then(ooxml_num)
+}
+/// A number as OOXML writes it. Transitional files use plain numbers (EMU, 1/1000 %). Strict files may also write a
+/// measure with its unit ("1in", "2.54cm", "12pt": ST_UniversalMeasure, given here in EMU) or a percentage
+/// ("62.5%": given in 1/1000 %, the transitional unit). Before, such a shape was dropped.
+fn ooxml_num(v: &str) -> Option<f32> {
+    let v = v.trim();
+    if let Ok(f) = v.parse::<f32>() {
+        return Some(f);
+    }
+    if let Some(p) = v.strip_suffix('%') {
+        return p.trim().parse::<f32>().ok().map(|f| f * 1000.0);
+    }
+    let (n, emu_per) = [("mm", 36_000.0), ("cm", 360_000.0), ("in", 914_400.0), ("pt", 12_700.0), ("pc", 152_400.0), ("pi", 152_400.0)]
+        .iter()
+        .find_map(|(u, e)| v.strip_suffix(u).map(|n| (n, *e)))?;
+    n.trim().parse::<f32>().ok().map(|f| f * emu_per)
 }
 fn attr_i(n: &Node, k: &str) -> Option<i32> {
     n.attr(k).and_then(|v| v.parse().ok())
@@ -640,7 +656,7 @@ impl<'a> Reader<'a> {
     fn xml(&mut self, key: Option<&str>) -> Option<Node> {
         let key = key?;
         if !self.xml_cache.contains_key(key) {
-            let parsed = entry(self.entries, key).and_then(|b| xml::parse(b).ok());
+            let parsed = entry(self.entries, key).and_then(|b| xml::parse_lenient(b).ok()).map(canonical_prefixes);
             self.xml_cache.insert(key.to_string(), parsed);
         }
         self.xml_cache.get(key).cloned().flatten()
@@ -1234,7 +1250,12 @@ impl<'a> Reader<'a> {
                     .and_then(|p| p.child("a:normAutofit"))
                     .and_then(|n| attr_f(n, "fontScale"))
             })
-            .map_or(1.0, |v| v / 100000.0);
+            // PowerPoint shrinks text to 1 to 100 %. A scale of 0, a negative one or one that is not a number is a
+            // damaged file: the text keeps its own size (before: size 0, then the 18 pt fallback for every line).
+            .map_or(1.0, |v| {
+                let f = v / 100000.0;
+                if f.is_finite() && f > 0.0 { f.clamp(0.01, 1.0) } else { 1.0 }
+            });
         let mut lines: Vec<SLine> = Vec::new();
         let mut counters = [0i32; 10];
         let paras: Vec<&Node> = sp.child("p:txBody").map_or(Vec::new(), |b| b.kids("a:p").collect());
@@ -1697,7 +1718,7 @@ impl PptxDoc {
                     rels_dirty = true;
                     continue;
                 }
-                if let Some(root) = entry(&entries, &key).and_then(|b| xml::parse_lenient(b).ok()) {
+                if let Some(root) = entry(&entries, &key).and_then(|b| xml::parse_lenient(b).ok()).map(canonical_prefixes) {
                     slides.push(Src { key, root, id_node: id.clone() });
                 }
             }
@@ -1707,7 +1728,7 @@ impl PptxDoc {
             // are shown in number order, and a save lists them again.
             let mut next_id = 256u32;
             for (i, (_, key)) in found.iter().enumerate() {
-                let Some(root) = entry(&entries, key).and_then(|b| xml::parse_lenient(b).ok()) else { continue };
+                let Some(root) = entry(&entries, key).and_then(|b| xml::parse_lenient(b).ok()).map(canonical_prefixes) else { continue };
                 let rid = format!("rIdVofSlide{}", i + 1);
                 let target = key.strip_prefix("ppt/").map_or_else(|| format!("/{key}"), |t| t.to_string());
                 pres_rels.add(Node::new("Relationship", &[("Id", &rid), ("Type", &format!("{REL_TYPE}/slide")), ("Target", &target)]));
@@ -1952,6 +1973,132 @@ fn slide_size_emu(sz: Option<&Node>) -> (f32, f32) {
 pub const PICTURE_GAP_FILL: i32 = 0xFFE8_E8E8_u32 as i32;
 pub const PICTURE_GAP_LINE: i32 = 0xFF9E_9E9E_u32 as i32;
 
+/// Adds [Content_Types].xml and _rels/.rels when a damaged file had none, so the saved file opens in PowerPoint
+/// (it refuses a package without them). The content types are named from the part names; a list that exists is kept.
+fn repair_package_lists(all: &mut Entries) {
+    if !all.iter().any(|(n, _)| n == "_rels/.rels") {
+        let rels = format!(
+            "{HDR}\n<Relationships xmlns=\"{REL_NS}\"><Relationship Id=\"rId1\" Type=\"{REL_TYPE}/officeDocument\" Target=\"ppt/presentation.xml\"/></Relationships>"
+        );
+        all.push(("_rels/.rels".into(), rels.into_bytes()));
+    }
+    if all.iter().any(|(n, _)| n == "[Content_Types].xml") {
+        return;
+    }
+    const OX: &str = "application/vnd.openxmlformats-officedocument";
+    let defaults = [
+        ("rels", "application/vnd.openxmlformats-package.relationships+xml".to_string()),
+        ("xml", "application/xml".to_string()),
+        ("png", "image/png".to_string()),
+        ("jpeg", "image/jpeg".to_string()),
+        ("jpg", "image/jpeg".to_string()),
+        ("gif", "image/gif".to_string()),
+        ("bmp", "image/bmp".to_string()),
+        ("tiff", "image/tiff".to_string()),
+        ("emf", "image/x-emf".to_string()),
+        ("wmf", "image/x-wmf".to_string()),
+        ("svg", "image/svg+xml".to_string()),
+        ("xlsx", format!("{OX}.spreadsheetml.sheet")),
+        ("bin", format!("{OX}.oleObject")),
+        ("mp4", "video/mp4".to_string()),
+        ("mp3", "audio/mpeg".to_string()),
+    ];
+    let overrides: [(&str, String); 11] = [
+        ("ppt/presentation.xml", format!("{OX}.presentationml.presentation.main+xml")),
+        ("ppt/slides/", format!("{OX}.presentationml.slide+xml")),
+        ("ppt/slideLayouts/", format!("{OX}.presentationml.slideLayout+xml")),
+        ("ppt/slideMasters/", format!("{OX}.presentationml.slideMaster+xml")),
+        ("ppt/notesSlides/", format!("{OX}.presentationml.notesSlide+xml")),
+        ("ppt/notesMasters/", format!("{OX}.presentationml.notesMaster+xml")),
+        ("ppt/theme/", format!("{OX}.theme+xml")),
+        ("ppt/charts/", format!("{OX}.drawingml.chart+xml")),
+        ("ppt/presProps.xml", format!("{OX}.presentationml.presProps+xml")),
+        ("ppt/viewProps.xml", format!("{OX}.presentationml.viewProps+xml")),
+        ("ppt/tableStyles.xml", format!("{OX}.presentationml.tableStyles+xml")),
+    ];
+    let mut ct = format!("{HDR}\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">");
+    for (ext, t) in &defaults {
+        ct.push_str(&format!("<Default Extension=\"{ext}\" ContentType=\"{t}\"/>"));
+    }
+    for (name, _) in all.iter() {
+        if !name.ends_with(".xml") || name.contains("/_rels/") {
+            continue;
+        }
+        let t = overrides.iter().find(|(p, _)| if p.ends_with('/') { name.starts_with(p) && !name[p.len()..].contains('/') } else { name == p });
+        if let Some((_, t)) = t {
+            ct.push_str(&format!("<Override PartName=\"/{}\" ContentType=\"{t}\"/>", xml::esc(name)));
+        }
+    }
+    ct.push_str("</Types>");
+    all.push(("[Content_Types].xml".into(), ct.into_bytes()));
+}
+
+/// The namespaces whose elements the reader knows by a fixed prefix, transitional and Strict.
+const CANONICAL_NS: [(&str, &str); 6] = [
+    ("http://schemas.openxmlformats.org/presentationml/2006/main", "p"),
+    ("http://purl.oclc.org/ooxml/presentationml/main", "p"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/main", "a"),
+    ("http://purl.oclc.org/ooxml/drawingml/main", "a"),
+    ("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "r"),
+    ("http://purl.oclc.org/ooxml/officeDocument/relationships", "r"),
+];
+
+/// A part whose root names the slide namespaces with other prefixes ("pml:sld", or a default namespace and "<sld>"),
+/// renamed to the prefixes the reader looks for ("p:", "a:", "r:"); the root then also declares them, so a save stays
+/// valid. XML allows any prefix, and the reader found no shapes in such a slide before. Parts with the usual
+/// prefixes are returned as they are.
+fn canonical_prefixes(mut root: Node) -> Node {
+    let mut map: Vec<(String, &str, &str)> = Vec::new();
+    for (k, v) in &root.attrs {
+        let pre = if k == "xmlns" {
+            ""
+        } else if let Some(p) = k.strip_prefix("xmlns:") {
+            p
+        } else {
+            continue;
+        };
+        if let Some((uri, c)) = CANONICAL_NS.iter().find(|(u, _)| u == v) {
+            if pre != *c {
+                map.push((pre.to_string(), *c, *uri));
+            }
+        }
+    }
+    if map.is_empty() {
+        return root;
+    }
+    let rename = |name: &str, attr: bool| -> Option<String> {
+        let (pre, local) = match name.split_once(':') {
+            Some((p, l)) => (p, l),
+            // An attribute without a prefix is in no namespace; an element without one is in the default namespace.
+            None if attr => return None,
+            None => ("", name),
+        };
+        if pre == "xmlns" || (name == "xmlns") {
+            return None;
+        }
+        map.iter().find(|(p, _, _)| p == pre).map(|(_, c, _)| format!("{c}:{local}"))
+    };
+    let mut stack: Vec<&mut Node> = vec![&mut root];
+    while let Some(n) = stack.pop() {
+        if let Some(new) = rename(&n.name, false) {
+            n.name = new;
+        }
+        for (k, _) in n.attrs.iter_mut() {
+            if let Some(new) = rename(k, true) {
+                *k = new;
+            }
+        }
+        stack.extend(n.children.iter_mut());
+    }
+    for (_, c, uri) in &map {
+        let decl = format!("xmlns:{c}");
+        if root.attr(&decl).is_none() {
+            root.attrs.push((decl, uri.to_string()));
+        }
+    }
+    root
+}
+
 /// The grey box for picture `n` in box `b` (x, y, w, h, rotation). Kept out of the tree walk: the walk recurses once per
 /// group level, and a larger frame there overflowed the stack on deeply grouped slides.
 #[inline(never)]
@@ -2171,6 +2318,7 @@ impl DeckEditor for PptxDoc {
         }
         set_entry(&mut all, "ppt/presentation.xml", head(&self.pres).into_bytes());
         set_entry(&mut all, "ppt/_rels/presentation.xml.rels", head(&self.pres_rels).into_bytes());
+        repair_package_lists(&mut all);
         write_entries(&all, false)
     }
 
