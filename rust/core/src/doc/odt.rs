@@ -175,7 +175,11 @@ fn package(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
         }
         let name = f.name().map_err(|e| DocError(e.to_string()))?.into_owned();
         let mut bytes = Vec::new();
-        f.take(MAX_ENTRY + 1).read_to_end(&mut bytes).map_err(|e| DocError(e.to_string()))?;
+        // A bad checksum or bad compressed data: the bytes read up to the fault are kept, and the part is marked damaged
+        // (one damaged picture refused the whole document before).
+        if f.take(MAX_ENTRY + 1).read_to_end(&mut bytes).is_err() {
+            out.insert(format!("{DAMAGED_MARK}{name}"), Vec::new());
+        }
         if bytes.len() as u64 > MAX_ENTRY {
             return Err(DocError(format!("\u{201c}{name}\u{201d} inside the package is too large to open")));
         }
@@ -187,6 +191,9 @@ fn package(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
     }
     Ok(out)
 }
+
+/// A key in the package map that marks the part after it as damaged (no real part name starts with a NUL).
+const DAMAGED_MARK: &str = "\u{0}damaged:";
 
 /// Base64 as Java's MIME decoder reads it (anything outside the alphabet is skipped), or None when damaged.
 fn base64_mime(s: &str) -> Option<Vec<u8>> {
@@ -421,6 +428,9 @@ fn split_flat(xml: &str, prefix: &str, out: &mut HashMap<String, Vec<u8>>) -> Re
         let close = format!("</office:{tag}>");
         match xml[a..].find(&close) {
             Some(k) => xml[a..a + k + close.len()].to_string(),
+            // A flat file cut short: the body to the end, which the reader takes as a damaged part (it showed an empty
+            // document before, with no message).
+            None if tag == "body" => xml[a..].trim_end_matches("</office:document>").to_string(),
             None => String::new(),
         }
     };
@@ -1473,12 +1483,28 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The message for a file that has a password.
+pub const ENCRYPTED: &str = "This file is protected with a password. Voffice cannot open files with a password yet";
+
 /// Reads an .odt (or flat .fodt); tracked changes are accepted, or rejected with `reject` (the document as it
 /// was before them).
 pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     let z = package(data)?;
-    let content = z.get("content.xml").ok_or_else(|| DocError("Not an OpenDocument file".into()))?;
-    let mut root = crate::xml::parse(content).map_err(DocError)?;
+    let Some(content) = z.get("content.xml") else {
+        let zip = data.starts_with(b"PK");
+        // An encrypted package (a password) lists its encryption in the manifest.
+        let manifest = z.get("META-INF/manifest.xml").map(|m| String::from_utf8_lossy(m).contains("encryption-data")).unwrap_or(false);
+        return Err(DocError(if manifest { ENCRYPTED.into() } else if zip { "This file is damaged: its main part is missing".into() } else { "Not an OpenDocument file".into() }));
+    };
+    if z.get("META-INF/manifest.xml").is_some_and(|m| {
+        let m = String::from_utf8_lossy(m);
+        m.split("<manifest:file-entry").any(|e| e.contains("\"content.xml\"") && e.contains("encryption-data"))
+    }) {
+        return Err(DocError(ENCRYPTED.into()));
+    }
+    // The main part is read even when it is damaged: the text up to the fault is shown, and the document is marked damaged.
+    let (mut root, bad_xml) = crate::xml::parse_marked(content).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
+    let damaged = bad_xml || z.contains_key(&format!("{DAMAGED_MARK}content.xml"));
     let styles_root = z.get("styles.xml").and_then(|b| crate::xml::parse(b).ok());
     let region_nodes = root.all("text:changed-region");
     let tracked_changes = region_nodes.len() as i32;
@@ -1696,6 +1722,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         doc.first_header = hf_of(master, "style:header-first");
         doc.first_footer = hf_of(master, "style:footer-first");
     }
+    doc.damaged = damaged;
     Ok(doc)
 }
 
