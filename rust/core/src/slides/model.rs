@@ -24,10 +24,17 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Null for pictures without a readable header (EMF, WMF, SVG, TIFF...), which are not drawn.
+    /// Null for pictures without a readable header (SVG, TIFF...), which are not drawn. An EMF or WMF picture gives
+    /// the largest bitmap inside it (see [super::metafile]).
     pub fn of(bytes: Vec<u8>) -> Option<Picture> {
-        let (width, height) = crate::office_logic::picture_size(&bytes)?;
-        Some(Picture { bytes, width, height })
+        match crate::office_logic::picture_size(&bytes) {
+            Some((width, height)) => Some(Picture { bytes, width, height }),
+            None => {
+                let inner = super::metafile::embedded_bitmap(&bytes)?;
+                let (width, height) = crate::office_logic::picture_size(&inner)?;
+                Some(Picture { bytes: inner, width, height })
+            }
+        }
     }
 }
 
@@ -644,6 +651,14 @@ pub fn read_entries(data: &[u8]) -> Result<Entries, String> {
     if zip.len() > 20_000 {
         return Err("Too many files inside the package".into());
     }
+    // The zip reader keeps only the last of two parts with the same name. When the list of parts holds more
+    // records than names, the parts are read from their own headers, where [keep_later] chooses the copy.
+    if central_records(data).is_some_and(|n| n > zip.len()) {
+        let parts = crate::zip_salvage::salvage(data);
+        if !parts.is_empty() {
+            return Ok(parts);
+        }
+    }
     let mut out: Entries = Vec::new();
     let mut total: u64 = 0;
     for i in 0..zip.len() {
@@ -665,12 +680,33 @@ pub fn read_entries(data: &[u8]) -> Result<Entries, String> {
         f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
         let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
         if let Some(slot) = out.iter_mut().find(|(n, _)| *n == name) {
-            slot.1 = bytes;
+            // The same part twice (a damaged or hand-edited zip): the later copy wins, as before, unless it is XML
+            // that cannot be read and the earlier copy can.
+            if keep_later(&name, &slot.1, &bytes) {
+                slot.1 = bytes;
+            }
         } else {
             out.push((name, bytes));
         }
     }
     Ok(out)
+}
+
+/// The number of records in the zip's list of parts, from its end record (None when there is no such record or it
+/// is a ZIP64 one).
+fn central_records(data: &[u8]) -> Option<usize> {
+    let from = data.len().saturating_sub(65_557);
+    let at = data[from..].windows(4).rposition(|w| w == b"PK\x05\x06")? + from;
+    let n = u16::from_le_bytes([*data.get(at + 10)?, *data.get(at + 11)?]);
+    (n != 0xFFFF).then_some(n as usize)
+}
+
+/// For a part that a zip holds twice: true when the later copy is kept (the usual rule), false when the later copy
+/// is XML that cannot be read and the earlier copy can.
+pub fn keep_later(name: &str, earlier: &[u8], later: &[u8]) -> bool {
+    let n = name.to_ascii_lowercase();
+    let xml_part = n.ends_with(".xml") || n.ends_with(".rels");
+    !xml_part || crate::xml::parse(later).is_ok() || crate::xml::parse(earlier).is_err()
 }
 
 /// Entries as a lookup map (later duplicates win, as in the Kotlin map).

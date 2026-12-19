@@ -33,7 +33,7 @@ pub fn picture_size(b: &[u8]) -> Option<(i32, i32)> {
         "png" => (be32(16)?, be32(20)?),
         "gif" => (le16(6)?, le16(8)?),
         "bmp" => (le32(18)?, le32(22)?.abs()),
-        "webp" => match &b[12..16] {
+        "webp" => match b.get(12..16)? {
             b"VP8 " => (le16(26)? & 0x3FFF, le16(28)? & 0x3FFF),
             b"VP8L" => {
                 let v = le32(21)?;

@@ -384,3 +384,157 @@ fn undrawable_pictures_leave_a_grey_box() {
     let d = open_odp(&e).unwrap();
     assert!(d.slides[3].shapes.iter().any(|s| s.fill == Some(PICTURE_GAP_FILL)));
 }
+
+/// An old .ppt saved with a password: its slides are encrypted bytes. It says so (before: "Not a PowerPoint
+/// presentation", or random text from the encrypted bytes).
+#[test]
+fn password_protected_ppt_says_so() {
+    let b = std::fs::read(format!("{}/tests/fixtures/corpus/launch.ppt", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert!(documents_core::legacy::read_ppt(&b).is_ok());
+    // The Current User atom's header token, as an encrypted file has it.
+    let plain = 0xE391_C05Fu32.to_le_bytes();
+    let at = b.windows(4).position(|w| w == plain).expect("token");
+    let mut enc = b.clone();
+    enc[at..at + 4].copy_from_slice(&0xF3D1_C4DFu32.to_le_bytes());
+    assert_eq!(documents_core::legacy::read_ppt(&enc).unwrap_err(), PASSWORD_MESSAGE);
+    assert_eq!(documents_core::legacy::read_ppt_outline(&enc).unwrap_err(), PASSWORD_MESSAGE);
+}
+
+/// EMF and WMF pictures (written by LibreOffice from a 120 x 80 PNG) were grey boxes; their bitmap is now drawn.
+#[test]
+fn emf_and_wmf_pictures_show_their_bitmap() {
+    for name in ["pic.emf", "pic.wmf"] {
+        let pic = std::fs::read(format!("{}/tests/fixtures/slides/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let mut e = base();
+        put(&mut e, "ppt/media/image1.png", pic);
+        let d = open(&e).unwrap();
+        let img = d.slides[3].shapes.iter().find_map(|s| s.image.clone()).expect(name);
+        assert_eq!((img.width, img.height), (120, 80), "{name}");
+    }
+}
+
+/// Strict OOXML measures with units, other namespace prefixes and a default namespace: the shapes are read (before:
+/// dropped, and the whole first slide was empty).
+#[test]
+fn strict_measures_and_other_prefixes_are_read() {
+    let mut e = base();
+    edit(&mut e, S3, "<a:off x=\"914400\" y=\"914400\"/><a:ext cx=\"2743200\" cy=\"1828800\"/>", "<a:off x=\"1in\" y=\"2.54cm\"/><a:ext cx=\"3in\" cy=\"2in\"/>");
+    let d = ok_with(&e, 5, &["Rounded"]);
+    let r = d.slides[2].shapes.iter().find(|s| s.lines.iter().any(|l| l.text == "Rounded")).unwrap();
+    assert!((r.w * 13.333 - 3.0).abs() < 0.05, "3 inches wide: {}", r.w);
+    for (from, to) in [("p:", "pml:"), ("p:", "")] {
+        let mut e = base();
+        let s = get(&e, S1).replace(&format!("<{from}"), &format!("<{to}")).replace(&format!("</{from}"), &format!("</{to}"));
+        let s = if to.is_empty() { s.replace("xmlns:p=", "xmlns=") } else { s.replace("xmlns:p=", "xmlns:pml=") };
+        put(&mut e, S1, s);
+        ok_with(&e, 5, &["Title ONE", "Subtitle text"]);
+    }
+}
+
+/// A bad autofit scale (0, negative) left every line at the 18 pt fallback; the text now keeps its own size.
+#[test]
+fn a_bad_autofit_scale_keeps_the_text_size() {
+    let good = open(&base()).unwrap();
+    let size = |d: &Deck| d.slides[1].shapes.iter().flat_map(|s| s.lines.iter()).find(|l| l.text == "Level zero").unwrap().size_pt;
+    // The body text's own bodyPr (the last one before "Level zero").
+    let with_scale = |scale: &str| {
+        let mut e = base();
+        let s = get(&e, "ppt/slides/slide2.xml");
+        let at = s[..s.find("Level zero").unwrap()].rfind("<a:bodyPr/>").unwrap();
+        put(&mut e, "ppt/slides/slide2.xml", format!("{}<a:bodyPr><a:normAutofit fontScale=\"{scale}\"/></a:bodyPr>{}", &s[..at], &s[at + 11..]));
+        e
+    };
+    for scale in ["0", "-50000", "abc"] {
+        let e = with_scale(scale);
+        assert_eq!(size(&open(&e).unwrap()), size(&good), "{scale}");
+    }
+    // A real scale still shrinks, also written as a Strict percentage.
+    for scale in ["50000", "50%"] {
+        let e = with_scale(scale);
+        assert!((size(&open(&e).unwrap()) - size(&good) / 2.0).abs() < 0.6, "{scale}");
+    }
+}
+
+/// A file with no [Content_Types].xml or _rels/.rels opened, but its save did not open in PowerPoint; a save adds them.
+#[test]
+fn a_save_adds_the_missing_package_lists() {
+    let mut e = base();
+    drop_part(&mut e, "[Content_Types].xml");
+    drop_part(&mut e, "_rels/.rels");
+    let mut doc = PptxDoc::from_bytes(&write_entries(&e, false)).unwrap();
+    let saved = read_entries(&doc.write()).unwrap();
+    let ct = get(&saved, "[Content_Types].xml");
+    assert!(ct.contains("/ppt/presentation.xml") && ct.contains("/ppt/slides/slide1.xml") && ct.contains("Extension=\"png\""));
+    assert!(get(&saved, "_rels/.rels").contains("ppt/presentation.xml"));
+    // A list that exists is kept as it is.
+    let mut doc = PptxDoc::from_bytes(&write_entries(&base(), false)).unwrap();
+    assert_eq!(get(&read_entries(&doc.write()).unwrap(), "[Content_Types].xml"), get(&base(), "[Content_Types].xml"));
+}
+
+/// A zip with the same part twice, the later copy broken: the readable copy is kept (before: the slide was lost).
+#[test]
+fn a_duplicate_part_keeps_the_readable_copy() {
+    let raw = std::fs::read(format!("{}/tests/fixtures/slides/base.pptx", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let src = read_entries(&raw).unwrap();
+    for (n, b) in &src {
+        z.start_file(n.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut z, b).unwrap();
+    }
+    let bytes = z.finish().unwrap().into_inner();
+    // The zip writer refuses a second part with the same name, so the second copy is added by hand: a local header,
+    // its data, and one more record in the list of parts.
+    let bytes = add_duplicate(&bytes, S1, b"<broken");
+    let e = read_entries(&bytes).unwrap();
+    assert!(get(&e, S1).contains("Title ONE"));
+}
+
+/// `zip` with one more stored part named `name` (a name that it already holds), as a damaged zip has it.
+fn add_duplicate(zip: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+    let eocd = zip.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+    let cd_at = u32::from_le_bytes(zip[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    let cd_len = u32::from_le_bytes(zip[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(zip[eocd + 10..eocd + 12].try_into().unwrap());
+    let crc = {
+        // CRC-32 (IEEE), bit by bit.
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    let n = name.as_bytes();
+    let mut local = Vec::new();
+    local.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    local.extend_from_slice(&crc.to_le_bytes());
+    local.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    local.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    local.extend_from_slice(&(n.len() as u16).to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(n);
+    local.extend_from_slice(data);
+    let mut central = Vec::new();
+    central.extend_from_slice(b"PK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(n.len() as u16).to_le_bytes());
+    central.extend_from_slice(&[0; 12]);
+    central.extend_from_slice(&(cd_at as u32).to_le_bytes());
+    central.extend_from_slice(n);
+    let mut out = zip[..cd_at].to_vec();
+    out.extend_from_slice(&local);
+    let new_cd = out.len();
+    out.extend_from_slice(&zip[cd_at..cd_at + cd_len]);
+    out.extend_from_slice(&central);
+    let mut end = zip[eocd..eocd + 22].to_vec();
+    end[8..10].copy_from_slice(&(count + 1).to_le_bytes());
+    end[10..12].copy_from_slice(&(count + 1).to_le_bytes());
+    end[12..16].copy_from_slice(&((cd_len + central.len()) as u32).to_le_bytes());
+    end[16..20].copy_from_slice(&(new_cd as u32).to_le_bytes());
+    out.extend_from_slice(&end);
+    out
+}

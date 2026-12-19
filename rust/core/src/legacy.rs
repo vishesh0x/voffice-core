@@ -1228,7 +1228,11 @@ fn ppt_drawing_text(s: &[u8]) -> Option<Vec<Vec<(i32, String)>>> {
 
 /// Reads a PowerPoint 97-2003 presentation as an outline of titles and bodies.
 pub fn read_ppt_outline(bytes: &[u8]) -> Result<Vec<BSlide>, String> {
-    let s = Cfb::new(bytes.to_vec())?.open("PowerPoint Document").ok_or("Not a PowerPoint presentation")?;
+    let cfb = Cfb::new(bytes.to_vec())?;
+    if ppt_encrypted(&cfb) {
+        return Err(crate::slides::model::PASSWORD_MESSAGE.into());
+    }
+    let s = cfb.open("PowerPoint Document").ok_or("Not a PowerPoint presentation")?;
     let mut slides: Vec<Vec<(i32, String)>> = Vec::new();
     fn text(s: &[u8], kind: i32, o: usize, len: usize) -> String {
         if kind == 0x0FA0 { utf16le(&s[o..o + (len & !1)]) } else { cp1252(&s[o..o + len]) }
@@ -1319,8 +1323,17 @@ pub fn read_ppt_outline(bytes: &[u8]) -> Result<Vec<BSlide>, String> {
 /// artwork and background, speaker notes, hidden slides, transitions and click animations. Follows [MS-PPT] and
 /// [MS-ODRAW]. Pictures in WMF / EMF / PICT cannot be drawn and are left out, like charts and OLE objects (their
 /// cached pictures are usually metafiles); the count of those is returned with the deck.
+/// True when the "Current User" stream says that the presentation is encrypted (saved with a password): its
+/// header token is 0xF3D1C4DF instead of 0xE391C05F ([MS-PPT] 2.3.2). The slides are then unreadable bytes.
+fn ppt_encrypted(cfb: &Cfb) -> bool {
+    cfb.open("Current User").is_some_and(|u| u.get(12..16) == Some(&0xF3D1_C4DFu32.to_le_bytes()[..]))
+}
+
 pub fn read_ppt(bytes: &[u8]) -> Result<(Deck, i32), String> {
     let cfb = Cfb::new(bytes.to_vec())?;
+    if ppt_encrypted(&cfb) {
+        return Err(crate::slides::model::PASSWORD_MESSAGE.into());
+    }
     let s = cfb.open("PowerPoint Document").ok_or("Not a PowerPoint presentation")?;
     let pics = cfb.open("Pictures");
     PptReader::new(s, pics).deck()

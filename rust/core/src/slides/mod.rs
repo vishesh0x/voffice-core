@@ -8,6 +8,7 @@ pub mod export;
 pub mod fx;
 pub mod geom;
 pub mod layout;
+pub mod metafile;
 pub mod model;
 pub mod odp;
 pub mod pptx;

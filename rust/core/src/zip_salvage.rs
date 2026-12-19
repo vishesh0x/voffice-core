@@ -57,7 +57,13 @@ pub fn salvage(data: &[u8]) -> Vec<(String, Vec<u8>)> {
                         break;
                     }
                     match out.iter().position(|(n, _)| *n == name) {
-                        Some(k) => out[k].1 = bytes,
+                        // The same part twice: the later copy wins, unless it is XML that cannot be read and the
+                        // earlier copy can (slides::model::keep_later).
+                        Some(k) => {
+                            if crate::slides::model::keep_later(&name, &out[k].1, &bytes) {
+                                out[k].1 = bytes
+                            }
+                        }
                         None if out.len() < MAX_ENTRIES => out.push((name, bytes)),
                         None => break,
                     }
