@@ -241,6 +241,10 @@ pub fn read_doc(bytes: &[u8]) -> Result<Doc, String> {
     if u16_at(&wd, 0).ok_or_else(broken)? != 0xA5EC {
         return Err("Unsupported Word version".into());
     }
+    // fEncrypted (a password): the text is encrypted, and reading it would show garbage.
+    if u16_at(&wd, 0x0A).ok_or_else(broken)? & 0x0100 != 0 {
+        return Err(crate::doc::odt::ENCRYPTED.into());
+    }
     let table_name = if u16_at(&wd, 0x0A).ok_or_else(broken)? & 0x0200 != 0 { "1Table" } else { "0Table" };
     let tbl = cfb.open(table_name).ok_or("Broken Word document")?;
     let fc_clx = i32_at(&wd, 0x1A2).ok_or_else(broken)?;

@@ -239,3 +239,132 @@ fn rtf_two_byte_code_pages_keep_the_text_length() {
     let ja = br"{\rtf1\ansi\ansicpg932{\fonttbl{\f0\fcharset128 MS Mincho;}}\f0 \'93\'fa\'96\'7b ok\par}";
     assert_eq!(text(&read_rtf(ja.to_vec()).unwrap()), "\u{FFFD}\u{FFFD} ok");
 }
+
+// ------------------------------------------------------------------ 1.4, 1.6 to 1.8, 2.1, 2.2: damaged and unusual packages
+
+const P1: &str = "<w:p><w:r><w:t>first paragraph</w:t></w:r></w:p>";
+
+/// word.md 2.1, 2.2: bad XML in the main part, or a main part cut short, refused the whole file. The text up to the fault is
+/// shown, and the document is marked damaged (the app opens it as a copy).
+#[test]
+fn a_damaged_main_part_shows_the_text_up_to_the_fault() {
+    let head = format!("<?xml version=\"1.0\"?><w:document xmlns:w=\"{W}\"><w:body>{P1}");
+    for (tail, want) in [
+        ("<w:p><w:r><w:t>third is cu", "third is cu"),
+        ("<w:p><w:r><w:t>a & b</w:t></w:r></w:p><w:p><w:r><w:t>after the damage</w:t></w:r></w:p></w:body></w:document>", "after the damage"),
+        ("<w:p><w:r><w:t>x</w:r></w:t></w:p><w:p><w:r><w:t>after the wrong tag</w:t></w:r></w:p></w:body></w:document>", "after the wrong tag"),
+    ] {
+        let d = read_docx(docx_of(&format!("{head}{tail}"), &[])).unwrap();
+        assert!(d.damaged, "{tail}");
+        let t = text(&d);
+        assert!(t.contains("first paragraph") && t.contains(want), "{t:?}");
+    }
+    let whole = read_docx(docx_body(P1)).unwrap();
+    assert!(!whole.damaged);
+}
+
+/// word.md 1.4: one part with a bad checksum (here a picture) refused the whole file.
+#[test]
+fn a_part_with_a_bad_checksum_does_not_refuse_the_file() {
+    let doc = format!("<w:document xmlns:w=\"{W}\"><w:body>{P1}</w:body></w:document>");
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (n, b) in [("word/document.xml", doc.as_bytes()), ("word/media/x.png", b"not really a picture, but some bytes".as_slice())] {
+        z.start_file(n, stored).unwrap();
+        z.write_all(b).unwrap();
+    }
+    let mut file = z.finish().unwrap().into_inner();
+    // Change one byte of the stored picture: its checksum no longer fits.
+    let at = file.windows(8).position(|w| w == b"not real").unwrap();
+    file[at] = b'N';
+    let d = read_docx(file).unwrap();
+    assert!(text(&d).contains("first paragraph"));
+    assert!(!d.damaged, "only a picture was damaged");
+}
+
+/// word.md 1.6, 1.7: the main part where the package's own list says it is, in any letter case.
+#[test]
+fn the_main_part_is_found_where_the_package_says() {
+    let rels = |target: &str| format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="{target}"/></Relationships>"#);
+    let doc = format!("<w:document xmlns:w=\"{W}\"><w:body>{P1}<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>styled</w:t></w:r></w:p></w:body></w:document>");
+    let styles = format!("<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/></w:style></w:styles>");
+    for (main, styles_at) in [("word/document2.xml", "word/styles.xml"), ("document.xml", "styles.xml"), ("Word/Document.xml", "Word/Styles.xml")] {
+        let r = rels(main);
+        let file = zip(&[("_rels/.rels", r.as_bytes()), (main, doc.as_bytes()), (styles_at, styles.as_bytes())]);
+        let d = read_docx(file).unwrap_or_else(|e| panic!("{main}: {e}"));
+        assert!(text(&d).contains("first paragraph"), "{main}");
+        assert_eq!(d.paras[1].style, documents_core::doc::PStyle::H1, "{main}: styles beside the main part are used");
+    }
+}
+
+/// word.md 1.8: picture targets with "../", %20 and back slashes.
+#[test]
+fn picture_targets_with_dots_escapes_and_back_slashes_are_found() {
+    // A 1x1 PNG.
+    let pic: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0x90, 0x77, 0x53,
+        0xDE, 0, 0, 0, 12, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0, 0, 3, 1, 1, 0, 0x18, 0xDD, 0x8D, 0xB0, 0, 0, 0, 0, 0x49, 0x45,
+        0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let blip = |id: &str| format!(r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="x"><wp:extent cx="914400" cy="914400"/><a:graphic xmlns:a="y"><a:graphicData><a:blip r:embed="{id}" xmlns:r="z"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#);
+    let doc = format!("<w:document xmlns:w=\"{W}\"><w:body>{}{}{}</w:body></w:document>", blip("a"), blip("b"), blip("c"));
+    let rel = |id: &str, t: &str| format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{t}"/>"#);
+    let rels = format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}{}{}</Relationships>"#, rel("a", "../media/up.png"), rel("b", "media/b%20c.png"), rel("c", "media/slash.png"));
+    let file = docx_of(&doc, &[("word/_rels/document.xml.rels", rels.as_bytes()), ("media/up.png", pic), ("word/media/b c.png", pic), ("word\\media\\slash.png", pic)]);
+    let d = read_docx(file).unwrap();
+    assert_eq!(d.paras.iter().filter(|p| p.image.is_some()).count(), 3);
+}
+
+/// word.md 1.2: a flat .fodt cut short opened as an empty document with no message.
+#[test]
+fn a_flat_odt_cut_short_shows_its_text() {
+    let flat = format!("<?xml version=\"1.0\"?><office:document {ODF_NS} office:mimetype=\"application/vnd.oasis.opendocument.text\"><office:body><office:text><text:p>flat whole</text:p><text:p>flat cu");
+    let d = read_odt(flat.into_bytes()).unwrap();
+    assert!(d.damaged);
+    assert_eq!(text(&d), "flat whole\nflat cu");
+}
+
+/// word.md 1.12, 2.1: an .odt with damaged content XML shows what was read; one with a password says so.
+#[test]
+fn damaged_and_password_odt_files() {
+    let content = format!("<office:document-content {ODF_NS}><office:body><office:text><text:p>before</text:p><text:p>bad & amp</text:p><text:p>after</text:p></office:text></office:body></office:document-content>");
+    let file = zip(&[("mimetype", b"application/vnd.oasis.opendocument.text"), ("content.xml", content.as_bytes())]);
+    let d = read_odt(file).unwrap();
+    assert!(d.damaged);
+    assert_eq!(text(&d), "before\nbad & amp\nafter");
+    let manifest = br#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"><manifest:encryption-data manifest:checksum-type="SHA1/1K"/></manifest:file-entry></manifest:manifest>"#;
+    let file = zip(&[("mimetype", b"application/vnd.oasis.opendocument.text"), ("META-INF/manifest.xml", manifest), ("content.xml", b"\x93\x01 encrypted bytes")]);
+    let e = read_odt(file).unwrap_err();
+    assert!(e.contains("password"), "{e}");
+}
+
+// ------------------------------------------------------------------ 1.11, 1.13: passwords
+
+/// word.md 1.13: a .doc with a password (the fEncrypted flag) showed its encrypted bytes as garbage text.
+#[test]
+fn a_doc_with_a_password_says_so() {
+    let mut b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/corpus/report.doc")).unwrap();
+    assert!(documents_core::legacy::read_doc(&b).is_ok());
+    // The Word stream starts at a sector boundary with 0xA5EC; set fEncrypted (bit 0x0100 of the flags at 0x0A).
+    let fib = (512..b.len() - 2).step_by(512).find(|&i| b[i] == 0xEC && b[i + 1] == 0xA5).unwrap();
+    b[fib + 0x0B] |= 0x01;
+    let e = documents_core::legacy::read_doc(&b).unwrap_err();
+    assert!(e.contains("password"), "{e}");
+}
+
+/// word.md 1.11: a .docx with a password is an OLE file; it said "Not a .docx file".
+#[test]
+fn a_docx_with_a_password_says_so() {
+    // An OLE file with an EncryptionInfo stream, made from a real .doc by renaming its Word stream.
+    let mut b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/corpus/report.doc")).unwrap();
+    let e = read_docx(b.clone()).unwrap_err();
+    assert!(e.contains(".doc"), "a .doc named .docx: {e}");
+    // A directory entry is 128 bytes: the name in UTF-16 with its end NUL, and at byte 64 the name's length in bytes.
+    let name: Vec<u8> = "WordDocument".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let entry = b.windows(name.len()).position(|w| w == name.as_slice()).unwrap();
+    let full: Vec<u8> = "EncryptionInfo\0".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    b[entry..entry + full.len()].copy_from_slice(&full);
+    b[entry + 64] = full.len() as u8;
+    let e = read_docx(b).unwrap_err();
+    assert!(e.contains("password"), "{e}");
+}
