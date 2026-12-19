@@ -376,9 +376,6 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
     let mut pict_depth: i64 = -1;
     let mut row_edges: Vec<i32> = Vec::new();
     let mut cell_border = false;
-    // Just after a table row: a \pard here ends the table (the writer's separator between two tables),
-    // while \trowd continues it with another row.
-    let mut after_row = false;
     let text_width = page.text_width();
 
     let mut k = 0usize;
@@ -489,7 +486,6 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                         "pard" => {
                             // No emit_table here: Word puts \pard before every table row's cells, so emitting
                             // would split one table into a table per row. end_para emits before real text.
-                            after_row = false;
                             r.align = 0;
                             r.sb0 = None;
                             r.sa0 = None;
@@ -622,7 +618,6 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                         "trowd" => {
                             row_edges.clear();
                             cell_border = false;
-                            after_row = false;
                         }
                         "cellx" => {
                             row_edges.push(num.unwrap_or(0));
@@ -653,7 +648,6 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                                 }
                                 r.row_cells = Vec::new();
                                 r.in_tbl = false;
-                                after_row = true;
                             }
                         }
                         "line" => r.put(" "),
