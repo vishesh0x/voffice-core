@@ -119,6 +119,10 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         }
         return crate::legacy::read_xls(bytes).map(|sheets| Workbook { sheets });
     }
+    // An XML Spreadsheet 2003 file with an .xlsx name.
+    if !bytes.starts_with(b"PK") && crate::spreadsheetml::is_spreadsheet_ml(bytes) {
+        return crate::spreadsheetml::read(bytes).map(|sheets| Workbook { sheets });
+    }
     let mut pkg = Pkg::open(bytes).map_err(|e| format!("Not an .xlsx file: {e}"))?;
     let wb = pkg.xml("xl/workbook.xml").ok_or("Not an .xlsx file")?;
     let rels: HashMap<String, String> = pkg

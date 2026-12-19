@@ -36,6 +36,7 @@ pub mod sheet;
 pub mod sheet_analysis;
 pub mod sheet_tools;
 pub mod slides;
+pub mod spreadsheetml;
 pub mod value;
 pub mod xlsx;
 pub mod zip_salvage;

@@ -694,3 +694,67 @@ fn utf16_text_without_bom() {
     let be: Vec<u8> = "a\tb\n".encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
     assert_eq!(decode_text(&be), "a\tb\n");
 }
+
+// ------------------------------------------------------------------ 7. text with a sheet name
+
+#[test]
+fn tab_separated_text_named_xls_opens_as_a_sheet() {
+    use documents_core::office_logic::detect_format;
+    let tsv = b"Name\tAmount\nPen\t1.5\nInk\t2\n";
+    assert_eq!(detect_format("report.xls", &tsv[..16], false, None, None, None, false), "xls");
+    let wb = legacy::read_xls(tsv).unwrap();
+    assert_eq!(at(&wb[0], "A2"), text("Pen"));
+    assert_eq!(at(&wb[0], "B2"), Value::Number(1.5));
+    // Random bytes with an .xls name still fail with a message.
+    assert!(legacy::read_xls(&[1, 2, 0, 3, 0, 0, 9, 9]).is_err());
+}
+
+#[test]
+fn xml_spreadsheet_2003() {
+    let xml = r#"<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" xmlns:x="urn:schemas-microsoft-com:office:excel">
+ <Styles>
+  <Style ss:ID="d"><NumberFormat ss:Format="Short Date"/></Style>
+  <Style ss:ID="b"><Font ss:Bold="1"/></Style>
+ </Styles>
+ <Worksheet ss:Name="Orders">
+  <Table>
+   <Column ss:Width="70"/>
+   <Row><Cell ss:StyleID="b"><Data ss:Type="String">Item</Data></Cell><Cell><Data ss:Type="String">Qty</Data></Cell><Cell><Data ss:Type="String">When</Data></Cell></Row>
+   <Row><Cell><Data ss:Type="String">00123</Data></Cell><Cell><Data ss:Type="Number">4</Data></Cell><Cell ss:StyleID="d"><Data ss:Type="DateTime">2024-01-05T00:00:00.000</Data></Cell></Row>
+   <Row ss:Index="4"><Cell ss:Index="2" ss:Formula="=R[-2]C*2"><Data ss:Type="Number">8</Data></Cell><Cell ss:Formula="=SUM(R2C2:R3C2)+[Book2.xls]Sheet1!R1C1"><Data ss:Type="Number">99</Data></Cell></Row>
+   <Row><Cell ss:MergeAcross="1"><Data ss:Type="Boolean">1</Data></Cell><Cell ss:Index="3"><Data ss:Type="String">a<B>b</B>c</Data></Cell></Row>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel"><FreezePanes/><SplitHorizontal>1</SplitHorizontal></WorksheetOptions>
+ </Worksheet>
+ <Worksheet ss:Name="Empty"/>
+</Workbook>"#;
+    for wb in [legacy::read_xls(xml.as_bytes()).unwrap(), xlsx::read(xml.as_bytes()).unwrap().sheets] {
+        let s = &wb[0];
+        assert_eq!(s.name, "Orders");
+        assert_eq!(wb[1].name, "Empty");
+        assert_eq!(at(s, "A1"), text("Item"));
+        assert!(s.fmt_of(0, 0).bold);
+        assert_eq!(at(s, "A2"), text("00123"));
+        assert_eq!(at(s, "B2"), Value::Number(4.0));
+        assert_eq!(shown(s, "C2"), "2024-01-05");
+        assert_eq!(s.raw(3, 1), "=B2*2");
+        assert_eq!(at(s, "B4"), Value::Number(8.0));
+        // A link to another file keeps its saved value.
+        assert_eq!(at(s, "C4"), Value::Number(99.0));
+        assert_eq!(at(s, "A5"), Value::Bool(true));
+        assert_eq!(s.merges, vec![[4, 0, 4, 1]]);
+        assert_eq!(at(s, "C5"), text("abc"));
+        assert_eq!(s.freeze_rows, 1);
+    }
+}
+
+#[test]
+fn r1c1_formulas() {
+    use documents_core::spreadsheetml::r1c1_to_a1;
+    assert_eq!(r1c1_to_a1("=RC[1]+R[-1]C[-1]", 5, 5).unwrap(), "=G6+E5");
+    assert_eq!(r1c1_to_a1("=SUM(R1C1:R10C2)", 0, 0).unwrap(), "=SUM($A$1:$B$10)");
+    assert_eq!(r1c1_to_a1("=\"RC\"&ROUND(R2C3,0)", 0, 0).unwrap(), "=\"RC\"&ROUND($C$2,0)");
+    assert_eq!(r1c1_to_a1("=R[-5]C", 0, 0), None);
+}

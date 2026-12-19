@@ -772,6 +772,12 @@ pub fn xls_num_code(id: i32, code: Option<&str>) -> i32 {
 /// Reads an Excel 97-2003 workbook: sheets of raw cells (formulas as text where the tokens decode), with the
 /// number formats and error cells the Kotlin reader kept. At least one sheet, as there.
 pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
+    // Web sites often give an .xls name to XML Spreadsheet 2003 files or to tab-separated text.
+    if !bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        if let Some(sheets) = crate::spreadsheetml::read_text_sheets(bytes) {
+            return Ok(sheets);
+        }
+    }
     let cfb = Cfb::new(bytes.to_vec())?;
     let wbs = cfb.open("Workbook").or_else(|| cfb.open("Book")).ok_or("Not an Excel workbook")?;
     let broken = || "Broken Excel workbook".to_string();
