@@ -166,6 +166,29 @@ fn acroform(doc: &Document) -> Option<Dictionary> {
     }
 }
 
+/// The message for a form made only with XFA (Adobe LiveCycle), which has no normal fields to fill.
+pub const XFA_ONLY: &str = "This form is an XFA form, which Voffice cannot fill. Open it in the program it was made for";
+
+/// True when the form has an XFA part (Adobe LiveCycle forms). With no normal fields, Voffice cannot fill it.
+pub fn has_xfa(bytes: &[u8]) -> Result<bool, String> {
+    Ok(acroform(&load(bytes)?).is_some_and(|af| af.has(b"XFA")))
+}
+
+fn drop_xfa(doc: &mut Document) {
+    let Some(root) = doc.trailer.get(b"Root").ok().and_then(|r| r.as_reference().ok()) else { return };
+    let af_ref = doc.get_dictionary(root).ok().and_then(|c| c.get(b"AcroForm").ok()).and_then(|o| o.as_reference().ok());
+    let target = match af_ref {
+        Some(id) => doc.get_object_mut(id).ok().and_then(|o| o.as_dict_mut().ok()),
+        None => doc.get_object_mut(root).ok().and_then(|o| o.as_dict_mut().ok()).and_then(|c| c.get_mut(b"AcroForm").ok()).and_then(|o| o.as_dict_mut().ok()),
+    };
+    if let Some(af) = target {
+        af.remove(b"XFA");
+    }
+    if let Ok(Object::Dictionary(cat)) = doc.get_object_mut(root) {
+        cat.remove(b"NeedsRendering");
+    }
+}
+
 fn nodes(doc: &Document) -> Vec<Node> {
     let Some(af) = acroform(doc) else { return Vec::new() };
     let mut inh = Inherited::default();
@@ -508,8 +531,14 @@ pub fn fill(bytes: &[u8], values: &BTreeMap<String, String>, flatten: bool) -> R
 /// being skipped.
 pub fn fill_with(bytes: &[u8], values: &BTreeMap<String, String>, flatten: bool, pictures: &BTreeMap<String, FieldPicture>) -> Result<FillResult, String> {
     let mut doc = load(bytes)?;
-    if acroform(&doc).is_none() {
-        return Err("This PDF has no form fields.".into());
+    let Some(af) = acroform(&doc) else { return Err("This PDF has no form fields.".into()) };
+    if af.has(b"XFA") {
+        if nodes(&doc).is_empty() {
+            return Err(XFA_ONLY.into());
+        }
+        // A form with both XFA and normal fields: readers that know XFA (Adobe's) show the XFA data and would not show
+        // the new values. Drop the XFA part, so every reader shows the normal fields (what pdf.js and PDFBox do too).
+        drop_xfa(&mut doc);
     }
     let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
     let mut skipped: Vec<String> = Vec::new();
