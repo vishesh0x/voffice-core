@@ -312,7 +312,7 @@ fn parse_to_unicode(data: &[u8]) -> HashMap<u32, String> {
 
 fn stream_bytes(doc: &Document, o: &Object) -> Option<Vec<u8>> {
     match deref(doc, o) {
-        Object::Stream(s) => s.decompressed_content().ok().or_else(|| Some(s.content.clone())),
+        Object::Stream(s) => s.decompressed_content_with_limit(MAX_CONTENT).ok().or_else(|| Some(s.content.clone()).filter(|c| c.len() <= MAX_CONTENT)),
         _ => None,
     }
 }
@@ -684,7 +684,7 @@ impl<'a> Interp<'a> {
                                     };
                                     let own = sub_dict(self.doc, &s.dict, b"Resources");
                                     let form_res = if own.is_empty() { res.clone() } else { own };
-                                    if let Ok(data) = s.decompressed_content() {
+                                    if let Ok(data) = s.decompressed_content_with_limit(MAX_CONTENT) {
                                         self.run(&data, &form_res, mul(fm, ctm), depth + 1);
                                     }
                                 }

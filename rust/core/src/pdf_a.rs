@@ -255,7 +255,7 @@ fn analyze(bytes: &[u8]) -> Result<Analysis, String> {
             if s.dict.has(b"Filter") {
                 block(&mut issues, &mut blocking, "XMP metadata stream is compressed (PDF/A requires it unfiltered)".into());
             }
-            let content = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
+            let content = s.decompressed_content_with_limit(crate::pdf_text::MAX_CONTENT).unwrap_or_default();
             xmp_text = String::from_utf8_lossy(&content).into_owned();
             has_xmp = xmp_text.contains("xmpmeta") || xmp_text.contains("rdf:RDF");
             if !has_xmp {
@@ -652,7 +652,7 @@ pub fn convert_pdfa(bytes: &[u8], title: &str, author: &str) -> Result<(Vec<u8>,
 
     let existing_xmp = catalog(&doc)
         .and_then(|cat| match cat.get(b"Metadata").ok().map(|o| deref(&doc, o).clone()) {
-            Some(Object::Stream(s)) => Some(String::from_utf8_lossy(&s.decompressed_content().unwrap_or_else(|_| s.content.clone())).into_owned()),
+            Some(Object::Stream(s)) => Some(String::from_utf8_lossy(&s.decompressed_content_with_limit(crate::pdf_text::MAX_CONTENT).unwrap_or_default()).into_owned()),
             _ => None,
         })
         .unwrap_or_default();

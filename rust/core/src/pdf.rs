@@ -1224,7 +1224,7 @@ fn jpeg_of(s: &Stream) -> Option<Vec<u8>> {
     let mut copy = s.clone();
     copy.dict.set("Filter", Object::Array(wrappers.iter().map(|f| Object::Name(f.clone())).collect()));
     copy.dict.remove(b"DecodeParms");
-    copy.decompressed_content().ok()
+    copy.decompressed_content_with_limit(MAX_PICTURE).ok()
 }
 
 fn describe_image(doc: &Document, id: ObjectId) -> Option<ImageInfo> {
@@ -1298,7 +1298,7 @@ impl PdfImages {
         let data = if info.jpeg {
             jpeg_of(s).ok_or("unreadable JPEG stream")?
         } else {
-            let mut d = s.decompressed_content().map_err(err)?;
+            let mut d = s.decompressed_content_with_limit(MAX_PICTURE).map_err(err)?;
             let need = info.width as usize * info.height as usize * info.comps as usize;
             if d.len() < need {
                 return Err("image data is shorter than its size".into());
