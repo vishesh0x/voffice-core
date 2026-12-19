@@ -376,7 +376,10 @@ pub struct PageEdit {
 
 /// Reorder, rotate, delete, duplicate and insert blank pages. A page listed twice becomes two independent pages.
 pub fn organize(bytes: &[u8], edits: &[PageEdit]) -> Result<Vec<u8>, String> {
-    let mut doc = load(bytes)?;
+    organize_doc(load(bytes)?, edits)
+}
+
+fn organize_doc(mut doc: Document, edits: &[PageEdit]) -> Result<Vec<u8>, String> {
     let order: Vec<ObjectId> = doc.get_pages().values().copied().collect();
     let pages_id = doc.new_object_id();
     let mut kids = Vec::with_capacity(edits.len());
@@ -1693,8 +1696,90 @@ pub fn split_every(bytes: &[u8], every: usize) -> Result<Vec<Vec<u8>>, String> {
     if n == 0 {
         return Err("This PDF has no pages".into());
     }
-    (0..n).step_by(every).map(|start| subset(bytes, &(start..(start + every).min(n)).collect::<Vec<_>>())).collect()
+    // Read the file once. Each part takes only the objects its pages use, so a part costs as much as its own pages
+    // (copying or reading the whole file for each part took minutes for a long file). A file with a form keeps the
+    // slower whole copy, so the fields stay linked to their widgets.
+    let doc = load(bytes)?;
+    let order: Vec<ObjectId> = doc.get_pages().values().copied().collect();
+    let has_form = doc.catalog().map(|c| c.has(b"AcroForm")).unwrap_or(false);
+    (0..n)
+        .step_by(every)
+        .map(|start| {
+            let range = start..(start + every).min(n);
+            if has_form {
+                organize_doc(doc.clone(), &range.map(|i| PageEdit { src: Some(i), rotation: 0 }).collect::<Vec<_>>())
+            } else {
+                extract_pages(&doc, &order[range], &order)
+            }
+        })
+        .collect()
 }
+
+/// A new file with only `ids` (in that order) and the objects they use. Links to pages that are not copied become
+/// null, and the /Parent and annotation /P back references are dropped, so no other page comes along.
+fn extract_pages(doc: &Document, ids: &[ObjectId], all_pages: &[ObjectId]) -> Result<Vec<u8>, String> {
+    let keep: std::collections::BTreeSet<ObjectId> = ids.iter().copied().collect();
+    let other_pages: std::collections::BTreeSet<ObjectId> = all_pages.iter().copied().filter(|id| !keep.contains(id)).collect();
+    let mut out = Document::with_version(doc.version.clone());
+    out.objects.clear();
+    let mut map: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
+    let mut next = 1u32;
+    let mut queue: Vec<ObjectId> = Vec::new();
+    let mut id_for = |id: ObjectId, map: &mut BTreeMap<ObjectId, ObjectId>, queue: &mut Vec<ObjectId>| -> ObjectId {
+        *map.entry(id).or_insert_with(|| {
+            queue.push(id);
+            next += 1;
+            (next - 1, 0)
+        })
+    };
+    fn walk(o: &mut Object, f: &mut dyn FnMut(ObjectId) -> Option<ObjectId>) {
+        match o {
+            Object::Reference(r) => match f(*r) {
+                Some(n) => *r = n,
+                None => *o = Object::Null,
+            },
+            Object::Array(a) => a.iter_mut().for_each(|x| walk(x, f)),
+            Object::Dictionary(d) => d.iter_mut().for_each(|(_, v)| walk(v, f)),
+            Object::Stream(s) => s.dict.iter_mut().for_each(|(_, v)| walk(v, f)),
+            _ => {}
+        }
+    }
+    let mut kids = Vec::new();
+    for id in ids {
+        let mut page = flat_page(doc, *id)?;
+        page.remove(b"Parent");
+        let new_id = id_for(*id, &mut map, &mut queue);
+        queue.retain(|q| q != id);
+        let mut obj = Object::Dictionary(page);
+        walk(&mut obj, &mut |r| if other_pages.contains(&r) { None } else { Some(id_for(r, &mut map, &mut queue)) });
+        out.objects.insert(new_id, obj);
+        kids.push(new_id);
+    }
+    while let Some(old) = queue.pop() {
+        let new_id = map[&old];
+        let mut obj = doc.get_object(old).cloned().unwrap_or(Object::Null);
+        if let Object::Dictionary(d) = &mut obj {
+            if d.get(b"Type").ok().and_then(|t| t.as_name().ok()) == Some(b"Annot") || d.has(b"Subtype") && d.has(b"Rect") {
+                d.remove(b"P");
+            }
+        }
+        walk(&mut obj, &mut |r| if other_pages.contains(&r) { None } else { Some(id_for(r, &mut map, &mut queue)) });
+        out.objects.insert(new_id, obj);
+    }
+    let pages_new = (next, 0);
+    let cat = (next + 1, 0);
+    for k in &kids {
+        if let Some(Object::Dictionary(d)) = out.objects.get_mut(k) {
+            d.set("Parent", Object::Reference(pages_new));
+        }
+    }
+    out.objects.insert(pages_new, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids.iter().map(|k| Object::Reference(*k)).collect::<Vec<_>>(), "Count" => kids.len() as i64 }));
+    out.objects.insert(cat, Object::Dictionary(dictionary! { "Type" => "Catalog", "Pages" => pages_new }));
+    out.trailer.set("Root", Object::Reference(cat));
+    out.max_id = next + 1;
+    save(out)
+}
+
 
 /// Bates numbering: `prefix` + zero-padded number + `suffix` at the bottom right of every page, counting from `start`.
 /// A thin wrapper over [`header_footer`] so the placement, rotation and crop-box handling stay in one place.
