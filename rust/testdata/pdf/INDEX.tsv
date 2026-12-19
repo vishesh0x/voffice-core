@@ -1,0 +1,192 @@
+annots_ap_loop.pdf	An annotation appearance that draws itself.
+annots_bad_items.pdf	Annots holds null, a missing object, a font, a string, a number, an array and an annotation with no Rect.
+annots_bad_rects.pdf	Annotations with short, inverted, overflowing and non-number rectangles and points.
+annots_every_type.pdf	One annotation of every kind (and one unknown kind).
+annots_many.pdf	30,000 annotations on one page.
+annots_not_array.pdf	/Annots is a dictionary, not an array.
+annots_popup_loop.pdf	A note and its popup point at each other; replies form a loop.
+box_giant.pdf	A page 3 million points wide.
+box_huge.pdf	The largest page PDF allows (200 inches).
+box_inherited.pdf	MediaBox and Rotate come from the parent.
+box_inverted.pdf	MediaBox corners in reverse order.
+box_missing.pdf	No MediaBox anywhere.
+box_negative_origin.pdf	MediaBox with a negative origin.
+box_not_numbers.pdf	MediaBox holds no numbers.
+box_overflow.pdf	MediaBox numbers that overflow.
+box_reals.pdf	MediaBox with real numbers (A4).
+box_short.pdf	MediaBox with three numbers.
+box_thin.pdf	A page 0.5 point high.
+box_tiny.pdf	A page 1 point wide.
+box_zero.pdf	MediaBox of size zero.
+content_16mb.pdf	A content stream of 16 MB.
+content_garbage.pdf	Content of random bytes and unknown operators.
+content_huge_numbers.pdf	Content with huge, zero and overflowing numbers.
+content_nested_array.pdf	Content with an array nested 100,000 deep.
+content_q_too_many_Q.pdf	1,000 Q operators with no q.
+content_q_unbalanced.pdf	200,000 q operators with no Q.
+contents_array.pdf	/Contents is an array with a null.
+contents_missing.pdf	/Contents points at a missing object.
+contents_not_stream.pdf	/Contents is a dictionary, not a stream.
+cropbox_larger.pdf	CropBox larger than the MediaBox.
+cropbox_outside.pdf	CropBox outside the MediaBox.
+cropbox_small.pdf	Small CropBox and odd Bleed, Trim and Art boxes.
+duplicate_objects.pdf	Object 5 is written twice.
+embedded_file.pdf	A file with an attached program.
+empty.pdf	A file with no bytes.
+encrypt_missing.pdf	/Encrypt points at a missing object.
+encrypt_not_dict.pdf	/Encrypt points at a number.
+encrypt_pubsec.pdf	Certificate (public key) encryption.
+encrypt_r99.pdf	Encryption revision 99 (unknown).
+encrypt_short_keys.pdf	RC4 encryption whose /O and /U are too short.
+encrypt_unknown_handler.pdf	An unknown security handler (a DRM plug-in).
+endstream_missing.pdf	No endstream and no endobj.
+filter_ascii85.pdf	ASCII85 content.
+filter_bomb_512mb.pdf	A content stream that inflates to 512 MB (a zip bomb).
+filter_chain.pdf	Two filters in a chain.
+filter_flate_bad.pdf	FlateDecode data that is damaged.
+filter_flate_truncated.pdf	FlateDecode data cut short.
+filter_lzw.pdf	LZW content.
+filter_predictor_bad.pdf	A predictor with impossible parameters.
+filter_runlength.pdf	RunLength content.
+filter_too_many.pdf	5,000 filters on one stream.
+filter_unknown.pdf	An unknown filter name.
+font_cid_cjk.pdf	A CID font with Chinese text and a ToUnicode map.
+font_cid_descendant_missing.pdf	A CID font whose descendant font is missing.
+font_cid_no_tounicode.pdf	A CID font with no ToUnicode map.
+font_missing.pdf	A font that is not embedded and does not exist; the descriptor is missing.
+font_not_in_resources.pdf	Text in a font that the page does not list.
+font_ref_missing.pdf	The font points at a missing object.
+font_type3.pdf	A Type 3 font.
+font_type3_loop.pdf	A Type 3 glyph that draws itself.
+form_acroform_not_dict.pdf	/AcroForm is a number.
+form_fields_deep.pdf	Form fields nested 5,000 deep.
+form_mixed.pdf	A form with text, check box, radio, combo, signature and comb fields, a loop of kids, a missing field and a null.
+form_xfa_only.pdf	A dynamic XFA form with no normal fields.
+good_minimal.pdf	A small correct file (the reference).
+header_only.pdf	Only the header line.
+image_16bit.pdf	A 16-bit picture.
+image_bpc_odd.pdf	BitsPerComponent 7.
+image_ccitt.pdf	A fax (CCITT) picture.
+image_cmyk.pdf	A CMYK picture.
+image_colorspace_loop.pdf	A colour space that refers to itself.
+image_dct_bad.pdf	A damaged JPEG.
+image_huge_dims.pdf	A picture that says it is 200,000 x 200,000 pixels.
+image_indexed_short.pdf	An indexed picture whose palette is too short.
+image_inline.pdf	Inline pictures, one with a huge size.
+image_jbig2_fake.pdf	A JBIG2 picture whose globals are missing.
+image_jpx_fake.pdf	A JPEG 2000 picture that is damaged.
+image_lab.pdf	A Lab picture.
+image_negative_dims.pdf	A picture with a negative width.
+image_rgb_good.pdf	A 2x2 RGB picture.
+image_separation.pdf	A spot-colour (Separation) picture.
+image_short_data.pdf	Picture data much shorter than its size.
+image_smask_loop.pdf	A picture that is its own soft mask.
+image_zero_dims.pdf	A picture of 0 x 0 pixels.
+incremental_good.pdf	Two revisions; the second one changes the page text.
+incremental_prev_beyond.pdf	/Prev points past the end.
+incremental_prev_loop.pdf	/Prev points at its own xref (a loop).
+incremental_three.pdf	Three revisions.
+info_odd.pdf	Document info with an empty UTF-16 title, a bad date and odd types.
+junk_after_eof.pdf	Junk after %%EOF.
+junk_before_header.pdf	1000 bytes of junk before %PDF.
+layers_off.pdf	A layer that is off: its text must not show.
+length_missing_ref.pdf	/Length points at a missing object.
+length_negative.pdf	Stream /Length is negative.
+length_self_ref.pdf	/Length points at the stream itself.
+length_too_big.pdf	Stream /Length larger than the file.
+length_too_small.pdf	Stream /Length too small.
+linearized_fake.pdf	A linearization dictionary with wrong numbers.
+links_mixed.pdf	Links: web, javascript:, file:, intent:, Launch, JavaScript, another file, missing and named targets, a NUL, UTF-16 and a JavaScript next action.
+named_dests_loop.pdf	The name tree of targets lists itself; a target points at itself.
+names_tree_deep.pdf	A name tree 20,000 levels deep (inline).
+nested_array_deep.pdf	An array nested 50,000 deep.
+nested_array_in_page.pdf	A deeply nested array inside the page.
+nested_dict_deep.pdf	A dictionary nested 50,000 deep.
+no_eof_marker.pdf	No %%EOF.
+not_pdf_html.pdf	A web page saved with a .pdf name.
+number_exponent_in_annot.pdf	An annotation Rect with 1.5e2.
+number_exponent_in_page.pdf	A page dictionary with a number written with an exponent (1.0E0).
+number_two_signs.pdf	Numbers with two minus signs in the MediaBox and the content.
+object_number_huge.pdf	An object number near 10^9 (the xref is then wrong).
+objstm_first_beyond.pdf	Object stream /First is past its end.
+objstm_n_huge.pdf	Object stream /N is 2^31-1.
+openaction_js.pdf	JavaScript that runs when the file opens.
+outline_loop.pdf	Bookmarks whose Next and First links form loops; Count is huge.
+outline_many.pdf	20,000 bookmarks; the last points at a missing object.
+outline_titles.pdf	Bookmark titles in UTF-8 with a BOM, a lone UTF-16 surrogate, and a number.
+page_parent_self.pdf	A page is its own parent, no MediaBox.
+page_type_missing.pdf	The page has no /Type.
+pagelabels.pdf	Page labels: roman, a negative start, and an odd Nums array.
+pagelabels_loop.pdf	A page-label tree that lists itself.
+pages_5000.pdf	5,000 pages.
+pages_count_huge.pdf	/Count says 2 billion pages.
+pages_count_negative.pdf	/Count is negative.
+pages_deep_100.pdf	Page tree 100 levels deep.
+pages_deep_20000.pdf	Page tree 20,000 levels deep (stack).
+pages_empty.pdf	No pages at all.
+pages_kids_bad_items.pdf	Kids holds null, a missing object, a string and a stream.
+pages_kids_cycle.pdf	The page tree lists itself as a kid (a loop).
+pages_kids_not_array.pdf	/Kids is a reference, not an array.
+random_bytes.pdf	Random bytes with a .pdf name.
+resources_self.pdf	The page is its own /Resources.
+root_missing_object.pdf	/Root points at an object that does not exist.
+root_not_catalog.pdf	/Root points at a stream.
+rotate_180.pdf	/Rotate 180.
+rotate_270.pdf	/Rotate 270.
+rotate_3000000000.pdf	/Rotate 3000000000.
+rotate_45.pdf	/Rotate 45.
+rotate_450.pdf	/Rotate 450.
+rotate_90.pdf	/Rotate 90.
+rotate_90_0.pdf	/Rotate 90.0.
+rotate_neg90.pdf	/Rotate -90.
+rotate_x.pdf	/Rotate (x).
+sig_byterange_beyond.pdf	A signature whose byte range is past the end of the file.
+sig_byterange_negative.pdf	A signature with negative byte ranges.
+sig_byterange_odd.pdf	A byte range with three numbers and empty contents.
+sig_contents_huge.pdf	A signature with 2 MB of contents.
+sig_garbage_pkcs7.pdf	A signature whose data is garbage.
+sig_not_hex.pdf	A signature whose contents are not hex.
+startxref_bad.pdf	startxref points past the end.
+startxref_zero.pdf	startxref is 0.
+text_differences.pdf	An encoding with glyph names uni20AC, afii10017, g123 and .notdef.
+text_huge_array.pdf	One TJ with 1 million items.
+text_ligature.pdf	A ligature glyph that maps to two letters (fi).
+text_no_font.pdf	Text with no Tf.
+text_one_char_per_op.pdf	100,000 text operators of one letter.
+text_render_invisible.pdf	Invisible text (render mode 3), as in OCR layers.
+text_rotated.pdf	Text turned 90 degrees and mirrored.
+text_rtl_arabic.pdf	Arabic text (right to left).
+text_unicode_escapes.pdf	Text strings with octal escapes, a NUL and a line break.
+text_utf16_surrogates.pdf	ToUnicode with an emoji (surrogate pair) and a lone surrogate.
+tounicode_garbage.pdf	A ToUnicode map of random bytes.
+tounicode_huge_range.pdf	A ToUnicode map with a 4-billion-code range.
+trailer_no_root.pdf	The trailer has no /Root.
+truncated_half.pdf	Cut in the middle (download stopped).
+truncated_no_xref.pdf	Cut just before the xref table.
+userunit_10.pdf	/UserUnit 10 (the page is 10 times larger).
+version_2_0.pdf	PDF 2.0 header.
+version_9_9.pdf	Unknown version 9.9.
+xmp_metadata_bad.pdf	XMP metadata with an XML entity and 10,000 open tags.
+xobject_self.pdf	A form XObject that draws itself (a loop).
+xref_missing.pdf	No xref table and no startxref.
+xref_offsets_wrong.pdf	Every xref offset is 7 bytes off.
+xref_size_huge.pdf	/Size is 2^31-1.
+xref_stream_bad_w.pdf	Cross-reference stream with /W [1 0 99].
+xref_stream_good.pdf	Cross-reference stream and object stream (PDF 1.5).
+xref_stream_index_huge.pdf	Cross-reference stream /Index asks for 2 billion entries.
+xref_stream_w_negative.pdf	Cross-reference stream with a negative /W.
+encrypt_rc4_40_userpw.pdf	RC4-40 encryption, user password 'user', owner password 'owner'.
+encrypt_rc4_40_owneronly.pdf	RC4-40 encryption, user password '', owner password 'owner'.
+encrypt_rc4_40_unicode.pdf	RC4-40 encryption, user password 'pässwörd', owner password 'owner'.
+encrypt_rc4_128_userpw.pdf	RC4-128 encryption, user password 'user', owner password 'owner'.
+encrypt_rc4_128_owneronly.pdf	RC4-128 encryption, user password '', owner password 'owner'.
+encrypt_rc4_128_unicode.pdf	RC4-128 encryption, user password 'pässwörd', owner password 'owner'.
+encrypt_aes_128_userpw.pdf	AES-128 encryption, user password 'user', owner password 'owner'.
+encrypt_aes_128_owneronly.pdf	AES-128 encryption, user password '', owner password 'owner'.
+encrypt_aes_128_unicode.pdf	AES-128 encryption, user password 'pässwörd€', owner password 'owner'.
+encrypt_aes_256_r5_userpw.pdf	AES-256-R5 encryption, user password 'user', owner password 'owner'.
+encrypt_aes_256_r5_owneronly.pdf	AES-256-R5 encryption, user password '', owner password 'owner'.
+encrypt_aes_256_r5_unicode.pdf	AES-256-R5 encryption, user password 'pässwörd€', owner password 'owner'.
+encrypt_aes_256_userpw.pdf	AES-256 encryption, user password 'user', owner password 'owner'.
+encrypt_aes_256_owneronly.pdf	AES-256 encryption, user password '', owner password 'owner'.
+encrypt_aes_256_unicode.pdf	AES-256 encryption, user password 'pässwörd€', owner password 'owner'.

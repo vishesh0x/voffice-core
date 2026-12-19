@@ -1,0 +1,33 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [<< /Subtype /Link /Rect [72 700 200 720] /A << /S /URI /URI (https://example.com/ok) >> >> << /Subtype /Link /Rect [72 680 200 700] /A << /S /URI /URI (javascript:alert(1)) >> >> << /Subtype /Link /Rect [72 660 200 680] /A << /S /URI /URI (file:///etc/passwd) >> >> << /Subtype /Link /Rect [72 640 200 660] /A << /S /URI /URI (intent://scan/#Intent;scheme=zxing;end) >> >> << /Subtype /Link /Rect [72 620 200 640] /A << /S /Launch /F (cmd.exe) >> >> << /Subtype /Link /Rect [72 600 200 620] /A << /S /JavaScript /JS (app.alert(1)) >> >> << /Subtype /Link /Rect [72 580 200 600] /A << /S /GoToR /F (other.pdf) /D [0 /Fit] >> >> << /Subtype /Link /Rect [72 560 200 580] /Dest (nowhere) >> << /Subtype /Link /Rect [72 540 200 560] /Dest [99 0 R /Fit] >> << /Subtype /Link /Rect [72 520 200 540] /A << /S /GoTo /D /Named1 >> >> << /Subtype /Link /Rect [72 500 200 520] /A << /S /URI /URI (HTTPS://EXAMPLE.COM/\000hidden) >> >> << /Subtype /Link /Rect [72 480 200 500] /A << /S /URI /URI <FEFF00680074007400700073003A002F002F0065002E0063006F006D> >> >> << /Subtype /Link /Rect [72 460 200 480] /A << /S /URI /URI (https://example.com/next) /Next << /S /JavaScript /JS (x) >> >> >>] >>
+endobj
+4 0 obj
+<<  /Length 44 >>
+stream
+BT /F1 24 Tf 72 700 Td (Hello Voffice) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000001433 00000 n 
+0000001528 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1598
+%%EOF

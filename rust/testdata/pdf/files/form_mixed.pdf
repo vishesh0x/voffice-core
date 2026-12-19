@@ -1,0 +1,84 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R 11 0 R 12 0 R 15 0 R 16 0 R 17 0 R 18 0 R 99 0 R null] /NeedAppearances true >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [10 0 R 11 0 R 13 0 R 14 0 R 15 0 R 16 0 R 17 0 R 19 0 R] >>
+endobj
+4 0 obj
+<<  /Length 44 >>
+stream
+BT /F1 24 Tf 72 700 Td (Hello Voffice) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+10 0 obj
+<< /FT /Tx /T (name) /V (Ann) /Rect [72 600 300 620] /Subtype /Widget /P 3 0 R /DA (/Helv 12 Tf 0 g) >>
+endobj
+11 0 obj
+<< /FT /Btn /T (agree) /V /Yes /AS /Yes /Rect [72 570 90 588] /Subtype /Widget /AP << /N << /Yes 20 0 R /Off 20 0 R >> >> >>
+endobj
+12 0 obj
+<< /FT /Btn /Ff 49152 /T (pick) /Kids [13 0 R 14 0 R] /V /B >>
+endobj
+13 0 obj
+<< /Parent 12 0 R /Subtype /Widget /Rect [72 540 90 558] /AP << /N << /A 20 0 R /Off 20 0 R >> >> >>
+endobj
+14 0 obj
+<< /Parent 12 0 R /Subtype /Widget /Rect [100 540 118 558] /AP << /N << /B 20 0 R /Off 20 0 R >> >> >>
+endobj
+15 0 obj
+<< /FT /Ch /Ff 131072 /T (combo) /Opt [(a) [(x) (Shown X)] 42 null] /V (a) /Rect [72 500 300 520] /Subtype /Widget >>
+endobj
+16 0 obj
+<< /FT /Sig /T (sig) /Rect [72 400 300 450] /Subtype /Widget >>
+endobj
+17 0 obj
+<< /FT /Tx /T (comb) /Ff 25165824 /MaxLen 0 /V (12345) /Rect [72 350 300 370] /Subtype /Widget >>
+endobj
+18 0 obj
+<< /T (loop) /Kids [18 0 R 19 0 R] >>
+endobj
+19 0 obj
+<< /Parent 18 0 R /FT /Tx /T (child.with.dots) /V <FEFF4E2D6587> /Rect [72 300 300 320] /Subtype /Widget >>
+endobj
+20 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length 14 >>
+stream
+0 0 18 18 re f
+endstream
+endobj
+xref
+0 21
+0000000000 65535 f 
+0000000015 00000 n 
+0000000173 00000 n 
+0000000230 00000 n 
+0000000422 00000 n 
+0000000517 00000 n 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000587 00000 n 
+0000000707 00000 n 
+0000000848 00000 n 
+0000000927 00000 n 
+0000001044 00000 n 
+0000001163 00000 n 
+0000001297 00000 n 
+0000001377 00000 n 
+0000001491 00000 n 
+0000001545 00000 n 
+0000001669 00000 n 
+trailer
+<< /Size 21 /Root 1 0 R >>
+startxref
+1782
+%%EOF
