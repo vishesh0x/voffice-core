@@ -905,7 +905,7 @@ impl<'a> Reader<'a> {
         SlideM { shapes, bg, ..Default::default() }
     }
 
-    fn ctx_for(&self, n: &Node, part: &str, th: &ThemeInfo, artwork: bool, mode: &TreeMode) -> Ctx {
+    fn ctx_for(&self, n: &Node, th: &ThemeInfo, artwork: bool, mode: &TreeMode) -> Ctx {
         match mode {
             TreeMode::Slide { layout_tree, master_tree, master_tx } => {
                 let ph = ph_of(n);
@@ -962,7 +962,7 @@ impl<'a> Reader<'a> {
             match n.name.as_str() {
                 "p:sp" | "p:cxnSp" => {
                     if !(artwork && ph_of(n).is_some()) {
-                        let ctx = self.ctx_for(n, part, th, artwork, mode);
+                        let ctx = self.ctx_for(n, th, artwork, mode);
                         self.shape(n, &ctx, xf, out);
                     }
                 }
