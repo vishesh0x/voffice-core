@@ -1110,6 +1110,31 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
     while k < lines.len() {
         let l = lines[k];
         let trimmed_start = trim_start_java(l);
+        // Front matter (YAML between "---" lines at the very top) is kept as one block, word for word.
+        if k == 0 && trim_java(l) == "---" {
+            if let Some(end) = (1..lines.len().min(200)).find(|&j| matches!(trim_java(lines[j]), "---" | "...")) {
+                out.push(TextPara::of(PStyle::Body, vec![Run::plain(lines[..=end].join("\n"))]));
+                k = end + 1;
+                continue;
+            }
+        }
+        // Indented code: four spaces or a tab after a blank line, and not inside a list.
+        let prev_blank = k == 0 || trim_java(lines[k - 1]).is_empty();
+        let in_list = out.last().is_some_and(|q| q.style == PStyle::Bullet.index() as i32 || q.style == PStyle::Number.index() as i32);
+        if prev_blank && !in_list && indented_code(l).is_some() && !trim_java(l).is_empty() {
+            while k < lines.len() {
+                match indented_code(lines[k]) {
+                    Some(code) => push_cut(&mut out, TextPara::of(PStyle::Code, if code.is_empty() { Vec::new() } else { vec![Run::plain(code)] })),
+                    // A blank line inside the block stays in it when more indented code follows.
+                    None if trim_java(lines[k]).is_empty() && lines[k + 1..].iter().find(|x| !trim_java(x).is_empty()).is_some_and(|x| indented_code(x).is_some()) => {
+                        out.push(TextPara::of(PStyle::Code, Vec::new()))
+                    }
+                    None => break,
+                }
+                k += 1;
+            }
+            continue;
+        }
         if trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~") {
             let fence = &trimmed_start[..3];
             k += 1;
@@ -1157,6 +1182,11 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
         if t.is_empty() {
             continue;
         }
+        // Lines the model has no place for (a rule, a link definition) are kept word for word.
+        if is_thematic_break(t) || is_link_definition(t) {
+            out.push(TextPara::of(PStyle::Body, vec![Run::plain(trim_java(t))]));
+            continue;
+        }
         let para = |style: PStyle, s: &str| TextPara::of(style, md_inline(s));
         let heading = |hashes: usize| -> Option<&str> {
             let pat = "#".repeat(hashes) + " ";
@@ -1175,20 +1205,47 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
         } else if let Some(s) = t.strip_prefix("# ") {
             para(PStyle::H1, s)
         } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
-            let body = &t[2..];
-            let body = body.strip_prefix("[ ] ").unwrap_or(body);
-            let body = body.strip_prefix("[x] ").unwrap_or(body);
-            let mut p = para(PStyle::Bullet, body);
+            // A task box ("[ ] ", "[x] ") stays in the text, so it is written back.
+            let item = list_item_lines(&t[2..], &lines, &mut k);
+            let mut p = para(PStyle::Bullet, &item);
             p.level = md_level(l);
             p
-        } else if let Some(s) = t.strip_prefix("> ") {
-            para(PStyle::Quote, s)
+        } else if t.starts_with("> ") || t == ">" {
+            // The lines of one quote are one paragraph, with a line break between them.
+            let mut q = t.strip_prefix('>').unwrap_or("").strip_prefix(' ').unwrap_or_else(|| t.strip_prefix('>').unwrap_or("")).to_string();
+            while k < lines.len() {
+                let n = trim_start_java(lines[k]);
+                let Some(rest) = n.strip_prefix('>') else { break };
+                q.push('\n');
+                q.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+                k += 1;
+            }
+            para(PStyle::Quote, &q)
         } else if is_numbered_item(t) {
-            let mut p = para(PStyle::Number, t.split_once(' ').map(|(_, s)| s).unwrap_or(""));
+            let item = list_item_lines(t.split_once(' ').map(|(_, s)| s).unwrap_or(""), &lines, &mut k);
+            let mut p = para(PStyle::Number, &item);
             p.level = md_level(l);
             p
         } else {
-            para(PStyle::Body, t)
+            // A paragraph runs on to the next blank line or block: wrapped lines stay one paragraph, with a line
+            // break between them (they were separate paragraphs, saved with blank lines between). An underline of
+            // "===" or "---" makes it a heading (setext heading).
+            let mut body = t.to_string();
+            let mut style = PStyle::Body;
+            while k < lines.len() {
+                if let Some(level) = setext_level(lines[k]) {
+                    style = if level == 1 { PStyle::H1 } else { PStyle::H2 };
+                    k += 1;
+                    break;
+                }
+                if starts_md_block(lines[k]) {
+                    break;
+                }
+                body.push('\n');
+                body.push_str(trim_start_java(lines[k]));
+                k += 1;
+            }
+            para(style, &body)
         };
         push_cut(&mut out, p);
     }
@@ -1252,6 +1309,76 @@ fn join_cut(paras: &[TextPara]) -> Vec<TextPara> {
         }
     }
     out
+}
+
+/// A list item and the lines that continue it (not blank, not a new block), with a line break between them.
+fn list_item_lines(first: &str, lines: &[&str], k: &mut usize) -> String {
+    let mut item = first.to_string();
+    while *k < lines.len() && !starts_md_block(lines[*k]) && setext_level(lines[*k]).is_none() {
+        item.push('\n');
+        item.push_str(trim_start_java(lines[*k]));
+        *k += 1;
+    }
+    item
+}
+
+/// The code of an indented code line (four spaces or a tab taken off), or None.
+fn indented_code(l: &str) -> Option<&str> {
+    l.strip_prefix("    ").or_else(|| l.strip_prefix('\t'))
+}
+
+/// `***`, `---`, `___` (three or more of one of them, spaces allowed): a horizontal rule.
+fn is_thematic_break(t: &str) -> bool {
+    let t = trim_java(t);
+    let Some(c) = t.chars().next().filter(|c| matches!(c, '*' | '-' | '_')) else { return false };
+    t.chars().all(|x| x == c || x == ' ') && t.chars().filter(|&x| x == c).count() >= 3
+}
+
+/// `[label]: target`: a link reference definition (never `[^n]:`, a footnote).
+fn is_link_definition(t: &str) -> bool {
+    let t = trim_java(t);
+    let Some(rest) = t.strip_prefix('[').filter(|r| !r.starts_with('^')) else { return false };
+    match rest.find("]:") {
+        Some(i) => i > 0 && !rest[..i].contains(['[', ']']) && !trim_java(&rest[i + 2..]).is_empty(),
+        None => false,
+    }
+}
+
+/// 1 for a `===` underline, 2 for a `---` underline (setext headings).
+fn setext_level(l: &str) -> Option<u8> {
+    let t = trim_java(l);
+    if t.len() >= 3 && t.chars().all(|c| c == '=') {
+        Some(1)
+    } else if t.len() >= 3 && t.chars().all(|c| c == '-') {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// True when a line starts a new Markdown block, so it does not run on the paragraph before it.
+fn starts_md_block(l: &str) -> bool {
+    let t = trim_start_java(l);
+    t.is_empty()
+        || (t.starts_with('#') && t.trim_start_matches('#').starts_with(' ') && t.len() - t.trim_start_matches('#').len() <= 6)
+        || t.starts_with("```")
+        || t.starts_with("~~~")
+        || t.starts_with("- ")
+        || t.starts_with("* ")
+        || t.starts_with("+ ")
+        || t.starts_with('>')
+        || t.starts_with('|')
+        || is_numbered_item(t)
+        || footnote_def(trim_java(l)).is_some()
+        || is_thematic_break(t)
+        || is_link_definition(t)
+}
+
+/// A plain paragraph that is Markdown syntax the model keeps word for word (front matter, a rule, a link
+/// definition): the writer must not escape it.
+fn is_md_literal(text: &str) -> bool {
+    (text.starts_with("---\n") && (text.ends_with("\n---") || text.ends_with("\n...")))
+        || (!text.contains('\n') && (is_thematic_break(text) || is_link_definition(text)))
 }
 
 /// The largest Markdown footnote number read as a note; a line with a larger one stays text.
@@ -1368,37 +1495,94 @@ pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
             continue;
         }
         let n = if p.style == PStyle::Number.index() as i32 { md_nums[pi] } else { 0 };
+        let runs = accepted_runs(&p.runs);
+        let plain = runs_plain(&runs);
+        let unformatted = runs.iter().all(|r| Run { text: String::new(), ..r.clone() } == Run::default());
+        if p.style == PStyle::Body.index() as i32 && unformatted && is_md_literal(&plain) {
+            sb.push_str(&plain);
+            continue;
+        }
+        // "[" is escaped only where it could start a link or a footnote mark, so task boxes ("[ ] ") and
+        // reference links ("[text][1]") are written back as they were.
+        let brackets = plain.contains("](") || plain.contains("[^");
         let mut txt = String::new();
-        for r in accepted_runs(&p.runs) {
+        // Emphasis marks open and close only where the format changes, so two runs next to each other never
+        // write "**" by accident (an italic run and an italic code run used to give "**`code`**", read back as bold).
+        // The marks nest as ~~ (outermost), ** and * (innermost). A link is written whole with its own marks.
+        let mut open: Vec<&'static str> = Vec::new();
+        fn shift(txt: &mut String, open: &mut Vec<&'static str>, want: &[&'static str]) {
+            let keep = open.iter().zip(want).take_while(|(a, b)| a == b).count();
+            while open.len() > keep {
+                txt.push_str(open.pop().unwrap());
+            }
+            for m in &want[keep..] {
+                txt.push_str(m);
+                open.push(m);
+            }
+        }
+        let body = |r: &Run| -> String {
+            if r.font.as_deref() == Some("monospace") && !r.text.is_empty() && !r.text.contains('\n') {
+                // Inline code: in backticks, with no escapes inside (two backticks when the code holds one).
+                let tick = if r.text.contains('`') { "``" } else { "`" };
+                let pad = if r.text.starts_with('`') || r.text.ends_with('`') { " " } else { "" };
+                return format!("{tick}{pad}{}{pad}{tick}", r.text);
+            }
             let mut x = String::new();
             for c in r.text.chars() {
-                if matches!(c, '\\' | '*' | '_' | '`' | '[' | '~') {
+                if matches!(c, '\\' | '*' | '_' | '`' | '~') || (c == '[' && brackets) {
                     x.push('\\');
                 }
                 x.push(c);
             }
-            if !is_blank(&x) {
-                if r.i {
-                    x = format!("*{x}*");
-                }
-                if r.b {
-                    x = format!("**{x}**");
-                }
-                if r.strike {
-                    x = format!("~~{x}~~");
-                }
-                if let Some(link) = &r.link {
-                    x = format!("[{x}]({link})");
-                }
+            x
+        };
+        let marks = |r: &Run| -> Vec<&'static str> {
+            [(r.strike, "~~"), (r.b, "**"), (r.i, "*")].iter().filter(|(on, _)| *on).map(|(_, m)| *m).collect()
+        };
+        for r in &runs {
+            let x = body(r);
+            if let Some(link) = &r.link {
+                shift(&mut txt, &mut open, &[]);
+                let mut inner = String::new();
+                let mut o = Vec::new();
+                shift(&mut inner, &mut o, &marks(r));
+                inner.push_str(&x);
+                shift(&mut inner, &mut o, &[]);
+                txt.push_str(&format!("[{inner}]({link})"));
+                continue;
+            }
+            // White space opens no mark (a mark next to white space reads badly), but it closes those it does not have.
+            if is_blank(&x) {
+                let want = marks(r);
+                let keep: Vec<&'static str> = open.iter().zip(&want).take_while(|(a, b)| a == b).map(|(a, _)| *a).collect();
+                shift(&mut txt, &mut open, &keep);
+            } else {
+                shift(&mut txt, &mut open, &marks(r));
             }
             txt.push_str(&x);
         }
+        shift(&mut txt, &mut open, &[]);
         let txt: String = notes_split(&txt, footnotes.len() as i32)
             .into_iter()
             .map(|(t, note)| if note == 0 { t } else { format!("[^{note}]") })
             .collect();
-        let txt = escape_md_lead(&txt);
         let style = PStyle::from_index(p.style.clamp(0, 12) as u8);
+        // A line break inside a paragraph: each later line is escaped like a first line (so it does not start a
+        // heading, a list or a setext underline) and, in a quote, gets its "> " again.
+        let quote = matches!(style, PStyle::Quote);
+        let txt = txt
+            .split('\n')
+            .enumerate()
+            .map(|(li, line)| {
+                let e = escape_md_lead(line);
+                if li == 0 {
+                    return e;
+                }
+                let e = if setext_level(&e).is_some() || trim_java(&e).starts_with('=') { format!("\\{}", e.trim_start()) } else { e };
+                if quote { format!("> {e}") } else { e }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         sb.push_str(&match style {
             PStyle::Title | PStyle::H1 => format!("# {txt}"),
             PStyle::H2 => format!("## {txt}"),
@@ -1407,8 +1591,15 @@ pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
             PStyle::H5 => format!("##### {txt}"),
             PStyle::H6 => format!("###### {txt}"),
             PStyle::Subtitle => format!("*{txt}*"),
-            PStyle::Bullet => format!("{}- {txt}", "    ".repeat(p.level.max(0) as usize)),
-            PStyle::Number => format!("{}{n}. {txt}", "    ".repeat(p.level.max(0) as usize)),
+            PStyle::Bullet => {
+                let lead = "    ".repeat(p.level.max(0) as usize);
+                format!("{lead}- {}", txt.replace('\n', &format!("\n{lead}  ")))
+            }
+            PStyle::Number => {
+                let lead = "    ".repeat(p.level.max(0) as usize);
+                let marker = format!("{n}. ");
+                format!("{lead}{marker}{}", txt.replace('\n', &format!("\n{lead}{}", " ".repeat(marker.len()))))
+            }
             PStyle::Quote => format!("> {txt}"),
             _ => txt,
         });

@@ -53,7 +53,8 @@ fn texts(paras: &[TextPara]) -> Vec<String> {
 fn every_line_end_starts_a_line() {
     let cr = decode_text(fixture!("cr-only.txt"));
     assert_eq!(texts(&read_text_doc(&cr, false).0), ["first", "second", "third", ""]);
-    assert_eq!(texts(&read_text_doc(&cr, true).0), ["first", "second", "third"]);
+    // In Markdown, lines with no blank line between them are one paragraph, with a line break between them.
+    assert_eq!(texts(&read_text_doc(&cr, true).0), ["first\nsecond\nthird"]);
     let mixed = decode_text(fixture!("mixed-ends.txt"));
     assert_eq!(texts(&read_text_doc(&mixed, false).0), ["one", "two", "three", "four", "five", "six", ""]);
     // A CRLF pair is one line end, not two.
@@ -104,7 +105,7 @@ fn many_brackets_are_fast() {
 fn huge_footnote_numbers_are_text() {
     let (paras, notes) = within(Duration::from_secs(2), "read", || read_text_doc("x[^1]\n[^1]: one\n[^2000000000]: big\n[^99999999]: big", true));
     assert_eq!(notes, ["one"]);
-    assert_eq!(texts(&paras).iter().filter(|t| t.ends_with(": big")).count(), 2, "the big definitions stay visible as text: {:?}", texts(&paras));
+    assert_eq!(texts(&paras).concat().matches(": big").count(), 2, "the big definitions stay visible as text: {:?}", texts(&paras));
 }
 
 // T13: a very long Markdown line is cut into joined pieces, as plain text is, and saved as one line again.
@@ -306,6 +307,106 @@ fn fuzz_plain_text_round_trip() {
     let long = format!("{}\n{}", "abc ".repeat(5000), "x".repeat(9001));
     let (paras, notes) = read_text_doc(&long, false);
     assert_eq!(doc_to_plain(&paras, &notes), long);
+}
+
+// M3 to M9: a Markdown file opened and saved with no change keeps what it says. Before, a save took the marks
+// off inline code, dropped task boxes, made each wrapped line its own paragraph, and put a backslash before
+// rules, setext underlines, front matter and reference links.
+#[test]
+fn markdown_open_and_save_keeps_its_meaning() {
+    let src = String::from_utf8(fixture!("readme.md").to_vec()).unwrap();
+    let (paras, notes) = read_text_doc(&src, true);
+    let out = doc_to_markdown(&paras, &notes);
+    for kept in [
+        "---\ntitle: Front matter\n---\n",                       // front matter, word for word, at the top
+        "Intro with **bold**, *italic*, `code`, and a [link](https://example.com).", // inline code keeps its marks
+        "# Project Title", "## Sub heading",                     // setext headings stay headings
+        "![Logo](images/logo.png)",                              // a picture link
+        "- [ ] task open\n- [x] task done",                      // task boxes
+        "> quote line\n> second quote line",                    // one quote
+        "\n***\n",                                               // a rule
+        "Line with trailing two spaces  \nnext line.",           // a wrapped paragraph with a hard break
+        "[ref link][1]", "[1]: https://example.com/ref",          // a reference link and its definition
+        "```\nindented code\n```",                               // indented code stays code
+        "[^1]: The note.",
+    ] {
+        assert!(out.contains(kept), "{kept:?} is not in:\n{out}");
+    }
+    assert!(out.starts_with("---\n"), "front matter stays first");
+    assert!(!out.contains('\\'), "nothing in this file needs a backslash:\n{out}");
+    // A second open and save changes nothing more.
+    let (p2, n2) = read_text_doc(&out, true);
+    assert_eq!(doc_to_markdown(&p2, &n2), out);
+    // In the editor model the wrapped lines are one paragraph and the code is a monospace run.
+    assert!(texts(&paras).contains(&"Line with trailing two spaces  \nnext line.".to_string()));
+    assert!(paras.iter().flat_map(|p| &p.runs).any(|r| r.text == "code" && r.font.as_deref() == Some("monospace")));
+}
+
+// A list item that runs on to a second line keeps that line in the item.
+#[test]
+fn markdown_list_items_keep_their_second_line() {
+    let src = "- first item\n  goes on here\n- second\n\n1. one\n   more of one\n2. two\n";
+    let (paras, notes) = read_text_doc(src, true);
+    assert_eq!(texts(&paras), ["first item\ngoes on here", "second", "one\nmore of one", "two"]);
+    let out = doc_to_markdown(&paras, &notes);
+    assert!(out.contains("- first item\n  goes on here\n- second"), "{out}");
+    assert!(out.contains("1. one\n   more of one\n2. two"), "{out}");
+}
+
+/// Real-looking Markdown built from random parts: wrapped paragraphs with balanced emphasis, code, links and
+/// line breaks, headings, lists with task boxes and second lines, quotes, rules, fences and tables.
+fn random_markdown(r: &mut Rng) -> String {
+    const WORDS: &[&str] = &["alpha", "beta", "Ж", "café", "😀", "مرحبا", "x_y", "a*b", "1.5", "[note]", "#tag", "50%", "~ok"];
+    let mut words = |r: &mut Rng, n: usize| -> String {
+        let mut out = String::new();
+        for i in 0..n {
+            if i > 0 {
+                out.push_str(if r.below(6) == 0 { "\n" } else { " " });
+            }
+            let raw = WORDS[r.below(WORDS.len())];
+            let clean = raw.replace(['*', '_', '[', ']', '~'], "");
+            let w = clean.as_str();
+            out.push_str(&match r.below(9) {
+                0 => format!("**{w}**"),
+                1 => format!("*{w}*"),
+                2 => format!("`{w}`"),
+                3 => format!("[{w}](https://example.com/{i})"),
+                4 => format!("~~{w}~~"),
+                // Typed text with special characters, escaped as Markdown writers do (a lone "*" is ambiguous).
+                _ => raw.replace('*', "\\*").replace('~', "\\~").replace('[', "\\["),
+            });
+        }
+        out
+    };
+    let mut doc = Vec::new();
+    for _ in 0..1 + r.below(12) {
+        let n = 1 + r.below(12);
+        doc.push(match r.below(10) {
+            0 => format!("{} {}", "#".repeat(1 + r.below(6)), words(r, n).replace('\n', " ")),
+            1 => (0..1 + r.below(4)).map(|_| format!("- {}{}", ["", "[ ] ", "[x] "][r.below(3)], words(r, n).replace('\n', "\n  "))).collect::<Vec<_>>().join("\n"),
+            2 => (1..2 + r.below(4)).map(|i| format!("{i}. {}", words(r, n).replace('\n', "\n   "))).collect::<Vec<_>>().join("\n"),
+            3 => format!("> {}", words(r, n).replace('\n', "\n> ")),
+            4 => ["***", "---", "___"][r.below(3)].to_string(),
+            5 => format!("```\n{}\n```", words(r, n).replace(['*', '`', '[', ']', '(', ')', '~'], "")),
+            6 => "| a | b |\n| --- | --- |\n| 1 | 2 |".to_string(),
+            _ => words(r, n),
+        });
+    }
+    doc.join("\n\n") + "\n"
+}
+
+// Markdown that Voffice wrote reads back to the same Markdown: a second open and save changes nothing.
+#[test]
+fn fuzz_markdown_save_is_stable() {
+    let mut r = Rng(0x0D0C_5AFE_1234);
+    for round in 0..2000 {
+        let src = random_markdown(&mut r);
+        let (p1, n1) = read_text_doc(&src, true);
+        let once = doc_to_markdown(&p1, &n1);
+        let (p2, n2) = read_text_doc(&once, true);
+        assert_eq!(doc_to_markdown(&p2, &n2), once, "round {round}: {src:?}");
+        assert_eq!(texts(&p2), texts(&p1), "round {round}: the text changed on save: {src:?}");
+    }
 }
 
 // Inline marks: a lone "*" or "_" is a letter, link text ends at the first "]", and inline code is a monospace run.
