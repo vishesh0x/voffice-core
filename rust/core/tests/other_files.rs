@@ -358,7 +358,7 @@ fn markdown_list_items_keep_their_second_line() {
 /// line breaks, headings, lists with task boxes and second lines, quotes, rules, fences and tables.
 fn random_markdown(r: &mut Rng) -> String {
     const WORDS: &[&str] = &["alpha", "beta", "Ж", "café", "😀", "مرحبا", "x_y", "a*b", "1.5", "[note]", "#tag", "50%", "~ok"];
-    let mut words = |r: &mut Rng, n: usize| -> String {
+    let words = |r: &mut Rng, n: usize| -> String {
         let mut out = String::new();
         for i in 0..n {
             if i > 0 {
