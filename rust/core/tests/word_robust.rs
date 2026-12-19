@@ -438,6 +438,37 @@ fn a_long_table_saves_quickly() {
     assert!(bt.rich_at(19_999, 0).unwrap()[0].runs[0].b);
 }
 
+/// word.md 6.7: the .odt writer counted the columns again for each row (a look at every row), so a 50,000-row table took
+/// 3 s to save. Time grows with the rows, not with their square; merges and shading stay on the right cells.
+#[test]
+fn a_long_table_saves_quickly_as_odt() {
+    let table = |rows: usize| {
+        let mut body = String::from("<w:tbl>");
+        for i in 0..rows {
+            let shade = if i == rows - 1 { "<w:tcPr><w:shd w:fill=\"FF0000\"/></w:tcPr>" } else { "" };
+            body.push_str(&format!("<w:tr><w:tc>{shade}<w:p><w:r><w:t>row {i}</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr>"));
+        }
+        body.push_str("<w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr><w:p><w:r><w:t>wide</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+        read_docx(docx_body(&body)).unwrap()
+    };
+    let time = |d: &Doc| {
+        let t0 = std::time::Instant::now();
+        let out = odt::write(d);
+        (t0.elapsed().as_secs_f64(), out)
+    };
+    let (small, big) = (table(2_000), table(16_000));
+    let _ = time(&small);
+    let (ts, _) = time(&small);
+    let (tb, out) = time(&big);
+    assert!(tb < ts * 20.0 + 0.5, "8 times the rows took {:.1} times as long ({ts:.3} s, {tb:.3} s)", tb / ts);
+    let back = read_odt(out).unwrap();
+    let t = back.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    assert_eq!(t.rows[15_999][0], "row 15999");
+    assert_eq!(t.rows[16_000][0], "wide");
+    assert!(t.spans.iter().any(|&(at, (_, cs))| at == (16_000, 0) && cs == 2), "{:?}", t.spans);
+    assert!(t.shading.iter().any(|&(at, c)| at == (15_999, 0) && c & 0xFF_FFFF == 0xFF0000), "{:?}", &t.shading);
+}
+
 // ------------------------------------------------------------------ 9.1, 9.2: saving
 
 /// The body text of every paragraph and table cell, with characters that XML 1.0 does not allow left out.

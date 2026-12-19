@@ -1745,6 +1745,11 @@ struct Writer {
     t_styles: Vec<(String, String)>,
     g_styles: Vec<(String, String)>,
     c_styles: Vec<(String, String)>,
+    // Where each key is in the lists above: a long table has a style lookup for each cell.
+    p_index: HashMap<(String, String, String), usize>,
+    t_index: HashMap<String, usize>,
+    g_index: HashMap<String, usize>,
+    c_index: HashMap<String, usize>,
     pictures: Vec<(String, Vec<u8>)>,
     tables: Vec<(usize, Vec<f32>)>, // column count and fractions, for the automatic table styles
     table_masters: Vec<String>,
@@ -1841,14 +1846,7 @@ impl Writer {
     }
 
     fn g_name(&mut self, props: String) -> String {
-        match self.g_styles.iter().find(|(p, _)| *p == props) {
-            Some((_, name)) => name.clone(),
-            None => {
-                let name = format!("G{}", self.g_styles.len() + 1);
-                self.g_styles.push((props, name.clone()));
-                name
-            }
-        }
+        intern(&mut self.g_styles, &mut self.g_index, props, 'G')
     }
 
     fn p_name(&mut self, doc: &Doc, p: &Para, para_index: Option<usize>) -> String {
@@ -1868,14 +1866,7 @@ impl Writer {
             });
         let master = para_index.and_then(|i| self.section_start.get(&i)).map(|s| format!("VofficeSection{}", s + 1)).unwrap_or_default();
         let key = (parent, master, props);
-        match self.p_styles.iter().find(|(k, _)| *k == key) {
-            Some((_, name)) => name.clone(),
-            None => {
-                let name = format!("P{}", self.p_styles.len() + 1);
-                self.p_styles.push((key, name.clone()));
-                name
-            }
-        }
+        intern(&mut self.p_styles, &mut self.p_index, key, 'P')
     }
 
     fn t_name(&mut self, r: &Run) -> Option<String> {
@@ -1896,14 +1887,7 @@ impl Writer {
             r.spacing,
             r.small_caps,
         );
-        Some(match self.t_styles.iter().find(|(p, _)| *p == props) {
-            Some((_, name)) => name.clone(),
-            None => {
-                let name = format!("T{}", self.t_styles.len() + 1);
-                self.t_styles.push((props, name.clone()));
-                name
-            }
-        })
+        Some(intern(&mut self.t_styles, &mut self.t_index, props, 'T'))
     }
 
     fn bookmarks_xml(&self, doc: &Doc, para_index: usize) -> String {
@@ -1961,7 +1945,7 @@ impl Writer {
         self.open = None;
     }
 
-    fn cell_name(&mut self, t: &Table, ri: usize, k: usize) -> String {
+    fn cell_name(&mut self, t: &Table, shade: Option<i32>, dir: Option<i32>) -> String {
         let border = if !t.borders {
             "none"
         } else {
@@ -1980,23 +1964,16 @@ impl Writer {
             n_pt(t.cell_pad / 2.0),
             n_pt(t.cell_pad / 2.0)
         );
-        if let Some(shade) = t.shading.iter().find(|(key, _)| *key == (ri as u32, k as u32)).map(|(_, v)| *v) {
+        if let Some(shade) = shade {
             sb.push_str(&format!(" fo:background-color=\"{}\"", c_hex(shade)));
         }
-        match t.text_dir.iter().find(|(key, _)| *key == (ri as u32, k as u32)).map(|(_, v)| *v) {
+        match dir {
             Some(1) => sb.push_str(" style:text-direction=\"bt-lr\""),
             Some(2) => sb.push_str(" style:text-direction=\"tb-rl\""),
             _ => {}
         }
         sb.push_str("/>");
-        match self.c_styles.iter().find(|(p, _)| *p == sb) {
-            Some((_, name)) => name.clone(),
-            None => {
-                let name = format!("C{}", self.c_styles.len() + 1);
-                self.c_styles.push((sb, name.clone()));
-                name
-            }
-        }
+        intern(&mut self.c_styles, &mut self.c_index, sb, 'C')
     }
 }
 
@@ -2464,6 +2441,17 @@ fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &L
     named.push_str("</style:style>");
 }
 
+/// The name of style `key` in `list` (P1, T3, ...), added at the end when it is new. `index` finds it in constant time.
+fn intern<K: Clone + Eq + std::hash::Hash>(list: &mut Vec<(K, String)>, index: &mut HashMap<K, usize>, key: K, prefix: char) -> String {
+    if let Some(&i) = index.get(&key) {
+        return list[i].1.clone();
+    }
+    let name = format!("{prefix}{}", list.len() + 1);
+    index.insert(key.clone(), list.len());
+    list.push((key, name.clone()));
+    name
+}
+
 fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
     let tn = format!("Table{}", w.tables.len() + 1);
     w.tables.push((t.col_count(), t.fractions()));
@@ -2474,24 +2462,45 @@ fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
     for k in 0..t.col_count() {
         w.body.push_str(&format!("<table:table-column table:style-name=\"{tn}.{k}\"/>"));
     }
-    let covered = |ri: usize, k: usize| {
-        t.spans.iter().any(|((sr, sc), (rs, cs))| {
-            (*sr as usize != ri || *sc as usize != k) && ri >= *sr as usize && ri < *sr as usize + *rs as usize && k >= *sc as usize && k < *sc as usize + *cs as usize
-        })
-    };
+    // Spans, covered cells, shading and text direction by cell, found once: a search for each cell of a table with
+    // 50,000 rows took seconds. The first entry for a cell wins, as the search did.
+    let (n_rows, n_cols) = (t.rows.len(), t.col_count());
+    let mut span_at: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+    let mut covered_set: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    for &((sr, sc), (rs, cs)) in &t.spans {
+        span_at.entry((sr, sc)).or_insert((rs, cs));
+        let (sr, sc) = (sr as usize, sc as usize);
+        for r in sr..(sr + rs as usize).min(n_rows) {
+            for c in sc..(sc + cs as usize).min(n_cols) {
+                if r != sr || c != sc {
+                    covered_set.insert((r, c));
+                }
+            }
+        }
+    }
+    let mut shade_at: HashMap<(u32, u32), i32> = HashMap::new();
+    for &(key, v) in &t.shading {
+        shade_at.entry(key).or_insert(v);
+    }
+    let mut dir_at: HashMap<(u32, u32), i32> = HashMap::new();
+    for &(key, v) in &t.text_dir {
+        dir_at.entry(key).or_insert(v);
+    }
+    let covered = |ri: usize, k: usize| covered_set.contains(&(ri, k));
     for (ri, row) in t.rows.iter().enumerate() {
         if ri == 0 && t.repeat_header {
             w.body.push_str("<table:table-header-rows>");
         }
         w.body.push_str("<table:table-row>");
-        for k in 0..t.col_count() {
+        for k in 0..n_cols {
+            let at = (ri as u32, k as u32);
             if covered(ri, k) {
-                let cn = w.cell_name(t, ri, k);
+                let cn = w.cell_name(t, shade_at.get(&at).copied(), dir_at.get(&at).copied());
                 w.body.push_str(&format!("<table:covered-table-cell table:style-name=\"{cn}\"><text:p text:style-name=\"CellP\"/></table:covered-table-cell>"));
                 continue;
             }
-            let (rs, cs) = t.spans.iter().find(|(key, _)| *key == (ri as u32, k as u32)).map(|(_, v)| *v).unwrap_or((1, 1));
-            let cn = w.cell_name(t, ri, k);
+            let (rs, cs) = span_at.get(&at).copied().unwrap_or((1, 1));
+            let cn = w.cell_name(t, shade_at.get(&at).copied(), dir_at.get(&at).copied());
             w.body.push_str(&format!("<table:table-cell table:style-name=\"{cn}\" office:value-type=\"string\""));
             if rs > 1 {
                 w.body.push_str(&format!(" table:number-rows-spanned=\"{rs}\""));
