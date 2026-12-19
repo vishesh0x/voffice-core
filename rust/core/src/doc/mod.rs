@@ -680,6 +680,9 @@ pub struct Doc {
     pub footer_art: HfArt,
     /// The fonts that the file carries inside it, so that the text shows in the font it was made with.
     pub fonts: Vec<DocFont>,
+    /// The file was damaged: what is here is what could be read, and some of the document may be missing. The app opens such a
+    /// file as a copy, so that a save does not write the part that was read over the whole file.
+    pub damaged: bool,
 }
 
 /// A font that a file carries inside it (Word's "embed fonts"): plain TrueType or OpenType bytes,
@@ -736,6 +739,7 @@ impl Doc {
             header_art: HfArt::default(),
             footer_art: HfArt::default(),
             fonts: Vec::new(),
+            damaged: false,
         }
     }
 

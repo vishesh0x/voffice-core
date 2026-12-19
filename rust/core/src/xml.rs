@@ -138,7 +138,37 @@ pub fn parse(bytes: &[u8]) -> Result<Node, String> {
 /// open are closed at that point. For readers that show what they can of a damaged file (slides). Err only when no
 /// element was read at all.
 pub fn parse_lenient(bytes: &[u8]) -> Result<Node, String> {
-    parse_with(bytes, true)
+    parse_marked(bytes).map(|(n, _)| n)
+}
+
+/// [parse_lenient], and whether the part was damaged (for the main part of a document, so the app can say so). A whole
+/// part is read strictly. A damaged one is read again with these repairs: a lone `&` is text, an end tag with the wrong name
+/// closes the open element of that name (or nothing, when none is open), and a second top element goes into the first.
+pub fn parse_marked(bytes: &[u8]) -> Result<(Node, bool), String> {
+    match parse_with(bytes, false) {
+        Ok(n) => Ok((n, false)),
+        Err(e) => parse_with(&escape_lone_amps(bytes), true).map(|n| (n, true)).map_err(|_| e),
+    }
+}
+
+/// `&` that does not start an entity or character reference, as `&amp;` (a common fault of hand-made XML).
+fn escape_lone_amps(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len() + 16);
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'&' {
+            let rest = &b[i + 1..b.len().min(i + 12)];
+            let ok = rest.iter().position(|&x| x == b';').is_some_and(|e| {
+                let name = &rest[..e];
+                !name.is_empty() && (name[0] == b'#' || name[0].is_ascii_alphabetic()) && name.iter().all(|x| x.is_ascii_alphanumeric() || *x == b'#')
+            });
+            if !ok {
+                out.extend_from_slice(b"&amp;");
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A character XML 1.0 allows in text (a saved file with any other is refused by Office).
@@ -150,6 +180,10 @@ fn parse_with(bytes: &[u8], lenient: bool) -> Result<Node, String> {
     let wide = to_utf8(bytes);
     let bytes = wide.as_deref().unwrap_or(bytes);
     let mut reader = Reader::from_reader(bytes);
+    if lenient {
+        // A wrong end tag is handled below instead of ending the read.
+        reader.config_mut().check_end_names = false;
+    }
     let mut stack: Vec<Node> = Vec::new();
     let mut root: Option<Node> = None;
     let mut buf = Vec::new();
@@ -193,14 +227,32 @@ fn parse_with(bytes: &[u8], lenient: bool) -> Result<Node, String> {
                     None => root = Some(n),
                 }
             }
-            Event::End(_) => {
+            Event::End(e) => {
                 if early > 0 {
                     early -= 1;
+                } else if lenient && stack.last().is_some_and(|t| t.name.as_str() != e.name().into_inner()) {
+                    // A wrong end tag in a damaged part closes the open element of that name and those inside it, or
+                    // nothing when no open element has that name.
+                    if let Some(at) = stack.iter().rposition(|t| t.name.as_str() == e.name().into_inner()) {
+                        while stack.len() > at {
+                            let n = stack.pop().expect("len > at");
+                            match stack.last_mut() {
+                                Some(p) => p.push_child(n),
+                                None => root = Some(n),
+                            }
+                        }
+                    }
                 } else {
-                    let n = stack.pop().ok_or("unbalanced XML")?;
-                    match stack.last_mut() {
-                        Some(p) => p.push_child(n),
-                        None => root = Some(n),
+                    match stack.pop() {
+                        Some(n) => match (stack.last_mut(), root.as_mut()) {
+                            (Some(p), _) => p.push_child(n),
+                            // A second top element in a damaged part goes into the first, so neither is lost.
+                            (None, Some(r)) if lenient => r.push_child(n),
+                            (None, _) => root = Some(n),
+                        },
+                        // An end tag with nothing open: in a damaged part, the rest after the root.
+                        None if lenient => break,
+                        None => return Err("unbalanced XML".into()),
                     }
                 }
             }
@@ -495,5 +547,32 @@ mod hostile_tests {
         assert_eq!(parse_lenient(bad).unwrap().all("t")[0].text, "ok");
         assert!(parse_lenient(b"not xml").is_err());
         assert!(parse_lenient(b"").is_err());
+    }
+}
+
+#[cfg(test)]
+mod marked_tests {
+    use super::*;
+
+    fn texts(n: &Node) -> Vec<String> {
+        n.all("t").iter().map(|t| t.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_damaged_part_keeps_what_was_read() {
+        // Cut short.
+        let (n, bad) = parse_marked(b"<d><p><t>one</t></p><p><t>two</t></p><p><t>thr").unwrap();
+        assert!(bad);
+        assert_eq!(texts(&n), ["one", "two", "thr"]);
+        // A lone & and a wrong end tag in the middle.
+        let (n, bad) = parse_marked(b"<d><p><t>a & b</t></p><p><t>x</r></t></p><p><t>after</t></p></d>").unwrap();
+        assert!(bad);
+        assert_eq!(texts(&n), ["a & b", "x", "after"]);
+        // A whole part is not damaged, and garbage stays an error.
+        assert!(!parse_marked(b"<d><t>ok</t></d>").unwrap().1);
+        assert!(parse_marked(b"\x01\x02 not xml").is_err());
+        assert!(parse_marked(b"").is_err());
+        // The strict parser still refuses them.
+        assert!(parse(b"<d><p><t>a & b</t></p></d>").is_err());
     }
 }
