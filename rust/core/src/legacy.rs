@@ -11,6 +11,7 @@
 
 use crate::doc::{kt, Doc, Looks, PStyle, Para, Run};
 use crate::sheet::{CellFmt, Sheet};
+use crate::value::Value;
 use crate::slides::model::{Deck, Picture, SLine, SShape, SlideM};
 use std::collections::{BTreeMap, HashMap};
 
@@ -774,12 +775,18 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     let cfb = Cfb::new(bytes.to_vec())?;
     let wbs = cfb.open("Workbook").or_else(|| cfb.open("Book")).ok_or("Not an Excel workbook")?;
     let broken = || "Broken Excel workbook".to_string();
-    let mut names: Vec<String> = Vec::new();
+    // Excel 5 and 95 (BIFF5) store strings with no flags byte, in the Windows code page; Excel 97 and later (BIFF8)
+    // store them with a flags byte, as Latin-1 or UTF-16.
+    let biff5 = u16_at(&wbs, 0) == Some(0x0809) && u16_at(&wbs, 4).is_some_and(|v| v < 0x0600);
+    // Sheets from BOUNDSHEET: offset of their BOF, name, hidden, kind (0 worksheet, 1 macro sheet, 2 chart, 6 VB module).
+    let mut bounds: Vec<(usize, String, bool, u8)> = Vec::new();
+    let mut used_bounds: Vec<bool> = Vec::new();
+    let mut date1904 = false;
     let mut sst: Vec<String> = Vec::new();
     let mut sheets: Vec<Sheet> = Vec::new();
     let mut stack: Vec<i32> = Vec::new();
     let mut cur: Option<usize> = None;
-    let mut pending: Option<(usize, u32, u32)> = None;
+    let mut pending: Option<(usize, u32, u32, bool)> = None;
     // Number formats: FORMAT records give custom codes by id, XF records (in order) give each cell style's format id.
     let mut formats: HashMap<i32, String> = HashMap::new();
     let mut xf_format: Vec<i32> = Vec::new();
@@ -788,6 +795,10 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     // Kotlin reader's did, but not past the stream.
     let str8 = |o: usize| -> Result<String, String> {
         let cch = u16_at(&wbs, o).ok_or_else(broken)? as usize;
+        if biff5 {
+            let bytes = wbs.get(o + 2..o + 2 + cch).ok_or_else(broken)?;
+            return Ok(bytes.iter().map(|b| crate::office_logic::cp1252(*b)).collect());
+        }
         let fl = *wbs.get(o + 2).ok_or_else(broken)?;
         let from = o + 3;
         let len = if fl & 1 != 0 { cch * 2 } else { cch };
@@ -821,8 +832,22 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let t = u16_at(&wbs, d + 2).ok_or_else(broken)?;
                 stack.push(t);
                 if t == 0x0010 {
-                    let name = names.get(sheets.len()).cloned().unwrap_or_else(|| format!("Sheet{}", sheets.len() + 1));
-                    sheets.push(Sheet::named(&name));
+                    // The BOUNDSHEET that points at this BOF names the sheet; else the next worksheet in the list.
+                    // Chart and macro sheets have their own BOUNDSHEET, so counting all of them would shift the names.
+                    let k = bounds.iter().position(|b| b.0 == pos).or_else(|| (0..bounds.len()).find(|&k| !used_bounds[k] && bounds[k].3 == 0));
+                    let mut sh = match k {
+                        Some(k) => {
+                            used_bounds[k] = true;
+                            let mut sh = Sheet::named(&bounds[k].1);
+                            sh.hidden = bounds[k].2;
+                            sh
+                        }
+                        None => Sheet::named(&format!("Sheet{}", sheets.len() + 1)),
+                    };
+                    if sh.name.is_empty() {
+                        sh.name = format!("Sheet{}", sheets.len() + 1);
+                    }
+                    sheets.push(sh);
                     cur = Some(sheets.len() - 1);
                 }
             }
@@ -833,12 +858,75 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 }
             }
             0x0085 => {
+                let offset = i32_at(&wbs, d).ok_or_else(broken)? as u32 as usize;
+                let hidden = wbs.get(d + 4).ok_or_else(broken)? & 3 != 0;
+                let kind = *wbs.get(d + 5).ok_or_else(broken)?;
                 let cch = *wbs.get(d + 6).ok_or_else(broken)? as usize;
-                let fl = *wbs.get(d + 7).ok_or_else(broken)?;
-                let from = d + 8;
-                let n = if fl & 1 != 0 { cch * 2 } else { cch };
-                let bytes = wbs.get(from..from + n).ok_or_else(broken)?;
-                names.push(if fl & 1 != 0 { utf16le(bytes) } else { latin1(bytes) });
+                let name = if biff5 {
+                    wbs.get(d + 7..d + 7 + cch).ok_or_else(broken)?.iter().map(|b| crate::office_logic::cp1252(*b)).collect()
+                } else {
+                    let fl = *wbs.get(d + 7).ok_or_else(broken)?;
+                    let from = d + 8;
+                    let n = if fl & 1 != 0 { cch * 2 } else { cch };
+                    let bytes = wbs.get(from..from + n).ok_or_else(broken)?;
+                    if fl & 1 != 0 { utf16le(bytes) } else { latin1(bytes) }
+                };
+                bounds.push((offset, name, hidden, kind));
+                used_bounds.push(false);
+            }
+            // FILEPASS: the workbook is encrypted.
+            0x002F if cur.is_none() => return Err(PASSWORD.to_string()),
+            // DATEMODE: 1 when dates count from 1904-01-01 (old Mac Excel).
+            0x0022 if cur.is_none() => date1904 = u16_at(&wbs, d) == Some(1),
+            // MERGEDCELLS: ranges of (first row, last row, first column, last column).
+            0x00E5 if in_sheet => {
+                let n = u16_at(&wbs, d).unwrap_or(0) as usize;
+                for k in 0..n {
+                    let o = d + 2 + k * 8;
+                    if o + 8 > d + len {
+                        break;
+                    }
+                    let v = |i: usize| u16_at(&wbs, o + i * 2).unwrap_or(0) as u32;
+                    let (r1, r2, c1, c2) = (v(0), v(1), v(2), v(3));
+                    if r1 <= r2 && c1 <= c2 && (r1 != r2 || c1 != c2) {
+                        sheets[cur.unwrap()].merges.push([r1, c1, r2, c2]);
+                    }
+                }
+            }
+            // COLINFO: width (1/256 of a character), hidden, outline level of a run of columns.
+            0x007D if in_sheet && len >= 10 => {
+                let (a, b) = (u16_at(&wbs, d).unwrap_or(0) as u32, u16_at(&wbs, d + 2).unwrap_or(0) as u32);
+                let width = u16_at(&wbs, d + 4).unwrap_or(0) as f32 / 256.0;
+                let flags = u16_at(&wbs, d + 8).unwrap_or(0);
+                let sh = &mut sheets[cur.unwrap()];
+                for c in a..=b.min(16_383) {
+                    if width > 0.0 {
+                        sh.set_col_width(c, Some(width.min(255.0)));
+                    }
+                    if flags & 1 != 0 {
+                        sh.hidden_cols.insert(c);
+                    }
+                    let outline = ((flags >> 8) & 7) as u8;
+                    if outline > 0 {
+                        sh.col_outline.insert(c, outline);
+                    }
+                }
+            }
+            // ROW: height in twips (custom when flag 0x40), hidden (0x20), outline level (bits 0-2).
+            0x0208 if in_sheet && len >= 14 => {
+                let r = u16_at(&wbs, d).unwrap_or(0) as u32;
+                let height = u16_at(&wbs, d + 6).unwrap_or(0) & 0x7FFF;
+                let flags = u16_at(&wbs, d + 12).unwrap_or(0);
+                let sh = &mut sheets[cur.unwrap()];
+                if flags & 0x20 != 0 {
+                    sh.hidden_rows.insert(r);
+                }
+                if flags & 0x40 != 0 && height > 0 {
+                    sh.row_heights.insert(r, (height as f32 / 20.0).min(409.0));
+                }
+                if flags & 7 != 0 {
+                    sh.row_outline.insert(r, (flags & 7) as u8);
+                }
             }
             0x00FC => {
                 if len < 8 {
@@ -869,7 +957,11 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 continue;
             }
             0x041E => {
-                if len >= 5 {
+                if biff5 && len >= 3 {
+                    let cch = *wbs.get(d + 2).ok_or_else(broken)? as usize;
+                    let code: String = wbs.get(d + 3..d + 3 + cch).ok_or_else(broken)?.iter().map(|b| crate::office_logic::cp1252(*b)).collect();
+                    formats.insert(u16_at(&wbs, d).ok_or_else(broken)?, code);
+                } else if len >= 5 {
                     formats.insert(u16_at(&wbs, d).ok_or_else(broken)?, str8(d + 2)?);
                 }
             }
@@ -882,7 +974,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let idx = i32_at(&wbs, d + 6).ok_or_else(broken)?;
                 let text = if idx >= 0 { sst.get(idx as usize).cloned().unwrap_or_default() } else { String::new() };
-                sheets[cur.unwrap()].set(r, c, &text);
+                sheets[cur.unwrap()].set_text(r, c, &text);
             }
             0x0203 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
@@ -911,10 +1003,11 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     o += 6;
                 }
             }
-            0x0204 if in_sheet => {
+            // LABEL, and RSTRING (a label with font runs).
+            0x0204 | 0x00D6 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let text = str8(d + 6)?;
-                sheets[cur.unwrap()].set(r, c, &text);
+                sheets[cur.unwrap()].set_text(r, c, &text);
             }
             0x0205 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
@@ -928,7 +1021,8 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
             0x0006 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let cce = if len >= 22 { u16_at(&wbs, d + 20).ok_or_else(broken)? } else { 0 };
-                let ftxt = if cce > 0 && d + 22 + cce as usize <= d + len {
+                // BIFF5 formula tokens are laid out in another way: their saved results are shown instead.
+                let ftxt = if !biff5 && cce > 0 && d + 22 + cce as usize <= d + len {
                     decode_xls_formula(&wbs, (d + 22) as i32, cce)
                 } else {
                     None
@@ -936,32 +1030,49 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 if let Some(n) = style_num(u16_at(&wbs, d + 4).ok_or_else(broken)?, &formats, &xf_format) {
                     sheets[cur.unwrap()].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
                 }
-                if let Some(ftxt) = ftxt {
-                    sheets[cur.unwrap()].set(r, c, &format!("={ftxt}"));
-                    pending = None;
-                } else if *wbs.get(d + 12).ok_or_else(broken)? == 0xFF && *wbs.get(d + 13).ok_or_else(broken)? == 0xFF {
+                // The saved result: a number, or (when bytes 6 and 12-13 say so) text in a STRING record that follows,
+                // a Boolean or an error.
+                let result: Option<Value> = if *wbs.get(d + 12).ok_or_else(broken)? == 0xFF && *wbs.get(d + 13).ok_or_else(broken)? == 0xFF {
                     match *wbs.get(d + 6).ok_or_else(broken)? as i8 {
-                        0 => pending = Some((cur.unwrap(), r, c)),
-                        1 => {
-                            let v = *wbs.get(d + 8).ok_or_else(broken)?;
-                            sheets[cur.unwrap()].set(r, c, if v != 0 { "TRUE" } else { "FALSE" });
-                        }
-                        2 => {
-                            let v = *wbs.get(d + 8).ok_or_else(broken)?;
-                            if let Some(e) = xls_error(v as i32) {
-                                sheets[cur.unwrap()].set(r, c, e);
-                            }
-                        }
-                        _ => {}
+                        0 => None,
+                        1 => Some(Value::Bool(*wbs.get(d + 8).ok_or_else(broken)? != 0)),
+                        2 => xls_error(*wbs.get(d + 8).ok_or_else(broken)? as i32).map(|e| Value::Error(e.to_string())),
+                        3 => Some(Value::Text(String::new())),
+                        _ => None,
                     }
                 } else {
-                    set_num(&mut sheets[cur.unwrap()], r, c, double_at(d + 6)?);
+                    Some(Value::Number(double_at(d + 6)?))
+                };
+                let text_follows = *wbs.get(d + 12).ok_or_else(broken)? == 0xFF && *wbs.get(d + 13).ok_or_else(broken)? == 0xFF && *wbs.get(d + 6).ok_or_else(broken)? == 0;
+                let sh = &mut sheets[cur.unwrap()];
+                pending = None;
+                if let Some(ftxt) = ftxt {
+                    sh.set(r, c, &format!("={ftxt}"));
+                    if let Some(v) = result {
+                        sh.saved_values.insert((r, c), v);
+                    }
+                    if text_follows {
+                        pending = Some((cur.unwrap(), r, c, true));
+                    }
+                } else if text_follows {
+                    pending = Some((cur.unwrap(), r, c, false));
+                } else {
+                    match result {
+                        Some(Value::Number(n)) => set_num(sh, r, c, n),
+                        Some(Value::Bool(b)) => sh.set(r, c, if b { "TRUE" } else { "FALSE" }),
+                        Some(Value::Error(e)) => sh.set(r, c, &e),
+                        _ => {}
+                    }
                 }
             }
             0x0207 => {
-                if let Some((sheet, r, c)) = pending {
+                if let Some((sheet, r, c, formula)) = pending {
                     let text = str8(d)?;
-                    sheets[sheet].set(r, c, &text);
+                    if formula {
+                        sheets[sheet].saved_values.insert((r, c), Value::Text(text));
+                    } else {
+                        sheets[sheet].set_text(r, c, &text);
+                    }
                 }
                 pending = None;
             }
@@ -972,8 +1083,15 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     if sheets.is_empty() {
         sheets.push(Sheet::named("Sheet1"));
     }
+    if date1904 {
+        sheets.iter_mut().for_each(Sheet::from_1904_dates);
+    }
+    sheets.iter_mut().for_each(Sheet::keep_in_range);
     Ok(sheets)
 }
+
+/// The message for an encrypted workbook.
+pub const PASSWORD: &str = "This file is protected with a password. Voffice cannot open password-protected files yet.";
 
 /// A numeric cell as the Kotlin reader stored it: integers plain, everything else `Double.toString()`.
 fn set_num(sheet: &mut Sheet, r: u32, c: u32, v: f64) {

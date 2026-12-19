@@ -271,6 +271,131 @@ fn damaged_and_empty_files_fail_with_a_message() {
 
 // ------------------------------------------------------------------ 4. xls
 
+#[test]
+fn xls_password_says_password() {
+    let filepass = rec(0x002F, &[1, 0, 1, 0, 1, 0]);
+    let book = biff8(&[filepass], &[("S", 0, 0, 0x0010, vec![number(0, 0, 0, 1.0)])]);
+    let e = legacy::read_xls(&book).err().expect("must fail");
+    assert!(e.to_lowercase().contains("password"), "{e}");
+}
+
+#[test]
+fn xls_sheet_names_with_a_chart_sheet_first() {
+    let book = biff8(
+        &[],
+        &[
+            ("My chart", 0, 2, 0x0020, vec![]),
+            ("Numbers", 0, 0, 0x0010, vec![number(0, 0, 0, 1.0)]),
+            ("Hidden one", 1, 0, 0x0010, vec![number(0, 0, 0, 2.0)]),
+        ],
+    );
+    let wb = legacy::read_xls(&book).unwrap();
+    let names: Vec<&str> = wb.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Numbers", "Hidden one"]);
+    assert_eq!(at(&wb[0], "A1"), Value::Number(1.0));
+    assert!(!wb[0].hidden);
+    assert!(wb[1].hidden);
+}
+
+#[test]
+fn xls_1904_dates_merges_widths_and_hidden_rows() {
+    // FORMAT 164 "yyyy-mm-dd", XF 0 general, XF 1 uses 164.
+    let mut fmt = 164u16.to_le_bytes().to_vec();
+    fmt.extend(10u16.to_le_bytes());
+    fmt.push(0);
+    fmt.extend(b"yyyy-mm-dd");
+    let xf = |id: u16| {
+        let mut b = vec![0u8; 20];
+        b[2..4].copy_from_slice(&id.to_le_bytes());
+        rec(0x00E0, &b)
+    };
+    let datemode = rec(0x0022, &1u16.to_le_bytes());
+    // MERGEDCELLS: one range rows 1..2, cols 0..1.
+    let mut merged = 1u16.to_le_bytes().to_vec();
+    for v in [1u16, 2, 0, 1] {
+        merged.extend(v.to_le_bytes());
+    }
+    // COLINFO col 2: width 20 chars (in 1/256), hidden col 3.
+    let colinfo = |c: u16, w: u16, hidden: bool| {
+        let mut b = c.to_le_bytes().to_vec();
+        b.extend(c.to_le_bytes());
+        b.extend(w.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        b.extend((if hidden { 1u16 } else { 0 }).to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        rec(0x007D, &b)
+    };
+    // ROW 4 hidden (flag 0x20), ROW 5 height 30pt custom (600 twips, flag 0x40).
+    let row = |r: u16, ht: u16, flags: u32| {
+        let mut b = r.to_le_bytes().to_vec();
+        b.extend(0u16.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(ht.to_le_bytes());
+        b.extend(0u32.to_le_bytes());
+        b.extend(flags.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        rec(0x0208, &b)
+    };
+    let book = biff8(
+        &[datemode, rec(0x041E, &fmt), xf(0), xf(164)],
+        &[(
+            "S",
+            0,
+            0,
+            0x0010,
+            vec![colinfo(2, 20 * 256, false), colinfo(3, 2000, true), row(4, 255, 0x20), row(5, 600, 0x40), number(0, 0, 1, 43830.0), number(0, 1, 0, 43830.0), rec(0x00E5, &merged)],
+        )],
+    );
+    let wb = legacy::read_xls(&book).unwrap();
+    let s = &wb[0];
+    assert_eq!(shown(s, "A1"), "2024-01-01");
+    assert_eq!(at(s, "B1"), Value::Number(43830.0));
+    assert_eq!(s.merges, vec![[1, 0, 2, 1]]);
+    assert!((s.col_width(2).unwrap() - 20.0).abs() < 0.5, "{:?}", s.col_width(2));
+    assert!(s.hidden_cols.contains(&3));
+    assert!(s.hidden_rows.contains(&4));
+    assert_eq!(s.row_heights.get(&5).copied(), Some(30.0));
+}
+
+#[test]
+fn xls_text_cells_stay_text() {
+    let book = biff8(&[], &[("S", 0, 0, 0x0010, vec![label8(0, 0, "00123"), label8(0, 1, "=x"), label8(0, 2, "TRUE")])]);
+    let s = &legacy::read_xls(&book).unwrap()[0];
+    assert_eq!(at(s, "A1"), text("00123"));
+    assert_eq!(at(s, "B1"), text("=x"));
+    assert_eq!(at(s, "C1"), text("TRUE"));
+}
+
+#[test]
+fn xls_biff5_text_and_sheet_names() {
+    // BIFF5: BOF version 0x0500; LABEL is u16 count + 8-bit characters with no flags byte; BOUNDSHEET name is a
+    // u8 count + characters with no flags byte.
+    let mut globals = bof(0x0500, 0x0005);
+    let name = b"Kasse";
+    let sheet_bof_pos = globals.len() + 4 + 6 + 1 + name.len() + 4;
+    let mut b = (sheet_bof_pos as u32).to_le_bytes().to_vec();
+    b.push(0);
+    b.push(0);
+    b.push(name.len() as u8);
+    b.extend(name);
+    globals.extend(rec(0x0085, &b));
+    globals.extend(eof());
+    let mut sheet = bof(0x0500, 0x0010);
+    let mut lab = 0u16.to_le_bytes().to_vec();
+    lab.extend(0u16.to_le_bytes());
+    lab.extend(0u16.to_le_bytes());
+    lab.extend(5u16.to_le_bytes());
+    lab.extend(b"Grn\xfcn");
+    sheet.extend(rec(0x0204, &lab));
+    sheet.extend(number(1, 0, 0, 2.5));
+    sheet.extend(eof());
+    globals.extend(sheet);
+    let wb = legacy::read_xls(&cfb(&[("Book", globals)])).unwrap();
+    assert_eq!(wb[0].name, "Kasse");
+    assert_eq!(at(&wb[0], "A1"), text("Grnün"));
+    assert_eq!(at(&wb[0], "A2"), Value::Number(2.5));
+}
+
 // ------------------------------------------------------------------ 5. ods
 
 fn ods_with(table: &str) -> Vec<u8> {
