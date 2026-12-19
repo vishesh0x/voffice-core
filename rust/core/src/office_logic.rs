@@ -161,8 +161,55 @@ pub fn decode_text(b: &[u8]) -> String {
         // Mostly UTF-8 with a few bad bytes (a cut download, one pasted Windows character): keep the UTF-8
         // letters and mark only the bad bytes. Windows-1252 is only for text with no valid UTF-8 sequences.
         Err(_) if mostly_utf8(b) => String::from_utf8_lossy(b).into_owned(),
-        Err(_) => b.iter().map(|x| cp1252(*x)).collect(),
+        Err(_) => match legacy_encoding(b) {
+            0 => b.iter().map(|x| cp1252(*x)).collect(),
+            id => LEGACY[id].decode_without_bom_handling(b).0.into_owned(),
+        },
     }
+}
+
+/// The legacy code pages a text file can be written in, by the id that [text_form] keeps (0 is Windows-1252).
+static LEGACY: [&encoding_rs::Encoding; 22] = [
+    encoding_rs::WINDOWS_1252, encoding_rs::WINDOWS_1251, encoding_rs::SHIFT_JIS, encoding_rs::GBK, encoding_rs::BIG5,
+    encoding_rs::EUC_KR, encoding_rs::EUC_JP, encoding_rs::WINDOWS_1250, encoding_rs::WINDOWS_1253, encoding_rs::WINDOWS_1254,
+    encoding_rs::WINDOWS_1255, encoding_rs::WINDOWS_1256, encoding_rs::WINDOWS_1257, encoding_rs::WINDOWS_1258,
+    encoding_rs::WINDOWS_874, encoding_rs::KOI8_R, encoding_rs::KOI8_U, encoding_rs::ISO_8859_2, encoding_rs::ISO_8859_5,
+    encoding_rs::ISO_8859_7, encoding_rs::GB18030, encoding_rs::ISO_2022_JP,
+];
+
+/// The id in [LEGACY] of the code page of [b] (text that is not UTF-8 or UTF-16), found by Firefox's detector.
+/// A code page the list does not hold is read as Windows-1252, as before.
+fn legacy_encoding(b: &[u8]) -> usize {
+    let mut d = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
+    d.feed(&b[..b.len().min(1 << 20)], true);
+    let e = d.guess(None, chardetng::Utf8Detection::Deny);
+    LEGACY.iter().position(|&x| x == e).unwrap_or(0)
+}
+
+/// The id in [LEGACY] of an encoding label ("windows-1251", "shift_jis", "gb2312"...), if it is one of them.
+fn legacy_label(label: &str) -> Option<usize> {
+    let e = encoding_rs::Encoding::for_label(label.trim().as_bytes())?;
+    LEGACY.iter().position(|&x| x == e)
+}
+
+/// HTML as a string: a byte-order mark first, then the charset the page names in its first 1,024 bytes
+/// (<meta charset="..."> or content="text/html; charset=..."), then the same guesses as [decode_text].
+pub fn decode_html(b: &[u8]) -> String {
+    if b.starts_with(&[0xEF, 0xBB, 0xBF]) || b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) {
+        return decode_text(b);
+    }
+    let head = String::from_utf8_lossy(&b[..b.len().min(1024)]).to_ascii_lowercase();
+    if let Some(i) = head.find("charset=") {
+        let rest = head[i + 8..].trim_start_matches(['"', '\'', ' ']);
+        let label: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')).collect();
+        if matches!(label.as_str(), "utf-8" | "utf8") {
+            return String::from_utf8_lossy(b).into_owned();
+        }
+        if let Some(id) = legacy_label(&label) {
+            return if id == 0 { b.iter().map(|x| cp1252(*x)).collect() } else { LEGACY[id].decode_without_bom_handling(b).0.into_owned() };
+        }
+    }
+    decode_text(b)
 }
 
 /// UTF-16 text written without a byte-order mark (some Windows tools do this): `Some(true)` for big-endian,
@@ -217,8 +264,8 @@ fn mostly_utf8(b: &[u8]) -> bool {
 }
 
 /// How a text file was written, so that Save writes it back the same way: bits 0-1 the encoding (0 UTF-8,
-/// 1 UTF-16 LE, 2 UTF-16 BE, 3 Windows-1252), bit 2 a byte-order mark, bits 3-4 the line end (0 LF, 1 CRLF,
-/// 2 CR). 0 is UTF-8 with LF and no mark, what Voffice writes for a new file.
+/// 1 UTF-16 LE, 2 UTF-16 BE, 3 a legacy code page, with its id in [LEGACY] in bits 8-15: 0 Windows-1252,
+/// 1 Windows-1251, 2 Shift_JIS ...), bit 2 a byte-order mark, bits 3-4 the line end (0 LF, 1 CRLF, 2 CR). 0 is UTF-8 with LF and no mark, what Voffice writes for a new file.
 pub fn text_form(b: &[u8]) -> i32 {
     let (enc, bom) = if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
         (0, true)
@@ -231,7 +278,7 @@ pub fn text_form(b: &[u8]) -> i32 {
     } else if std::str::from_utf8(b).is_ok() || mostly_utf8(b) {
         (0, false)
     } else {
-        (3, false)
+        (3 | (legacy_encoding(b) as i32) << 8, false)
     };
     let text = decode_text(&b[..b.len().min(1 << 20)]);
     let end = match text.find(['\r', '\n']) {
@@ -265,9 +312,19 @@ pub fn encode_text(text: &str, form: i32) -> Vec<u8> {
                 out.extend_from_slice(&if be { u.to_be_bytes() } else { u.to_le_bytes() });
             }
         }
-        3 => match text.chars().map(cp1252_byte).collect::<Option<Vec<u8>>>() {
-            Some(bytes) => out = bytes,
-            None => out.extend_from_slice(text.as_bytes()),
+        3 => match (form >> 8) & 0xFF {
+            0 => match text.chars().map(cp1252_byte).collect::<Option<Vec<u8>>>() {
+                Some(bytes) => out = bytes,
+                None => out.extend_from_slice(text.as_bytes()),
+            },
+            id => match LEGACY.get(id as usize) {
+                Some(e) => {
+                    let (bytes, _, lost) = e.encode(&text);
+                    // A letter that the code page cannot hold: UTF-8, so no letter is lost.
+                    if lost { out.extend_from_slice(text.as_bytes()) } else { out.extend_from_slice(&bytes) }
+                }
+                None => out.extend_from_slice(text.as_bytes()),
+            },
         },
         _ => {
             if bom {

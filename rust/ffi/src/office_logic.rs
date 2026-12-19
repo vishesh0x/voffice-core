@@ -52,6 +52,12 @@ pub fn encode_text(text: String, form: i32) -> Vec<u8> {
     office::encode_text(&text, form)
 }
 
+/// HTML as text, in the charset its <meta> names (else as [decode_text]).
+#[uniffi::export]
+pub fn decode_html(bytes: Vec<u8>) -> String {
+    office::decode_html(&bytes)
+}
+
 #[uniffi::export]
 pub fn is_html_head(bytes: Vec<u8>) -> bool {
     office::is_html_head(&bytes)

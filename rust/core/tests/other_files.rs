@@ -438,3 +438,40 @@ fn markdown_keeps_list_start_and_table_alignment() {
     let plain = doc_to_markdown(&read_text_doc("1. a\n2. b\n\n| a | b |\n|---|---|\n| 1 | 2 |\n", true).0, &[]);
     assert!(plain.contains("1. a\n2. b") && plain.contains("| --- | --- |"), "{plain}");
 }
+
+use documents_core::office_logic::decode_html;
+
+// T6, H6: text in old code pages (Cyrillic, Japanese, Chinese, Korean, Central European, Greek) is read in
+// its own code page, and saved back in it.
+#[test]
+fn legacy_code_pages_decode_and_save() {
+    let cases: [(&[u8], &str); 9] = [
+        (fixture!("cp1251-russian.txt"), "Привет, мир! Это проверка русского текста в старой кодировке Windows.\r\nВторая строка.\r\n"),
+        (fixture!("koi8r-russian.txt"), "Привет, мир! Это проверка русского текста в кодировке КОИ-8.\nВторая строка.\n"),
+        (fixture!("shiftjis-japanese.txt"), "こんにちは、世界。これは日本語のテキストのテストです。\r\n二行目です。\r\n"),
+        (fixture!("eucjp-japanese.txt"), "こんにちは、世界。これは日本語のテキストのテストです。\n二行目です。\n"),
+        (fixture!("gbk-chinese.txt"), "你好，世界。这是一个简体中文文本的测试。\r\n第二行。\r\n"),
+        (fixture!("big5-chinese.txt"), "你好，世界。這是一個繁體中文文本的測試。\r\n第二行。\r\n"),
+        (fixture!("euckr-korean.txt"), "안녕하세요, 세계. 이것은 한국어 텍스트 테스트입니다.\r\n두 번째 줄.\r\n"),
+        (fixture!("cp1250-czech.txt"), "Příliš žluťoučký kůň úpěl ďábelské ódy. Zażółć gęślą jaźń.\r\n"),
+        (fixture!("cp1253-greek.txt"), "Καλημέρα κόσμε. Αυτό είναι ένα ελληνικό κείμενο.\r\n"),
+    ];
+    for (bytes, want) in cases {
+        assert_eq!(decode_text(bytes), want);
+        assert!(!looks_binary(bytes));
+        assert_eq!(open_and_save(bytes), bytes, "{want}");
+    }
+    // A letter the code page cannot hold makes the file UTF-8, so no letter is lost.
+    let form = text_form(fixture!("cp1251-russian.txt"));
+    assert_eq!(decode_text(&encode_text("Привет 😀\n", form)), "Привет 😀\r\n");
+    // Windows-1252 text is still Windows-1252.
+    assert!(decode_text(fixture!("cp1252.txt")).contains("café naïve"));
+}
+
+// H6: HTML in the charset its <meta> names.
+#[test]
+fn html_uses_its_meta_charset() {
+    assert!(decode_html(fixture!("html-cp1251.html")).contains("Привет, мир"));
+    assert!(decode_html(fixture!("html-sjis-content.html")).contains("こんにちは"));
+    assert!(decode_html("<meta charset=\"utf-8\"><p>café</p>".as_bytes()).contains("café"));
+}
