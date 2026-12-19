@@ -7,6 +7,10 @@ pub fn decode(cp: u32, b: u8) -> Option<char> {
     if b < 0x80 {
         return Some(b as char);
     }
+    // Japanese one-byte half-width katakana.
+    if cp == 932 && (0xA1..=0xDF).contains(&b) {
+        return char::from_u32(0xFF61 + (b - 0xA1) as u32);
+    }
     let t: &[u16; 128] = match cp {
         1250 => &CP1250,
         1251 => &CP1251,
@@ -198,5 +202,42 @@ pub fn is_lead(cp: u32, b: u8) -> bool {
         932 => (0x81..=0x9F).contains(&b) || (0xE0..=0xFC).contains(&b),
         936 | 949 | 950 => (0x81..=0xFE).contains(&b),
         _ => false,
+    }
+}
+
+static CP932: &[u8] = include_bytes!("cjk/cp932.bin");
+static CP936: &[u8] = include_bytes!("cjk/cp936.bin");
+static CP949: &[u8] = include_bytes!("cjk/cp949.bin");
+static CP950: &[u8] = include_bytes!("cjk/cp950.bin");
+
+/// The character of a two-byte code (`lead`, `trail`) in Japanese (932), simplified Chinese (936), Korean (949) or
+/// traditional Chinese (950), from the tables in cjk/ (made by cjk/make_tables.py). None when the code has no character.
+pub fn decode2(cp: u32, lead: u8, trail: u8) -> Option<char> {
+    let t = match cp {
+        932 => CP932,
+        936 => CP936,
+        949 => CP949,
+        950 => CP950,
+        _ => return None,
+    };
+    let (ll, lh, tl, th) = (t[0], t[1], t[2], t[3]);
+    if lead < ll || lead > lh || trail < tl || trail > th {
+        return None;
+    }
+    let row = if cp == 932 {
+        match lead {
+            0x81..=0x9F => lead - 0x81,
+            0xE0..=0xFC => lead - 0xE0 + 31,
+            _ => return None,
+        }
+    } else {
+        lead - ll
+    } as usize;
+    let at = 4 + (row * (th - tl + 1) as usize + (trail - tl) as usize) * 2;
+    let u = u16::from_le_bytes([*t.get(at)?, *t.get(at + 1)?]);
+    if u == 0 {
+        None
+    } else {
+        char::from_u32(u as u32)
     }
 }

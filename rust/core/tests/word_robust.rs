@@ -232,12 +232,24 @@ fn rtf_bytes_follow_the_code_page_of_the_document_and_the_font() {
     assert_eq!(text(&read_rtf(mixed.to_vec()).unwrap()), "café αβ rawé");
 }
 
-/// word.md 3.11: Japanese, Chinese and Korean bytes have no tables in the app yet: each two-byte character is one U+FFFD,
-/// not two wrong letters, and the text after it is right.
+/// word.md 3.11: Japanese, Chinese and Korean text written as \'hh bytes (WordPad and older programs) showed two wrong letters
+/// for each character. The two-byte code pages are read with the tables in doc/cjk.
 #[test]
-fn rtf_two_byte_code_pages_keep_the_text_length() {
-    let ja = br"{\rtf1\ansi\ansicpg932{\fonttbl{\f0\fcharset128 MS Mincho;}}\f0 \'93\'fa\'96\'7b ok\par}";
-    assert_eq!(text(&read_rtf(ja.to_vec()).unwrap()), "\u{FFFD}\u{FFFD} ok");
+fn rtf_two_byte_code_pages_are_read() {
+    let cases: [(&[u8], &str); 6] = [
+        (br"{\rtf1\ansi\ansicpg932{\fonttbl{\f0\fcharset128 MS Mincho;}}\f0 \'93\'fa\'96\'7b\'8c\'ea ok\par}", "日本語 ok"),
+        (br"{\rtf1\ansi\ansicpg932 \'83\'5c\'83\'74\'83\'67\'b1\'b2\'b3\par}", "ソフトｱｲｳ"),
+        // The second byte can be a plain letter in the text: 0x83 'A' is "ア".
+        (br"{\rtf1\ansi\ansicpg932 \'83A\par}", "ア"),
+        (br"{\rtf1\ansi\ansicpg949{\fonttbl{\f0\fcharset129 Gulim;}}\f0 \'c7\'d1\'b1\'b9\'be\'ee\par}", "한국어"),
+        (br"{\rtf1\ansi\ansicpg950 \'a4\'a4\'a4\'e5\'c1\'63\'c5\'e9\par}", "中文繁體"),
+        (br"{\rtf1\ansi{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset134 SimSun;}}\f0 latin \f1 \'bc\'f2\'cc\'e5\'d6\'d0\'ce\'c4\par}", "latin 简体中文"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(text(&read_rtf(src.to_vec()).unwrap()), want, "{}", String::from_utf8_lossy(src));
+    }
+    // A code with no character is one U+FFFD, and the text after it is right.
+    assert_eq!(text(&read_rtf(br"{\rtf1\ansicpg936 \'81\'7f ok\par}".to_vec()).unwrap()), "\u{FFFD} ok");
 }
 
 // ------------------------------------------------------------------ 1.4, 1.6 to 1.8, 2.1, 2.2: damaged and unusual packages

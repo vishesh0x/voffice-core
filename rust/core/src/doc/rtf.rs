@@ -338,7 +338,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         fonts,
         font_pages,
         ansi_page,
-        lead: false,
+        lead: None,
         colors,
         deff,
         sb0: None,
@@ -786,7 +786,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                     if stack.len() as i64 == pict_depth && ch.is_ascii_hexdigit() {
                         pict_hex.push(ch);
                     }
-                } else if (ch as u32) >= 0x80 || r.lead {
+                } else if (ch as u32) >= 0x80 || r.lead.is_some() {
                     // A byte over 0x7F written as it is (not as \'hh) is in the same code page.
                     r.put_byte(ch as u32 as u8);
                 } else {
@@ -844,8 +844,8 @@ struct Reader {
     /// Code pages of the fonts that name one, and of the document.
     font_pages: HashMap<i32, u32>,
     ansi_page: u32,
-    /// The first byte of a Japanese, Chinese or Korean character was read; its second byte comes next.
-    lead: bool,
+    /// The first byte of a Japanese, Chinese or Korean character, while its second byte is still to come.
+    lead: Option<u8>,
     colors: Vec<i32>,
     deff: i32,
     sb0: Option<f32>,
@@ -1019,15 +1019,14 @@ impl Reader {
 
     /// One UTF-16 unit from `\uN`: surrogate pairs are joined.
     /// One byte of text in the code page of the current font or of the document. A Japanese, Chinese or Korean character
-    /// takes two bytes; the app has no tables for those code pages, so each such character shows as U+FFFD, which keeps the
-    /// text the right length instead of two wrong letters for each character.
+    /// takes two bytes: the first is kept until the second comes (codepage::decode2; U+FFFD for a code with no character).
     fn put_byte(&mut self, b: u8) {
         let cp = self.font_pages.get(&if self.cur.f >= 0 { self.cur.f } else { self.deff }).copied().unwrap_or(self.ansi_page);
-        if self.lead {
-            self.lead = false;
-            self.put("\u{FFFD}");
+        if let Some(lead) = self.lead.take() {
+            let c = codepage::decode2(cp, lead, b).unwrap_or('\u{FFFD}');
+            self.put(&c.to_string());
         } else if codepage::is_lead(cp, b) {
-            self.lead = true;
+            self.lead = Some(b);
         } else {
             let c = codepage::decode(cp, b).unwrap_or_else(|| cp1252(b));
             self.put(&c.to_string());
