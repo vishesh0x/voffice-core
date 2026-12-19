@@ -301,7 +301,14 @@ impl Table {
 
     /// The formatted paragraphs of a cell while its text is still the same as theirs.
     pub fn rich_at(&self, r: usize, c: usize) -> Option<&Vec<Para>> {
-        let ps = &self.rich.iter().find(|(k, _)| *k == (r as u32, c as u32))?.1;
+        // The readers and the app keep `rich` in row order, so a binary search finds a cell; a linear look for each cell made
+        // saving a 50,000-row table take 8 s. A short list that is out of order is still searched one by one.
+        let key = (r as u32, c as u32);
+        let ps = match self.rich.binary_search_by_key(&key, |(k, _)| *k) {
+            Ok(i) => &self.rich[i].1,
+            Err(_) if self.rich.len() <= 64 => &self.rich.iter().find(|(k, _)| *k == key)?.1,
+            Err(_) => return None,
+        };
         let cell = self.rows.get(r)?.get(c)?;
         (rich_text(ps) == *cell).then_some(ps)
     }

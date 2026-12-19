@@ -293,7 +293,12 @@ fn table_in(t: DocTable) -> d::Table {
         rows: t.rows,
         borders: t.borders,
         widths: t.widths,
-        rich: t.rich.into_iter().map(|c| ((c.row, c.col), c.paras.into_iter().map(cell_para_in).collect())).collect(),
+        rich: {
+            let mut rich: Vec<((u32, u32), Vec<d::Para>)> = t.rich.into_iter().map(|c| ((c.row, c.col), c.paras.into_iter().map(cell_para_in).collect())).collect();
+            // In row order, which Table::rich_at searches.
+            rich.sort_by_key(|(k, _)| *k);
+            rich
+        },
         spans: t.spans.into_iter().map(|c| ((c.row, c.col), (c.row_span, c.col_span))).collect(),
         shading: t.shading.into_iter().map(|c| ((c.row, c.col), c.value)).collect(),
         text_dir: t.text_dir.into_iter().map(|c| ((c.row, c.col), c.value)).collect(),

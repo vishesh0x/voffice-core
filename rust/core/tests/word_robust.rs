@@ -402,3 +402,26 @@ fn alternate_content_shows_one_branch() {
     let unknown = all(&read_docx(docx_of(&alt("w99"), &[])).unwrap());
     assert!(unknown.contains("fallback box") && !unknown.contains("choice box"), "{unknown}");
 }
+
+// ------------------------------------------------------------------ 6.7: long tables
+
+/// word.md 6.7: each cell of a table looked for its own paragraphs one by one, so saving a 50,000-row table took 2 s as
+/// .docx and 8 s as .odt.
+#[test]
+fn a_long_table_saves_quickly() {
+    let mut body = String::from("<w:tbl>");
+    for i in 0..20_000 {
+        body.push_str(&format!("<w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>row {i}</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>"));
+    }
+    body.push_str("</w:tbl>");
+    let d = read_docx(docx_body(&body)).unwrap();
+    let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    assert!(t.rich_at(19_999, 0).is_some(), "the last cell keeps its bold run");
+    let t0 = std::time::Instant::now();
+    let out = docx::write(&d);
+    assert!(t0.elapsed().as_secs_f32() < 4.0, "{:?}", t0.elapsed());
+    let back = docx::read(&out, false, false).unwrap();
+    let bt = back.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    assert_eq!(bt.rows[19_999][0], "row 19999");
+    assert!(bt.rich_at(19_999, 0).unwrap()[0].runs[0].b);
+}
