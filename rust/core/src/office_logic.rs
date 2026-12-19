@@ -328,6 +328,15 @@ fn looks_binary_utf16(b: &[u8]) -> bool {
 }
 
 /// "odt"/"odp"/"ods" when [bytes] starts a flat OpenDocument file, else None. Only the start is looked at.
+/// "docx" when the bytes are a Word document written as one XML file: Word 2007 flat XML (a pkg:package with the parts in
+/// it) or Word 2003 XML (w:wordDocument). Such files are often named .xml, and some .doc. Only the start is looked at.
+pub fn flat_word_kind(bytes: &[u8]) -> Option<&'static str> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(65_536)]);
+    let word_package = head.contains("<pkg:package") && (head.contains("Word.Document") || head.contains("wordprocessingml"));
+    let word_2003 = head.contains("<w:wordDocument") || (head.contains("wordDocument") && head.contains("schemas.microsoft.com/office/word/2003/wordml"));
+    (word_package || word_2003).then_some("docx")
+}
+
 pub fn flat_odf_kind(bytes: &[u8]) -> Option<&'static str> {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(65_536)]);
     if !head.contains("office:document") {

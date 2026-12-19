@@ -64,7 +64,8 @@ pub fn looks_binary(bytes: Vec<u8>) -> bool {
 
 #[uniffi::export]
 pub fn flat_odf_kind(bytes: Vec<u8>) -> Option<String> {
-    office::flat_odf_kind(&bytes).map(|s| s.to_string())
+    // Also "docx" for a Word document written as one XML file, so the app sends it to the Word reader.
+    office::flat_odf_kind(&bytes).or_else(|| office::flat_word_kind(&bytes)).map(|s| s.to_string())
 }
 
 #[uniffi::export]

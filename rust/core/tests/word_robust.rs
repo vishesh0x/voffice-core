@@ -494,3 +494,30 @@ fn every_sample_file_keeps_its_text_through_each_writer() {
     }
     assert!(checked >= 10, "{checked} files");
 }
+
+// ------------------------------------------------------------------ 1.16, 3.8: Word XML files and imported parts
+
+/// word.md 1.16: Word 2003 XML and Word 2007 flat XML are read by the .docx reader (they opened as raw XML text).
+#[test]
+fn word_xml_files_are_read() {
+    let w2003 = r#"<?xml version="1.0"?><?mso-application progid="Word.Document"?><w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml" xmlns:wx="http://schemas.microsoft.com/office/word/2003/auxHint"><w:body><wx:sect><w:p><w:r><w:t>word 2003</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></wx:sect></w:body></w:wordDocument>"#;
+    assert_eq!(documents_core::office_logic::flat_word_kind(w2003.as_bytes()), Some("docx"));
+    let d = read_docx(w2003.as_bytes().to_vec()).unwrap();
+    assert_eq!(text(&d), "word 2003\n\ncell");
+    let flat = format!(r#"<?xml version="1.0"?><?mso-application progid="Word.Document"?><pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage"><pkg:part pkg:name="/word/document.xml"><pkg:xmlData><w:document xmlns:w="{W}"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>flat package</w:t></w:r></w:p></w:body></w:document></pkg:xmlData></pkg:part><pkg:part pkg:name="/word/styles.xml"><pkg:xmlData><w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles></pkg:xmlData></pkg:part></pkg:package>"#);
+    let d = read_docx(flat.into_bytes()).unwrap();
+    assert_eq!(text(&d), "flat package");
+    assert_eq!(d.paras[0].style, documents_core::doc::PStyle::H1);
+    // Other XML is not a Word file.
+    assert_eq!(documents_core::office_logic::flat_word_kind(b"<html><body>x</body></html>"), None);
+}
+
+/// word.md 3.8: an imported HTML or RTF part (w:altChunk) showed nothing.
+#[test]
+fn imported_html_and_rtf_parts_are_shown_in_place() {
+    let doc = format!("<w:document xmlns:w=\"{W}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>{P1}<w:altChunk r:id=\"h\"/><w:altChunk r:id=\"t\"/><w:p><w:r><w:t>last</w:t></w:r></w:p></w:body></w:document>");
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="h" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.htm"/><Relationship Id="t" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.rtf"/></Relationships>"#;
+    let file = docx_of(&doc, &[("word/_rels/document.xml.rels", rels.as_bytes()), ("word/chunk.htm", b"<html><body><p>from html</p></body></html>"), ("word/chunk.rtf", br"{\rtf1 from rtf\par}")]);
+    let d = read_docx(file).unwrap();
+    assert_eq!(text(&d), "first paragraph\nfrom html\nfrom rtf\nlast");
+}

@@ -473,6 +473,8 @@ const DOCX_NS: &[(&str, &str)] = &[
     ("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", "wps"),
     ("http://schemas.microsoft.com/office/word/2010/wordml", "w14"),
     ("urn:schemas-microsoft-com:vml", "v"),
+    // Word 2003 XML uses the same names for paragraphs, runs and tables.
+    ("http://schemas.microsoft.com/office/word/2003/wordml", "w"),
     ("http://schemas.openxmlformats.org/package/2006/relationships", ""),
 ];
 
@@ -540,7 +542,10 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         let locked = cfb.as_ref().is_some_and(|c| c.open("EncryptedPackage").is_some() || c.open("EncryptionInfo").is_some());
         return Err(DocError(if locked { super::odt::ENCRYPTED.into() } else { "This is an old Word (.doc) file, not a .docx file".into() }));
     }
-    let (z, bad_parts) = read_zip_marked(data)?;
+    let (z, bad_parts) = match flat_word_parts(data) {
+        Some(z) => (z, Vec::new()),
+        None => read_zip_marked(data)?,
+    };
     let z = normalize_package(z);
     let Some(document_xml) = z.get("word/document.xml") else {
         return Err(DocError(if data.starts_with(b"PK") { "This file is damaged: its main part is missing".into() } else { "Not a .docx file".into() }));
@@ -857,6 +862,33 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     doc.fonts = read_fonts(&z);
     doc.damaged = damaged;
     Ok(doc)
+}
+
+/// The parts of a Word document written as one XML file, or None for any other file. Word 2007 flat XML (pkg:package) holds
+/// each part in a pkg:part, as XML (pkg:xmlData) or base64 (pkg:binaryData). Word 2003 XML (w:wordDocument) is one part with
+/// the same paragraphs, runs and tables, so it is read as the main part (its own styles and pictures are not read).
+fn flat_word_parts(data: &[u8]) -> Option<HashMap<String, Vec<u8>>> {
+    crate::office_logic::flat_word_kind(data)?;
+    let root = xml::parse_marked(data).ok()?.0;
+    let mut out: HashMap<String, Vec<u8>> = HashMap::new();
+    if root.name.ends_with("package") {
+        for part in root.all_local("part") {
+            let Some(name) = part.attr_local("name") else { continue };
+            let name = name.trim_start_matches('/').to_string();
+            if let Some(x) = part.children.iter().find(|c| c.name.ends_with("xmlData")).and_then(|x| x.children.first()) {
+                let mut s = String::new();
+                x.to_mixed_xml(&mut s);
+                out.insert(name, s.into_bytes());
+            } else if let Some(b) = part.children.iter().find(|c| c.name.ends_with("binaryData")) {
+                if let Some(bytes) = crate::docs::html::base64_decode(&b.text.split_whitespace().collect::<String>()) {
+                    out.insert(name, bytes);
+                }
+            }
+        }
+    } else {
+        out.insert("word/document.xml".into(), data.to_vec());
+    }
+    Some(out)
 }
 
 /// The package with its parts where the reader looks for them. Some programs write the main part somewhere else
@@ -1384,12 +1416,33 @@ impl<'a> Reader<'a> {
         match n.name.as_str() {
             "w:p" => self.para(n),
             "w:tbl" => self.table(n),
+            "w:altChunk" => self.alt_chunk(n),
             "w:sectPr" | "w:pPr" | "w:tblPr" | "w:sdtPr" | "mc:Fallback" => {}
             _ => {
                 for c in &n.children {
                     self.walk(c, depth + 1);
                 }
             }
+        }
+    }
+
+    /// An imported part (w:altChunk): some programs and mail merges put a piece of HTML or RTF into the document this way,
+    /// and Word shows it in place. Its paragraphs are read with the HTML or RTF reader; it showed nothing before.
+    #[inline(never)]
+    fn alt_chunk(&mut self, n: &'a Node) {
+        let Some(target) = n.attr("r:id").and_then(|id| self.rels.get(id)) else { return };
+        let Some(bytes) = part_bytes(self.z, target) else { return };
+        let lower = target.to_ascii_lowercase();
+        let doc = if lower.ends_with(".rtf") || bytes.starts_with(b"{\\rtf") {
+            super::rtf::read(bytes).ok()
+        } else if lower.ends_with(".htm") || lower.ends_with(".html") || lower.ends_with(".xhtml") || bytes.trim_ascii_start().starts_with(b"<") {
+            let html = String::from_utf8_lossy(bytes);
+            Some(crate::docs::bridge::to_doc(&crate::docs::html::from_html(&html), None))
+        } else {
+            None
+        };
+        if let Some(d) = doc {
+            self.out.extend(d.paras.into_iter().filter(|p| !(p.text().trim().is_empty() && !p.is_block())));
         }
     }
 
