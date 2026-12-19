@@ -225,6 +225,8 @@ add("userunit_10.pdf", build(basic(page_extra=b"/UserUnit 10")), "/UserUnit 10 (
 add("nested_array_deep.pdf", build(basic(more={6: b"[" * 50000 + b"]" * 50000}, cat_extra=b"/X 6 0 R ")), "An array nested 50,000 deep.")
 add("nested_dict_deep.pdf", build(basic(more={6: b"<< /A " * 50000 + b"1" + b" >>" * 50000}, cat_extra=b"/X 6 0 R ")), "A dictionary nested 50,000 deep.")
 add("nested_array_in_page.pdf", build(basic(page_extra=b"/X " + b"[" * 50000 + b"]" * 50000)), "A deeply nested array inside the page.")
+add("nested_dict_in_page.pdf", build(basic(page_extra=b"/X " + b"<< /A " * 200 + b"1" + b" >>" * 200)), "A dictionary nested 200 deep inside the page (lopdf cannot read the page).")
+add("form_xfa_hybrid.pdf", build({**basic(cat_extra=b"/AcroForm << /Fields [10 0 R] /XFA 6 0 R >> /NeedsRendering false ", more={6: stream(b"", b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template/></xdp:xdp>"), 10: b"<< /FT /Tx /T (name) /V (old) /Rect [72 600 300 620] /Subtype /Widget /P 3 0 R /DA (/Helv 12 Tf 0 g) >>"}), 3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [10 0 R] >>"}), "A form with both an XFA part and a normal field.")
 add("content_nested_array.pdf", build(basic(content=b"BT /F1 12 Tf 72 700 Td " + b"[" * 100000 + b"(x)" + b"]" * 100000 + b" TJ ET")), "Content with an array nested 100,000 deep.")
 add("content_q_unbalanced.pdf", build(basic(content=b"q " * 200000 + TEXT)), "200,000 q operators with no Q.")
 add("content_q_too_many_Q.pdf", build(basic(content=b"Q " * 1000 + TEXT)), "1,000 Q operators with no q.")

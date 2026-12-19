@@ -149,12 +149,36 @@ fn numbers_with_exponents_or_two_signs_do_not_lose_the_page() {
 }
 
 #[test]
-fn a_page_that_cannot_be_read_is_not_saved_away() {
-    // The page dictionary holds an array nested too deep for lopdf: the page is lost, so a tool must refuse to save
-    // rather than write a file with no pages.
+fn an_array_nested_too_deep_does_not_lose_the_page() {
+    // lopdf gives up at 100 levels and dropped the whole page; PDFium shows it. The deep arrays are opened up now.
     let b = file("nested_array_in_page.pdf");
+    let (t, n) = big_stack(move || (text(&b), pdf::page_count(&pdf::rotate_all(&b, 90).unwrap()).unwrap()));
+    assert_eq!((t.as_str(), n), ("Hello Voffice", 1));
+}
+
+#[test]
+fn a_page_that_cannot_be_read_is_not_saved_away() {
+    // A dictionary nested 200 deep in the page: lopdf cannot read the page, so a tool must refuse to save rather than
+    // write a file with no pages.
+    let b = file("nested_dict_in_page.pdf");
     let r = big_stack(move || pdf_edit::set_outline(&b, &[pdf_edit::Bookmark { title: "A".into(), page: 0, level: 0 }]));
     assert_eq!(r.unwrap_err(), pdf::UNSAFE_SAVE);
+}
+
+#[test]
+fn xfa_forms_are_named_and_hybrid_forms_fill() {
+    // An XFA-only form has no normal fields: say so, instead of "no form fields".
+    let xfa = file("form_xfa_only.pdf");
+    assert!(pdf_forms::has_xfa(&xfa).unwrap());
+    assert_eq!(pdf_forms::fill(&xfa, &BTreeMap::new(), false).err().as_deref(), Some(pdf_forms::XFA_ONLY));
+    // A form with XFA and normal fields: Adobe's reader would show the old XFA data, so the XFA part is dropped.
+    let hybrid = file("form_xfa_hybrid.pdf");
+    let mut v = BTreeMap::new();
+    v.insert("name".to_string(), "Ann".to_string());
+    let out = pdf_forms::fill(&hybrid, &v, false).unwrap().bytes;
+    assert!(!pdf_forms::has_xfa(&out).unwrap());
+    assert_eq!(pdf_forms::read_fields(&out).unwrap().iter().find(|f| f.name == "name").unwrap().value, "Ann");
+    assert!(!pdf_forms::has_xfa(&file("form_mixed.pdf")).unwrap());
 }
 
 #[test]

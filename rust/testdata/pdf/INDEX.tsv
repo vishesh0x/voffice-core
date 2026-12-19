@@ -190,3 +190,5 @@ encrypt_aes_256_r5_unicode.pdf	AES-256-R5 encryption, user password 'pässwörd�
 encrypt_aes_256_userpw.pdf	AES-256 encryption, user password 'user', owner password 'owner'.
 encrypt_aes_256_owneronly.pdf	AES-256 encryption, user password '', owner password 'owner'.
 encrypt_aes_256_unicode.pdf	AES-256 encryption, user password 'pässwörd€', owner password 'owner'.
+form_xfa_hybrid.pdf	A form with both an XFA part and a normal field.
+nested_dict_in_page.pdf	A dictionary nested 200 deep inside the page (lopdf cannot read the page).
