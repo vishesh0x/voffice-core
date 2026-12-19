@@ -467,13 +467,24 @@ enum Mode {
 /// Reads a .docx; tracked changes are accepted, or rejected with `reject` (the document as it was before
 /// them), or kept marked in the runs with `keep` (in tables they are accepted, as in Kotlin).
 pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
-    let z = read_zip(data)?;
+    // A .docx with a password is not a zip: Word keeps it encrypted inside an OLE file (EncryptedPackage).
+    if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        let cfb = crate::legacy::Cfb::new(data.to_vec()).ok();
+        let locked = cfb.as_ref().is_some_and(|c| c.open("EncryptedPackage").is_some() || c.open("EncryptionInfo").is_some());
+        return Err(DocError(if locked { super::odt::ENCRYPTED.into() } else { "This is an old Word (.doc) file, not a .docx file".into() }));
+    }
+    let (z, bad_parts) = read_zip_marked(data)?;
+    let z = normalize_package(z);
     let Some(document_xml) = z.get("word/document.xml") else {
-        return Err(DocError("Not a .docx file".into()));
+        return Err(DocError(if data.starts_with(b"PK") { "This file is damaged: its main part is missing".into() } else { "Not a .docx file".into() }));
     };
-    let document = xml::parse(document_xml).map_err(DocError)?;
+    // The main part is read even when it is damaged: the text up to the fault is shown, and the document is marked damaged.
+    let (document, bad_xml) = xml::parse_marked(document_xml).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
+    let damaged = bad_xml || bad_parts.iter().any(|p| p.eq_ignore_ascii_case("word/document.xml") || p.ends_with("document.xml"));
     let Some(body) = document.child("w:body") else {
-        return Ok(Doc::new(Vec::new(), Looks::default_looks()));
+        let mut d = Doc::new(Vec::new(), Looks::default_looks());
+        d.damaged = damaged;
+        return Ok(d);
     };
     let rels: HashMap<String, String> = z
         .get("word/_rels/document.xml.rels")
@@ -773,7 +784,66 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         })
         .unwrap_or_default();
     doc.fonts = read_fonts(&z);
+    doc.damaged = damaged;
     Ok(doc)
+}
+
+/// The package with its parts where the reader looks for them. Some programs write the main part somewhere else
+/// ("word/document2.xml", "document.xml" at the top, "Word/Document.xml"), or zip names with back slashes. The package's own
+/// list (_rels/.rels) says where the main part is; it and the parts beside it are moved under word/, and the usual part names
+/// get their usual letter case.
+fn normalize_package(z: HashMap<String, Vec<u8>>) -> HashMap<String, Vec<u8>> {
+    let mut z: HashMap<String, Vec<u8>> =
+        z.into_iter().map(|(k, v)| (k.replace('\\', "/").trim_start_matches('/').to_string(), v)).collect();
+    if z.contains_key("word/document.xml") {
+        return z;
+    }
+    let find = |z: &HashMap<String, Vec<u8>>, name: &str| z.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned();
+    // The main part named by the package's relationships, else the usual name in any letter case.
+    let target = find(&z, "_rels/.rels")
+        .and_then(|k| xml::parse(&z[&k]).ok())
+        .and_then(|r| {
+            r.all("Relationship")
+                .iter()
+                .find(|n| n.attr("Type").is_some_and(|t| t.ends_with("/officeDocument")))
+                .and_then(|n| n.attr("Target"))
+                .map(|t| t.trim_start_matches('/').replace('\\', "/"))
+        })
+        .and_then(|t| find(&z, &t))
+        .or_else(|| find(&z, "word/document.xml"));
+    let Some(main) = target else { return z };
+    let (dir, file) = match main.rsplit_once('/') {
+        Some((d, f)) => (d.to_string(), f.to_string()),
+        None => (String::new(), main.clone()),
+    };
+    let mut out: HashMap<String, Vec<u8>> = HashMap::new();
+    for (k, v) in z.drain() {
+        let rest = if dir.is_empty() {
+            if k.eq_ignore_ascii_case("[Content_Types].xml") || k.eq_ignore_ascii_case("_rels/.rels") || k.starts_with("docProps/") {
+                out.insert(k, v);
+                continue;
+            }
+            Some(k.clone())
+        } else if k.len() > dir.len() && k[..dir.len()].eq_ignore_ascii_case(&dir) && k.as_bytes()[dir.len()] == b'/' {
+            Some(k[dir.len() + 1..].to_string())
+        } else {
+            None
+        };
+        let Some(rest) = rest else {
+            out.insert(k, v);
+            continue;
+        };
+        let rest = if rest.eq_ignore_ascii_case(&file) {
+            "document.xml".to_string()
+        } else if rest.eq_ignore_ascii_case(&format!("_rels/{file}.rels")) {
+            "_rels/document.xml.rels".to_string()
+        } else {
+            const KNOWN: [&str; 9] = ["styles.xml", "numbering.xml", "footnotes.xml", "endnotes.xml", "comments.xml", "fontTable.xml", "settings.xml", "theme/theme1.xml", "_rels/fontTable.xml.rels"];
+            KNOWN.iter().find(|n| n.eq_ignore_ascii_case(&rest)).map(|n| n.to_string()).unwrap_or(rest)
+        };
+        out.insert(format!("word/{rest}"), v);
+    }
+    out
 }
 
 /// The most fonts kept from one file, and the largest size of one font.
@@ -885,13 +955,56 @@ fn fonts_parts(fonts: &[DocFont]) -> (String, String, Vec<(String, Vec<u8>)>) {
     (table, rels, parts)
 }
 
-/// A package part by relationship target ("media/image1.png" is under word/, "/word/..." is absolute).
+/// A package part by relationship target ("media/image1.png" is under word/, "/word/..." is absolute). Targets with
+/// "./" and "../", back slashes or %-escapes ("b%20c.png" for "b c.png") are found too.
 fn part_bytes<'a>(z: &'a HashMap<String, Vec<u8>>, target: &str) -> Option<&'a [u8]> {
-    if let Some(abs) = target.strip_prefix('/') {
-        z.get(abs).map(|v| v.as_slice())
-    } else {
-        z.get(&format!("word/{target}")).map(|v| v.as_slice())
+    let path = |t: &str| -> String {
+        let t = t.replace('\\', "/");
+        let full = match t.strip_prefix('/') {
+            Some(abs) => abs.to_string(),
+            None => format!("word/{t}"),
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        for seg in full.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                s => parts.push(s),
+            }
+        }
+        parts.join("/")
+    };
+    let p = path(target);
+    if let Some(v) = z.get(&p) {
+        return Some(v.as_slice());
     }
+    let decoded = percent_decode(target);
+    if decoded != target {
+        if let Some(v) = z.get(&path(&decoded)) {
+            return Some(v.as_slice());
+        }
+    }
+    z.iter().find(|(k, _)| k.eq_ignore_ascii_case(&p)).map(|(_, v)| v.as_slice())
+}
+
+/// "%20" and the like as the bytes they stand for (a relationship target is a URI).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            let hex = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]));
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The text of a header/footer part referenced by `r`, with PAGE/NUMPAGES fields as {PAGE}/{PAGES}.
@@ -1045,6 +1158,12 @@ fn field_text(p: &Node) -> String {
 
 /// Every file of a zip package, with the Kotlin `readZip` limits (a zip bomb fails instead of exhausting memory).
 fn read_zip(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
+    read_zip_marked(data).map(|(z, _)| z)
+}
+
+/// [read_zip], and the names of the parts whose bytes were damaged (a bad checksum or bad compressed data). Such a part keeps
+/// the bytes that could be read: one damaged picture no longer refuses the whole document.
+fn read_zip_marked(data: &[u8]) -> Result<(HashMap<String, Vec<u8>>, Vec<String>), DocError> {
     // The list at the end of the package (the central directory) names every file. When that list is damaged, as in a cut
     // or corrupted download, the files are read one after another from their own headers instead, as the old Kotlin reader did.
     let mut files = ZipFiles::default();
@@ -1063,7 +1182,7 @@ fn read_zip(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
         Ok(Ok(()))
     })();
     match listed {
-        Ok(Ok(())) => return Ok(files.out),
+        Ok(Ok(())) => return Ok((files.out, files.damaged)),
         Ok(Err(e)) => return Err(e),
         Err(_) => {}
     }
@@ -1072,16 +1191,20 @@ fn read_zip(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
         files.add(name, &mut bytes.as_slice())?;
     }
     if files.out.is_empty() {
-        return Err(DocError("Not a .docx file".into()));
+        return Err(DocError(if data.starts_with(b"PK") { DAMAGED.into() } else { "Not a .docx file".into() }));
     }
-    Ok(files.out)
+    Ok((files.out, files.damaged))
 }
+
+/// The message for a package that is too damaged to show anything.
+const DAMAGED: &str = "This file is damaged and has no part that can be read";
 
 /// The files read from a package so far, and the limits that stop a zip bomb.
 #[derive(Default)]
 struct ZipFiles {
     out: HashMap<String, Vec<u8>>,
     total: u64,
+    damaged: Vec<String>,
 }
 
 impl ZipFiles {
@@ -1094,7 +1217,10 @@ impl ZipFiles {
             return Err(DocError("Too many files inside the package".into()));
         }
         let mut bytes = Vec::new();
-        entry.take(Self::MAX_ENTRY + 1).read_to_end(&mut bytes).map_err(|e| DocError(e.to_string()))?;
+        // On a bad checksum or bad compressed data the bytes read up to the fault are kept (read_to_end keeps them).
+        if entry.take(Self::MAX_ENTRY + 1).read_to_end(&mut bytes).is_err() {
+            self.damaged.push(name.clone());
+        }
         if bytes.len() as u64 > Self::MAX_ENTRY {
             return Err(DocError(format!("“{name}” inside the package is too large to open")));
         }
