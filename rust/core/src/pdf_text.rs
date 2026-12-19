@@ -485,6 +485,37 @@ struct Interp<'a> {
     doc: &'a Document,
     fonts: HashMap<(ObjectId, Vec<u8>), Rc<Font>>,
     glyphs: Vec<RawGlyph>,
+    /// Layers (optional content groups) that are off: their text is not shown, so it is not found or copied either.
+    hidden: std::collections::BTreeSet<ObjectId>,
+    /// For each open marked-content section (BMC/BDC .. EMC): whether it is in a hidden layer.
+    marked: Vec<bool>,
+}
+
+/// The most bytes one content stream may inflate to. A larger one is a decompression bomb: reading it all would stop
+/// the app (Rust cannot recover from running out of memory).
+pub(crate) const MAX_CONTENT: usize = 64 << 20;
+
+/// The layers that are off when the file opens: the default configuration's /OFF list, or every layer that is not in
+/// /ON when its base state is /OFF.
+fn hidden_layers(doc: &Document) -> std::collections::BTreeSet<ObjectId> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some(cat) = doc.trailer.get(b"Root").ok().and_then(|r| r.as_reference().ok()).and_then(|r| doc.get_dictionary(r).ok()) else { return out };
+    let Ok(Object::Dictionary(props)) = cat.get(b"OCProperties").map(|o| deref(doc, o)) else { return out };
+    let Ok(Object::Dictionary(d)) = props.get(b"D").map(|o| deref(doc, o)) else { return out };
+    let refs = |key: &[u8]| -> Vec<ObjectId> {
+        match d.get(key).map(|o| deref(doc, o)) {
+            Ok(Object::Array(a)) => a.iter().filter_map(|o| o.as_reference().ok()).collect(),
+            _ => vec![],
+        }
+    };
+    if d.get(b"BaseState").ok().and_then(|o| o.as_name().ok()) == Some(b"OFF") {
+        let on = refs(b"ON");
+        if let Ok(Object::Array(all)) = props.get(b"OCGs").map(|o| deref(doc, o)) {
+            out.extend(all.iter().filter_map(|o| o.as_reference().ok()).filter(|id| !on.contains(id)));
+        }
+    }
+    out.extend(refs(b"OFF"));
+    out
 }
 
 #[derive(Clone)]
@@ -519,8 +550,37 @@ impl<'a> Interp<'a> {
         Some(f)
     }
 
+    /// True when an optional-content entry (a layer, or a membership dictionary of layers) is off.
+    fn layer_off(&self, oc: &Object) -> bool {
+        if self.hidden.is_empty() {
+            return false;
+        }
+        let id = oc.as_reference().ok();
+        if id.is_some_and(|id| self.hidden.contains(&id)) {
+            return true;
+        }
+        let Object::Dictionary(d) = deref(self.doc, oc) else { return false };
+        if d.get(b"Type").ok().and_then(|t| t.as_name().ok()) != Some(b"OCMD") {
+            return false;
+        }
+        let ocgs: Vec<ObjectId> = match d.get(b"OCGs").map(|o| deref(self.doc, o)) {
+            Ok(Object::Array(a)) => a.iter().filter_map(|o| o.as_reference().ok()).collect(),
+            Ok(_) => d.get(b"OCGs").ok().and_then(|o| o.as_reference().ok()).into_iter().collect(),
+            Err(_) => vec![],
+        };
+        let off = ocgs.iter().filter(|id| self.hidden.contains(id)).count();
+        match d.get(b"P").ok().and_then(|p| p.as_name().ok()).unwrap_or(b"AnyOn") {
+            b"AllOn" => off > 0,
+            b"AnyOff" => !ocgs.is_empty() && off == 0,
+            b"AllOff" => !ocgs.is_empty() && off < ocgs.len(),
+            _ => !ocgs.is_empty() && off == ocgs.len(),
+        }
+    }
+
     fn run(&mut self, content: &[u8], res: &Dictionary, base: M, depth: usize) {
-        let Ok(c) = Content::decode(content) else { return };
+        // A number such as 1e5 or --3 makes lopdf drop the whole content stream; read it again with those numbers mended.
+        let fixed = crate::pdf_repair::fix_numbers(content);
+        let Ok(c) = Content::decode(fixed.as_deref().unwrap_or(content)) else { return };
         let mut ctm = base;
         let mut stack: Vec<(M, TextState)> = Vec::new();
         let mut ts = TextState { font: None, size: 0.0, tc: 0.0, tw: 0.0, th: 1.0, tl: 0.0, rise: 0.0 };
@@ -567,6 +627,18 @@ impl<'a> Interp<'a> {
                     tlm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -ts.tl], tlm);
                     tm = tlm;
                 }
+                "BMC" => self.marked.push(false),
+                "BDC" => {
+                    let off = a.first().and_then(|t| t.as_name().ok()) == Some(b"OC") && match a.get(1) {
+                        Some(Object::Name(p)) => sub_dict(self.doc, res, b"Properties").get(p).map(|o| self.layer_off(o)).unwrap_or(false),
+                        Some(o) => self.layer_off(o),
+                        None => false,
+                    };
+                    self.marked.push(off);
+                }
+                "EMC" => {
+                    self.marked.pop();
+                }
                 "Tj" => {
                     if let Some(Object::String(s, _)) = a.first() {
                         self.show(s, &ts, &mut tm, ctm);
@@ -602,7 +674,7 @@ impl<'a> Interp<'a> {
                         let xo = sub_dict(self.doc, res, b"XObject");
                         if let Ok(Object::Reference(id)) = xo.get(name) {
                             if let Ok(Object::Stream(s)) = self.doc.get_object(*id) {
-                                if s.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()) == Some(b"Form") {
+                                if s.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()) == Some(b"Form") && !s.dict.get(b"OC").is_ok_and(|oc| self.layer_off(oc)) {
                                     let fm = match s.dict.get(b"Matrix").map(|o| deref(self.doc, o)) {
                                         Ok(Object::Array(m)) if m.len() == 6 => {
                                             let v: Vec<f64> = m.iter().filter_map(|o| number(deref(self.doc, o))).map(|x| x as f64).collect();
@@ -627,6 +699,7 @@ impl<'a> Interp<'a> {
 
     fn show(&mut self, s: &[u8], ts: &TextState, tm: &mut M, ctm: M) {
         let Some(font) = ts.font.clone() else { return };
+        let hidden = self.marked.iter().any(|&off| off);
         let step = if font.two_byte { 2 } else { 1 };
         for chunk in s.chunks(step) {
             let code = be_int(chunk);
@@ -638,7 +711,7 @@ impl<'a> Interp<'a> {
             let ys = corners.iter().map(|c| c.1);
             let (x0, x1) = (xs.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max));
             let (y0, y1) = (ys.clone().fold(f64::MAX, f64::min), ys.fold(f64::MIN, f64::max));
-            if !text.is_empty() {
+            if !text.is_empty() && !hidden {
                 let size = (trm[2] * trm[2] + trm[3] * trm[3]).sqrt();
                 self.glyphs.push(RawGlyph { text, bbox: (x0, y0, x1, y1), size, origin: apply(trm, 0.0, 0.0), end: apply(trm, w0, 0.0) });
             }
@@ -678,8 +751,8 @@ pub fn pages_text(bytes: &[u8]) -> Result<Vec<PageText>, String> {
 fn page_text(doc: &Document, id: ObjectId) -> PageText {
     let Ok(page) = flat_page(doc, id) else { return PageText::default() };
     let res = sub_dict(doc, &page, b"Resources");
-    let content = doc.get_page_content(id);
-    let mut it = Interp { doc, fonts: HashMap::new(), glyphs: Vec::new() };
+    let content = doc.get_page_content_with_limit(id, MAX_CONTENT).unwrap_or_default();
+    let mut it = Interp { doc, fonts: HashMap::new(), glyphs: Vec::new(), hidden: hidden_layers(doc), marked: Vec::new() };
     it.run(&content, &res, ID, 0);
     let (x0, y0, w, h) = crop_rect(doc, &page);
     let rot = page.get(b"Rotate").ok().map(|o| deref(doc, o)).and_then(crate::pdf::as_i64).unwrap_or(0).rem_euclid(360);
