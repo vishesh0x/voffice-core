@@ -945,25 +945,44 @@ pub fn md_inline(s: &str) -> Vec<Run> {
     let n = chars.len();
     let mut next_close = vec![usize::MAX; n + 1];
     let mut next_paren = vec![usize::MAX; n + 1];
+    let mut next_bracket = vec![usize::MAX; n + 1];
+    // Where each emphasis mark next appears: a mark only opens when the same mark comes again later, so a lone
+    // "*" (as in "a*b") stays a letter, as in CommonMark, and does not make the rest of the paragraph italic.
+    let mut next_star = vec![usize::MAX; n + 1];
+    let mut next_under = vec![usize::MAX; n + 1];
+    let mut next_star2 = vec![usize::MAX; n + 1];
+    let mut next_under2 = vec![usize::MAX; n + 1];
+    let mut next_tilde2 = vec![usize::MAX; n + 1];
     for j in (0..n).rev() {
+        let pair = |c: char| chars[j] == c && chars.get(j + 1) == Some(&c);
         next_close[j] = if chars[j] == ']' && chars.get(j + 1) == Some(&'(') { j } else { next_close[j + 1] };
         next_paren[j] = if chars[j] == ')' { j } else { next_paren[j + 1] };
+        next_bracket[j] = if chars[j] == ']' { j } else { next_bracket[j + 1] };
+        // A single mark: not part of a "**" or "__" pair.
+        let single = |c: char| chars[j] == c && chars.get(j + 1) != Some(&c) && (j == 0 || chars[j - 1] != c);
+        next_star[j] = if single('*') { j } else { next_star[j + 1] };
+        next_under[j] = if single('_') { j } else { next_under[j + 1] };
+        next_star2[j] = if pair('*') { j } else { next_star2[j + 1] };
+        next_under2[j] = if pair('_') { j } else { next_under2[j + 1] };
+        next_tilde2[j] = if pair('~') { j } else { next_tilde2[j + 1] };
     }
+    let later = |table: &Vec<usize>, from: usize| from < table.len() && table[from] != usize::MAX;
     while k < chars.len() {
         let c = chars[k];
         if c == '\\' && k + 1 < chars.len() {
             sb.push(chars[k + 1]);
             k += 2;
-        } else if starts(k, "**") || starts(k, "__") {
+        } else if (starts(k, "**") || starts(k, "__")) && (b || later(if c == '*' { &next_star2 } else { &next_under2 }, k + 2)) {
             flush!();
             b = !b;
             k += 2;
-        } else if starts(k, "~~") {
+        } else if starts(k, "~~") && (st || later(&next_tilde2, k + 2)) {
             flush!();
             st = !st;
             k += 2;
-        } else if c == '*'
+        } else if (c == '*' && (i || later(&next_star, k + 1)))
             || (c == '_'
+                && (i || later(&next_under, k + 1))
                 && ((k == 0 || !is_letter_or_digit(chars[k - 1]))
                     || (k + 1 >= chars.len() || !is_letter_or_digit(chars[k + 1]))))
         {
@@ -973,8 +992,13 @@ pub fn md_inline(s: &str) -> Vec<Run> {
         } else if c == '`' {
             match chars[k + 1..].iter().position(|&x| x == '`') {
                 Some(off) => {
+                    // Inline code keeps its look as a monospace run, so it is written back with its marks.
                     let e = k + 1 + off;
-                    sb.extend(&chars[k + 1..e]);
+                    flush!();
+                    let code: String = chars[k + 1..e].iter().collect();
+                    if !code.is_empty() {
+                        out.push(Run { text: code, b, i, strike: st, font: Some("monospace".into()), ..Default::default() });
+                    }
                     k = e + 1;
                 }
                 None => {
@@ -987,7 +1011,8 @@ pub fn md_inline(s: &str) -> Vec<Run> {
             sb.push_str(&notes_sup(n));
             k += len;
         } else if c == '[' {
-            let close = Some(next_close[k]).filter(|&c| c != usize::MAX);
+            // The link text ends at the first "]": "[a] text [b](url)" is a link on "b" only.
+            let close = Some(next_close[k]).filter(|&c| c != usize::MAX && c == next_bracket[k]);
             let end = close.and_then(|cl| Some(next_paren[cl]).filter(|&e| e != usize::MAX));
             match (close, end) {
                 (Some(cl), Some(en)) if cl > k && en > cl => {

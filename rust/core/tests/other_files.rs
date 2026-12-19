@@ -307,3 +307,17 @@ fn fuzz_plain_text_round_trip() {
     let (paras, notes) = read_text_doc(&long, false);
     assert_eq!(doc_to_plain(&paras, &notes), long);
 }
+
+// Inline marks: a lone "*" or "_" is a letter, link text ends at the first "]", and inline code is a monospace run.
+#[test]
+fn markdown_inline_marks() {
+    let r = md_inline("a*b and c");
+    assert!(r.iter().all(|x| !x.i), "{r:?}");
+    assert_eq!(r.iter().map(|x| x.text.as_str()).collect::<String>(), "a*b and c");
+    let r = md_inline("[a] text [b](https://e.x)");
+    assert_eq!(r.iter().filter(|x| x.link.is_some()).map(|x| x.text.as_str()).collect::<String>(), "b");
+    let r = md_inline("run `cargo test` now");
+    assert!(r.iter().any(|x| x.text == "cargo test" && x.font.as_deref() == Some("monospace")));
+    let r = md_inline("*one* and **two**");
+    assert!(r.iter().any(|x| x.text == "one" && x.i) && r.iter().any(|x| x.text == "two" && x.b));
+}
