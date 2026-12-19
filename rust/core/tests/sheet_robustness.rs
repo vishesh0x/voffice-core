@@ -213,6 +213,50 @@ fn biff8(globals: &[Vec<u8>], sheets: &[(&str, u8, u8, u16, Vec<Vec<u8>>)]) -> V
 
 // ------------------------------------------------------------------ 2. dates and number formats
 
+#[test]
+fn custom_number_formats_that_go_wrong() {
+    use documents_core::numfmt::{fmt, fmt_custom};
+    // Elapsed time.
+    assert_eq!(fmt_custom(1.5, "[h]:mm:ss"), "36:00:00");
+    assert_eq!(fmt_custom(1.5, "[h]:mm"), "36:00");
+    assert_eq!(fmt_custom(0.0625, "[mm]:ss"), "90:00");
+    assert_eq!(fmt_custom(1.0 / 24.0 / 60.0 * 2.5, "[ss]"), "150");
+    // Literal text between digit groups.
+    assert_eq!(fmt_custom(5551234567.0, "(000) 000-0000"), "(555) 123-4567");
+    assert_eq!(fmt_custom(123456789.0, "00000-0000"), "12345-6789");
+    assert_eq!(fmt_custom(1234.0, "00000-0000"), "00000-1234");
+    assert_eq!(fmt_custom(123456789.0, "000-00-0000"), "123-45-6789");
+    // Conditions choose the section.
+    let kmb = r#"[>=1000000]0.0,,"M";[>=1000]0.0,"K";0"#;
+    assert_eq!(fmt_custom(2500000.0, kmb), "2.5M");
+    assert_eq!(fmt_custom(2500.0, kmb), "2.5K");
+    assert_eq!(fmt_custom(25.0, kmb), "25");
+    assert_eq!(fmt_custom(-5.0, "[<0][Red]\"neg\";[>0]\"pos\";\"zero\""), "neg");
+    assert_eq!(fmt_custom(0.0, "[<0][Red]\"neg\";[>0]\"pos\";\"zero\""), "zero");
+    // General inside a format.
+    assert_eq!(fmt_custom(12.5, "General\" kg\""), "12.5 kg");
+    assert_eq!(fmt_custom(3.0, "[Blue]General"), "3");
+    assert_eq!(fmt_custom(-3.0, "General;[Red]-General"), "-3");
+    // Dates that cannot be shown.
+    assert_eq!(fmt_custom(-1.0, "yyyy-mm-dd"), "#######");
+    assert_eq!(fmt_custom(1e12, "yyyy-mm-dd"), "#######");
+    assert_eq!(fmt_custom(f64::MAX, "dd/mm/yyyy hh:mm"), "#######");
+    // The last moment of a day rounds into the next day, date and all.
+    assert_eq!(fmt_custom(45292.0 - 0.1 / 86400.0, "yyyy-mm-dd hh:mm:ss"), "2024-01-01 00:00:00");
+    // a/p
+    assert_eq!(fmt_custom(0.75, "h:mm a/p"), "6:00 p");
+    // General.
+    assert_eq!(fmt(1e20), "1E+20");
+    assert_eq!(fmt(1.5e-7), "1.5E-07");
+    assert_eq!(fmt(-1.23456789012e15), "-1.23457E+15");
+    // Huge or tiny values never take much time or memory.
+    for code in ["0.0,,", "#,##0", "0%", "0.00E+00", "# ?/?", "(000) 000-0000", "[h]:mm", "0000000000000000000000000000000000"] {
+        for v in [f64::MAX, f64::MIN, f64::MIN_POSITIVE, 1e300, -1e-300, 0.0] {
+            let _ = fmt_custom(v, code);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 3. xlsx structure
 
 #[test]

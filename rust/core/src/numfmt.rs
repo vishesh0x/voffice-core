@@ -1,6 +1,8 @@
 //! Number formatting with the exact rounding rules of the Kotlin app (Java's `String.format`): the shortest decimal
 //! representation of the double is rounded half-up, so 2.675 formats as "2.68" and 0.125 as "0.13".
 
+use std::collections::HashMap;
+
 /// Shortest decimal digits of a finite value > 0: value = d0.d1d2... x 10^exp.
 fn shortest(v: f64) -> (Vec<u8>, i32) {
     let s = format!("{:e}", v);
@@ -101,18 +103,20 @@ fn group(s: &str) -> String {
     format!("{}{}{}", sign, g, frac.map(|f| format!(".{}", f)).unwrap_or_default())
 }
 
-/// Java's `Double.toString` for values that need scientific notation ("1.0E20", "1.5E-7").
-fn java_sci(v: f64) -> String {
-    let (d, e) = shortest(v.abs());
+/// Scientific notation as Excel's General format shows it: up to 6 significant digits, a signed exponent of at least
+/// two digits ("1E+20", "1.5E-07", "-1.23457E+15").
+fn general_sci(v: f64) -> String {
+    let (d0, e0) = shortest(v.abs());
+    let (d, e) = round_digits(&d0, e0, 6);
     let mut m = String::new();
     m.push((b'0' + d[0]) as char);
-    m.push('.');
-    if d.len() > 1 {
-        m.extend(d[1..].iter().map(|x| (b'0' + x) as char));
-    } else {
-        m.push('0');
+    let rest: String = d[1..].iter().map(|x| (b'0' + x) as char).collect();
+    let rest = rest.trim_end_matches('0');
+    if !rest.is_empty() {
+        m.push('.');
+        m.push_str(rest);
     }
-    format!("{}{}E{}", if v < 0.0 { "-" } else { "" }, m, e)
+    format!("{}{}E{}{:02}", if v < 0.0 { "-" } else { "" }, m, if e < 0 { '-' } else { '+' }, e.abs())
 }
 
 /// General format of a number: integers print without decimals, other values with up to 10 significant digits.
@@ -126,7 +130,7 @@ pub fn fmt(v: f64) -> String {
     let (d0, e0) = shortest(v.abs());
     let (_, e) = round_digits(&d0, e0, 10);
     if !(-4..10).contains(&e) {
-        return java_sci(v);
+        return general_sci(v);
     }
     let s = fixed(v, (9 - e).max(0) as usize);
     if s.contains('.') {
@@ -196,6 +200,12 @@ pub fn date_text(v: f64) -> Option<String> {
 /// "YYYY-MM-DD" (optionally followed by a time, which is kept as a fraction of the day) as a day number.
 pub fn date_serial(s: &str) -> Option<f64> {
     let (date, time) = s.split_once('T').unwrap_or((s, ""));
+    // A time zone at the end ("Z", "+05:30", "-08:00") is left out, as Excel does.
+    let time = time.trim_end_matches(['Z', 'z']);
+    let time = match time.rfind(['+', '-']) {
+        Some(i) if i > 0 => &time[..i],
+        _ => time,
+    };
     let mut it = date.splitn(3, '-');
     let (y, m, d): (i64, i64, i64) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
@@ -221,8 +231,8 @@ mod tests {
         assert_eq!(fmt(0.1 + 0.2), "0.3");
         assert_eq!(fmt(1.0 / 3.0), "0.3333333333");
         assert_eq!(fmt(123456.789), "123456.789");
-        assert_eq!(fmt(1e20), "1.0E20");
-        assert_eq!(fmt(1.5e-7), "1.5E-7");
+        assert_eq!(fmt(1e20), "1E+20");
+        assert_eq!(fmt(1.5e-7), "1.5E-07");
         assert_eq!(fmt(f64::NAN), "NaN");
     }
 
@@ -355,6 +365,28 @@ pub fn code_of_text(text: &str) -> u8 {
     16
 }
 
+/// True when a number format shows a calendar date (a year or day part, outside quotes, escapes and brackets). A
+/// time-only or elapsed-time format ("h:mm", "[h]:mm") is not a date.
+pub fn is_date_format(code: &str) -> bool {
+    let first = split_sections(code).into_iter().next().unwrap_or_default();
+    let (mut quoted, mut bracket, mut escaped) = (false, false, false);
+    for ch in first.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '"' => quoted = !quoted,
+            '\\' if !quoted => escaped = true,
+            '[' if !quoted => bracket = true,
+            ']' if !quoted => bracket = false,
+            'y' | 'Y' | 'd' | 'D' if !quoted && !bracket => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Formats a number with an Excel-style custom format string: `;` sections (positive;negative;zero;text), quoted
 /// literals, escapes, [colour]/[condition] sections (dropped), 0/#/? placeholders, grouping, decimals, %, currency
 /// symbols and other literal characters, date/time tokens (yyyy yy mm m dd d hh h ss), fraction ??/?? and E+00.
@@ -363,20 +395,128 @@ pub fn fmt_custom(v: f64, code: &str) -> String {
         return s;
     }
     let sections = split_sections(code);
-    let (section, neg) = if v < 0.0 && sections.len() > 1 {
-        (sections[1].as_str(), false) // the negative section carries its own sign/literals
-    } else if v == 0.0 && sections.len() > 2 {
-        (sections[2].as_str(), false)
-    } else {
-        (sections.first().map(String::as_str).unwrap_or("General"), v < 0.0)
-    };
+    let (section, neg) = pick_section(v, &sections);
+    // A date or time that cannot be shown (before 1900 or after 9999) shows as hashes, as in Excel. Elapsed time
+    // ([h]:mm) may be any size but not below zero.
+    if is_datetime_section(section) {
+        let elapsed = has_elapsed(section);
+        if v < 0.0 && (neg || !elapsed) || (!elapsed && v >= 2_958_466.0) || v.abs() >= 1e11 {
+            return "#######".into();
+        }
+    }
     let a = v.abs();
     let body = fmt_section(a, section);
-    if neg && !body.starts_with('-') {
+    if neg && v < 0.0 && !body.starts_with('-') {
         format!("-{body}")
     } else {
         body
     }
+}
+
+/// A [condition] at the start of a section ("[>=1000]", "[<0]"), as (operator, value).
+fn condition(section: &str) -> Option<(String, f64)> {
+    let mut rest = section;
+    while let Some(inner_start) = rest.strip_prefix('[') {
+        let end = inner_start.find(']')?;
+        let inner = &inner_start[..end];
+        let op_len = inner.chars().take_while(|c| matches!(c, '<' | '>' | '=')).count();
+        if op_len > 0 {
+            let value = inner[op_len..].trim().parse::<f64>().ok()?;
+            return Some((inner[..op_len].to_string(), value));
+        }
+        rest = &inner_start[end + 1..];
+    }
+    None
+}
+
+fn holds(op: &str, v: f64, x: f64) -> bool {
+    match op {
+        "<" => v < x,
+        "<=" | "=<" => v <= x,
+        ">" => v > x,
+        ">=" | "=>" => v >= x,
+        "<>" => v != x,
+        _ => v == x,
+    }
+}
+
+/// The section that formats `v`, and whether a minus sign goes in front. Without conditions: positive; negative
+/// (written with its own sign); zero; text. With conditions ([>=1000]...): the first section whose condition holds,
+/// else the next section without a condition.
+fn pick_section(v: f64, sections: &[String]) -> (&str, bool) {
+    let conds: Vec<Option<(String, f64)>> = sections.iter().map(|s| condition(s)).collect();
+    if conds.iter().any(Option::is_some) {
+        let numeric: Vec<usize> = (0..sections.len().min(3)).collect();
+        for &i in &numeric {
+            if let Some((op, x)) = &conds[i] {
+                if holds(op, v, *x) {
+                    // A section for negative numbers writes its own sign, as without conditions.
+                    return (&sections[i], !(op.starts_with('<') && *x <= 0.0));
+                }
+            }
+        }
+        if let Some(&i) = numeric.iter().find(|&&i| conds[i].is_none()) {
+            return (&sections[i], true);
+        }
+        // No section fits: Excel shows hashes; the General format is shown here.
+        return ("General", true);
+    }
+    if v < 0.0 && sections.len() > 1 {
+        (&sections[1], false)
+    } else if v == 0.0 && sections.len() > 2 {
+        (&sections[2], false)
+    } else {
+        (sections.first().map(String::as_str).unwrap_or("General"), true)
+    }
+}
+
+/// The section with quoted text and escaped characters taken out, in lower case (to find its tokens).
+fn tokens_of(section: &str) -> String {
+    let mut p = String::new();
+    let (mut q, mut esc) = (false, false);
+    for ch in section.to_ascii_lowercase().chars() {
+        if esc {
+            esc = false;
+        } else if ch == '\\' && !q {
+            esc = true;
+        } else if ch == '"' {
+            q = !q;
+        } else if !q {
+            p.push(ch);
+        }
+    }
+    p
+}
+
+/// Elapsed-time brackets: [h], [hh], [m], [mm], [s], [ss].
+fn has_elapsed(section: &str) -> bool {
+    elapsed_unit(section).is_some()
+}
+
+fn elapsed_unit(section: &str) -> Option<char> {
+    let t = tokens_of(section);
+    let mut rest = t.as_str();
+    while let Some(i) = rest.find('[') {
+        let after = &rest[i + 1..];
+        let end = after.find(']')?;
+        let inner = &after[..end];
+        if let Some(c) = inner.chars().next() {
+            if matches!(c, 'h' | 'm' | 's') && inner.chars().all(|x| x == c) {
+                return Some(c);
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    None
+}
+
+fn is_datetime_section(section: &str) -> bool {
+    if has_elapsed(section) {
+        return true;
+    }
+    let plain = tokens_of(&strip_brackets(section));
+    let plain = plain.replace("general", "");
+    plain.contains('y') || plain.contains('d') || (plain.contains('h') && (plain.contains('m') || plain.contains('s'))) || plain.contains("am/pm") || plain.contains("a/p")
 }
 
 fn split_sections(code: &str) -> Vec<String> {
@@ -418,6 +558,16 @@ fn strip_brackets(section: &str) -> String {
             }
             '[' if !quoted => {
                 let inner: String = chars.by_ref().take_while(|&c| c != ']').collect();
+                // Elapsed time ([h], [mm], [ss]) is kept for fmt_datetime.
+                let low = inner.to_ascii_lowercase();
+                if let Some(c) = low.chars().next().filter(|c| matches!(c, 'h' | 'm' | 's')) {
+                    if low.chars().all(|x| x == c) {
+                        out.push('[');
+                        out.push_str(&inner);
+                        out.push(']');
+                        continue;
+                    }
+                }
                 // [$$-409] / [$₹-hi-IN] carry the currency symbol after '$'.
                 if let Some(rest) = inner.strip_prefix('$') {
                     if let Some(sym) = rest.split('-').next() {
@@ -443,7 +593,7 @@ fn fmt_section(a: f64, section: &str) -> String {
         }
         p
     };
-    if plain.contains('y') || plain.contains('d') || (plain.contains('h') && (plain.contains('m') || plain.contains('s'))) {
+    if is_datetime_section(section) {
         return fmt_datetime(a, &s);
     }
     if plain.contains("??/") || plain.contains("?/?") {
@@ -461,6 +611,11 @@ fn fmt_section(a: f64, section: &str) -> String {
     let mut out = String::new();
     let percent = plain.contains('%');
     let value = if percent { a * 100.0 } else { a };
+    // Digit placeholders split by literal text ("(000) 000-0000", "00000-0000"): the digits of one number fill them.
+    let runs = placeholder_runs(&chars);
+    if runs.len() > 1 && runs[..runs.len() - 1].iter().all(|&(a, b)| !chars[a..b].contains(&'.')) {
+        return fmt_split_digits(value, &chars, &runs);
+    }
     while i < chars.len() {
         let ch = chars[i];
         match ch {
@@ -499,6 +654,10 @@ fn fmt_section(a: f64, section: &str) -> String {
                 out.push_str(&fmt(a));
                 i += 1;
             }
+            'g' | 'G' if chars[i..].iter().take(7).collect::<String>().eq_ignore_ascii_case("general") => {
+                out.push_str(&fmt(value));
+                i += 7;
+            }
             _ => {
                 out.push(ch);
                 i += 1;
@@ -536,6 +695,133 @@ fn literal_edges(s: &str) -> (String, String) {
     (resolve(&s[..first]), resolve(&s[last.min(s.len())..]))
 }
 
+/// The runs of placeholders (0 # ? . ,) outside quotes and escapes, as (start, end) in `chars`.
+fn placeholder_runs(chars: &[char]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '"' => {
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\\' | '_' | '*' => i += 2,
+            '0' | '#' | '?' => {
+                let start = i;
+                while i < chars.len() && matches!(chars[i], '0' | '#' | '?' | '.' | ',') {
+                    i += 1;
+                }
+                out.push((start, i));
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// Fills placeholder runs that literal text splits with the digits of one number, from the right; the first run
+/// takes any digits left over. Only the last run may hold decimals.
+fn fmt_split_digits(v: f64, chars: &[char], runs: &[(usize, usize)]) -> String {
+    let last: String = chars[runs[runs.len() - 1].0..runs[runs.len() - 1].1].iter().collect();
+    let frac_pat = last.split_once('.').map(|(_, f)| f.to_string()).unwrap_or_default();
+    let decimals = frac_pat.chars().filter(|c| matches!(c, '0' | '#' | '?')).count();
+    let fixed = fixed(v, decimals);
+    let (int_digits, frac_digits) = match fixed.split_once('.') {
+        Some((a, b)) => (a.to_string(), b.to_string()),
+        None => (fixed, String::new()),
+    };
+    let int_digits = if int_digits == "0" { String::new() } else { int_digits };
+    // Integer placeholder positions, left to right, over all runs.
+    let mut slots: Vec<(usize, char)> = Vec::new();
+    for (k, &(a, b)) in runs.iter().enumerate() {
+        for (i, &c) in chars.iter().enumerate().take(b).skip(a) {
+            if k == runs.len() - 1 && chars[a..=i].contains(&'.') {
+                break;
+            }
+            if matches!(c, '0' | '#' | '?') {
+                slots.push((i, c));
+            }
+        }
+    }
+    let mut fill: HashMap<usize, String> = HashMap::new();
+    let digits: Vec<char> = int_digits.chars().collect();
+    let mut d = digits.len();
+    for (n, &(i, c)) in slots.iter().enumerate().rev() {
+        let text = if n == 0 {
+            let s: String = digits[..d].iter().collect();
+            d = 0;
+            if s.is_empty() { placeholder_blank(c) } else { s }
+        } else if d > 0 {
+            d -= 1;
+            digits[d].to_string()
+        } else {
+            placeholder_blank(c)
+        };
+        fill.insert(i, text);
+    }
+    let mut out = String::new();
+    let mut i = 0;
+    let (la, lb) = runs[runs.len() - 1];
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(t) = fill.get(&i) {
+            out.push_str(t);
+            i += 1;
+            continue;
+        }
+        match ch {
+            '"' => {
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    out.push(chars[i]);
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\\' => {
+                if let Some(c) = chars.get(i + 1) {
+                    out.push(*c);
+                }
+                i += 2;
+            }
+            '_' => {
+                out.push(' ');
+                i += 2;
+            }
+            '*' => i += 2,
+            '.' if (la..lb).contains(&i) => {
+                let min_frac = frac_pat.chars().filter(|&c| c == '0').count();
+                let mut f = frac_digits.clone();
+                while f.len() > min_frac && f.ends_with('0') {
+                    f.pop();
+                }
+                if !f.is_empty() {
+                    out.push('.');
+                    out.push_str(&f);
+                }
+                i = lb;
+            }
+            ',' if runs.iter().any(|&(a, b)| (a..b).contains(&i)) => i += 1,
+            _ => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn placeholder_blank(c: char) -> String {
+    match c {
+        '0' => "0".into(),
+        '?' => " ".into(),
+        _ => String::new(),
+    }
+}
+
 /// Formats with a placeholder pattern like #,##0.00 / 0.0# / 000.
 fn fmt_pattern(v: f64, pat: &[char]) -> String {
     let text: String = pat.iter().collect();
@@ -569,11 +855,17 @@ fn fmt_pattern(v: f64, pat: &[char]) -> String {
 }
 
 fn fmt_datetime(a: f64, section: &str) -> String {
-    let (y, mo, d) = civil(a.floor() as i64 + epoch());
-    let secs = ((a - a.floor()) * 86400.0).round() as i64;
-    let secs = secs.rem_euclid(86400);
+    if !a.is_finite() || a.abs() >= 1e11 {
+        return "#######".into();
+    }
+    // Rounded to the second first, so 23:59:59.9 is the next day at 00:00:00, date and all.
+    let total = (a * 86400.0).round() as i64;
+    let day = total.div_euclid(86400);
+    let secs = total.rem_euclid(86400);
+    let (y, mo, d) = civil(day + epoch());
     let (h, mi, sec) = (secs / 3600, (secs / 60) % 60, secs % 60);
-    let ampm = section.to_ascii_lowercase().contains("am/pm") || section.to_ascii_lowercase().contains("a/p");
+    let low = section.to_ascii_lowercase();
+    let ampm = low.contains("am/pm") || low.contains("a/p");
     let hour = if ampm { let x = h % 12; if x == 0 { 12 } else { x } } else { h };
     let mut out = String::new();
     let chars: Vec<char> = section.chars().collect();
@@ -592,6 +884,22 @@ fn fmt_datetime(a: f64, section: &str) -> String {
             }
             '\\' => {
                 if i + 1 < chars.len() { out.push(chars[i + 1]); i += 2; } else { i += 1; }
+            }
+            // Elapsed time: [h] whole hours, [m] whole minutes, [s] whole seconds.
+            '[' => {
+                let inner: String = chars[i + 1..].iter().take_while(|&&c| c != ']').collect();
+                let width = inner.chars().count();
+                let value = match inner.to_ascii_lowercase().chars().next() {
+                    Some('h') => {
+                        seen_hour = true;
+                        total / 3600
+                    }
+                    Some('m') => total / 60,
+                    Some('s') => total,
+                    _ => 0,
+                };
+                out.push_str(&format!("{value:0width$}"));
+                i += width + 2;
             }
             'y' | 'Y' => {
                 let n = run(&chars, i, ch);
@@ -631,9 +939,14 @@ fn fmt_datetime(a: f64, section: &str) -> String {
                 }
                 i += n;
             }
-            'a' | 'A' if section[i..].to_ascii_lowercase().starts_with("am/pm") => {
+            'a' | 'A' if chars[i..].iter().take(5).collect::<String>().eq_ignore_ascii_case("am/pm") => {
                 out.push_str(if h < 12 { "AM" } else { "PM" });
                 i += 5;
+            }
+            'a' | 'A' if chars[i..].iter().take(3).collect::<String>().eq_ignore_ascii_case("a/p") => {
+                let p = if h < 12 { 'a' } else { 'p' };
+                out.push(if ch == 'A' { p.to_ascii_uppercase() } else { p });
+                i += 3;
             }
             _ => {
                 out.push(ch);
