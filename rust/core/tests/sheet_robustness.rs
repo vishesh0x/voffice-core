@@ -211,7 +211,114 @@ fn biff8(globals: &[Vec<u8>], sheets: &[(&str, u8, u8, u16, Vec<Vec<u8>>)]) -> V
 }
 // ------------------------------------------------------------------ 1. cell model
 
+#[test]
+fn xlsx_text_cells_stay_text() {
+    let sst = r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>00123</t></si><si><t>=not a formula</t></si><si><t>TRUE</t></si><si><t>1e5</t></si><si><t>NaN</t></si><si><t> 42 </t></si><si><t>'quoted</t></si></sst>"#;
+    let data = r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c><c r="F1" t="s"><v>5</v></c><c r="G1" t="s"><v>6</v></c><c r="H1" t="inlineStr"><is><t>007</t></is></c><c r="I1" t="str"><f>"0"&amp;"9"</f><v>09</v></c></row><row r="2"><c r="A2"><v>123</v></c><c r="B2" t="b"><v>1</v></c><c r="C2"><f>A1&amp;"x"</f></c><c r="D2"><f>LEN(A1)</f></c><c r="E2"><f>ISTEXT(A1)</f></c></row>"#;
+    let wb = xlsx::read(&xlsx_with("", data, &[("xl/sharedStrings.xml", sst)])).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(at(s, "A1"), text("00123"));
+    assert_eq!(shown(s, "A1"), "00123");
+    assert_eq!(at(s, "B1"), text("=not a formula"));
+    assert_eq!(at(s, "C1"), text("TRUE"));
+    assert_eq!(at(s, "D1"), text("1e5"));
+    assert_eq!(at(s, "E1"), text("NaN"));
+    assert_eq!(at(s, "F1"), text(" 42 "));
+    assert_eq!(at(s, "G1"), text("'quoted"));
+    assert_eq!(at(s, "H1"), text("007"));
+    assert_eq!(at(s, "I1"), text("09"));
+    assert_eq!(at(s, "A2"), Value::Number(123.0));
+    assert_eq!(at(s, "B2"), Value::Bool(true));
+    assert_eq!(at(s, "C2"), text("00123x"));
+    assert_eq!(at(s, "D2"), Value::Number(5.0));
+    assert_eq!(at(s, "E2"), Value::Bool(true));
+    // Saved and read again, the text stays text.
+    let again = xlsx::read(&xlsx::write(&wb).unwrap()).unwrap();
+    let s = &again.sheets[0];
+    assert_eq!(at(s, "A1"), text("00123"));
+    assert_eq!(at(s, "B1"), text("=not a formula"));
+    assert_eq!(at(s, "C1"), text("TRUE"));
+    assert_eq!(at(s, "G1"), text("'quoted"));
+    assert_eq!(at(s, "A2"), Value::Number(123.0));
+    // And through .ods.
+    let o = ods::read(&ods::write(&wb).unwrap()).unwrap();
+    let s = &o.sheets[0];
+    assert_eq!(at(s, "A1"), text("00123"));
+    assert_eq!(at(s, "B1"), text("=not a formula"));
+    assert_eq!(at(s, "C1"), text("TRUE"));
+    // And CSV shows the text as it is.
+    let c = csv::write(&wb.sheets[0]);
+    assert!(c.starts_with("00123,=not a formula,TRUE,"), "{c}");
+}
+
+#[test]
+fn xlsx_formula_keeps_saved_value_when_engine_cannot_calculate() {
+    let data = r#"<row r="1"><c r="A1"><f>[1]Prices!B2*2</f><v>84</v></c><c r="B1"><f>'C:\data\[old.xlsx]Prices'!B2</f><v>42</v></c><c r="C1" t="str"><f>NOSUCHFUNCTION(1)</f><v>kept</v></c><c r="D1"><f>1/0</f><v>0</v></c><c r="E1"><f>A1+1</f><v>85</v></c></row>"#;
+    let wb = xlsx::read(&xlsx_with("", data, &[])).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(at(s, "A1"), Value::Number(84.0));
+    assert_eq!(at(s, "B1"), Value::Number(42.0));
+    assert_eq!(at(s, "C1"), text("kept"));
+    // A formula that the engine can calculate gives its own value, not the saved one.
+    assert_eq!(at(s, "D1"), Value::Error("#DIV/0!".into()));
+    assert_eq!(at(s, "E1"), Value::Number(85.0));
+}
+
+#[test]
+fn xlsx_cells_past_the_sheet_limits_are_dropped() {
+    let data = r#"<row r="1"><c r="A1"><v>1</v></c><c r="XFE1"><v>2</v></c><c r="ZZZZ1"><v>3</v></c></row><row r="1048577"><c r="A1048577"><v>4</v></c></row><row r="2"><c r="A2"><v>5</v></c></row>"#;
+    let wb = xlsx::read(&xlsx_with("", data, &[])).unwrap();
+    let s = &wb.sheets[0];
+    assert!(s.rows() <= 1_048_576 && s.cols() <= 16_384, "{} {}", s.rows(), s.cols());
+    assert_eq!(at(s, "A2"), Value::Number(5.0));
+}
+
 // ------------------------------------------------------------------ 2. dates and number formats
+
+#[test]
+fn xlsx_1904_dates() {
+    let st = styles("", r#"<xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="164" applyNumberFormat="1"/>"#)
+        .replace("<numFmts></numFmts>", r#"<numFmts><numFmt numFmtId="164" formatCode="dd/mm/yyyy hh:mm"/></numFmts>"#);
+    // 2024-01-01 is 45292 in the 1900 system and 43830 in the 1904 system.
+    let data = r#"<row r="1"><c r="A1" s="1"><v>43830</v></c><c r="B1" s="2"><v>43830.5</v></c><c r="C1"><v>43830</v></c><c r="D1" s="1"><f>A1+1</f></c></row>"#;
+    let wb = xlsx::read(&xlsx_with(r#"<workbookPr date1904="1"/>"#, data, &[("xl/styles.xml", &st)])).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(shown(s, "A1"), "2024-01-01");
+    assert_eq!(shown(s, "B1"), "01/01/2024 12:00");
+    assert_eq!(shown(s, "D1"), "2024-01-02");
+    // A plain number is not a date: it stays as it is.
+    assert_eq!(at(s, "C1"), Value::Number(43830.0));
+    // "true" is also allowed.
+    let wb = xlsx::read(&xlsx_with(r#"<workbookPr date1904="true"/>"#, data, &[("xl/styles.xml", &st)])).unwrap();
+    assert_eq!(shown(&wb.sheets[0], "A1"), "2024-01-01");
+}
+
+#[test]
+fn xlsx_built_in_format_ids_of_other_locales() {
+    // 27-36 and 50-58 are East Asian dates; 5-8 currency; 37-40 accounting.
+    let st = styles("", r#"<xf numFmtId="0"/><xf numFmtId="31"/><xf numFmtId="57"/><xf numFmtId="5"/><xf numFmtId="7"/>"#);
+    let data = r#"<row r="1"><c r="A1" s="1"><v>45292</v></c><c r="B1" s="2"><v>45292</v></c><c r="C1" s="3"><v>-1234</v></c><c r="D1" s="4"><v>1234.5</v></c></row>"#;
+    let wb = xlsx::read(&xlsx_with("", data, &[("xl/styles.xml", &st)])).unwrap();
+    let s = &wb.sheets[0];
+    assert_ne!(shown(s, "A1"), "45292");
+    assert!(shown(s, "A1").contains("2024"), "{}", shown(s, "A1"));
+    assert!(shown(s, "B1").contains("2024") || shown(s, "B1").contains('1'), "{}", shown(s, "B1"));
+    assert_ne!(shown(s, "B1"), "45292");
+    assert_eq!(shown(s, "C1").trim_end(), "($1,234)");
+    assert_eq!(shown(s, "D1").trim_end(), "$1,234.50");
+}
+
+#[test]
+fn xlsx_iso_date_cells() {
+    let st = styles("", r#"<xf numFmtId="0"/><xf numFmtId="14"/>"#);
+    let data = r#"<row r="1"><c r="A1" t="d" s="1"><v>2024-03-05T00:00:00</v></c><c r="B1" t="d"><v>2024-03-05T06:00:00Z</v></c><c r="C1"><f>A1+1</f></c></row>"#;
+    let wb = xlsx::read(&xlsx_with("", data, &[("xl/styles.xml", &st)])).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(at(s, "A1"), Value::Number(45356.0));
+    assert_eq!(shown(s, "A1"), "2024-03-05");
+    assert_eq!(at(s, "B1"), Value::Number(45356.25));
+    assert_eq!(at(s, "C1"), Value::Number(45357.0));
+}
 
 #[test]
 fn custom_number_formats_that_go_wrong() {
@@ -258,6 +365,88 @@ fn custom_number_formats_that_go_wrong() {
 }
 
 // ------------------------------------------------------------------ 3. xlsx structure
+
+#[test]
+fn xlsx_cells_and_rows_without_references() {
+    let data = r#"<row><c><v>1</v></c><c><v>2</v></c><c r="E1"><v>5</v></c><c><v>6</v></c></row><row><c t="inlineStr"><is><t>a</t></is></c></row><row r="5"><c><v>9</v></c></row><row><c><v>10</v></c></row>"#;
+    let wb = xlsx::read(&xlsx_with("", data, &[])).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(at(s, "A1"), Value::Number(1.0));
+    assert_eq!(at(s, "B1"), Value::Number(2.0));
+    assert_eq!(at(s, "E1"), Value::Number(5.0));
+    assert_eq!(at(s, "F1"), Value::Number(6.0));
+    assert_eq!(at(s, "A2"), text("a"));
+    assert_eq!(at(s, "A5"), Value::Number(9.0));
+    assert_eq!(at(s, "A6"), Value::Number(10.0));
+}
+
+#[test]
+fn xlsx_phonetic_guides_are_not_shown() {
+    let sst = r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr fontId="1"/></si><si><r><t>大</t></r><r><t>阪</t></r><rPh sb="0" eb="1"><t>オオ</t></rPh></si></sst>"#;
+    let data = r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>"#;
+    let wb = xlsx::read(&xlsx_with("", data, &[("xl/sharedStrings.xml", sst)])).unwrap();
+    assert_eq!(at(&wb.sheets[0], "A1"), text("東京"));
+    assert_eq!(at(&wb.sheets[0], "B1"), text("大阪"));
+}
+
+#[test]
+fn xlsx_with_prefixed_main_namespace() {
+    // Some .NET libraries write every element with a prefix.
+    let wb = r#"<?xml version="1.0"?><x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:sheets><x:sheet name="Data" sheetId="1" r:id="rId1"/></x:sheets></x:workbook>"#;
+    let ws = r#"<?xml version="1.0"?><x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData><x:row r="1"><x:c r="A1" t="s"><x:v>0</x:v></x:c><x:c r="B1"><x:v>7</x:v></x:c><x:c r="C1"><x:f>B1*2</x:f></x:c></x:row></x:sheetData><x:mergeCells><x:mergeCell ref="A2:B2"/></x:mergeCells></x:worksheet>"#;
+    let sst = r#"<?xml version="1.0"?><x:sst xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:si><x:t>hello</x:t></x:si></x:sst>"#;
+    let st = r#"<?xml version="1.0"?><x:styleSheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:fonts><x:font/><x:font><x:b/></x:font></x:fonts><x:cellXfs><x:xf/><x:xf fontId="1"/></x:cellXfs></x:styleSheet>"#;
+    let ws = ws.replace(r#"<x:c r="B1">"#, r#"<x:c r="B1" s="1">"#);
+    let bytes = zip(&[
+        ("_rels/.rels", RELS.as_bytes()),
+        ("xl/workbook.xml", wb.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", WB_RELS.as_bytes()),
+        ("xl/worksheets/sheet1.xml", ws.as_bytes()),
+        ("xl/sharedStrings.xml", sst.as_bytes()),
+        ("xl/styles.xml", st.as_bytes()),
+    ]);
+    let wb = xlsx::read(&bytes).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(s.name, "Data");
+    assert_eq!(at(s, "A1"), text("hello"));
+    assert_eq!(at(s, "C1"), Value::Number(14.0));
+    assert!(s.fmt_of(0, 1).bold);
+    assert_eq!(s.merges, vec![[1, 0, 1, 1]]);
+}
+
+#[test]
+fn xlsx_bad_sizes_are_kept_in_range() {
+    let ws = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView><pane xSplit="99999999" ySplit="1e30" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="NaN" customWidth="1"/><col min="2" max="2" width="-5" customWidth="1"/><col min="3" max="3" width="1e30" customWidth="1"/><col min="4" max="4" width="inf" customWidth="1"/></cols><sheetData><row r="1" ht="NaN" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" ht="1e30" customHeight="1"/><row r="3" ht="-4" customHeight="1"/></sheetData></worksheet>"#;
+    let wbx = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let bytes = zip(&[("xl/workbook.xml", wbx.as_bytes()), ("xl/_rels/workbook.xml.rels", WB_RELS.as_bytes()), ("xl/worksheets/sheet1.xml", ws.as_bytes())]);
+    let s = &xlsx::read(&bytes).unwrap().sheets[0];
+    for c in 0..4 {
+        if let Some(w) = s.col_width(c) {
+            assert!(w.is_finite() && (0.0..=255.0).contains(&w), "col {c}: {w}");
+        }
+    }
+    for h in s.row_heights.values() {
+        assert!(h.is_finite() && (0.0..=409.0).contains(h), "{h}");
+    }
+    assert!(s.freeze_rows <= 1_048_576 && s.freeze_cols <= 16_384);
+    assert!(s.freeze_rows <= 1000 && s.freeze_cols <= 1000, "{} {}", s.freeze_rows, s.freeze_cols);
+}
+
+#[test]
+fn encrypted_xlsx_says_password() {
+    let ole = cfb(&[("EncryptionInfo", vec![4, 0, 4, 0, 0x40, 0, 0, 0]), ("EncryptedPackage", vec![1, 2, 3, 4])]);
+    let e = xlsx::read(&ole).err().expect("must fail");
+    assert!(e.to_lowercase().contains("password"), "{e}");
+}
+
+#[test]
+fn xls_named_xlsx_opens() {
+    let book = biff8(&[], &[("Data", 0, 0, 0x0010, vec![number(0, 0, 0, 3.5), label8(0, 1, "x")])]);
+    let wb = xlsx::read(&book).expect("an .xls named .xlsx opens");
+    assert_eq!(wb.sheets[0].name, "Data");
+    assert_eq!(at(&wb.sheets[0], "A1"), Value::Number(3.5));
+    assert_eq!(at(&wb.sheets[0], "B1"), text("x"));
+}
 
 #[test]
 fn damaged_and_empty_files_fail_with_a_message() {

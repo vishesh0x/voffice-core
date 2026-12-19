@@ -18,6 +18,59 @@ pub struct Workbook {
 }
 
 const MAX_PART: u64 = 512 * 1024 * 1024; // guards against zip bombs
+const MAX_ROWS: u32 = 1_048_576;
+const MAX_COLS: u32 = 16_384;
+
+/// Some programs (.NET libraries) write every element of a part with a prefix ("x:c"). The readers look for plain
+/// names, so the prefix of the SpreadsheetML and package-relationship namespaces is taken off.
+fn unprefix(mut doc: Node) -> Node {
+    const PLAIN: [&str; 3] = [
+        "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "http://purl.oclc.org/ooxml/spreadsheetml/main",
+        "http://schemas.openxmlformats.org/package/2006/relationships",
+    ];
+    let prefixes: Vec<String> =
+        doc.attrs.iter().filter_map(|(k, v)| k.strip_prefix("xmlns:").filter(|_| PLAIN.contains(&v.as_str())).map(|p| format!("{p}:"))).collect();
+    fn walk(n: &mut Node, prefixes: &[String]) {
+        if let Some(p) = prefixes.iter().find(|p| n.name.starts_with(p.as_str())) {
+            n.name = n.name[p.len()..].to_string();
+        }
+        n.children.iter_mut().for_each(|k| walk(k, prefixes));
+    }
+    if !prefixes.is_empty() {
+        walk(&mut doc, &prefixes);
+    }
+    doc
+}
+
+/// The rows of a worksheet with their index: a row with no "r" follows the one before it.
+fn sheet_rows(doc: &Node) -> Vec<(u32, &Node)> {
+    let mut out = Vec::new();
+    let mut next = 0u32;
+    for row in doc.all("row") {
+        let r = row.attr("r").and_then(|v| v.trim().parse::<u32>().ok()).filter(|r| *r >= 1).map(|r| r - 1).unwrap_or(next);
+        next = r.saturating_add(1);
+        if r < MAX_ROWS {
+            out.push((r, row));
+        }
+    }
+    out
+}
+
+/// The text of a shared or inline string (<si>/<is>): its <t>, or the <t> of each run <r>. Phonetic guides (<rPh>,
+/// furigana over Japanese text) are not part of the text.
+fn rich_text(n: Option<&Node>) -> String {
+    let Some(n) = n else { return String::new() };
+    let mut out = String::new();
+    for k in &n.children {
+        match k.name.as_str() {
+            "t" => out.push_str(&k.text),
+            "r" => k.kids("t").for_each(|t| out.push_str(&t.text)),
+            _ => {}
+        }
+    }
+    out
+}
 
 /// The package's parts: read from the zip when asked, or all at once from their own headers when the list of parts at
 /// the end of the file is damaged.
@@ -50,7 +103,7 @@ impl<'a> Pkg<'a> {
     }
 
     fn xml(&mut self, name: &str) -> Option<Node> {
-        self.get(name).and_then(|b| xml::parse(&b).ok())
+        self.get(name).and_then(|b| xml::parse(&b).ok()).map(unprefix)
     }
 }
 
@@ -58,6 +111,14 @@ impl<'a> Pkg<'a> {
 
 /// Reads an .xlsx file.
 pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
+    // A compound (OLE2) file: an .xlsx that Excel encrypted with a password, or an old .xls with the wrong name.
+    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        let cfb = crate::legacy::Cfb::new(bytes.to_vec())?;
+        if cfb.open("EncryptionInfo").is_some() || cfb.open("EncryptedPackage").is_some() {
+            return Err(crate::legacy::PASSWORD.to_string());
+        }
+        return crate::legacy::read_xls(bytes).map(|sheets| Workbook { sheets });
+    }
     let mut pkg = Pkg::open(bytes).map_err(|e| format!("Not an .xlsx file: {e}"))?;
     let wb = pkg.xml("xl/workbook.xml").ok_or("Not an .xlsx file")?;
     let rels: HashMap<String, String> = pkg
@@ -66,7 +127,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         .unwrap_or_default();
     let shared: Vec<String> = pkg
         .xml("xl/sharedStrings.xml")
-        .map(|x| x.all("si").iter().map(|si| si.all("t").iter().map(|t| t.text.as_str()).collect::<String>()).collect())
+        .map(|x| x.all("si").iter().map(|si| rich_text(Some(si))).collect())
         .unwrap_or_default();
     let xfs = read_styles(&mut pkg);
     let dxfs = read_dxfs(&mut pkg);
@@ -85,6 +146,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         }
     }
     let names = std::sync::Arc::new(names);
+    // Old Mac Excel counts dates from 1904-01-01.
+    let date1904 = wb.all("workbookPr").first().is_some_and(|p| matches!(p.attr("date1904").map(str::trim), Some("1" | "true")));
     let mut sheets: Vec<Sheet> = Vec::new();
     for s in wb.all("sheet") {
         let Some(target) = s.attr("r:id").and_then(|id| rels.get(id)) else { continue };
@@ -108,36 +171,74 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             // Shared formulas: the first cell holds the text (with si and ref), the others only si; their formula is the first one
             // moved by the distance between the cells.
             let mut masters: HashMap<String, (u32, u32, String)> = HashMap::new();
-            for c in doc.all("c") {
-                let Some((r, col)) = c.attr("r").and_then(parse_ref) else { continue };
-                let t = c.attr("t");
-                let v = c.child("v").map(|n| n.text.as_str()).unwrap_or("");
-                let fnode = c.child("f");
-                let mut f = fnode.map(|n| n.text.clone());
-                if let Some(n) = fnode.filter(|n| n.attr("t") == Some("shared")) {
-                    if let Some(si) = n.attr("si") {
-                        if !n.text.trim().is_empty() {
-                            masters.insert(si.to_string(), (r, col, n.text.clone()));
-                        } else if let Some((mr, mc, text)) = masters.get(si) {
-                            f = Some(crate::refs::offset(text, r as i64 - *mr as i64, col as i64 - *mc as i64));
+            // Rows and cells may leave out their reference ("r"): then each follows the one before it.
+            let rows = sheet_rows(&doc);
+            for (r, row) in &rows {
+                let mut next_col = 0u32;
+                for c in row.kids("c") {
+                    let (r, col) = match c.attr("r") {
+                        Some(a) => match parse_ref(a.trim()) {
+                            Some(p) => p,
+                            None => continue,
+                        },
+                        None => (*r, next_col),
+                    };
+                    next_col = col.saturating_add(1);
+                    if r >= MAX_ROWS || col >= MAX_COLS {
+                        continue;
+                    }
+                    let t = c.attr("t");
+                    let v = c.child("v").map(|n| n.text.as_str()).unwrap_or("");
+                    let fnode = c.child("f");
+                    let mut f = fnode.map(|n| n.text.clone());
+                    if let Some(n) = fnode.filter(|n| n.attr("t") == Some("shared")) {
+                        if let Some(si) = n.attr("si") {
+                            if !n.text.trim().is_empty() {
+                                masters.insert(si.to_string(), (r, col, n.text.clone()));
+                            } else if let Some((mr, mc, text)) = masters.get(si) {
+                                f = Some(crate::refs::offset(text, r as i64 - *mr as i64, col as i64 - *mc as i64));
+                            }
                         }
                     }
-                }
-                let f = f.as_deref();
-                let value = match t {
-                    Some("s") => v.trim().parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default(),
-                    Some("inlineStr") => c.all("t").iter().map(|n| n.text.as_str()).collect(),
-                    Some("b") => (if v == "1" { "TRUE" } else { "FALSE" }).to_string(),
-                    _ => v.to_string(),
-                };
-                match f {
-                    Some(f) if !f.trim().is_empty() => sh.set(r, col, &format!("={f}")),
-                    _ => sh.set(r, col, &value),
-                }
-                if let Some((fmt, custom)) = c.attr("s").and_then(|i| i.parse::<usize>().ok()).and_then(|i| xfs.get(i)) {
-                    sh.set_fmt(r, col, *fmt);
-                    if let Some(text) = custom {
-                        sh.num_fmt_text.insert((r, col), text.clone());
+                    match f.as_deref() {
+                        Some(f) if !f.trim().is_empty() => {
+                            sh.set(r, col, &format!("={f}"));
+                            // The value that the saving program calculated, for formulas this engine cannot calculate.
+                            let saved = match t {
+                                Some("str" | "inlineStr") => Some(Value::Text(if t == Some("str") { v.to_string() } else { rich_text(c.child("is")) })),
+                                Some("b") => Some(Value::Bool(v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))),
+                                Some("e") if !v.trim().is_empty() => Some(Value::Error(v.trim().to_string())),
+                                _ => parse_number(v).map(Value::Number),
+                            };
+                            if let Some(saved) = saved {
+                                sh.saved_values.insert((r, col), saved);
+                            }
+                        }
+                        _ => match t {
+                            Some("s") => {
+                                if let Some(text) = v.trim().parse::<usize>().ok().and_then(|i| shared.get(i)) {
+                                    sh.set_text(r, col, text);
+                                }
+                            }
+                            Some("inlineStr") => sh.set_text(r, col, &rich_text(c.child("is"))),
+                            Some("str") => sh.set_text(r, col, v),
+                            Some("b") => sh.set(r, col, if v.trim() == "1" || v.trim().eq_ignore_ascii_case("true") { "TRUE" } else { "FALSE" }),
+                            Some("d") => match crate::numfmt::date_serial(v.trim()) {
+                                Some(n) => sh.set(r, col, &n.to_string()),
+                                None => sh.set_text(r, col, v),
+                            },
+                            Some("e") => sh.set(r, col, v.trim()),
+                            _ => match parse_number(v) {
+                                Some(n) if n.is_finite() => sh.set(r, col, v.trim()),
+                                _ => sh.set_text(r, col, v.trim()),
+                            },
+                        },
+                    }
+                    if let Some((fmt, custom)) = c.attr("s").and_then(|i| i.trim().parse::<usize>().ok()).and_then(|i| xfs.get(i)) {
+                        sh.set_fmt(r, col, *fmt);
+                        if let Some(text) = custom {
+                            sh.num_fmt_text.insert((r, col), text.clone());
+                        }
                     }
                 }
             }
@@ -174,13 +275,13 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             // Row properties: hidden, height (ht with customHeight), outline level. Hidden rows are
             // sorted into manual vs filter-hidden below, once the filter is known.
             let mut hidden_row_attrs: Vec<u32> = Vec::new();
-            for row in doc.all("row") {
-                let Some(r) = row.attr("r").and_then(|v| v.parse::<u32>().ok()).filter(|r| *r >= 1).map(|r| r - 1) else { continue };
+            for (r, row) in &rows {
+                let r = *r;
                 if matches!(row.attr("hidden"), Some("1" | "true")) {
                     hidden_row_attrs.push(r);
                 }
                 if !matches!(row.attr("customHeight"), Some("0" | "false")) {
-                    if let Some(ht) = row.attr("ht").and_then(|v| v.parse::<f32>().ok()).filter(|h| *h > 0.0) {
+                    if let Some(ht) = row.attr("ht").and_then(|v| v.trim().parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.0) {
                         sh.row_heights.insert(r, ht);
                     }
                 }
@@ -250,6 +351,10 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             read_charts(&mut pkg, &target, &mut sh);
             read_pictures(&mut pkg, &target, &mut sh);
         }
+        if date1904 {
+            sh.from_1904_dates();
+        }
+        sh.keep_in_range();
         sheets.push(sh);
     }
     if sheets.is_empty() {
@@ -366,6 +471,22 @@ fn num_code(id: i32, code: Option<&str>) -> (u8, Option<String>) {
         46 => (16, Some("[h]:mm:ss")),
         47 => (16, Some("mmss.0")),
         48 => (16, Some("##0.0E+0")),
+        // Currency and accounting built-ins (US forms; the file stores no text for them).
+        5 => (16, Some("$#,##0_);($#,##0)")),
+        6 => (16, Some("$#,##0_);[Red]($#,##0)")),
+        7 => (16, Some("$#,##0.00_);($#,##0.00)")),
+        8 => (16, Some("$#,##0.00_);[Red]($#,##0.00)")),
+        41 => (16, Some("_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)")),
+        42 => (16, Some("_($* #,##0_);_($* (#,##0);_($* \"-\"_);_(@_)")),
+        43 => (16, Some("_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)")),
+        // East Asian built-ins: their form depends on the language of the program that saved the file. A date in
+        // year-month-day order is shown rather than a bare day number.
+        27 | 30 | 31 | 36 | 50 | 52 | 57 => (16, Some("yyyy-mm-dd")),
+        28 | 29 | 51 | 53 | 54 | 58 => (16, Some("mm-dd")),
+        32 | 34 | 55 => (16, Some("h:mm")),
+        33 | 35 | 56 => (16, Some("h:mm:ss")),
+        59..=62 => (16, Some("#,##0.00")),
+        67..=81 => (16, Some("yyyy-mm-dd")),
         _ => (0, None),
     };
     (code, canonical.map(str::to_string))
@@ -1338,8 +1459,12 @@ fn worksheet_xml(
                     Value::Error(e) => sb += &format!("<c r=\"{reference}\"{sa} t=\"e\"><f>{f}</f><v>{}</v></c>", esc(&e)),
                     Value::Text(v) => sb += &format!("<c r=\"{reference}\"{sa} t=\"str\"><f>{f}</f><v>{}</v></c>", esc(&v)),
                 }
+            } else if let Some(text) = t.strip_prefix('\'') {
+                sb += &format!("<c r=\"{reference}\"{sa} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>", esc(text));
             } else if parse_number(&t).is_some_and(|n| n.is_finite()) {
                 sb += &format!("<c r=\"{reference}\"{sa}><v>{}</v></c>", t.trim());
+            } else if t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("false") {
+                sb += &format!("<c r=\"{reference}\"{sa} t=\"b\"><v>{}</v></c>", u8::from(t.eq_ignore_ascii_case("true")));
             } else {
                 sb += &format!("<c r=\"{reference}\"{sa} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>", esc(&t));
             }
