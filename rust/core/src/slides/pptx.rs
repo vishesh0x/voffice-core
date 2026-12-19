@@ -21,7 +21,7 @@
 use super::arrange::{self, Rect as ARect, ZMove};
 use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::layout::{self, LayoutBox, Role};
-use super::model::{sanitize, sanitize_objects, 
+use super::model::{sanitize, sanitize_objects, MAX_GROUP_DEPTH, 
     connectors, effects, media, read_entries, set_entry, write_entries, Caps, Deck, DeckEditor,
     Entries, ImageInput, LineFmt, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SShape, SlideM,
 };
@@ -611,6 +611,8 @@ struct Reader<'a> {
     cur_slide: String,
     /// Shape node address -> (cNvPr id, occurrence among shapes with that id) on the current slide.
     ptr_map: HashMap<usize, (Option<i32>, usize)>,
+    /// Groups inside groups being read now (see MAX_GROUP_DEPTH).
+    group_depth: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -631,6 +633,7 @@ impl<'a> Reader<'a> {
             refs,
             cur_slide: String::new(),
             ptr_map: HashMap::new(),
+            group_depth: 0,
         }
     }
 
@@ -953,7 +956,11 @@ impl<'a> Reader<'a> {
                             let rid = first_all(n, "a:blip").and_then(|bl| bl.attr("r:embed")).map(|s| s.to_string());
                             let poster = self.picture(part, rid.as_deref());
                             let media = self.media_of(part, n, poster.clone());
-                            if poster.is_some() || media.is_some() {
+                            if poster.is_none() && media.is_none() {
+                                // A picture that cannot be drawn (EMF, WMF, damaged or missing) is shown as a grey box
+                                // at its place, so the slide keeps its layout and the gap does not look like a mistake.
+                                out.push(picture_gap(b, n));
+                            } else {
                                 let mut sh = SShape { x: b[0], y: b[1], w: b[2], h: b[3], image: poster, rotation: b[4], ..Default::default() };
                                 if let Some(x) = n.child("p:spPr").and_then(|p| p.child("a:xfrm")) {
                                     sh.flip_h = x.attr("flipH") == Some("1");
@@ -982,7 +989,13 @@ impl<'a> Reader<'a> {
                         sx: xf.sx * sx,
                         sy: xf.sy * sy,
                     };
-                    self.tree(n, part, th, inner, out, artwork, mode, None);
+                    // Groups deeper than MAX_GROUP_DEPTH are left out: each level is one more call, and a crafted
+                    // file with hundreds of levels used up a worker thread's stack.
+                    if self.group_depth < MAX_GROUP_DEPTH {
+                        self.group_depth += 1;
+                        self.tree(n, part, th, inner, out, artwork, mode, None);
+                        self.group_depth -= 1;
+                    }
                 }
                 "p:graphicFrame" => self.frame(n, part, th, xf, out),
                 "mc:AlternateContent" => {
@@ -1932,6 +1945,27 @@ fn slide_size_emu(sz: Option<&Node>) -> (f32, f32) {
     match (w, h) {
         (Some(w), Some(h)) if ok(w) && ok(h) => (w, h),
         _ => DEFAULT,
+    }
+}
+
+/// The grey box drawn in place of a picture that cannot be shown.
+pub const PICTURE_GAP_FILL: i32 = 0xFFE8_E8E8_u32 as i32;
+pub const PICTURE_GAP_LINE: i32 = 0xFF9E_9E9E_u32 as i32;
+
+/// The grey box for picture `n` in box `b` (x, y, w, h, rotation). Kept out of the tree walk: the walk recurses once per
+/// group level, and a larger frame there overflowed the stack on deeply grouped slides.
+#[inline(never)]
+fn picture_gap(b: [f32; 5], n: &Node) -> SShape {
+    SShape {
+        x: b[0],
+        y: b[1],
+        w: b[2],
+        h: b[3],
+        rotation: b[4],
+        fill: Some(PICTURE_GAP_FILL),
+        line: Some(PICTURE_GAP_LINE),
+        alt_text: alt_of(n),
+        ..Default::default()
     }
 }
 

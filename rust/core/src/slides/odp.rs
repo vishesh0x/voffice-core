@@ -15,7 +15,7 @@ use super::arrange::{bounds, reorder, resize_group, Rect, ZMove};
 use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::geom;
 use super::layout::{self, LayoutBox, Role};
-use super::model::{sanitize, sanitize_objects, 
+use super::model::{sanitize, sanitize_objects, MAX_GROUP_DEPTH, 
     connectors, effects, entry_map, fill_color, media, read_entries, set_entry, write_entries, Caps, Deck,
     DeckEditor, Entries, ImageInput, LineFmt, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SShape,
     SlideM,
@@ -336,7 +336,7 @@ fn encrypted(entries: &Entries) -> bool {
 }
 
 /// The message for a presentation that was saved with a password.
-pub const PASSWORD_MESSAGE: &str = "This presentation is protected with a password. Voffice cannot open password-protected presentations yet.";
+pub use super::model::PASSWORD_MESSAGE;
 
 fn entry<'a>(entries: &'a Entries, name: &str) -> Option<&'a [u8]> {
     entries.iter().rev().find(|(n, _)| n == name).map(|(_, b)| b.as_slice())
@@ -356,12 +356,15 @@ struct Reader<'a> {
     fill_images: HashMap<String, Node>,
     imgs: RefCell<HashMap<String, Option<Picture>>>,
     refs: RefCell<Vec<Vec<usize>>>,
+    /// Groups inside groups being read now (see MAX_GROUP_DEPTH).
+    group_depth: std::cell::Cell<usize>,
 }
 
 impl<'a> Reader<'a> {
     fn new(entries: &'a Entries, content: &Node) -> Reader<'a> {
         let styles = entry(entries, "styles.xml").and_then(|b| parse_xml(b).ok());
         let mut r = Reader {
+            group_depth: std::cell::Cell::new(0),
             entries,
             by_name: HashMap::new(),
             page_layouts: HashMap::new(),
@@ -705,7 +708,12 @@ impl<'a> Reader<'a> {
                 "draw:frame" | "draw:custom-shape" | "draw:rect" | "draw:ellipse" | "draw:line" | "draw:connector" => {
                     self.element(n, &p, w, h, dx, dy, out)
                 }
-                "draw:g" => self.children(n, &p, w, h, dx, dy, out),
+                // Groups deeper than MAX_GROUP_DEPTH are left out (each level is one more call on a small stack).
+                "draw:g" if self.group_depth.get() < MAX_GROUP_DEPTH => {
+                    self.group_depth.set(self.group_depth.get() + 1);
+                    self.children(n, &p, w, h, dx, dy, out);
+                    self.group_depth.set(self.group_depth.get() - 1);
+                }
                 _ => {}
             }
         }
@@ -845,6 +853,15 @@ impl<'a> Reader<'a> {
                     let mut sh = SShape { x, y, w: fw, h: fh, image: Some(pic), ..Default::default() };
                     sh.alt_text = alt_of(n);
                     sh.crop = self.crop_of(n, fw * w, fh * h);
+                    out.push(sh);
+                    return;
+                }
+                // A picture (or a chart's replacement picture) that cannot be drawn: a grey box at its place.
+                if n.child("draw:text-box").is_none() {
+                    let mut sh = SShape { x, y, w: fw, h: fh, ..Default::default() };
+                    sh.fill = Some(super::pptx::PICTURE_GAP_FILL);
+                    sh.line = Some(super::pptx::PICTURE_GAP_LINE);
+                    sh.alt_text = alt_of(n);
                     out.push(sh);
                     return;
                 }

@@ -872,3 +872,23 @@ mod sanitize_tests {
         assert_eq!((d.w_pt, d.h_pt), (720.0, 540.0));
     }
 }
+
+/// Groups inside groups that the readers follow. Real decks use a few levels; a crafted file with hundreds used up the
+/// stack of the worker thread (about 1 MB on Android) in the recursive reading.
+pub const MAX_GROUP_DEPTH: usize = 32;
+
+/// The message for an Office file saved with a password (an OLE container with an encrypted package inside).
+pub const PASSWORD_MESSAGE: &str = "This presentation is protected with a password. Voffice cannot open password-protected presentations yet.";
+
+/// The parts of a slide package for the app, when the platform's own zip reader failed (a truncated file, no list of
+/// parts at the end, stored parts with data descriptors): [read_entries] with its salvage. A password-protected
+/// PowerPoint file is an OLE container, not a zip; it gets [PASSWORD_MESSAGE].
+pub fn package_entries(data: &[u8]) -> Result<Entries, String> {
+    if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        let encrypted = crate::legacy::Cfb::new(data.to_vec())
+            .ok()
+            .is_some_and(|c| c.open("EncryptedPackage").is_some() || c.open("EncryptionInfo").is_some());
+        return Err(if encrypted { PASSWORD_MESSAGE.into() } else { "Not a .pptx file".into() });
+    }
+    read_entries(data)
+}

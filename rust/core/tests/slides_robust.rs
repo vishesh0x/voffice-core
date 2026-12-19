@@ -331,3 +331,56 @@ fn odp_with_a_password_says_so() {
     let err = OdpDoc::from_bytes(&write_entries(&e, true)).err().unwrap();
     assert!(err.contains("password"), "{err}");
 }
+
+// ---- the parts of a package for the app (model::package_entries)
+
+use documents_core::slides::model::{package_entries, PASSWORD_MESSAGE};
+
+/// The app's zip reader fails on these; the core reads them for it.
+#[test]
+fn damaged_zips_give_their_parts() {
+    let raw = std::fs::read(format!("{}/tests/fixtures/slides/base.pptx", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let truncated = &raw[..raw.len() * 2 / 3];
+    let cd = raw.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    for bytes in [truncated, &raw[..cd]] {
+        let e = package_entries(bytes).unwrap();
+        assert!(e.iter().any(|(n, _)| n == "ppt/presentation.xml"));
+        assert!(PptxDoc::try_new(e).is_ok());
+    }
+}
+
+/// A password-protected PowerPoint file is an OLE container with an encrypted package: it says so.
+#[test]
+fn password_protected_pptx_says_so() {
+    let mut b = std::fs::read(format!("{}/tests/fixtures/corpus/launch.ppt", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert_eq!(package_entries(&b).unwrap_err(), "Not a .pptx file");
+    // The stream's name in the OLE directory, as an encrypted file has it.
+    let name: Vec<u8> = "PowerPoint Document".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let at = b.windows(name.len()).position(|w| w == name.as_slice()).unwrap();
+    let new: Vec<u8> = "EncryptedPackage\0".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    b[at..at + 64].fill(0);
+    b[at..at + new.len()].copy_from_slice(&new);
+    b[at + 64..at + 66].copy_from_slice(&(new.len() as u16).to_le_bytes());
+    assert_eq!(package_entries(&b).unwrap_err(), PASSWORD_MESSAGE);
+}
+
+/// A picture that cannot be drawn (damaged, missing, EMF) left nothing on the slide; now a grey box at its place.
+#[test]
+fn undrawable_pictures_leave_a_grey_box() {
+    use documents_core::slides::pptx::PICTURE_GAP_FILL;
+    let emf = [vec![1u8, 0, 0, 0], vec![0; 36], b" EMF".to_vec(), vec![0; 60]].concat();
+    for bytes in [b"\x89PNG\r\n\x1a\ngarbage".to_vec(), Vec::new(), emf] {
+        let mut e = base();
+        put(&mut e, "ppt/media/image1.png", bytes);
+        let d = open(&e).unwrap();
+        let s4 = &d.slides[3].shapes;
+        assert!(s4.iter().all(|s| s.image.is_none()));
+        let gap = s4.iter().find(|s| s.fill == Some(PICTURE_GAP_FILL)).expect("a grey box");
+        assert!(gap.w > 0.2 && gap.h > 0.2);
+    }
+    let mut e = base_odp();
+    let pic = e.iter().find(|(n, _)| n.starts_with("Pictures/") && n.ends_with(".png")).unwrap().0.clone();
+    put(&mut e, &pic, b"\x89PNG\r\n\x1a\ngarbage".to_vec());
+    let d = open_odp(&e).unwrap();
+    assert!(d.slides[3].shapes.iter().any(|s| s.fill == Some(PICTURE_GAP_FILL)));
+}

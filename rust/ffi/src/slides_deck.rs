@@ -436,6 +436,15 @@ fn entries_in(entries: Vec<DeckEntry>) -> m::Entries {
 
 // ---------------------------------------------------------------------------------------------------------------- whole decks
 
+/// The parts of a slide package, read by the core when the app's own zip reader failed: a truncated file, no list of
+/// parts at the end, stored parts with data descriptors. A password-protected file gets a message that says so.
+#[uniffi::export]
+pub fn deck_package_entries(data: Vec<u8>) -> Result<Vec<DeckEntry>, CoreError> {
+    m::package_entries(&data)
+        .map(|e| e.into_iter().map(|(name, bytes)| DeckEntry { name, bytes }).collect())
+        .map_err(|message| CoreError::Invalid { message })
+}
+
 /// Reads a `.pptx` (or variant) package into a deck.
 #[uniffi::export]
 pub fn pptx_read(data: Vec<u8>) -> Result<SlideDeck, CoreError> {
