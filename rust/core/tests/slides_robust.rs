@@ -280,3 +280,54 @@ fn not_a_presentation_is_an_error() {
     e.retain(|(n, _)| !n.starts_with("ppt/"));
     assert!(PptxDoc::from_bytes(&write_entries(&e, false)).is_err());
 }
+
+// ---- .odp (fixtures/slides/base.odp: LibreOffice's conversion of base.pptx)
+
+use documents_core::slides::odp::OdpDoc;
+
+fn base_odp() -> Entries {
+    let b = std::fs::read(format!("{}/tests/fixtures/slides/base.odp", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    read_entries(&b).unwrap()
+}
+fn open_odp(e: &Entries) -> Result<Deck, String> {
+    let bytes = write_entries(e, true);
+    let mut doc = OdpDoc::from_bytes(&bytes)?;
+    let d = doc.deck();
+    drawable(&d)?;
+    let mut again = OdpDoc::from_bytes(&doc.write()).map_err(|e| format!("the saved file does not open: {e}"))?;
+    assert_eq!(again.deck().slides.len(), d.slides.len());
+    Ok(d)
+}
+
+/// Page sizes that cannot be real (one of them was enough to give a 2,834,650,000 pt wide slide).
+#[test]
+fn odp_impossible_page_sizes_get_the_default_size() {
+    for size in ["fo:page-width=\"0cm\" fo:page-height=\"0cm\"", "fo:page-width=\"99999999cm\" fo:page-height=\"19.05cm\"", "fo:page-width=\"wide\" fo:page-height=\"tall\"", ""] {
+        let mut e = base_odp();
+        edit(&mut e, "styles.xml", "fo:page-width=\"33.866cm\" fo:page-height=\"19.05cm\"", size);
+        let d = open_odp(&e).unwrap();
+        assert_eq!((d.w_pt, d.h_pt), (794.0, 446.0), "{size}");
+        assert_eq!(d.slides.len(), 5);
+    }
+}
+
+/// content.xml cut short keeps the pages before the cut (before: "XML error").
+#[test]
+fn odp_cut_content_keeps_the_first_pages() {
+    let mut e = base_odp();
+    let c = get(&e, "content.xml");
+    put(&mut e, "content.xml", c[..c.find("Last slide").unwrap() - 200].to_string());
+    let d = open_odp(&e).unwrap();
+    assert_eq!(d.slides.len(), 4);
+    assert!(texts(&d).iter().any(|t| t == "G2"));
+}
+
+/// A file saved with a password says so (before: "cannot decode input using UTF-8").
+#[test]
+fn odp_with_a_password_says_so() {
+    let mut e = base_odp();
+    edit(&mut e, "META-INF/manifest.xml", "manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>", "manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"><manifest:encryption-data manifest:checksum-type=\"SHA1/1K\" manifest:checksum=\"x\"/></manifest:file-entry>");
+    put(&mut e, "content.xml", vec![0x9Fu8; 4000]);
+    let err = OdpDoc::from_bytes(&write_entries(&e, true)).err().unwrap();
+    assert!(err.contains("password"), "{err}");
+}

@@ -316,6 +316,28 @@ fn declare_odf_namespaces(root: &mut Node) {
     );
 }
 
+/// The page size in points. A size that is missing, not a number, zero, negative or outside 0.1 to 200 inches cannot
+/// be the real one (shapes would get infinite or near-zero boxes): Impress's own default, 28 x 15.75 cm, is used.
+fn page_dims(w: Option<f32>, h: Option<f32>) -> (f32, f32) {
+    let ok = |v: f32| v.is_finite() && (7.2..=14_400.0).contains(&v);
+    match (w, h) {
+        (Some(w), Some(h)) if ok(w) && ok(h) => (w, h),
+        _ => (794.0, 446.0),
+    }
+}
+
+/// True when the package's manifest says that content.xml is encrypted (a file saved with a password).
+fn encrypted(entries: &Entries) -> bool {
+    entry(entries, "META-INF/manifest.xml").and_then(|b| parse_xml(b).ok()).is_some_and(|m| {
+        m.all("manifest:file-entry")
+            .iter()
+            .any(|e| e.attr("manifest:full-path") == Some("content.xml") && e.child("manifest:encryption-data").is_some())
+    })
+}
+
+/// The message for a presentation that was saved with a password.
+pub const PASSWORD_MESSAGE: &str = "This presentation is protected with a password. Voffice cannot open password-protected presentations yet.";
+
 fn entry<'a>(entries: &'a Entries, name: &str) -> Option<&'a [u8]> {
     entries.iter().rev().find(|(n, _)| n == name).map(|(_, b)| b.as_slice())
 }
@@ -426,10 +448,7 @@ impl<'a> Reader<'a> {
                     })
                     .and_then(|l| l.child("style:page-layout-properties"))
             });
-        (
-            pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(794.0),
-            pt(props.and_then(|p| p.attr("fo:page-height"))).unwrap_or(446.0),
-        )
+        page_dims(pt(props.and_then(|p| p.attr("fo:page-width"))), pt(props.and_then(|p| p.attr("fo:page-height"))))
     }
 
     fn picture(&self, href: &str) -> Option<Picture> {
@@ -1579,7 +1598,10 @@ fn split_flat(xml: &str, prefix: &str, out: &mut Entries) -> Result<(), String> 
 /// full one cannot make sense of the file.
 pub fn read(data: &[u8]) -> Result<Deck, String> {
     let entries = entries_of(data)?;
-    let root = parse_xml(entry(&entries, "content.xml").ok_or("Not an OpenDocument file")?)?;
+    if encrypted(&entries) {
+        return Err(PASSWORD_MESSAGE.into());
+    }
+    let root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an OpenDocument file")?)?;
     let pages: Vec<(Option<Vec<usize>>, &Node)> =
         all_paths(&root, "draw:page").into_iter().filter_map(|p| node_at(&root, &p).map(|n| (Some(p), n))).collect();
     Ok(odp_deck(&entries, &root, &pages).0)
@@ -1608,8 +1630,7 @@ fn simple_deck(entries: &Entries, root: &Node, pages: &[(Option<Vec<usize>>, &No
     let pl = entry(entries, "styles.xml")
         .and_then(|b| parse_xml(b).ok())
         .and_then(|st| st.all("style:page-layout-properties").into_iter().next().cloned());
-    let w = pt(pl.as_ref().and_then(|p| p.attr("fo:page-width"))).unwrap_or(794.0);
-    let h = pt(pl.as_ref().and_then(|p| p.attr("fo:page-height"))).unwrap_or(446.0);
+    let (w, h) = page_dims(pt(pl.as_ref().and_then(|p| p.attr("fo:page-width"))), pt(pl.as_ref().and_then(|p| p.attr("fo:page-height"))));
     let map = entry_map(entries);
     let mut slides: Vec<SlideM> = Vec::new();
     for (page_path, page) in pages {
@@ -1745,7 +1766,11 @@ impl OdpDoc {
     }
 
     pub fn try_new(entries: Entries) -> Result<OdpDoc, String> {
-        let root = parse_xml(entry(&entries, "content.xml").ok_or("Not an .odp file")?)?;
+        if encrypted(&entries) {
+            return Err(PASSWORD_MESSAGE.into());
+        }
+        // A content part that is cut short or damaged keeps the pages before the damage.
+        let root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an .odp file")?)?;
         let holder_path = find_path(&root, "office:presentation").ok_or("This presentation has no slides.")?;
         let holder = node_at(&root, &holder_path).ok_or("This presentation has no slides.")?;
         let pages: Vec<&Node> = holder.children.iter().filter(|c| c.name == "draw:page").collect();
