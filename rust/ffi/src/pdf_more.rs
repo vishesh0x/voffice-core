@@ -68,6 +68,21 @@ pub fn pdf_security(input: String) -> Result<PdfSecurity, CoreError> {
     Ok(PdfSecurity { encrypted, method, allowed })
 }
 
+/// Writes a clean copy of a damaged file: the page tree made again from the real pages, every page with a usable size.
+/// The app shows this copy when Android's renderer refuses the file or its first page.
+#[uniffi::export]
+pub fn pdf_repair(input: String, output: String) -> Result<(), CoreError> {
+    let out = core::pdf_repair::repair(&read(&input)?).map_err(invalid)?;
+    std::fs::write(output, out).map_err(io)
+}
+
+/// True when the file is protected in a way that no password can open here (certificate encryption, another program's
+/// security handler, an unknown revision): the app then says so instead of asking for a password.
+#[uniffi::export]
+pub fn pdf_protection_unsupported(input: String) -> Result<bool, CoreError> {
+    Ok(core::pdf::unlock(&read(&input)?, "").err().as_deref() == Some(core::pdf::UNSUPPORTED_PROTECTION))
+}
+
 /// A link: `uri` (http, https or mailto only) or `target` page (zero-based, -1 for none).
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct PdfLinkRec {
@@ -494,6 +509,18 @@ mod tests {
         };
         pdf_header_footer(src, spec, hf.clone()).unwrap();
         assert_eq!(crate::pdf_page_count(hf).unwrap(), 1);
+    }
+
+    #[test]
+    fn repair_and_unsupported_protection() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/pdf/files");
+        let out = tmp("repaired.pdf");
+        pdf_repair(dir.join("pages_kids_cycle.pdf").to_string_lossy().into(), out.clone()).unwrap();
+        assert_eq!(crate::pdf_page_count(out).unwrap(), 1);
+        assert!(pdf_repair(dir.join("header_only.pdf").to_string_lossy().into(), tmp("none.pdf")).is_err());
+        assert!(pdf_protection_unsupported(dir.join("encrypt_pubsec.pdf").to_string_lossy().into()).unwrap());
+        assert!(!pdf_protection_unsupported(dir.join("encrypt_aes_256_userpw.pdf").to_string_lossy().into()).unwrap());
+        assert!(!pdf_protection_unsupported(dir.join("good_minimal.pdf").to_string_lossy().into()).unwrap());
     }
 
     #[test]
