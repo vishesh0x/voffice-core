@@ -438,6 +438,11 @@ impl Sheet {
         v
     }
 
+    /// Drops the calculated values, so the next read calculates again (after `saved_values` changed).
+    pub fn forget_values(&mut self) {
+        self.changed();
+    }
+
     fn changed(&mut self) {
         self.memo.get_mut().clear();
         self.arrays.get_mut().clear();

@@ -611,6 +611,44 @@ impl SheetEngine {
         self.with(|s| s.comments = comments.into_iter().filter(|c| !c.text.is_empty()).map(|c| ((c.row, c.col), c.text)).collect())
     }
 
+    /// The values that the saving program calculated for formulas (kind 0 number, 1 text, 2 Boolean, 3 error), shown
+    /// when this engine cannot calculate a formula. Setting a cell removes its saved value.
+    pub fn saved_values(&self) -> Vec<crate::office_more::FormulaValueRec> {
+        self.with(|s| {
+            s.saved_values
+                .iter()
+                .map(|(&(row, col), v)| {
+                    let (kind, num, text, flag) = match v {
+                        core::Value::Number(n) => (0, *n, String::new(), false),
+                        core::Value::Text(t) => (1, 0.0, t.clone(), false),
+                        core::Value::Bool(b) => (2, 0.0, String::new(), *b),
+                        core::Value::Error(e) => (3, 0.0, e.clone(), false),
+                    };
+                    crate::office_more::FormulaValueRec { row: row as i32, col: col as i32, kind, num, text, flag }
+                })
+                .collect()
+        })
+    }
+    /// Replaces the saved formula values; entries for cells that hold no formula are dropped.
+    pub fn set_saved_values(&self, values: Vec<crate::office_more::FormulaValueRec>) {
+        self.with(|s| {
+            s.saved_values.clear();
+            for v in values {
+                if v.row < 0 || v.col < 0 || !s.raw(v.row as u32, v.col as u32).starts_with('=') {
+                    continue;
+                }
+                let value = match v.kind {
+                    0 => core::Value::Number(v.num),
+                    1 => core::Value::Text(v.text),
+                    2 => core::Value::Bool(v.flag),
+                    _ => core::Value::Error(v.text),
+                };
+                s.saved_values.insert((v.row as u32, v.col as u32), value);
+            }
+            s.forget_values();
+        })
+    }
+
     /// Sparklines drawn in cells.
     pub fn sparklines(&self) -> Vec<SparklineRec> {
         self.with(|s| s.sparklines.iter().map(|sp| SparklineRec { r: sp.r, c: sp.c, kind: sp.kind, r1: sp.r1, c1: sp.c1, r2: sp.r2, c2: sp.c2, color: sp.color, markers: sp.markers }).collect())
