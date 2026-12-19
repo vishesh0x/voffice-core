@@ -422,3 +422,19 @@ fn markdown_inline_marks() {
     let r = md_inline("*one* and **two**");
     assert!(r.iter().any(|x| x.text == "one" && x.i) && r.iter().any(|x| x.text == "two" && x.b));
 }
+
+// M9: a numbered list keeps the number it starts at, and a table keeps its column alignment, on save.
+#[test]
+fn markdown_keeps_list_start_and_table_alignment() {
+    let src = "Steps:\n\n3. three\n4. four\n   1. sub one\n   2. sub two\n5. five\n\n| Name | Mid | Age |\n|:-----|:---:|----:|\n| Asha | x | 31 |\n";
+    let (paras, notes) = read_text_doc(src, true);
+    assert_eq!(paras.iter().map(|p| p.start).collect::<Vec<_>>(), [0, 3, 0, 0, 0, 0, 0]);
+    let out = doc_to_markdown(&paras, &notes);
+    assert!(out.contains("3. three\n4. four\n    1. sub one\n    2. sub two\n5. five"), "{out}");
+    assert!(out.contains("| :--- | :---: | ---: |"), "{out}");
+    let (p2, n2) = read_text_doc(&out, true);
+    assert_eq!(doc_to_markdown(&p2, &n2), out);
+    // A list that starts at 1, and a table with no alignment, are written as before.
+    let plain = doc_to_markdown(&read_text_doc("1. a\n2. b\n\n| a | b |\n|---|---|\n| 1 | 2 |\n", true).0, &[]);
+    assert!(plain.contains("1. a\n2. b") && plain.contains("| --- | --- |"), "{plain}");
+}

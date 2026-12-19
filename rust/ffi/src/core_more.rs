@@ -186,6 +186,11 @@ pub fn doc_list_label(style: i32, level: i32, n: i32) -> String {
 pub fn doc_list_numbers(styles: Vec<i32>, levels: Vec<i32>, blocks: Vec<bool>) -> Vec<i32> {
     cm::doc_list_numbers(&styles, &levels, &blocks)
 }
+/// List numbers where an item with a start above 0 begins its list at that number (Markdown "3.").
+#[uniffi::export]
+pub fn doc_list_numbers_from(styles: Vec<i32>, levels: Vec<i32>, blocks: Vec<bool>, starts: Vec<i32>) -> Vec<i32> {
+    cm::doc_list_numbers_from(&styles, &levels, &blocks, &starts)
+}
 #[uniffi::export]
 pub fn doc_list_alpha(n: i32) -> String {
     cm::doc_list_alpha(n)
@@ -315,6 +320,10 @@ pub struct TextParaRec {
     pub has_image: bool,
     pub table: Vec<Vec<String>>,
     pub text_box: Option<String>,
+    /// The number a numbered list starts at, on its first item (0: count on).
+    pub start: i32,
+    /// Table column alignment: 0 none, 1 left, 2 centre, 3 right.
+    pub table_align: Vec<i32>,
 }
 
 fn para_of(p: &TextParaRec) -> cm::TextPara {
@@ -326,6 +335,8 @@ fn para_of(p: &TextParaRec) -> cm::TextPara {
         has_image: p.has_image,
         table: p.table.clone(),
         text_box: p.text_box.clone(),
+        start: p.start,
+        table_align: p.table_align.clone(),
     }
 }
 fn para_rec(p: &cm::TextPara) -> TextParaRec {
@@ -337,6 +348,8 @@ fn para_rec(p: &cm::TextPara) -> TextParaRec {
         has_image: p.has_image,
         table: p.table.clone(),
         text_box: p.text_box.clone(),
+        start: p.start,
+        table_align: p.table_align.clone(),
     }
 }
 

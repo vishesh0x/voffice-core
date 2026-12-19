@@ -582,6 +582,11 @@ pub fn doc_list_label(style: i32, level: i32, n: i32) -> String {
 }
 /// `DocLists.numbers`: the number of each paragraph (0 for paragraphs that are not numbered).
 pub fn doc_list_numbers(styles: &[i32], levels: &[i32], blocks: &[bool]) -> Vec<i32> {
+    doc_list_numbers_from(styles, levels, blocks, &[])
+}
+
+/// [doc_list_numbers] where an item with a start number above 0 in [starts] begins its list at that number.
+pub fn doc_list_numbers_from(styles: &[i32], levels: &[i32], blocks: &[bool], starts: &[i32]) -> Vec<i32> {
     let mut out = vec![0i32; styles.len()];
     let mut counters = [0i32; (lists::MAX + 1) as usize];
     for i in 0..styles.len() {
@@ -597,7 +602,10 @@ pub fn doc_list_numbers(styles: &[i32], levels: &[i32], blocks: &[bool]) -> Vec<
             *c = 0;
         }
         if style == PStyle::Number {
-            counters[l] += 1;
+            match starts.get(i).copied().filter(|&n| n > 0) {
+                Some(n) => counters[l] = n,
+                None => counters[l] += 1,
+            }
             out[i] = counters[l];
         } else {
             counters[l] = 0;
@@ -883,6 +891,10 @@ pub struct TextPara {
     pub has_image: bool,
     pub table: Vec<Vec<String>>,
     pub text_box: Option<String>,
+    /// The number a numbered list starts at, on its first item (0: count on as usual).
+    pub start: i32,
+    /// The alignment of each table column: 0 none, 1 left, 2 centre, 3 right (Markdown `:--`, `:-:`, `--:`).
+    pub table_align: Vec<i32>,
 }
 
 impl TextPara {
@@ -1166,6 +1178,15 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
                     .collect()
             };
             let mut rows = vec![cells(l)];
+            let table_align: Vec<i32> = cells(lines[k + 1])
+                .iter()
+                .map(|c| match (c.starts_with(':'), c.ends_with(':')) {
+                    (true, true) => 2,
+                    (true, false) => 1,
+                    (false, true) => 3,
+                    _ => 0,
+                })
+                .collect();
             k += 2;
             while k < lines.len() && trim_start_java(lines[k]).starts_with('|') {
                 rows.push(cells(lines[k]));
@@ -1175,7 +1196,8 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
             for r in &mut rows {
                 r.resize(cols, String::new());
             }
-            out.push(TextPara { table: rows, ..Default::default() });
+            let table_align = if table_align.iter().any(|&a| a != 0) { table_align } else { Vec::new() };
+            out.push(TextPara { table: rows, table_align, ..Default::default() });
             continue;
         }
         k += 1;
@@ -1225,6 +1247,15 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
             let item = list_item_lines(t.split_once(' ').map(|(_, s)| s).unwrap_or(""), &lines, &mut k);
             let mut p = para(PStyle::Number, &item);
             p.level = md_level(l);
+            // The first item of a list keeps its number when it is not 1 ("3." starts the list at 3).
+            let n: i64 = t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(1);
+            let first = !out.last().is_some_and(|q| {
+                let list = q.style == PStyle::Number.index() as i32 || q.style == PStyle::Bullet.index() as i32;
+                (q.style == PStyle::Number.index() as i32 && q.level == p.level) || (list && q.level > p.level)
+            });
+            if first && n != 1 {
+                p.start = n.clamp(0, 999_999_999) as i32;
+            }
             p
         } else {
             // A paragraph runs on to the next blank line or block: wrapped lines stay one paragraph, with a line
@@ -1399,13 +1430,18 @@ fn footnote_def(l: &str) -> Option<(i32, String)> {
     num.parse::<i32>().ok().filter(|&n| n <= MAX_MD_NOTE).map(|n| (n, rest.to_string()))
 }
 
-/// `^\s*\|?\s*:?-{3,}.*` (the whole line, as Kotlin `Regex.matches` requires).
+/// A table's separator row: cells of `---`, `:--`, `:-:` or `--:` (one dash is enough, as in GitHub's tables).
 fn is_table_separator(l: &str) -> bool {
-    let s = trim_start_java(l);
-    let s = s.strip_prefix('|').unwrap_or(s);
-    let s = trim_start_java(s);
-    let s = s.strip_prefix(':').unwrap_or(s);
-    s.chars().take_while(|&c| c == '-').count() >= 3
+    let t = trim_java(l);
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = t.strip_suffix('|').unwrap_or(t);
+    let cells: Vec<&str> = t.split('|').map(trim_java).collect();
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let c = c.strip_prefix(':').unwrap_or(c);
+            let c = c.strip_suffix(':').unwrap_or(c);
+            !c.is_empty() && c.chars().all(|x| x == '-')
+        })
 }
 
 fn split_unescaped_pipe(row: &str) -> Vec<String> {
@@ -1447,7 +1483,8 @@ pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
         .iter()
         .map(|p| p.has_image || !p.table.is_empty() || p.text_box.is_some())
         .collect();
-    let md_nums = doc_list_numbers(&styles, &levels, &blocks);
+    let starts: Vec<i32> = paras.iter().map(|p| p.start).collect();
+    let md_nums = doc_list_numbers_from(&styles, &levels, &blocks, &starts);
     let mut sb = String::new();
     for (idx, &pi) in kept.iter().enumerate() {
         let p = &paras[pi];
@@ -1489,7 +1526,17 @@ pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
                 .collect();
             let cols = p.table.iter().map(|r| r.len()).max().unwrap_or(0);
             let mut all = vec![rows.first().cloned().unwrap_or_default()];
-            all.push(format!("|{}", " --- |".repeat(cols)));
+            all.push(format!(
+                "|{}",
+                (0..cols)
+                    .map(|c| match p.table_align.get(c) {
+                        Some(1) => " :--- |",
+                        Some(2) => " :---: |",
+                        Some(3) => " ---: |",
+                        _ => " --- |",
+                    })
+                    .collect::<String>()
+            ));
             all.extend(rows.into_iter().skip(1));
             sb.push_str(&all.join("\n"));
             continue;
