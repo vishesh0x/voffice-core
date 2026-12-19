@@ -438,7 +438,9 @@ impl Node {
     }
 }
 
-/// Escapes text for XML content and attribute values.
+/// Escapes text for XML content and attribute values. A character that XML 1.0 does not allow (U+0001 to U+001F but tab and
+/// line ends, U+FFFE, U+FFFF) is left out: a text with one, from a damaged file or pasted text, made a saved file that Word
+/// and LibreOffice refuse to open.
 pub fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -447,6 +449,7 @@ pub fn esc(s: &str) -> String {
             '<' => o.push_str("&lt;"),
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
+            c if !xml_char(c) => {}
             c => o.push(c),
         }
     }
@@ -662,5 +665,16 @@ mod prefix_tests {
         let mut n = parse(br#"<w:document xmlns:w="urn:w"><w:p/></w:document>"#).unwrap();
         canon_prefixes(&mut n, &map);
         assert!(n.child("w:p").is_some());
+    }
+}
+
+#[cfg(test)]
+mod esc_tests {
+    use super::*;
+
+    #[test]
+    fn characters_xml_does_not_allow_are_left_out() {
+        assert_eq!(esc("a\u{1}b\u{B}c\u{FFFF}d\te\nf<&>\""), "abcd\te\nf&lt;&amp;&gt;&quot;");
+        assert_eq!(esc("emoji 😀 é"), "emoji 😀 é");
     }
 }
