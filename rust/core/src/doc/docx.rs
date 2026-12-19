@@ -89,8 +89,8 @@ struct DocxLooks {
 
 impl DocxLooks {
     fn new(z: &HashMap<String, Vec<u8>>, document: &Node) -> DocxLooks {
-        let styles = z.get("word/styles.xml").and_then(|b| xml::parse(b).ok());
-        let theme = z.get("word/theme/theme1.xml").and_then(|b| xml::parse(b).ok());
+        let styles = z.get("word/styles.xml").and_then(|b| parse_part(b).ok());
+        let theme = z.get("word/theme/theme1.xml").and_then(|b| parse_part(b).ok());
         let theme_font = |tag: &str, dflt: &str| -> String {
             theme
                 .as_ref()
@@ -454,6 +454,73 @@ fn sane_page(p: PageSetup) -> PageSetup {
 
 // ------------------------------------------------------------------ reading
 
+/// The namespaces the reader knows, with the prefix it looks for (Transitional and Strict OOXML). A part that uses other
+/// prefixes is renamed to these (xml::canon_prefixes).
+const DOCX_NS: &[(&str, &str)] = &[
+    ("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "w"),
+    ("http://purl.oclc.org/ooxml/wordprocessingml/main", "w"),
+    ("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "r"),
+    ("http://purl.oclc.org/ooxml/officeDocument/relationships", "r"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "wp"),
+    ("http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing", "wp"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/main", "a"),
+    ("http://purl.oclc.org/ooxml/drawingml/main", "a"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/picture", "pic"),
+    ("http://purl.oclc.org/ooxml/drawingml/picture", "pic"),
+    ("http://schemas.openxmlformats.org/officeDocument/2006/math", "m"),
+    ("http://purl.oclc.org/ooxml/officeDocument/math", "m"),
+    ("http://schemas.openxmlformats.org/markup-compatibility/2006", "mc"),
+    ("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", "wps"),
+    ("http://schemas.microsoft.com/office/word/2010/wordml", "w14"),
+    ("urn:schemas-microsoft-com:vml", "v"),
+    ("http://schemas.openxmlformats.org/package/2006/relationships", ""),
+];
+
+/// A part of the package as a tree, with the usual prefixes and one branch of each mc:AlternateContent.
+fn parse_part(b: &[u8]) -> Result<xml::Node, String> {
+    let mut n = xml::parse(b)?;
+    xml::canon_prefixes(&mut n, DOCX_NS);
+    select_alternates(&mut n, 0);
+    Ok(n)
+}
+
+/// The namespaces that Word understands in an mc:Choice's Requires (the newer drawing, shape and Word 2010 to 2019 parts).
+const KNOWN_REQUIRES: &[&str] = &[
+    "wps", "wpg", "wpc", "wpi", "w14", "w15", "w16", "w16se", "w16cid", "w16cex", "w16sdtdh", "wp14", "a14", "a15", "a16", "m", "v", "cx", "cx1",
+    "cx2", "cx3", "cx4", "cx5", "cx6", "cx7", "cx8", "aink", "am3d", "o", "w10",
+];
+
+/// Keeps one branch of each mc:AlternateContent, as Word does: the first mc:Choice whose Requires it understands, else the
+/// mc:Fallback. The kept branch is named mc:Choice, which the readers walk into; the others are dropped. Before, the readers
+/// always walked the Choice and never the Fallback, so text that a file kept only in the Fallback was lost.
+fn select_alternates(n: &mut xml::Node, depth: usize) {
+    if depth > xml::MAX_DEPTH + 2 {
+        return;
+    }
+    if n.name == "mc:AlternateContent" {
+        let pick = n
+            .children
+            .iter()
+            .position(|c| c.name == "mc:Choice" && c.attr("Requires").is_some_and(|r| r.split_whitespace().all(|p| KNOWN_REQUIRES.contains(&p))))
+            .or_else(|| n.children.iter().position(|c| c.name == "mc:Fallback"))
+            .or_else(|| n.children.iter().position(|c| c.name == "mc:Choice"));
+        if let Some(k) = pick {
+            let mut i = 0;
+            n.retain_children(|_| {
+                let keep = i == k;
+                i += 1;
+                keep
+            });
+            if let Some(c) = n.children.first_mut() {
+                c.name = "mc:Choice".into();
+            }
+        }
+    }
+    for c in n.children.iter_mut() {
+        select_alternates(c, depth + 1);
+    }
+}
+
 /// The widest cell span kept. Word itself has at most 63 columns; a span of 2,000,000,000 asked for 48 GB and stopped the app.
 const MAX_SPAN: i32 = 64;
 
@@ -479,7 +546,11 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         return Err(DocError(if data.starts_with(b"PK") { "This file is damaged: its main part is missing".into() } else { "Not a .docx file".into() }));
     };
     // The main part is read even when it is damaged: the text up to the fault is shown, and the document is marked damaged.
-    let (document, bad_xml) = xml::parse_marked(document_xml).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
+    let (document, bad_xml) = xml::parse_marked(document_xml).map(|(mut n, bad)| {
+        xml::canon_prefixes(&mut n, DOCX_NS);
+        select_alternates(&mut n, 0);
+        (n, bad)
+    }).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
     let damaged = bad_xml || bad_parts.iter().any(|p| p.eq_ignore_ascii_case("word/document.xml") || p.ends_with("document.xml"));
     let Some(body) = document.child("w:body") else {
         let mut d = Doc::new(Vec::new(), Looks::default_looks());
@@ -488,7 +559,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     };
     let rels: HashMap<String, String> = z
         .get("word/_rels/document.xml.rels")
-        .and_then(|b| xml::parse(b).ok())
+        .and_then(|b| parse_part(b).ok())
         .map(|r| {
             r.all("Relationship")
                 .iter()
@@ -500,7 +571,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     // Notes: footnotes and endnotes become footnotes numbered in the order they are referenced.
     let note_texts = |part: &str, tag: &str| -> HashMap<String, String> {
         z.get(part)
-            .and_then(|b| xml::parse(b).ok())
+            .and_then(|b| parse_part(b).ok())
             .map(|root| {
                 root.all(tag)
                     .iter()
@@ -528,7 +599,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     }
     let comment_src: Vec<(String, Src)> = z
         .get("word/comments.xml")
-        .and_then(|b| xml::parse(b).ok())
+        .and_then(|b| parse_part(b).ok())
         .map(|root| {
             root.all("w:comment")
                 .iter()
@@ -616,7 +687,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     };
     // Lists: numbering.xml says whether a list level is a bullet or a number; a paragraph is in a list
     // through its own w:numPr or through its style's.
-    let numbering = z.get("word/numbering.xml").and_then(|b| xml::parse(b).ok());
+    let numbering = z.get("word/numbering.xml").and_then(|b| parse_part(b).ok());
     let mut abstract_fmt: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut abstract_text: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut num_to_abstract: HashMap<String, String> = HashMap::new();
@@ -653,7 +724,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         }
     }
     let mut style_num: HashMap<String, (String, Option<String>)> = HashMap::new();
-    if let Some(styles) = z.get("word/styles.xml").and_then(|b| xml::parse(b).ok()) {
+    if let Some(styles) = z.get("word/styles.xml").and_then(|b| parse_part(b).ok()) {
         for st in styles.kids("w:style") {
             let np = st.child("w:pPr").and_then(|p| p.child("w:numPr"));
             if let (Some(np), Some(id)) = (np, st.attr("w:styleId")) {
@@ -777,7 +848,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         .find_map(|r| {
             let target = rels.get(r.attr("r:id")?)?;
             let bytes = part_bytes(&z, target)?;
-            let root = xml::parse(bytes).ok()?;
+            let root = parse_part(bytes).ok()?;
             root.all("v:textpath")
                 .iter()
                 .find_map(|t| t.attr("string").filter(|s| !trim(s).is_empty()).map(|s| s.to_string()))
@@ -801,7 +872,7 @@ fn normalize_package(z: HashMap<String, Vec<u8>>) -> HashMap<String, Vec<u8>> {
     let find = |z: &HashMap<String, Vec<u8>>, name: &str| z.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned();
     // The main part named by the package's relationships, else the usual name in any letter case.
     let target = find(&z, "_rels/.rels")
-        .and_then(|k| xml::parse(&z[&k]).ok())
+        .and_then(|k| parse_part(&z[&k]).ok())
         .and_then(|r| {
             r.all("Relationship")
                 .iter()
@@ -878,10 +949,10 @@ fn is_font(b: &[u8]) -> bool {
 /// The fonts that word/fontTable.xml embeds. A font whose part is missing or is not a font is left out:
 /// the text then shows in the fallback font for its family name.
 fn read_fonts(z: &HashMap<String, Vec<u8>>) -> Vec<DocFont> {
-    let Some(table) = z.get("word/fontTable.xml").and_then(|b| xml::parse(b).ok()) else { return Vec::new() };
+    let Some(table) = z.get("word/fontTable.xml").and_then(|b| parse_part(b).ok()) else { return Vec::new() };
     let rels: HashMap<String, String> = z
         .get("word/_rels/fontTable.xml.rels")
-        .and_then(|b| xml::parse(b).ok())
+        .and_then(|b| parse_part(b).ok())
         .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
         .unwrap_or_default();
     let mut out: Vec<DocFont> = Vec::new();
@@ -1015,7 +1086,7 @@ fn hf_text(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Nod
     let Some(bytes) = part_bytes(z, target) else {
         return String::new();
     };
-    let Ok(root) = xml::parse(bytes) else {
+    let Ok(root) = parse_part(bytes) else {
         return String::new();
     };
     let text = root.all("w:p").iter().map(|p| field_text(p)).collect::<Vec<_>>().join("\n");
@@ -1029,7 +1100,7 @@ fn hf_text(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Nod
 fn hf_art(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Node, header: bool) -> HfArt {
     let mut art = HfArt::default();
     let Some(target) = r.attr("r:id").and_then(|id| rels.get(id)) else { return art };
-    let Some(root) = part_bytes(z, target).and_then(|b| xml::parse(b).ok()) else { return art };
+    let Some(root) = part_bytes(z, target).and_then(|b| parse_part(b).ok()) else { return art };
     let paras = root.all("w:p");
     // The line: a paragraph border under the header or over the footer.
     let edge = if header { paras.last().and_then(|p| p.child("w:pPr")?.child("w:pBdr")?.child("w:bottom")) } else { paras.first().and_then(|p| p.child("w:pPr")?.child("w:pBdr")?.child("w:top")) };
@@ -1044,7 +1115,7 @@ fn hf_art(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Node
     let rels_path = if target.starts_with('/') { format!("{}_rels/{name}.rels", dir) } else { format!("word/{dir}_rels/{name}.rels") };
     let part_rels: HashMap<String, String> = z
         .get(&rels_path)
-        .and_then(|b| xml::parse(b).ok())
+        .and_then(|b| parse_part(b).ok())
         .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
         .unwrap_or_default();
     // The look of the text: the first run that has text gives it.

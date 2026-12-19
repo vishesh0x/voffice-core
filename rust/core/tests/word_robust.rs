@@ -368,3 +368,37 @@ fn a_docx_with_a_password_says_so() {
     let e = read_docx(b).unwrap_err();
     assert!(e.contains("password"), "{e}");
 }
+
+// ------------------------------------------------------------------ 2.5, 2.9, 2.10: prefixes and alternate content
+
+/// word.md 2.5: a .docx with another prefix (`ns0:`, from some XML libraries) or the default namespace opened as an empty
+/// document with no message.
+#[test]
+fn other_xml_prefixes_and_the_default_namespace_are_read() {
+    for doc in [
+        format!("<ns0:document xmlns:ns0=\"{W}\"><ns0:body><ns0:p><ns0:pPr><ns0:jc ns0:val=\"center\"/></ns0:pPr><ns0:r><ns0:t>prefix ns0</ns0:t></ns0:r></ns0:p></ns0:body></ns0:document>"),
+        format!("<document xmlns=\"{W}\"><body><p><r><t>default namespace</t></r></p></body></document>"),
+        "<w:document xmlns:w=\"http://purl.oclc.org/ooxml/wordprocessingml/main\"><w:body><w:p><w:r><w:t>strict</w:t></w:r></w:p></w:body></w:document>".to_string(),
+    ] {
+        let d = read_docx(docx_of(&doc, &[])).unwrap();
+        assert!(!text(&d).is_empty(), "{doc}");
+    }
+    let d = read_docx(docx_of(&format!("<ns0:document xmlns:ns0=\"{W}\"><ns0:body><ns0:p><ns0:pPr><ns0:jc ns0:val=\"center\"/></ns0:pPr><ns0:r><ns0:t>x</ns0:t></ns0:r></ns0:p></ns0:body></ns0:document>"), &[])).unwrap();
+    assert_eq!(d.paras[0].align, 1, "attributes get the usual prefix too");
+}
+
+/// word.md 2.9, 2.10: a text box in mc:AlternateContent shows once; when Word would not know the Choice, the Fallback is used.
+#[test]
+fn alternate_content_shows_one_branch() {
+    let ns = "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"";
+    let alt = |requires: &str| {
+        format!(
+            "<w:document xmlns:w=\"{W}\" {ns}><w:body><w:p><w:r><mc:AlternateContent><mc:Choice Requires=\"{requires}\"><w:drawing><wp:anchor><wp:extent cx=\"900000\" cy=\"300000\"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>choice box</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>fallback box</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r><w:r><w:t>after</w:t></w:r></w:p></w:body></w:document>"
+        )
+    };
+    let all = |d: &Doc| d.paras.iter().map(|p| format!("{}{}", p.text(), p.text_box.as_ref().map(|t| t.text.clone()).unwrap_or_default())).collect::<Vec<_>>().join("|");
+    let known = all(&read_docx(docx_of(&alt("wps"), &[])).unwrap());
+    assert!(known.contains("choice box") && !known.contains("fallback box"), "{known}");
+    let unknown = all(&read_docx(docx_of(&alt("w99"), &[])).unwrap());
+    assert!(unknown.contains("fallback box") && !unknown.contains("choice box"), "{unknown}");
+}
