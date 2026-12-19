@@ -3,6 +3,7 @@ pub mod model;
 pub mod bridge;
 pub mod html;
 pub mod epub;
+pub mod epub_read;
 pub mod grammar;
 pub mod compare;
 pub mod math;

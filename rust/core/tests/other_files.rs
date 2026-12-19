@@ -159,7 +159,8 @@ fn files_voffice_cannot_open_are_named_so() {
     assert_eq!(detect("notes.txt", b"\x1f\x8b\x08\x00\x00\x00\x00\x00"), "unsupported");
     assert_eq!(detect("a.7z", b"7z\xBC\xAF\x27\x1C\x00\x04"), "unsupported");
     assert_eq!(detect("app", b"\x7fELF\x02\x01\x01\x00"), "unsupported");
-    assert_eq!(detect_format("book.epub", b"PK\x03\x04", false, None, None, None, true), "unsupported");
+    // An EPUB is a book now (epub_books_open_in_reading_order); a plain zip still cannot be opened.
+    assert_eq!(detect_format("book.epub", b"PK\x03\x04", false, None, None, None, true), "epub");
     assert_eq!(detect_format("files.zip", b"PK\x03\x04", false, None, None, None, true), "unsupported");
     assert_eq!(detect_format("mail.msg", &[0xD0, 0xCF, 0x11, 0xE0], false, None, None, None, true), "unsupported");
     // A damaged Office file keeps its own reader, which explains what is wrong.
@@ -474,4 +475,93 @@ fn html_uses_its_meta_charset() {
     assert!(decode_html(fixture!("html-cp1251.html")).contains("Привет, мир"));
     assert!(decode_html(fixture!("html-sjis-content.html")).contains("こんにちは"));
     assert!(decode_html("<meta charset=\"utf-8\"><p>café</p>".as_bytes()).contains("café"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// EPUB books (C2: an .epub had no reader). Books in fixtures/epub (made by fixtures/epub/make.py).
+
+use documents_core::docs::epub_read::read_epub;
+use documents_core::docs::model::{Block, Document};
+
+macro_rules! book {
+    ($name:literal) => {
+        include_bytes!(concat!("fixtures/epub/", $name)).as_slice()
+    };
+}
+
+fn book_text(d: &Document) -> Vec<String> {
+    d.blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p.text()) } else { None }).filter(|t| !t.is_empty()).collect()
+}
+
+#[test]
+fn epub_books_open_in_reading_order() {
+    for b in [book!("book3.epub"), book!("book2-mimetype-late.epub"), book!("font-obfuscation.epub")] {
+        let d = read_epub(b).unwrap();
+        let t = book_text(&d);
+        let one = t.iter().position(|x| x == "Chapter One").expect("chapter one");
+        let two = t.iter().position(|x| x == "Chapter Two").expect("chapter two");
+        assert!(one < two, "spine order: {t:?}");
+        assert!(t.contains(&"It was a bright morning.".to_string()) && t.contains(&"The end of the story.".to_string()));
+        assert!(!t.iter().any(|x| x.contains("alert")), "scripts are not text");
+        assert!(d.blocks.iter().any(|b| matches!(b, Block::Image(im) if !im.bytes.is_empty())), "the picture is in the book");
+        assert!(d.blocks.iter().any(|b| matches!(b, Block::Table(_))));
+        assert_eq!(d.title, "The Test Book");
+        assert_eq!(d.author, "Asha Rao");
+    }
+}
+
+#[test]
+fn damaged_and_odd_books_open_or_say_why() {
+    // DRM: a clear sentence, not garbage.
+    let e = read_epub(book!("drm.epub")).unwrap_err();
+    assert!(e.contains("DRM"), "{e}");
+    // No package file: the HTML parts in name order.
+    let t = book_text(&read_epub(book!("no-package.epub")).unwrap());
+    assert!(t.iter().position(|x| x == "Chapter One") < t.iter().position(|x| x == "Chapter Two"));
+    // A cut download is salvaged as far as it goes, or says it is damaged; it never panics.
+    match read_epub(book!("cut.epub")) {
+        Ok(d) => assert!(book_text(&d).iter().any(|x| x.contains("Chapter"))),
+        Err(e) => assert!(e.contains("damaged") || e.contains("no"), "{e}"),
+    }
+    // Not a book at all.
+    assert!(read_epub(b"not a zip").is_err());
+    assert!(read_epub(&[]).is_err());
+    // Detection: an EPUB is now "epub", also when its mimetype entry comes late.
+    assert_eq!(detect_format("b.epub", b"PK\x03\x04", false, Some("epub"), None, None, true), "epub");
+    assert_eq!(detect_format("b.epub", b"PK\x03\x04", false, None, None, None, true), "epub");
+    assert_eq!(detect_format("b.zip", b"PK\x03\x04", false, None, None, None, true), "unsupported");
+}
+
+// A book that Voffice wrote reads back with the same text.
+#[test]
+fn voffice_epub_reads_back() {
+    let src = "<h1>Title</h1><p>One <b>two</b></p><h1>Next</h1><p>Three</p><ul><li>four</li></ul>";
+    let doc = documents_core::docs::html::from_html(src);
+    let bytes = documents_core::docs::epub::write_epub(&doc, "T", "en", "urn:x", "2026-12-19T00:00:00Z").unwrap();
+    let back = read_epub(&bytes).unwrap();
+    let t = book_text(&back);
+    for want in ["Title", "One two", "Next", "Three", "four"] {
+        assert!(t.iter().any(|x| x == want), "{want} missing: {t:?}");
+    }
+}
+
+// Random damage to a real book never panics and never takes long.
+#[test]
+fn fuzz_epub_reader() {
+    let mut r = Rng(0xE9B0_0C55_7777);
+    let seed = book!("book3.epub");
+    for round in 0..400 {
+        let mut b = seed.to_vec();
+        for _ in 0..1 + r.below(20) {
+            let i = r.below(b.len());
+            b[i] = r.next() as u8;
+        }
+        if r.below(3) == 0 {
+            let n = r.below(b.len());
+            b.truncate(n);
+        }
+        let start = Instant::now();
+        let _ = read_epub(&b);
+        assert!(start.elapsed() < Duration::from_secs(2), "round {round}");
+    }
 }

@@ -1600,7 +1600,9 @@ pub fn zip_package_kind(names: &[String], contents: &[String]) -> Option<&'stati
     for (name, content) in names.iter().zip(contents).take(40) {
         match name.as_str() {
             "mimetype" => {
-                return if content.contains("opendocument.text") {
+                return if content.contains("application/epub+zip") {
+                    Some("epub")
+                } else if content.contains("opendocument.text") {
                     Some("odt")
                 } else if content.contains("opendocument.presentation") {
                     Some("odp")
@@ -1644,7 +1646,7 @@ pub fn ole_package_kind(names: &[String]) -> Option<&'static str> {
     }
 }
 
-/// Which document reader a detected format takes: 0 docx, 1 odt, 2 rtf, 3 doc, 4 html, 5 markdown, 6 text.
+/// Which document reader a detected format takes: 0 docx, 1 odt, 2 rtf, 3 doc, 4 html, 5 markdown, 6 text, 7 epub.
 pub fn read_doc_kind(format: &str) -> i32 {
     match format {
         "docx" => 0,
@@ -1653,6 +1655,7 @@ pub fn read_doc_kind(format: &str) -> i32 {
         "doc" => 3,
         "html" => 4,
         "md" => 5,
+        "epub" => 7,
         _ => 6,
     }
 }

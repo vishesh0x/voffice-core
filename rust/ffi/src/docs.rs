@@ -17,6 +17,14 @@ pub fn doc_from_html(html_text: String) -> DocData {
     doc_out(bridge::to_doc(&html::from_html(&html_text), None))
 }
 
+/// Reads an EPUB 2 or 3 book: its chapters in reading order, with their pictures. A book with DRM, or with no
+/// chapter that can be read, gives an error with a sentence for the user.
+#[uniffi::export]
+pub fn doc_from_epub(bytes: Vec<u8>) -> Result<DocData, CoreError> {
+    let d = documents_core::docs::epub_read::read_epub(&bytes).map_err(|message| CoreError::Invalid { message })?;
+    Ok(doc_out(bridge::to_doc(&d, None)))
+}
+
 /// The document as an EPUB 3 book (chapters at each Heading 1). `modified_utc` is "YYYY-MM-DDThh:mm:ssZ".
 #[uniffi::export]
 pub fn doc_to_epub(doc: DocData, title: String, language: String, id: String, modified_utc: String) -> Result<Vec<u8>, CoreError> {

@@ -111,7 +111,8 @@ pub fn format_variant(ext: &str) -> Option<&'static str> {
 
 pub fn format_opens_as_copy(name: &str, format: &str) -> bool {
     let ext = format_ext(name);
-    matches!(format, "doc" | "xls" | "ppt")
+    // An EPUB opens as a copy: Save asks for a new name, so the book itself is never written over with a plainer one.
+    matches!(format, "doc" | "xls" | "ppt" | "epub")
         || format_variant(&ext).is_some()
         || (ext != format && !matches!(ext.as_str(), "md" | "txt" | "csv") && !ext.is_empty())
 }
@@ -461,6 +462,8 @@ pub fn detect_format(
         // explains); an EPUB, an APK or a plain .zip cannot be opened here.
         return match zip_kind {
             Some(k) => k.into(),
+            // An EPUB whose first entry is not its "mimetype" (some tools write it later).
+            None if hint == "epub" => "epub".into(),
             None if office => hint.into(),
             None => "unsupported".into(),
         };
