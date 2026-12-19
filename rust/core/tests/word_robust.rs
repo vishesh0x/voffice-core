@@ -425,3 +425,72 @@ fn a_long_table_saves_quickly() {
     assert_eq!(bt.rows[19_999][0], "row 19999");
     assert!(bt.rich_at(19_999, 0).unwrap()[0].runs[0].b);
 }
+
+// ------------------------------------------------------------------ 9.1, 9.2: saving
+
+/// The body text of every paragraph and table cell, with characters that XML 1.0 does not allow left out.
+fn body_text(d: &Doc) -> String {
+    text(d).chars().filter(|&c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)).collect()
+}
+
+/// word.md 9.2: text with a control character (from a damaged file or pasted text) made a saved file with invalid XML, which
+/// Word and LibreOffice refuse to open.
+#[test]
+fn a_saved_file_is_valid_xml_whatever_the_text_holds() {
+    let mut d = Doc::new(vec![documents_core::doc::Para::text_para(documents_core::doc::PStyle::Body, "ctl\u{1}\u{2}\u{B}end \u{FFFF} 😀 \u{5D0} & <tag>")], documents_core::doc::Looks::default_looks());
+    d.header = "head\u{7}er".into();
+    for out in [docx::write(&d), odt::write(&d)] {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let name = f.name().unwrap().into_owned();
+            if !name.ends_with(".xml") {
+                continue;
+            }
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut f, &mut s).unwrap();
+            assert!(!s.chars().any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') || c == '\u{FFFF}'), "{name}");
+        }
+    }
+    let back = docx::read(&docx::write(&d), false, false).unwrap();
+    assert_eq!(text(&back), "ctlend  😀 \u{5D0} & <tag>");
+}
+
+/// word.md 9.1: every sample file keeps its body text when it is saved as .docx, .odt and .rtf and read again.
+#[test]
+fn every_sample_file_keeps_its_text_through_each_writer() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for sub in ["corpus", "complex"] {
+        for e in std::fs::read_dir(format!("{dir}/{sub}")).unwrap() {
+            files.push(e.unwrap().path());
+        }
+    }
+    let mut checked = 0;
+    for f in files {
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
+        let b = std::fs::read(&f).unwrap();
+        let d = match ext.as_str() {
+            "docx" => docx::read(&b, false, false).unwrap(),
+            "odt" | "fodt" => odt::read(&b, false).unwrap(),
+            "rtf" => rtf::read(&b).unwrap(),
+            "doc" => documents_core::legacy::read_doc(&b).unwrap(),
+            _ => continue,
+        };
+        let want = body_text(&d.accepted());
+        // Words only: a writer may keep a cell's empty last paragraph or not.
+        let words = |s: &str| s.replace('|', " ").split_whitespace().map(|w| w.to_string()).collect::<Vec<_>>();
+        let same = |got: &str, how: &str| {
+            let (a, b) = (words(got), words(&want));
+            if a != b {
+                let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+                panic!("{} through {how} at word {i}: {:?} vs {:?}", f.display(), &a[i.saturating_sub(3)..(i + 5).min(a.len())], &b[i.saturating_sub(3)..(i + 5).min(b.len())]);
+            }
+        };
+        same(&body_text(&docx::read(&docx::write(&d), false, false).unwrap().accepted()), ".docx");
+        same(&body_text(&odt::read(&odt::write(&d.accepted()), false).unwrap()), ".odt");
+        same(&body_text(&rtf::read(&rtf::write(&d.accepted())).unwrap()), ".rtf");
+        checked += 1;
+    }
+    assert!(checked >= 10, "{checked} files");
+}

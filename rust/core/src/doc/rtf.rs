@@ -1118,6 +1118,9 @@ pub fn write(m0: &Doc) -> Vec<u8> {
                 '{' => o.push_str("\\{"),
                 '}' => o.push_str("\\}"),
                 '\t' => o.push_str("\\tab "),
+                // A line break in a run: a raw line end is not text in RTF, so the words on each side were joined.
+                '\n' => o.push_str("\\line "),
+                '\r' => {}
                 c if (c as u32) > 126 => {
                     let mut buf = [0u16; 2];
                     for u in c.encode_utf16(&mut buf) {
@@ -1188,7 +1191,12 @@ pub fn write(m0: &Doc) -> Vec<u8> {
                 sb.push('\n');
                 for c in 0..cols {
                     sb.push_str("\\pard\\intbl\\fs22 ");
-                    sb.push_str(&esc(row.get(c).map_or("", |s| s.as_str())));
+                    // A cell of several paragraphs (or a nested table's cells) keeps them as paragraphs in the cell.
+                    // Line ends at the end stay as they were (the \cell ends the last paragraph).
+                    let cell = row.get(c).map_or("", |s| s.as_str());
+                    let body = cell.trim_end_matches('\n');
+                    sb.push_str(&esc(body).replace("\\line ", "\\par "));
+                    sb.push_str(&cell[body.len()..]);
                     sb.push_str("\\cell\n");
                 }
                 sb.push_str("\\row\n");

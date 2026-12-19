@@ -272,15 +272,31 @@ impl Table {
 
     /// Keeps each merge inside the table: a file can claim a span of 2,000,000,000 cells, or one that starts outside the
     /// table. Spans of one cell are dropped.
+    /// A merge also stops before a cell under it that has text: a file can put text there (one with 3 columns merged and a
+    /// cell with text in the third), and the merge then hid the text on screen and lost it on save.
     pub fn fit_spans(&mut self) {
         let rows = self.rows.len() as u32;
         let cols = self.col_count() as u32;
+        let grid = &self.rows;
+        let has_text = |r: u32, c: u32| grid.get(r as usize).and_then(|row| row.get(c as usize)).is_some_and(|t| !t.trim().is_empty());
         self.spans.retain_mut(|((r, c), (rs, cs))| {
             if *r >= rows || *c >= cols {
                 return false;
             }
             *rs = (*rs).clamp(1, rows - *r);
             *cs = (*cs).clamp(1, cols - *c);
+            'rows: for dr in 0..*rs {
+                for dc in 0..*cs {
+                    if (dr, dc) != (0, 0) && has_text(*r + dr, *c + dc) {
+                        if dr == 0 {
+                            *cs = dc;
+                        } else {
+                            *rs = dr;
+                        }
+                        break 'rows;
+                    }
+                }
+            }
             *rs > 1 || *cs > 1
         });
     }
