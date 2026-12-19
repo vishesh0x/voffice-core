@@ -576,3 +576,91 @@ mod marked_tests {
         assert!(parse(b"<d><p><t>a & b</t></p></d>").is_err());
     }
 }
+
+/// Renames elements and attributes whose namespace is in `map` (namespace URI, the prefix the readers look for; "" for none)
+/// to that prefix. The readers match names with their usual prefix ("w:p"), but XML lets a file use any prefix, or none:
+/// a .docx written as `<ns0:document xmlns:ns0="…/main">` or `<document xmlns="…/main">` opened as an empty document.
+/// Names are changed only where the file's prefix differs, so a usual file is left as it is.
+pub fn canon_prefixes(root: &mut Node, map: &[(&str, &str)]) {
+    // Fast check: every declaration in the file already uses the usual prefix.
+    fn decls_ok(n: &Node, map: &[(&str, &str)], depth: usize) -> bool {
+        if depth > MAX_DEPTH + 2 {
+            return true;
+        }
+        n.attrs.iter().all(|(k, v)| {
+            let p = if k == "xmlns" { Some("") } else { k.strip_prefix("xmlns:") };
+            match p {
+                Some(p) => map.iter().find(|(u, _)| u == v).map_or(true, |(_, want)| *want == p),
+                None => true,
+            }
+        }) && n.children.iter().all(|c| decls_ok(c, map, depth + 1))
+    }
+    if decls_ok(root, map, 0) {
+        return;
+    }
+    fn walk(n: &mut Node, scope: &mut Vec<(String, String)>, map: &[(&str, &str)], depth: usize) {
+        if depth > MAX_DEPTH + 2 {
+            return;
+        }
+        let mark = scope.len();
+        for (k, v) in &n.attrs {
+            if k == "xmlns" {
+                scope.push((String::new(), v.clone()));
+            } else if let Some(p) = k.strip_prefix("xmlns:") {
+                scope.push((p.to_string(), v.clone()));
+            }
+        }
+        let rename = |name: &str, attr: bool, scope: &[(String, String)]| -> Option<String> {
+            let (prefix, local) = match name.split_once(':') {
+                Some((p, l)) => (p, l),
+                // An attribute with no prefix has no namespace.
+                None if attr => return None,
+                None => ("", name),
+            };
+            if prefix == "xmlns" || name == "xmlns" || prefix == "xml" {
+                return None;
+            }
+            let uri = scope.iter().rev().find(|(p, _)| p == prefix)?.1.as_str();
+            let (_, want) = map.iter().find(|(u, _)| *u == uri)?;
+            if *want == prefix {
+                return None;
+            }
+            Some(if want.is_empty() { local.to_string() } else { format!("{want}:{local}") })
+        };
+        if let Some(nn) = rename(&n.name, false, scope) {
+            n.name = nn;
+        }
+        for (k, _) in n.attrs.iter_mut() {
+            if let Some(nk) = rename(k, true, scope) {
+                *k = nk;
+            }
+        }
+        for c in n.children.iter_mut() {
+            walk(c, scope, map, depth + 1);
+        }
+        scope.truncate(mark);
+    }
+    walk(root, &mut Vec::new(), map, 0);
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[test]
+    fn other_prefixes_and_the_default_namespace_get_the_usual_prefix() {
+        let map = [("urn:w", "w"), ("urn:r", "r")];
+        let mut n = parse(br#"<ns0:document xmlns:ns0="urn:w" xmlns:x="urn:r"><ns0:p x:id="1"><ns0:t>a</ns0:t></ns0:p></ns0:document>"#).unwrap();
+        canon_prefixes(&mut n, &map);
+        assert_eq!(n.name, "w:document");
+        assert_eq!(n.all("w:t")[0].text, "a");
+        assert_eq!(n.all("w:p")[0].attr("r:id"), Some("1"));
+        let mut n = parse(br#"<document xmlns="urn:w"><p><t>b</t></p><o xmlns="urn:other"/></document>"#).unwrap();
+        canon_prefixes(&mut n, &map);
+        assert_eq!(n.all("w:t")[0].text, "b");
+        assert!(n.child("o").is_some(), "another namespace stays");
+        let mut n = parse(br#"<w:document xmlns:w="urn:w"><w:p/></w:document>"#).unwrap();
+        canon_prefixes(&mut n, &map);
+        assert!(n.child("w:p").is_some());
+    }
+}
