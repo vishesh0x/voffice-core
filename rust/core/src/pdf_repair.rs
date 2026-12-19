@@ -97,10 +97,16 @@ fn fit_number(v: f64, width: usize) -> Vec<u8> {
     out
 }
 
-/// Rewrites, in place and with the same length, each number that lopdf cannot read (outside strings, names, comments
-/// and stream data). Returns None when the file has none.
+/// How deep arrays may nest before they are opened up (lopdf's own limit is 100 for arrays and dictionaries together).
+const MAX_DEPTH: usize = 64;
+
+/// Rewrites, in place and with the same length, each number that lopdf cannot read, and opens up arrays nested deeper
+/// than [`MAX_DEPTH`] (their brackets become spaces), outside strings, names, comments and stream data. Without this,
+/// lopdf drops the whole object. Returns None when nothing had to change.
 pub fn fix_numbers(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out: Option<Vec<u8>> = None;
+    // For each open array or dictionary: true for an array that is opened up (too deep for lopdf).
+    let mut stack: Vec<bool> = Vec::new();
     let n = bytes.len();
     let mut i = 0;
     while i < n {
@@ -129,7 +135,25 @@ pub fn fix_numbers(bytes: &[u8]) -> Option<Vec<u8>> {
                 i += 1;
             }
         } else if c == b'<' && bytes.get(i + 1) == Some(&b'<') {
+            stack.push(false);
             i += 2;
+        } else if c == b'>' && bytes.get(i + 1) == Some(&b'>') {
+            stack.pop();
+            i += 2;
+        } else if c == b'[' || c == b']' {
+            // lopdf gives up on an object nested deeper than 100 levels (arrays and dictionaries together), and the
+            // whole object is lost. Arrays below level MAX_DEPTH are opened up into the array that holds them.
+            let blank = if c == b'[' {
+                let deep = stack.len() >= MAX_DEPTH;
+                stack.push(deep);
+                deep
+            } else {
+                stack.pop().unwrap_or(false)
+            };
+            if blank {
+                out.get_or_insert_with(|| bytes.to_vec())[i] = b' ';
+            }
+            i += 1;
         } else if c == b'<' {
             while i < n && bytes[i] != b'>' {
                 i += 1;
@@ -147,6 +171,9 @@ pub fn fix_numbers(bytes: &[u8]) -> Option<Vec<u8>> {
             }
             let t = &bytes[start..j];
             if !name {
+                if t == b"endobj" || t == b"obj" {
+                    stack.clear();
+                }
                 if t == b"stream" {
                     // Skip the stream data up to its endstream keyword.
                     match bytes[j..].windows(9).position(|w| w == b"endstream") {
@@ -420,6 +447,18 @@ mod tests {
         assert_eq!(pdfdoc_twin("€".as_bytes()).unwrap(), "\u{e2}\u{2021}\u{ac}");
         assert_eq!(pdfdoc_twin(b"abc").unwrap(), "abc");
         assert!(pdfdoc_twin(&[0x9F]).is_none() && pdfdoc_twin(&[0xAD]).is_none() && pdfdoc_twin(&[1]).is_none());
+    }
+
+    #[test]
+    fn deep_arrays_are_opened_up() {
+        let src = format!("1 0 obj << /A {}1{} /B [2] >> endobj", "[".repeat(200), "]".repeat(200));
+        let out = String::from_utf8(fix_numbers(src.as_bytes()).unwrap()).unwrap();
+        assert_eq!(out.len(), src.len());
+        // The dictionary is level 1, so 63 arrays of /A stay; with the one of /B that makes 64.
+        assert_eq!(out.matches('[').count(), MAX_DEPTH);
+        assert_eq!(out.matches(']').count(), MAX_DEPTH);
+        assert!(out.contains("/B [2]"));
+        assert!(fix_numbers(b"1 0 obj << /A [[1] [2]] >> endobj").is_none());
     }
 
     #[test]
