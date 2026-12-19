@@ -11,12 +11,12 @@ and file handling.
 ## Layout
 
 - `rust/core` (`documents-core`): the engine — spreadsheet formulas (553 functions) and XLSX/ODS/CSV codecs,
-  DOCX/ODT/RTF/HTML/EPUB and PPTX/ODP codecs, legacy .doc/.xls/.ppt/.wps readers, PDF operations, scanner imaging.
+  DOCX/ODT/RTF/HTML/EPUB/Markdown/text (with old code pages) and PPTX/ODP codecs, legacy .doc/.xls/.ppt/.wps readers, PDF operations, scanner imaging.
 - `rust/ffi` (`documents-ffi`): thin UniFFI wrapper; builds the `.so` / `.a` and generates Kotlin/Swift bindings.
 - `rust/build-android.sh`, `rust/build-host.sh`: build the native libraries + generate bindings (callers pass the
   output directories; defaults land in `rust/build/`).
 - `VERSION`: the core version platform apps declare against (`voffice.coreVersion` in voffice-android).
-- `docs/`: architecture, API, testing, migration history.
+- `docs/`: architecture, API, testing, robustness (`docs/ROBUSTNESS.md`), migration history.
 
 History: this code began in the `voffice` monorepo, then lived here next to a Kotlin `shared/` module
 (models + UniFFI glue). On 2026-12-18 that module moved to

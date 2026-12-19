@@ -17,3 +17,11 @@ The Kotlin model/glue tests (the former `shared` suite: corpus/complex format te
 the Android Robolectric/emulator tests and the screenshot tests live in voffice-android; see its
 `docs/TESTING.md`. Its CI runs `:shared:test -PhostOnly=true` against the pinned core submodule, which is
 where the corpus files (`shared/src/test/resources/corpus`, `complex/`) now live.
+
+## Robustness tests (2.4.0)
+
+Each file family has a test file with damaged, strange and very large files (see `docs/ROBUSTNESS.md`):
+`word_robust.rs`, `sheet_robustness.rs`, `slides_robust.rs`, `pdf_robust.rs` and `other_files.rs`. Their
+fixtures are in `rust/core/tests/fixtures` (`text/` and `epub/` have a `make.py` that makes the files again;
+`text/` keeps its bytes exactly with `.gitattributes`). `other_files.rs` also has fuzz tests for the text,
+Markdown, HTML and EPUB readers and for the text round trip.
