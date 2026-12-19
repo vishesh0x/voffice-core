@@ -206,6 +206,9 @@ pub struct Sheet {
     pub num_fmt_text: std::collections::BTreeMap<(u32, u32), String>,
     /// Sparklines drawn in cells.
     pub sparklines: Vec<Sparkline>,
+    /// The value that the program that saved the file stored for a formula. Shown in place of the error when this engine
+    /// cannot calculate the formula (a link to another file, a function it does not know). Changing the cell removes it.
+    pub saved_values: std::collections::BTreeMap<(u32, u32), Value>,
     // Evaluation cache (see `eval`): memoised formula values, cells being evaluated (cycle detection), warm-up flag and the
     // current nesting depth. Cleared by every change to the cells.
     memo: RefCell<CellMap<Val>>,
@@ -336,9 +339,64 @@ impl Sheet {
         self.cells.get(&(r, c)).cloned().unwrap_or_default()
     }
 
+    /// Keeps sizes and areas that a file gives inside what the screen can show: row heights 0-409 points (no NaN),
+    /// at most 1000 frozen rows and columns, merges inside the sheet with their corners in order, outline levels 0-7.
+    /// A damaged or hostile file then cannot make the grid draw a million frozen rows.
+    pub fn keep_in_range(&mut self) {
+        self.row_heights.retain(|_, h| h.is_finite() && *h >= 0.0);
+        self.row_heights.values_mut().for_each(|h| *h = h.min(409.0));
+        self.freeze_rows = self.freeze_rows.min(1000);
+        self.freeze_cols = self.freeze_cols.min(1000);
+        let merges = std::mem::take(&mut self.merges);
+        for m in merges {
+            let n = [m[0].min(m[2]).min(1_048_575), m[1].min(m[3]).min(16_383), m[0].max(m[2]).min(1_048_575), m[1].max(m[3]).min(16_383)];
+            if (n[0] != n[2] || n[1] != n[3]) && !self.merges.contains(&n) {
+                self.merges.push(n);
+            }
+        }
+        self.row_outline.values_mut().for_each(|l| *l = (*l).min(7));
+        self.col_outline.values_mut().for_each(|l| *l = (*l).min(7));
+        self.hidden_rows.retain(|r| *r < 1_048_576);
+        self.hidden_cols.retain(|c| *c < 16_384);
+    }
+
+    /// Moves the dates of a file saved with the 1904 date system (old Mac Excel: day 0 is 1904-01-01) to the 1900 system
+    /// that this engine uses: a number constant in a date-formatted cell gets 1462 days more. Formulas are left as
+    /// they are; they calculate from the moved cells.
+    pub fn from_1904_dates(&mut self) {
+        let keys: Vec<(u32, u32)> = self.cells.keys().copied().collect();
+        for (r, c) in keys {
+            let fmt = self.fmt_of(r, c);
+            let date = match fmt.num {
+                5 | 9 => true,
+                16 => self.num_fmt_text.get(&(r, c)).is_some_and(|t| crate::numfmt::is_date_format(t)),
+                _ => false,
+            };
+            if !date {
+                continue;
+            }
+            let raw = &self.cells[&(r, c)];
+            if raw.starts_with(['=', '\'']) {
+                continue;
+            }
+            if let Some(n) = parse_number(raw).filter(|n| n.is_finite()) {
+                let moved = (n + 1462.0).to_string();
+                self.cells.insert((r, c), moved);
+            }
+        }
+        self.changed();
+    }
+
+    /// Sets a cell to text from a file: text that would read as a number, TRUE/FALSE or a formula gets the apostrophe
+    /// that marks text (see [`text_raw`]).
+    pub fn set_text(&mut self, r: u32, c: u32, text: &str) {
+        self.set(r, c, &text_raw(text));
+    }
+
     /// Sets a cell; an empty string clears it.
     pub fn set(&mut self, r: u32, c: u32, v: &str) {
         self.changed();
+        self.saved_values.remove(&(r, c));
         if v.is_empty() {
             self.cells.remove(&(r, c));
         } else {
@@ -523,6 +581,10 @@ impl Sheet {
                 Ok(v) => v,
                 Err(code) => Val::Err(code),
             };
+            let v = match (&v, self.saved_values.get(&(r, c))) {
+                (Val::Err(code), Some(saved)) if matches!(code.as_str(), "#NAME?" | "#ERR!" | "#REF!") => Val::from_value(saved.clone()),
+                _ => v,
+            };
             self.memo.borrow_mut().insert((r, c), v.clone());
             return v;
         }
@@ -530,6 +592,10 @@ impl Sheet {
             if let Some(v) = self.spilled(r, c, book) {
                 return v;
             }
+        }
+        // A leading apostrophe marks text that would otherwise read as a number, TRUE/FALSE or a formula ("'00123").
+        if let Some(text) = t.strip_prefix('\'') {
+            return Val::Text(text.to_string());
         }
         if let Some(n) = parse_number(t) {
             return Val::Num(n);
@@ -708,6 +774,10 @@ impl Sheet {
             };
             mv_cells(&mut self.comments);
             mv_cells(&mut self.num_fmt_text);
+            let old = std::mem::take(&mut self.saved_values);
+            for ((r, c), v) in old {
+                if let Some(k) = mv(r, c) { self.saved_values.insert(k, v); }
+            }
             let old = std::mem::take(&mut self.sparklines);
             for mut sp in old {
                 let anchor = mv(sp.r, sp.c);
@@ -797,11 +867,12 @@ impl Sheet {
             return;
         }
         let cols = self.cols();
-        struct RowData { r: u32, key: Value, raw: Vec<String>, fmt: Vec<Option<CellFmt>>, notes: Vec<Option<String>>, numfmts: Vec<Option<String>> }
+        struct RowData { r: u32, key: Value, raw: Vec<String>, fmt: Vec<Option<CellFmt>>, notes: Vec<Option<String>>, numfmts: Vec<Option<String>>, saved: Vec<Option<Value>> }
         let mut data: Vec<RowData> = (start..n)
             .zip(keys)
             .map(|(r, key)| RowData { r, key, raw: (0..cols).map(|c| self.raw(r, c)).collect(), fmt: (0..cols).map(|c| self.fmts.get(&(r, c)).copied()).collect(),
-                notes: (0..cols).map(|c| self.comments.get(&(r, c)).cloned()).collect(), numfmts: (0..cols).map(|c| self.num_fmt_text.get(&(r, c)).cloned()).collect() })
+                notes: (0..cols).map(|c| self.comments.get(&(r, c)).cloned()).collect(), numfmts: (0..cols).map(|c| self.num_fmt_text.get(&(r, c)).cloned()).collect(),
+                saved: (0..cols).map(|c| self.saved_values.get(&(r, c)).cloned()).collect() })
             .collect();
         fn blank(v: &Value) -> bool { matches!(v, Value::Text(t) if t.is_empty()) }
         data.sort_by(|a, b| {
@@ -829,8 +900,19 @@ impl Sheet {
                 match row.fmt[c as usize] { Some(f) => { self.fmts.insert((target, c), f); } None => { self.fmts.remove(&(target, c)); } }
                 match &row.notes[c as usize] { Some(n) => { self.comments.insert((target, c), n.clone()); } None => { self.comments.remove(&(target, c)); } }
                 match &row.numfmts[c as usize] { Some(n) => { self.num_fmt_text.insert((target, c), n.clone()); } None => { self.num_fmt_text.remove(&(target, c)); } }
+                match &row.saved[c as usize] { Some(v) => { self.saved_values.insert((target, c), v.clone()); } None => { self.saved_values.remove(&(target, c)); } }
             }
         }
     }
 
+}
+
+/// The raw cell text for `text` read from a file as text: an apostrophe goes in front when the text would otherwise read
+/// as a number, TRUE/FALSE or a formula, or starts with an apostrophe itself. Excel uses the same mark.
+pub fn text_raw(text: &str) -> std::borrow::Cow<'_, str> {
+    let marked = text.starts_with(['=', '\''])
+        || parse_number(text).is_some()
+        || text.eq_ignore_ascii_case("true")
+        || text.eq_ignore_ascii_case("false");
+    if marked { format!("'{text}").into() } else { text.into() }
 }

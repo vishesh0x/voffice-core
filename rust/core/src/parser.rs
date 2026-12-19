@@ -125,6 +125,15 @@ pub(crate) fn lift1(a: &Val, f: &dyn Fn(&Val) -> R<Val>) -> R<Val> {
 const MAX_RANGE: u64 = 4_000_000;
 
 impl Val {
+    pub(crate) fn from_value(v: Value) -> Val {
+        match v {
+            Value::Number(n) => Val::Num(n),
+            Value::Text(t) => Val::Text(t),
+            Value::Bool(b) => Val::Bool(b),
+            Value::Error(e) => Val::Err(e),
+        }
+    }
+
     pub(crate) fn into_value(self) -> Value {
         match self {
             Val::Num(n) => Value::Number(n),
