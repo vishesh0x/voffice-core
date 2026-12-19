@@ -170,7 +170,7 @@ fn reads_what_libreoffice_writes() {
     assert_eq!(wb.sheets.len(), 2);
     let s = &wb.sheets[0];
     assert_eq!(s.name, "Sheet1");
-    assert_eq!(cell(s, "A1"), "Hello bold   world\t! x\nsecond");
+    assert_eq!(cell(s, "A1"), "Hello bold   world\t!\nx\nsecond");
     assert_eq!(cell(s, "B1"), "3.14159");
     assert_eq!(fmt(s, "B1").num, 1);
     assert_eq!(s.shown(0, 1), "3.14");

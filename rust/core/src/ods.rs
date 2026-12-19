@@ -11,7 +11,7 @@
 
 use crate::refs::{parse_ref, ref_name};
 use crate::sheet::{CellFmt, ChartSpec, Sheet};
-use crate::value::Value;
+use crate::value::{parse_number, Value};
 use crate::xlsx::Workbook;
 use crate::xml::{self, esc, Item, Node};
 use std::collections::{HashMap, HashSet};
@@ -219,7 +219,7 @@ fn ptext(n: &Node) -> String {
                 match c.name.as_str() {
                     "text:s" => s.push_str(&" ".repeat(c.attr("text:c").and_then(|v| v.parse().ok()).unwrap_or(1usize).min(10_000))),
                     "text:tab" => s.push('\t'),
-                    "text:line-break" => s.push(' '),
+                    "text:line-break" => s.push('\n'),
                     "text:note" | "office:annotation" => {}
                     _ => s.push_str(&ptext(c)),
                 }
@@ -624,27 +624,42 @@ fn attr_count(n: &Node, key: &str) -> usize {
     n.attr(key).and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1)
 }
 
-fn cell_text(cell: &Node) -> String {
-    if let Some(f) = cell.attr("table:formula") {
-        return from_odf_formula(f);
-    }
+/// The raw text of a cell, and for a formula the value that the saving program calculated (shown when this engine cannot
+/// calculate it). Text that would read as a number or a formula gets the mark of text (see [`crate::sheet::text_raw`]).
+fn cell_text(cell: &Node) -> (String, Option<Value>) {
     let paragraphs = || cell.kids("text:p").map(ptext).collect::<Vec<_>>().join("\n");
-    match cell.attr("office:value-type") {
-        Some("float" | "percentage" | "currency") => cell.attr("office:value").unwrap_or("").to_string(),
+    let number = |n: f64| if n.is_finite() { n.to_string() } else { String::new() };
+    let value = || -> Option<Value> {
+        match cell.attr("office:value-type") {
+            Some("float" | "percentage" | "currency") => cell.attr("office:value").and_then(parse_number).map(Value::Number),
+            Some("boolean") => Some(Value::Bool(cell.attr("office:boolean-value") == Some("true"))),
+            Some("date") => cell.attr("office:date-value").and_then(crate::numfmt::date_serial).map(Value::Number),
+            Some("time") => cell.attr("office:time-value").and_then(parse_duration).map(Value::Number),
+            Some("string") => Some(Value::Text(cell.attr("office:string-value").map(str::to_string).unwrap_or_else(paragraphs))),
+            _ => None,
+        }
+    };
+    if let Some(f) = cell.attr("table:formula") {
+        return (from_odf_formula(f), value());
+    }
+    let raw = match cell.attr("office:value-type") {
+        Some("float" | "percentage" | "currency") => cell.attr("office:value").unwrap_or("").trim().to_string(),
         Some("boolean") => (if cell.attr("office:boolean-value") == Some("true") { "TRUE" } else { "FALSE" }).to_string(),
-        // Dates become day numbers (shown with the Date format), so formulas can calculate with them.
+        // Dates become day numbers (shown with the Date format), so formulas can calculate with them. All digits are
+        // kept, so a time of day keeps its seconds.
         Some("date") => {
             let d = cell.attr("office:date-value").unwrap_or("");
-            crate::numfmt::date_serial(d).map(crate::numfmt::fmt).unwrap_or_else(|| d.to_string())
+            crate::numfmt::date_serial(d).map(number).unwrap_or_else(|| crate::sheet::text_raw(d).into_owned())
         }
         // Times are durations ("PT13H30M00S") and become fractions of a day.
         Some("time") => {
             let t = cell.attr("office:time-value").unwrap_or("");
-            parse_duration(t).map(crate::numfmt::fmt).unwrap_or_else(|| t.to_string())
+            parse_duration(t).map(number).unwrap_or_else(|| crate::sheet::text_raw(t).into_owned())
         }
-        Some("string") => cell.attr("office:string-value").map(str::to_string).unwrap_or_else(paragraphs),
-        _ => paragraphs(),
-    }
+        Some("string") => crate::sheet::text_raw(&cell.attr("office:string-value").map(str::to_string).unwrap_or_else(paragraphs)).into_owned(),
+        _ => crate::sheet::text_raw(&paragraphs()).into_owned(),
+    };
+    (raw, None)
 }
 
 /// "PT13H30M15S" (an ODF duration) as a fraction of a day.
@@ -785,6 +800,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             if group_hidden || matches!(visibility, Some("collapse" | "hidden")) || height.is_some() || depth > 0 {
                 for k in 0..rep.min(16384) {
                     let rr = (r + k) as u32;
+                    if r.saturating_add(k) >= 1_048_576 {
+                        break;
+                    }
                     if group_hidden || matches!(visibility, Some("collapse" | "hidden")) {
                         sh.hidden_rows.insert(rr);
                     }
@@ -796,7 +814,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     }
                 }
             }
-            let mut cells: Vec<(usize, String, CellFmt, Option<String>)> = Vec::new();
+            let mut cells: Vec<(usize, String, CellFmt, Option<String>, Option<Value>)> = Vec::new();
             let mut comments: Vec<(usize, String)> = Vec::new();
             let mut c = 0usize;
             for cell in row.children.iter().filter(|n| n.name == "table:table-cell" || n.name == "table:covered-table-cell") {
@@ -808,8 +826,12 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     }
                 }
                 let (cs, rs) = (attr_count(cell, "table:number-columns-spanned"), attr_count(cell, "table:number-rows-spanned"));
-                if cell.name == "table:table-cell" && (cs > 1 || rs > 1) {
-                    sh.merges.push([r as u32, c as u32, (r + rs - 1) as u32, (c + cs - 1) as u32]);
+                // A merge is kept inside the sheet, whatever span the file gives.
+                if cell.name == "table:table-cell" && (cs > 1 || rs > 1) && r < 1_048_576 && c < 16_384 {
+                    let (r2, c2) = ((r.saturating_add(rs - 1)).min(1_048_575), (c.saturating_add(cs - 1)).min(16_383));
+                    if r2 > r || c2 > c {
+                        sh.merges.push([r as u32, c as u32, r2 as u32, c2 as u32]);
+                    }
                 }
                 // A cell note: office:annotation with its paragraphs.
                 if cell.name == "table:table-cell" {
@@ -820,7 +842,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                         }
                     }
                 }
-                let text = cell_text(cell);
+                let (text, saved) = cell_text(cell);
                 let (mut fmt, custom) = cell.attr("table:style-name").map(|n| resolve_fmt(n, &maps)).unwrap_or_default();
                 if fmt.num == 0 {
                     // A typed value with no data style still shows in its own format.
@@ -841,14 +863,22 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                 let keep = !text.is_empty() || (!fmt.is_plain() && crep <= MAX_COL_REPEAT && rep <= MAX_ROW_REPEAT);
                 if keep {
                     for k in 0..crep.min(MAX_COL_REPEAT) {
-                        cells.push((c + k, text.clone(), fmt, custom.clone()));
+                        if c + k < 16_384 {
+                            cells.push((c + k, text.clone(), fmt, custom.clone(), saved.clone()));
+                        }
                     }
                 }
-                c += crep;
+                c = c.saturating_add(crep);
             }
             for k in 0..rep.min(MAX_ROW_REPEAT) {
-                for (cc, v, f, custom) in &cells {
+                if r.saturating_add(k) >= 1_048_576 {
+                    break;
+                }
+                for (cc, v, f, custom, saved) in &cells {
                     sh.set((r + k) as u32, *cc as u32, v);
+                    if let Some(saved) = saved.clone().filter(|_| v.starts_with('=')) {
+                        sh.saved_values.insert(((r + k) as u32, *cc as u32), saved);
+                    }
                     if !f.is_plain() {
                         sh.set_fmt((r + k) as u32, *cc as u32, *f);
                     }
@@ -865,7 +895,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     break;
                 }
             }
-            r += rep;
+            r = r.saturating_add(rep);
         }
         read_cond(t, &maps, &mut sh);
         for (name, rect) in validation_rects(vspans) {
@@ -903,6 +933,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         sh.names = names;
         sheets.push(sh);
     }
+    sheets.iter_mut().for_each(Sheet::keep_in_range);
     Ok(Workbook { sheets })
 }
 

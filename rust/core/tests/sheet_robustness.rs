@@ -594,6 +594,27 @@ fn ods_with(table: &str) -> Vec<u8> {
     zip(&[("mimetype", b"application/vnd.oasis.opendocument.spreadsheet"), ("content.xml", content.as_bytes())])
 }
 
+#[test]
+fn ods_text_cells_line_breaks_and_huge_spans() {
+    let t = r#"<table:table-row><table:table-cell office:value-type="string"><text:p>00123</text:p></table:table-cell><table:table-cell office:value-type="string" office:string-value="=x"/><table:table-cell><text:p>one<text:line-break/>two</text:p></table:table-cell><table:table-cell table:number-columns-spanned="4294967295" table:number-rows-spanned="99999999999"/></table:table-row><table:table-row table:number-rows-repeated="2000000"><table:table-cell office:value-type="float" office:value="1"/></table:table-row>"#;
+    let s = &ods::read(&ods_with(t)).unwrap().sheets[0];
+    assert_eq!(at(s, "A1"), text("00123"));
+    assert_eq!(at(s, "B1"), text("=x"));
+    assert_eq!(at(s, "C1"), text("one\ntwo"));
+    for m in &s.merges {
+        assert!(m[2] < 1_048_576 && m[3] < 16_384 && m[0] <= m[2] && m[1] <= m[3], "{m:?}");
+    }
+    assert!(s.rows() <= 1_048_576);
+}
+
+#[test]
+fn ods_date_time_keeps_seconds() {
+    let t = r#"<table:table-row><table:table-cell office:value-type="date" office:date-value="2024-01-01T12:30:45"/><table:table-cell office:value-type="date" office:date-value="2024-01-01T23:59:59.999"/></table:table-row>"#;
+    let s = &ods::read(&ods_with(t)).unwrap().sheets[0];
+    let Value::Number(v) = at(s, "A1") else { panic!() };
+    assert!((v - (45292.0 + (12.0 * 3600.0 + 30.0 * 60.0 + 45.0) / 86400.0)).abs() < 1e-9, "{v}");
+}
+
 // ------------------------------------------------------------------ 6. csv
 
 #[test]
