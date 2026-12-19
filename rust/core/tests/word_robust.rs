@@ -194,3 +194,48 @@ fn a_huge_space_count_in_odt_is_capped() {
     assert!(t.len() < 5000, "{} chars", t.len());
     assert!(t.starts_with('a') && t.contains("b c   d"), "{t:?}");
 }
+
+// ------------------------------------------------------------------ 4.7, 6.9, 3.10, 3.11: RTF numbers and code pages
+
+/// word.md 4.7 and 6.9: a number larger than 32 bits (\fs99999999999999, \cellx99999999999) refused the whole file.
+#[test]
+fn rtf_numbers_larger_than_32_bits_do_not_refuse_the_file() {
+    let src = r"{\rtf1{\colortbl;\red99999999999\green0\blue-5;}\fs99999999999999 big\fs-20 neg\par\li99999999999\fi-99999999 indent\par\trowd\cellx-500\cellx99999999999 a\cell b\cell\row}";
+    let d = read_rtf(src.as_bytes().to_vec()).unwrap();
+    let t = text(&d);
+    assert!(t.contains("big") && t.contains("indent") && t.contains("a|b"), "{t:?}");
+    for p in &d.paras {
+        assert!(p.indent.abs() <= 1584.0 && p.first_line.abs() <= 1584.0);
+        for r in &p.runs {
+            assert!(r.size <= 1638.0, "{}", r.size);
+        }
+    }
+}
+
+/// \uc2000000000 made the reader loop two thousand million times for one character, and the stand-in skip ate the text
+/// after the group.
+#[test]
+fn rtf_unicode_stand_ins_stop_at_the_group_end() {
+    let d = read_rtf(br"{\rtf1 {\uc2000000000\u1488 xx}after {\uc1\u1489\'e0}x\par}".to_vec()).unwrap();
+    assert_eq!(text(&d), "\u{5D0}after \u{5D1}x");
+}
+
+/// word.md 3.10: \'hh bytes are in the document's code page (\ansicpgN, \mac) or the font's (\fcharsetN), not always
+/// Windows-1252: a Russian RTF from WordPad showed "Ïðèâåò" for "Привет".
+#[test]
+fn rtf_bytes_follow_the_code_page_of_the_document_and_the_font() {
+    let ru = br"{\rtf1\ansi\ansicpg1251{\fonttbl{\f0\fcharset204 Arial;}}\f0 \'cf\'f0\'e8\'e2\'e5\'f2\par}";
+    assert_eq!(text(&read_rtf(ru.to_vec()).unwrap()), "Привет");
+    let mac = br"{\rtf1\mac caf\'8e\par}";
+    assert_eq!(text(&read_rtf(mac.to_vec()).unwrap()), "café");
+    let mixed = b"{\\rtf1\\ansi\\ansicpg1252{\\fonttbl{\\f0\\fcharset0 Arial;}{\\f1\\fcharset161 Arial;}}\\f0 caf\\'e9 \\f1 \\'e1\\'e2 \\f0 raw\xe9\\par}";
+    assert_eq!(text(&read_rtf(mixed.to_vec()).unwrap()), "café αβ rawé");
+}
+
+/// word.md 3.11: Japanese, Chinese and Korean bytes have no tables in the app yet: each two-byte character is one U+FFFD,
+/// not two wrong letters, and the text after it is right.
+#[test]
+fn rtf_two_byte_code_pages_keep_the_text_length() {
+    let ja = br"{\rtf1\ansi\ansicpg932{\fonttbl{\f0\fcharset128 MS Mincho;}}\f0 \'93\'fa\'96\'7b ok\par}";
+    assert_eq!(text(&read_rtf(ja.to_vec()).unwrap()), "\u{FFFD}\u{FFFD} ok");
+}

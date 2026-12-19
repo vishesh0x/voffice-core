@@ -6,6 +6,7 @@
 pub mod docx;
 pub mod kt;
 pub mod odt;
+pub mod codepage;
 pub mod rtf;
 
 /// A paragraph style of the app.

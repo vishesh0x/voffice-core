@@ -4,6 +4,7 @@
 //!
 //! The file is read as Latin-1 text (one char per byte), as the Kotlin reader did.
 
+use super::codepage;
 use super::kt;
 use super::{lists, runs, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, Table};
 use std::collections::HashMap;
@@ -50,9 +51,16 @@ fn damaged() -> DocError {
     DocError("This RTF file is damaged".into())
 }
 
-/// `toInt()` of a digit string: an error (as Kotlin's NumberFormatException) when it does not fit.
+/// A digit string as a number, held at i32::MAX when it is larger. Word writes numbers that fit in 32 bits, but a file
+/// with `\fs99999999999999` is still a document: the Kotlin reader refused the whole file there.
 fn int(s: &[char]) -> Result<i32, DocError> {
-    s.iter().collect::<String>().parse::<i32>().map_err(|_| damaged())
+    let digits = s.iter().skip_while(|&&c| c == '0');
+    let mut v: i64 = 0;
+    for c in digits {
+        let d = c.to_digit(10).ok_or_else(damaged)? as i64;
+        v = (v * 10 + d).min(i32::MAX as i64);
+    }
+    Ok(v as i32)
 }
 
 fn is_letter(c: char) -> bool {
@@ -145,10 +153,11 @@ fn clean_font_name(s: &[char]) -> String {
     kt::trim(&b.iter().collect::<String>()).to_string()
 }
 
-/// Font names by number from {\fonttbl ...}.
-fn font_table(src: &[char]) -> Result<HashMap<i32, String>, DocError> {
+/// Font names by number from {\fonttbl ...}, and the code page of each font that names one (\fcharsetN).
+fn font_table(src: &[char]) -> Result<(HashMap<i32, String>, HashMap<i32, u32>), DocError> {
     let mut out = HashMap::new();
-    let Some(start) = find(src, "{\\fonttbl", 0) else { return Ok(out) };
+    let mut pages = HashMap::new();
+    let Some(start) = find(src, "{\\fonttbl", 0) else { return Ok((out, pages)) };
     let mut depth = 0i32;
     let mut end = start;
     while end < src.len() {
@@ -177,6 +186,9 @@ fn font_table(src: &[char]) -> Result<HashMap<i32, String>, DocError> {
                 if let Some(semi) = s[e..].iter().position(|&c| c == ';') {
                     let name = clean_font_name(&s[e..e + semi]);
                     let n = int(&s[ds..e])?;
+                    if let Some(cp) = word_num(&s[e..e + semi], "fcharset", false).and_then(|d| int(&d).ok()).and_then(codepage::of_charset) {
+                        pages.insert(n, cp);
+                    }
                     if !name.is_empty() {
                         out.insert(n, name);
                     }
@@ -187,7 +199,7 @@ fn font_table(src: &[char]) -> Result<HashMap<i32, String>, DocError> {
         }
         i += 1;
     }
-    Ok(out)
+    Ok((out, pages))
 }
 
 /// Colours from {\colortbl;...}: index 0 is "automatic" (0).
@@ -217,7 +229,8 @@ fn color_table(src: &[char]) -> Result<Vec<i32>, DocError> {
             Ok(-1)
         };
         let red = c("red")?;
-        out.push(if red < 0 { 0 } else { (0xFF << 24) | (red << 16) | (c("green")? << 8) | c("blue")? });
+        let ch = |v: i32| v.clamp(0, 255);
+        out.push(if red < 0 { 0 } else { (0xFF << 24) | (ch(red) << 16) | (ch(c("green")?) << 8) | ch(c("blue")?) });
     }
     Ok(out)
 }
@@ -291,7 +304,16 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
     if !src.iter().collect::<String>().trim_start_matches(kt::ws).starts_with("{\\rtf") {
         return Err(DocError("Not an RTF file".into()));
     }
-    let fonts = font_table(&src)?;
+    let (fonts, font_pages) = font_table(&src)?;
+    // The code page of \'hh bytes: the document's (\ansicpgN, \mac, \pc, \pca), unless the font names its own.
+    let head = &src[..n.min(400)];
+    let ansi_page = match word_num(head, "ansicpg", false).and_then(|d| int(&d).ok()) {
+        Some(cp) if cp > 0 => cp as u32,
+        _ if find(head, "\\mac", 0).is_some() => 10000,
+        _ if find(head, "\\pca", 0).is_some() => 850,
+        _ if find(head, "\\pc", 0).is_some_and(|i| !head.get(i + 3).is_some_and(|c| c.is_ascii_alphabetic())) => 437,
+        _ => 1252,
+    };
     let colors = color_table(&src)?;
     let deff = match word_num(&src[..n.min(400)], "deff", false) {
         Some(d) => int(&d)?,
@@ -314,6 +336,9 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         runs: Vec::new(),
         sb: String::new(),
         fonts,
+        font_pages,
+        ansi_page,
+        lead: false,
         colors,
         deff,
         sb0: None,
@@ -415,8 +440,8 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                     k += 1;
                 } else if c == '\'' {
                     let h: String = src[k + 1..(k + 3).min(n)].iter().collect();
-                    if let Ok(v) = i32::from_str_radix(&h, 16) {
-                        r.put(&cp1252(v as u8).to_string());
+                    if let Ok(v) = u8::from_str_radix(&h, 16) {
+                        r.put_byte(v);
                     }
                     k += 3;
                 } else if c == '~' {
@@ -477,12 +502,12 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                         }
                         "sb" => {
                             if !lt {
-                                r.sb0 = Some(num.unwrap_or(0) as f32 / 20.0)
+                                r.sb0 = Some((num.unwrap_or(0) as f32 / 20.0).clamp(0.0, 1584.0))
                             }
                         }
                         "sa" => {
                             if !lt {
-                                r.sa0 = Some(num.unwrap_or(0) as f32 / 20.0)
+                                r.sa0 = Some((num.unwrap_or(0) as f32 / 20.0).clamp(0.0, 1584.0))
                             }
                         }
                         "sl" => {
@@ -492,12 +517,12 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                         }
                         "li" => {
                             if !lt {
-                                r.li0 = num.unwrap_or(0) as f32 / 20.0
+                                r.li0 = (num.unwrap_or(0) as f32 / 20.0).clamp(-1584.0, 1584.0)
                             }
                         }
                         "fi" => {
                             if !lt {
-                                r.fi0 = num.unwrap_or(0) as f32 / 20.0
+                                r.fi0 = (num.unwrap_or(0) as f32 / 20.0).clamp(-1584.0, 1584.0)
                             }
                         }
                         "page" => {
@@ -704,8 +729,10 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                         "qr" => r.align = 2,
                         "qj" => r.align = 3,
                         "ql" => r.align = 0,
-                        "fs" => r.cur.fs = num.unwrap_or(0),
-                        "uc" => r.cur.uc = num.unwrap_or(1),
+                        // Word's largest font is 1,638 pt; \uc counts the bytes that stand for a \u character, which is
+                        // a few at most (a count of 2,000,000,000 made the reader loop that many times for each character).
+                        "fs" => r.cur.fs = num.unwrap_or(0).clamp(0, 3276),
+                        "uc" => r.cur.uc = num.unwrap_or(1).clamp(0, 16),
                         "emdash" => r.put("—"),
                         "endash" => r.put("–"),
                         "bullet" => r.put("•"),
@@ -717,13 +744,30 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                             let v = num.unwrap_or(63);
                             let code = if v < 0 { v + 65536 } else { v };
                             r.put_unit(code as u32 & 0xFFFF);
+                            // The stand-in characters after \u: each \'hh, control word or character is one, and a
+                            // group's brace ends them (the RTF standard), so text after the group is never eaten.
                             for _ in 0..r.cur.uc.max(0) {
-                                if k < n {
-                                    if starts(&src, k, "\\'") {
-                                        k += 4
-                                    } else {
-                                        k += 1
+                                if k >= n || src[k] == '{' || src[k] == '}' {
+                                    break;
+                                }
+                                if starts(&src, k, "\\'") {
+                                    k += 4
+                                } else if src[k] == '\\' && k + 1 < n && is_letter(src[k + 1]) {
+                                    k += 1;
+                                    while k < n && is_letter(src[k]) {
+                                        k += 1;
                                     }
+                                    if k < n && src[k] == '-' {
+                                        k += 1;
+                                    }
+                                    while k < n && is_digit(src[k]) {
+                                        k += 1;
+                                    }
+                                    if k < n && src[k] == ' ' {
+                                        k += 1;
+                                    }
+                                } else {
+                                    k += 1
                                 }
                             }
                         }
@@ -742,6 +786,9 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                     if stack.len() as i64 == pict_depth && ch.is_ascii_hexdigit() {
                         pict_hex.push(ch);
                     }
+                } else if (ch as u32) >= 0x80 || r.lead {
+                    // A byte over 0x7F written as it is (not as \'hh) is in the same code page.
+                    r.put_byte(ch as u32 as u8);
                 } else {
                     r.put(&ch.to_string());
                 }
@@ -794,6 +841,11 @@ struct Reader {
     runs: Vec<Run>,
     sb: String,
     fonts: HashMap<i32, String>,
+    /// Code pages of the fonts that name one, and of the document.
+    font_pages: HashMap<i32, u32>,
+    ansi_page: u32,
+    /// The first byte of a Japanese, Chinese or Korean character was read; its second byte comes next.
+    lead: bool,
     colors: Vec<i32>,
     deff: i32,
     sb0: Option<f32>,
@@ -865,7 +917,7 @@ impl Reader {
         }
         let cols = self.table_rows.iter().map(|r| r.len()).max().unwrap_or(0);
         let widths = self.table_edges.as_ref().filter(|e| e.len() == cols).map(|e| {
-            e.iter().enumerate().map(|(i, &x)| (x - if i == 0 { 0 } else { e[i - 1] }) as f32).collect::<Vec<f32>>()
+            e.iter().enumerate().map(|(i, &x)| (x as i64 - if i == 0 { 0 } else { e[i - 1] as i64 }) as f32).collect::<Vec<f32>>()
         });
         let widths = widths.filter(|w| w.iter().all(|&v| v > 0.0));
         let rows: Vec<Vec<String>> = std::mem::take(&mut self.table_rows)
@@ -966,6 +1018,22 @@ impl Reader {
     }
 
     /// One UTF-16 unit from `\uN`: surrogate pairs are joined.
+    /// One byte of text in the code page of the current font or of the document. A Japanese, Chinese or Korean character
+    /// takes two bytes; the app has no tables for those code pages, so each such character shows as U+FFFD, which keeps the
+    /// text the right length instead of two wrong letters for each character.
+    fn put_byte(&mut self, b: u8) {
+        let cp = self.font_pages.get(&if self.cur.f >= 0 { self.cur.f } else { self.deff }).copied().unwrap_or(self.ansi_page);
+        if self.lead {
+            self.lead = false;
+            self.put("\u{FFFD}");
+        } else if codepage::is_lead(cp, b) {
+            self.lead = true;
+        } else {
+            let c = codepage::decode(cp, b).unwrap_or_else(|| cp1252(b));
+            self.put(&c.to_string());
+        }
+    }
+
     fn put_unit(&mut self, u: u32) {
         if (0xD800..0xDC00).contains(&u) {
             if self.high.take().is_some() {
