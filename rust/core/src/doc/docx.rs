@@ -1260,11 +1260,13 @@ fn field_text(p: &Node) -> String {
 }
 
 /// Every file of a zip package, with the Kotlin `readZip` limits (a zip bomb fails instead of exhausting memory).
+/// The reader uses [read_zip_marked]; the tests use this one to look inside a saved package.
+#[cfg(test)]
 fn read_zip(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
     read_zip_marked(data).map(|(z, _)| z)
 }
 
-/// [read_zip], and the names of the parts whose bytes were damaged (a bad checksum or bad compressed data). Such a part keeps
+/// Every file of a zip package (with the same limits), and the names of the parts whose bytes were damaged (a bad checksum or bad compressed data). Such a part keeps
 /// the bytes that could be read: one damaged picture no longer refuses the whole document.
 fn read_zip_marked(data: &[u8]) -> Result<(HashMap<String, Vec<u8>>, Vec<String>), DocError> {
     // The list at the end of the package (the central directory) names every file. When that list is damaged, as in a cut
