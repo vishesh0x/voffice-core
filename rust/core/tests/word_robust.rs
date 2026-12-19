@@ -533,3 +533,176 @@ fn imported_html_and_rtf_parts_are_shown_in_place() {
     let d = read_docx(file).unwrap();
     assert_eq!(text(&d), "first paragraph\nfrom html\nfrom rtf\nlast");
 }
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// word.md 1.2: a .doc file cut short (a download that stopped) was refused, because its directory is at the end.
+#[test]
+fn a_doc_cut_short_shows_the_text_up_to_the_cut() {
+    use documents_core::legacy::{read_doc, DOC_DAMAGED};
+    let full = fixture("corpus/report.doc");
+    let whole = read_doc(&full).unwrap();
+    assert!(!whole.damaged);
+    let cut = read_doc(&full[..full.len() * 9 / 10]).unwrap();
+    assert!(cut.damaged, "a cut file opens as a copy");
+    assert_eq!(text(&cut), text(&whole), "the text is before the cut, so all of it shows");
+
+    let big = fixture("complex/complex.doc");
+    let all = text(&read_doc(&big).unwrap());
+    for pct in [70, 50, 30] {
+        let d = read_doc(&big[..big.len() * pct / 100]).unwrap();
+        assert!(d.damaged);
+        let t = text(&d);
+        assert!(t.contains("COMPLEX-DOCX-TITLE"), "{pct}%: the start of the text shows");
+        assert!(t.len() < all.len(), "{pct}%: the text after the cut is gone");
+        let lines: Vec<&str> = t.lines().collect();
+        for line in &lines[..lines.len() - 1] {
+            assert!(all.contains(line), "{pct}%: only text that was in the file: {line}");
+        }
+    }
+    // When the cut is before the text, say that the file is damaged (it said "Not a Word document").
+    assert_eq!(read_doc(&full[..full.len() / 3]).unwrap_err(), DOC_DAMAGED);
+}
+
+/// A Compound File with one stream, WordDocument, of at least 4 KB (so it is in the main FAT).
+fn cfb_with(word: &[u8]) -> Vec<u8> {
+    let mut wd = word.to_vec();
+    wd.resize(wd.len().max(4096).div_ceil(512) * 512, 0);
+    let n = wd.len() / 512;
+    let mut h = vec![0u8; 512];
+    h[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    let put16 = |b: &mut Vec<u8>, o: usize, v: u16| b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    let put32 = |b: &mut Vec<u8>, o: usize, v: i32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    put16(&mut h, 0x18, 0x3E);
+    put16(&mut h, 0x1A, 3);
+    put16(&mut h, 0x1C, 0xFFFE);
+    put16(&mut h, 0x1E, 9);
+    put16(&mut h, 0x20, 6);
+    put32(&mut h, 0x2C, 1);
+    put32(&mut h, 0x30, 1);
+    put32(&mut h, 0x38, 4096);
+    put32(&mut h, 0x3C, -2);
+    put32(&mut h, 0x44, -2);
+    for i in 0..109 {
+        put32(&mut h, 0x4C + i * 4, if i == 0 { 0 } else { -1 });
+    }
+    // Sector 0: the FAT. Sector 1: the directory. Sectors 2..: the Word stream.
+    let mut fat = vec![0u8; 512];
+    let mut entries = vec![-3, -2];
+    for s in 0..n {
+        entries.push(if s + 1 < n { s as i32 + 3 } else { -2 });
+    }
+    entries.resize(128, -1);
+    for (i, v) in entries.iter().enumerate() {
+        put32(&mut fat, i * 4, *v);
+    }
+    let mut dir = vec![0u8; 512];
+    let entry = |dir: &mut Vec<u8>, at: usize, name: &str, kind: u8, child: i32, start: i32, size: i32| {
+        let u: Vec<u8> = name.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect();
+        dir[at..at + u.len()].copy_from_slice(&u);
+        dir[at + 0x40..at + 0x42].copy_from_slice(&(u.len() as u16).to_le_bytes());
+        dir[at + 0x42] = kind;
+        dir[at + 0x44..at + 0x48].copy_from_slice(&(-1i32).to_le_bytes());
+        dir[at + 0x48..at + 0x4C].copy_from_slice(&(-1i32).to_le_bytes());
+        dir[at + 0x4C..at + 0x50].copy_from_slice(&child.to_le_bytes());
+        dir[at + 0x74..at + 0x78].copy_from_slice(&start.to_le_bytes());
+        dir[at + 0x78..at + 0x7C].copy_from_slice(&size.to_le_bytes());
+    };
+    entry(&mut dir, 0, "Root Entry", 5, 1, -2, 0);
+    entry(&mut dir, 128, "WordDocument", 2, -1, 2, wd.len() as i32);
+    [h, fat, dir, wd].concat()
+}
+
+/// A Word 6 / Word 95 text stream: the header, the text at 0x300, a font table, and one page of character formats.
+/// `runs` are (bytes, bold, font).
+fn word6(lid: u16, fonts: &[(&str, u8)], runs: &[(&[u8], bool, u16)]) -> Vec<u8> {
+    let mut w = vec![0u8; 0x300];
+    let text: Vec<u8> = runs.iter().flat_map(|r| r.0.iter().copied()).collect();
+    let put16 = |b: &mut Vec<u8>, o: usize, v: u16| b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    let put32 = |b: &mut Vec<u8>, o: usize, v: i32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    put16(&mut w, 0, 0xA5DC);
+    put16(&mut w, 2, 104);
+    put16(&mut w, 6, lid);
+    put32(&mut w, 0x18, 0x300);
+    put32(&mut w, 0x1C, 0x300 + text.len() as i32);
+    put32(&mut w, 0x34, text.len() as i32);
+    w.extend_from_slice(&text);
+    // Font table: a 2-byte total, then for each font cbFfnM1, flags, weight (2), charset, alt, name, NUL.
+    let mut ft = vec![0u8, 0];
+    for (name, chs) in fonts {
+        let mut f = vec![0u8, 0, 0x90, 0x01, *chs, 0];
+        f.extend_from_slice(name.as_bytes());
+        f.push(0);
+        f[0] = (f.len() - 1) as u8;
+        ft.extend(f);
+    }
+    let total = ft.len() as u16;
+    ft[..2].copy_from_slice(&total.to_le_bytes());
+    let fc_ft = w.len();
+    w.extend_from_slice(&ft);
+    put32(&mut w, 0xD0, fc_ft as i32);
+    put32(&mut w, 0xD4, ft.len() as i32);
+    // One CHPX page: run limits (byte offsets), then one offset byte for each run, then the CHPX at the end.
+    w.resize(w.len().div_ceil(512) * 512, 0);
+    let page = w.len();
+    w.resize(page + 512, 0);
+    let mut fc = 0x300i32;
+    let crun = runs.len();
+    for (j, r) in runs.iter().enumerate() {
+        put32(&mut w, page + 4 * j, fc);
+        fc += r.0.len() as i32;
+    }
+    put32(&mut w, page + 4 * crun, fc);
+    let mut at = 510usize;
+    for (j, r) in runs.iter().enumerate() {
+        // sprmCFBold (85) and sprmCFtc (93, two bytes).
+        let grpprl = [85u8, r.1 as u8, 93, (r.2 & 0xFF) as u8, (r.2 >> 8) as u8];
+        at -= grpprl.len() + 1;
+        at &= !1;
+        w[page + at] = grpprl.len() as u8;
+        w[page + at + 1..page + at + 1 + grpprl.len()].copy_from_slice(&grpprl);
+        w[page + 4 * (crun + 1) + j] = (at / 2) as u8;
+    }
+    w[page + 511] = crun as u8;
+    // The bin table: the first and last text offset, and the page number (2 bytes).
+    let bin = w.len();
+    w.extend_from_slice(&0x300i32.to_le_bytes());
+    w.extend_from_slice(&fc.to_le_bytes());
+    w.extend_from_slice(&((page / 512) as u16).to_le_bytes());
+    put32(&mut w, 0xB8, bin as i32);
+    put32(&mut w, 0xBC, 10);
+    w
+}
+
+/// word.md 1.14: Word 6 and Word 95 .doc files said "Unsupported Word version".
+#[test]
+fn word_6_and_word_95_files_are_read() {
+    use documents_core::legacy::read_doc;
+    // English text, a bold run and a plain run.
+    let d = read_doc(&cfb_with(&word6(0x409, &[("Times New Roman", 0)], &[(b"Plain ", false, 0), (b"bold\rNext", true, 0)]))).unwrap();
+    assert_eq!(text(&d), "Plain bold\nNext");
+    assert!(d.paras[0].runs.iter().any(|r| r.text == "bold" && r.b), "{:?}", d.paras[0].runs);
+    assert!(d.paras[0].runs.iter().any(|r| r.text == "Plain " && !r.b));
+    // Russian: the code page comes from the run's font (charset 204), or from the language (lid 0x0419).
+    let ru = "Привет".chars().map(|c| 0xC0 + (c as u32 - 0x410) as u8).collect::<Vec<u8>>();
+    let d = read_doc(&cfb_with(&word6(0x409, &[("Arial", 0), ("Arial Cyr", 204)], &[(b"Hi ", false, 0), (&ru, false, 1)]))).unwrap();
+    assert_eq!(text(&d), "Hi Привет");
+    let d = read_doc(&cfb_with(&word6(0x419, &[("Arial", 0)], &[(&ru, false, 0)]))).unwrap();
+    assert_eq!(text(&d), "Привет");
+    // Japanese (Shift-JIS, charset 128): two bytes for each character.
+    let ja = [0x93u8, 0xFA, 0x96, 0x7B];
+    let d = read_doc(&cfb_with(&word6(0x409, &[("MS Mincho", 128)], &[(&ja, false, 0)]))).unwrap();
+    assert_eq!(text(&d), "日本");
+    // A Word 6 file with a password says so, and one cut short shows its text and opens as a copy.
+    let mut pw = cfb_with(&word6(0x409, &[("Arial", 0)], &[(b"secret", false, 0)]));
+    pw[1536 + 0x0B] |= 0x01;
+    assert!(read_doc(&pw).unwrap_err().contains("password"));
+    let whole = cfb_with(&word6(0x409, &[("Arial", 0)], &[(b"Kept text", false, 0)]));
+    let mut cut = whole[..1536 + 0x300 + 9].to_vec();
+    cut[512 + 128 + 0x78..512 + 128 + 0x7C].copy_from_slice(&(4096i32).to_le_bytes());
+    let d = read_doc(&cut).unwrap();
+    assert!(d.damaged);
+    assert_eq!(text(&d), "Kept text");
+}

@@ -190,6 +190,92 @@ impl Cfb {
         out
     }
 
+    /// The stream called `name` and true when all its bytes are in the file (false when the file is cut short).
+    pub fn open_checked(&self, name: &str) -> Option<(Vec<u8>, bool)> {
+        let size = self.ents.iter().find(|e| e.kind == 2 && e.name.to_lowercase() == name.to_lowercase())?.size;
+        let out = self.open(name)?;
+        let full = size < 0 || out.len() >= size as usize;
+        Some((out, full))
+    }
+
+    /// The sectors that start a chain: in use, and named by no other FAT entry. A lost directory named these.
+    fn chain_heads(&self) -> Vec<i32> {
+        let n = self.fat.len().min(self.b.len() / self.ssz);
+        let mut pointed = vec![false; n];
+        for &v in &self.fat[..n] {
+            if v >= 0 && (v as usize) < n {
+                pointed[v as usize] = true;
+            }
+        }
+        // -1 is a free sector, -3 a FAT sector, -4 a DIFAT sector.
+        (0..n).filter(|&s| !pointed[s] && self.fat[s] != -1 && self.fat[s] != -3 && self.fat[s] != -4).map(|s| s as i32).collect()
+    }
+
+    /// The stream that starts at sector `s`: its FAT chain, or the rest of the file when the FAT does not name it.
+    fn stream_at(&self, s: usize) -> Vec<u8> {
+        let out = if s < self.fat.len() { self.chain(s as i32) } else { Vec::new() };
+        if !out.is_empty() {
+            return out;
+        }
+        let off = (s + 1) * self.ssz;
+        self.b.get(off..).map(|r| r.to_vec()).unwrap_or_default()
+    }
+
+    /// A Word text stream found without the directory (a file cut short loses the directory, which is often last):
+    /// the first sector that starts with a Word 6, 95 or 97-2003 file header. A stream under 4 KB is in the mini
+    /// stream, whose root entry was in the directory too: then each chain is searched at 64-byte steps, and the
+    /// mini FAT (named by the file header) gives the rest of the stream.
+    fn find_word_stream(&self) -> Option<(usize, Vec<u8>)> {
+        fn is_fib(b: &[u8], off: usize) -> bool {
+            let (Some(id), Some(nfib)) = (u16_at(b, off), u16_at(b, off + 2)) else { return false };
+            let ok = match id {
+                0xA5EC => (0x00C1..=0x0200).contains(&nfib),
+                0xA5DC => (101..=105).contains(&nfib),
+                _ => false,
+            };
+            // fcMin and fcMac: the text starts after the header and does not end before it starts.
+            let (Some(lo), Some(hi)) = (i32_at(b, off + 0x18), i32_at(b, off + 0x1C)) else { return false };
+            ok && lo >= 0x100 && hi >= lo
+        }
+        let sectors = self.b.len() / self.ssz;
+        if let Some(s) = (0..sectors.saturating_sub(1)).find(|&s| is_fib(&self.b, (s + 1) * self.ssz)) {
+            return Some((s, self.stream_at(s)));
+        }
+        for h in self.chain_heads() {
+            let data = self.chain(h);
+            let Some(off) = (0..data.len()).step_by(self.msz).find(|&o| is_fib(&data, o)) else { continue };
+            let mut out = Vec::new();
+            let mut seen = vec![false; self.mini_fat.len()];
+            let mut m = (off / self.msz) as i32;
+            while m >= 0 && (m as usize) < self.mini_fat.len() && !seen[m as usize] {
+                seen[m as usize] = true;
+                let at = m as usize * self.msz;
+                let Some(chunk) = data.get(at..(at + self.msz).min(data.len())) else { break };
+                out.extend_from_slice(chunk);
+                m = self.mini_fat[m as usize];
+            }
+            if out.len() < 0x200 {
+                out = data[off..].to_vec();
+            }
+            return Some((usize::MAX, out));
+        }
+        let off = (self.ssz..self.b.len()).step_by(self.msz).find(|&o| is_fib(&self.b, o))?;
+        Some((usize::MAX, self.b[off..].to_vec()))
+    }
+
+    /// The table stream found without the directory: a chain whose bytes at `fc_clx` hold a piece table
+    /// of exactly `lcb_clx` bytes.
+    fn find_table_stream(&self, not: usize, fc_clx: i32, lcb_clx: i32) -> Option<Vec<u8>> {
+        if fc_clx <= 0 || lcb_clx < 21 {
+            return None;
+        }
+        self.chain_heads().into_iter().filter(|&s| s as usize != not).find_map(|s| {
+            let t = self.chain(s);
+            let end = clx_end(&t, fc_clx as usize)?;
+            if end - fc_clx as usize == lcb_clx as usize { Some(t) } else { None }
+        })
+    }
+
     /// The stream called `name` (without case), or `None` when the file has no such stream.
     pub fn open(&self, name: &str) -> Option<Vec<u8>> {
         let e = self.ents.iter().find(|e| e.kind == 2 && e.name.to_lowercase() == name.to_lowercase())?;
@@ -233,72 +319,177 @@ struct Piece {
     bytes_per_char: i64,
 }
 
-/// Reads a Word 97-2003 document: paragraphs of runs with bold / italic / underline.
+/// The end of a piece table (Clx) that starts at `pos`: the grpprl entries (type 1) and then one Pcdt (type 2)
+/// whose PlcPcd is whole. None when the bytes there are not a piece table.
+fn clx_end(tbl: &[u8], mut pos: usize) -> Option<usize> {
+    while *tbl.get(pos)? == 1 {
+        pos += 3 + u16_at(tbl, pos + 1)? as usize;
+    }
+    if *tbl.get(pos)? != 2 {
+        return None;
+    }
+    let lcb = i32_at(tbl, pos + 1)?;
+    if lcb < 16 || (lcb - 4) % 12 != 0 || pos as i64 + 5 + lcb as i64 > tbl.len() as i64 {
+        return None;
+    }
+    if i32_at(tbl, pos + 5)? != 0 {
+        return None;
+    }
+    Some(pos + 5 + lcb as usize)
+}
+
+/// Reads a Word document: Word 97-2003, or Word 6 and Word 95. Paragraphs of runs with bold / italic / underline.
+/// A file cut short gives the text that is left, marked damaged.
 pub fn read_doc(bytes: &[u8]) -> Result<Doc, String> {
     let cfb = Cfb::new(bytes.to_vec())?;
-    let wd = cfb.open("WordDocument").ok_or("Not a Word document")?;
+    let mut damaged = false;
+    let mut wd_sector = usize::MAX;
+    let wd = match cfb.open_checked("WordDocument") {
+        Some((w, full)) => {
+            damaged |= !full;
+            w
+        }
+        None => {
+            // With no directory left (the file is cut short), say that it is damaged, not that it is another kind of file.
+            let lost = !cfb.ents.iter().any(|e| e.kind == 5);
+            let (s, w) = cfb.find_word_stream().ok_or(if lost { DOC_DAMAGED } else { "Not a Word document" })?;
+            damaged = true;
+            wd_sector = s;
+            w
+        }
+    };
     let broken = || "Broken Word document".to_string();
-    if u16_at(&wd, 0).ok_or_else(broken)? != 0xA5EC {
-        return Err("Unsupported Word version".into());
+    match u16_at(&wd, 0).ok_or_else(broken)? {
+        0xA5EC => {}
+        0xA5DC => {
+            let mut d = read_doc6(&wd)?;
+            d.damaged |= damaged;
+            if damaged && d.paras.iter().all(|p| p.text().trim().is_empty()) {
+                return Err(DOC_DAMAGED.into());
+            }
+            return Ok(d);
+        }
+        _ => return Err("Unsupported Word version".into()),
     }
     // fEncrypted (a password): the text is encrypted, and reading it would show garbage.
     if u16_at(&wd, 0x0A).ok_or_else(broken)? & 0x0100 != 0 {
         return Err(crate::doc::odt::ENCRYPTED.into());
     }
     let table_name = if u16_at(&wd, 0x0A).ok_or_else(broken)? & 0x0200 != 0 { "1Table" } else { "0Table" };
-    let tbl = cfb.open(table_name).ok_or("Broken Word document")?;
     let fc_clx = i32_at(&wd, 0x1A2).ok_or_else(broken)?;
+    let lcb_clx = i32_at(&wd, 0x1A6).unwrap_or(0);
+    let tbl = match cfb.open_checked(table_name) {
+        Some((t, full)) => {
+            damaged |= !full;
+            Some(t)
+        }
+        None if damaged => cfb.find_table_stream(wd_sector, fc_clx, lcb_clx),
+        None => return Err("Broken Word document".into()),
+    };
+    // ccpText from the file, capped: pieces may point at the same bytes, so without a cap a crafted file could expand without bound.
+    let ccp = i32_at(&wd, 0x4C).ok_or_else(broken)?;
+    let limit = if ccp <= 0 { MAX_DOC_CHARS } else { ccp.min(MAX_DOC_CHARS) } as usize;
+    let parsed = match &tbl {
+        Some(tbl) => doc_pieces(&wd, tbl, fc_clx, limit, damaged),
+        None => Err("Unsupported Word document".to_string()),
+    };
+    let (sb, pieces) = match parsed {
+        Ok(v) => v,
+        // A damaged file with no piece table left: the text bytes from fcMin to fcMac, as one piece.
+        Err(_) if damaged => doc_plain_text(&wd, limit).ok_or(DOC_DAMAGED)?,
+        Err(e) => return Err(e),
+    };
+    let empty: Vec<u8> = Vec::new();
+    let flags = doc_char_flags(&wd, tbl.as_deref().unwrap_or(&empty), &pieces, sb.len()).unwrap_or_else(|| vec![0u8; sb.len()]);
+    let mut d = doc_from_units(&sb, &flags);
+    d.damaged = damaged;
+    if damaged && d.paras.iter().all(|p| p.text().trim().is_empty()) {
+        return Err(DOC_DAMAGED.into());
+    }
+    Ok(d)
+}
+
+/// The message for a .doc file that is cut short or damaged so that none of its text is left.
+pub const DOC_DAMAGED: &str = "This file is damaged and none of its text can be read";
+
+/// The text (UTF-16 units) and pieces of a Word 97-2003 document from its piece table. With `cut`, a piece that
+/// runs past the end of a stream cut short keeps the bytes that are left.
+fn doc_pieces(wd: &[u8], tbl: &[u8], fc_clx: i32, limit: usize, cut: bool) -> Result<(Vec<u16>, Vec<Piece>), String> {
+    let broken = || "Broken Word document".to_string();
     let mut pos = fc_clx as i64;
     if fc_clx <= 0 || fc_clx as i64 >= tbl.len() as i64 {
         return Err("Unsupported Word document".into());
     }
     while pos < tbl.len() as i64 && tbl[pos as usize] == 1 {
-        pos += 3 + u16_at(&tbl, pos as usize + 1).ok_or_else(broken)? as i64;
+        pos += 3 + u16_at(tbl, pos as usize + 1).ok_or_else(broken)? as i64;
     }
     if pos >= tbl.len() as i64 || tbl[pos as usize] != 2 {
         return Err("Unsupported Word document".into());
     }
     let pos = pos as usize;
-    let lcb = i32_at(&tbl, pos + 1).ok_or_else(broken)?;
+    let lcb = i32_at(tbl, pos + 1).ok_or_else(broken)?;
     let plc = pos + 5;
     if lcb < 16 || plc as i64 + lcb as i64 > tbl.len() as i64 {
         return Err("Broken Word document".into());
     }
     let n = ((lcb - 4) / 12) as usize;
-    // ccpText from the file, capped: pieces may point at the same bytes, so without a cap a crafted file could expand without bound.
-    let ccp = i32_at(&wd, 0x4C).ok_or_else(broken)?;
-    let limit = if ccp <= 0 { MAX_DOC_CHARS } else { ccp.min(MAX_DOC_CHARS) } as usize;
     // The text as UTF-16 units, as the Kotlin string held it: piece positions and the cap count units.
     let mut sb: Vec<u16> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     for i in 0..n {
-        let cs = i32_at(&tbl, plc + 4 * i).ok_or_else(broken)?;
-        let ce = i32_at(&tbl, plc + 4 * (i + 1)).ok_or_else(broken)?;
-        let fc_raw = i32_at(&tbl, plc + 4 * (n + 1) + 8 * i + 2).ok_or_else(broken)?;
+        let cs = i32_at(tbl, plc + 4 * i).ok_or_else(broken)?;
+        let ce = i32_at(tbl, plc + 4 * (i + 1)).ok_or_else(broken)?;
+        let fc_raw = i32_at(tbl, plc + 4 * (n + 1) + 8 * i + 2).ok_or_else(broken)?;
         let compressed = fc_raw & 0x4000_0000 != 0;
         let fc = (fc_raw & 0x3FFF_FFFF) as i64;
-        let len = ce.wrapping_sub(cs).max(0) as i64;
-        if compressed {
-            let o = fc / 2;
-            if o + len <= wd.len() as i64 {
-                pieces.push(Piece { cp_start: sb.len(), cp_end: sb.len() + len as usize, byte_start: o, bytes_per_char: 1 });
-                sb.extend(cp1252(&wd[o as usize..(o + len) as usize]).encode_utf16());
+        let mut len = ce.wrapping_sub(cs).max(0) as i64;
+        let bpc = if compressed { 1 } else { 2 };
+        let o = if compressed { fc / 2 } else { fc };
+        if cut && o < wd.len() as i64 && o + len * bpc > wd.len() as i64 {
+            len = (wd.len() as i64 - o) / bpc;
+        }
+        if o + len * bpc <= wd.len() as i64 {
+            let bytes = &wd[o as usize..(o + len * bpc) as usize];
+            pieces.push(Piece { cp_start: sb.len(), cp_end: sb.len() + len as usize, byte_start: o, bytes_per_char: bpc });
+            if compressed {
+                sb.extend(cp1252(bytes).encode_utf16());
+            } else {
+                sb.extend(utf16le(bytes).encode_utf16());
             }
-        } else if fc + len * 2 <= wd.len() as i64 {
-            pieces.push(Piece { cp_start: sb.len(), cp_end: sb.len() + len as usize, byte_start: fc, bytes_per_char: 2 });
-            sb.extend(utf16le(&wd[fc as usize..(fc + len * 2) as usize]).encode_utf16());
         }
         if sb.len() >= limit {
             break;
         }
     }
     sb.truncate(limit);
-    let flags = doc_char_flags(&wd, &tbl, &pieces, sb.len()).unwrap_or_else(|| vec![0u8; sb.len()]);
+    Ok((sb, pieces))
+}
+
+/// The text of a Word 97-2003 document with no piece table: the bytes from fcMin to fcMac, UTF-16 when they are
+/// two bytes for each character of ccpText, else Windows-1252.
+fn doc_plain_text(wd: &[u8], limit: usize) -> Option<(Vec<u16>, Vec<Piece>)> {
+    let fc_min = i32_at(wd, 0x18)?.max(0) as usize;
+    let fc_mac = (i32_at(wd, 0x1C)?.max(0) as usize).min(wd.len());
+    if fc_min >= fc_mac {
+        return None;
+    }
+    let bytes = &wd[fc_min..fc_mac];
+    let ccp = i32_at(wd, 0x4C)?.max(0) as usize;
+    let wide = bytes.len() + 2 >= 2 * ccp.min(limit).max(1);
+    let mut sb: Vec<u16> = if wide { utf16le(bytes).encode_utf16().collect() } else { cp1252(bytes).encode_utf16().collect() };
+    sb.truncate(limit.min(if ccp > 0 { ccp } else { usize::MAX }));
+    let piece = Piece { cp_start: 0, cp_end: sb.len(), byte_start: fc_min as i64, bytes_per_char: if wide { 2 } else { 1 } };
+    Some((sb, vec![piece]))
+}
+
+/// Paragraphs of runs from the document text (UTF-16 units) and the bold (1), italic (2) and underline (4) flags
+/// of each unit. Field codes are left out; cell marks become tabs.
+fn doc_from_units(sb: &[u16], flags: &[u8]) -> Doc {
     let mut out: Vec<u16> = Vec::new();
     let mut out_flags: Vec<u8> = Vec::new();
     let mut in_field = false;
     for (i, &ch) in sb.iter().enumerate() {
-        let f = flags[i];
+        let f = flags.get(i).copied().unwrap_or(0);
         match ch {
             0x0013 => in_field = true,
             0x0014 => in_field = false,
@@ -355,7 +546,207 @@ pub fn read_doc(bytes: &[u8]) -> Result<Doc, String> {
             break;
         }
     }
-    Ok(Doc::new(paras, Looks::default_looks()))
+    Doc::new(paras, Looks::default_looks())
+}
+
+/// The Windows code page of a Word language id (lid), for text whose font names no character set.
+fn lid_code_page(lid: i32) -> u32 {
+    match lid & 0x3FF {
+        0x19 | 0x22 | 0x02 | 0x23 | 0x2F | 0x3F | 0x40 | 0x43 | 0x44 | 0x50 => 1251,
+        0x05 | 0x0E | 0x15 | 0x18 | 0x1B | 0x1C | 0x24 => 1250,
+        0x1A if lid == 0x0C1A => 1251,
+        0x1A => 1250,
+        0x08 => 1253,
+        0x1F | 0x2C => 1254,
+        0x0D => 1255,
+        0x01 | 0x20 | 0x29 => 1256,
+        0x25 | 0x26 | 0x27 => 1257,
+        0x2A => 1258,
+        0x1E => 874,
+        0x11 => 932,
+        0x04 if lid == 0x0404 || lid == 0x0C04 || lid == 0x1404 => 950,
+        0x04 => 936,
+        0x12 => 949,
+        _ => 1252,
+    }
+}
+
+/// The operand size of a Word 6 / Word 95 sprm (a one-byte code), or None for a code that has a length byte
+/// (the caller reads it) or an unknown code.
+fn sprm6_size(op: u8) -> Option<usize> {
+    Some(match op {
+        0 | 82 | 83 => 0,
+        65 | 66 | 67 | 71 | 75 | 85..=92 | 94 | 98 | 100 | 102 | 104 | 117 | 118 => 1,
+        69 | 72 | 80 | 93 | 96 | 97 | 99 | 101 | 107 | 109 | 110 => 2,
+        73 | 95 => 3,
+        70 => 4,
+        _ => return None,
+    })
+}
+
+/// Reads a Word 6 or Word 95 document. Its text is 8-bit, in the code page of each run's font (or of the
+/// document's language), with the piece table and formats in the WordDocument stream itself.
+fn read_doc6(wd: &[u8]) -> Result<Doc, String> {
+    let broken = || "Broken Word document".to_string();
+    if u16_at(wd, 0x0A).ok_or_else(broken)? & 0x0100 != 0 {
+        return Err(crate::doc::odt::ENCRYPTED.into());
+    }
+    let fc_min = i32_at(wd, 0x18).ok_or_else(broken)?.max(0) as i64;
+    let ccp = i32_at(wd, 0x34).ok_or_else(broken)?;
+    let limit = if ccp <= 0 { MAX_DOC_CHARS } else { ccp.min(MAX_DOC_CHARS) } as usize;
+    let fc_clx = i32_at(wd, 0x160).unwrap_or(0);
+    let lcb_clx = i32_at(wd, 0x164).unwrap_or(0);
+    // The pieces: (first character, character count, byte offset). A file that was not fast saved has none,
+    // and its text is ccpText bytes from fcMin.
+    let mut spans: Vec<(usize, usize, i64)> = Vec::new();
+    if lcb_clx > 0 && fc_clx > 0 {
+        if let Some(end) = clx_end(wd, fc_clx as usize) {
+            let mut pos = fc_clx as usize;
+            while wd[pos] == 1 {
+                pos += 3 + u16_at(wd, pos + 1).unwrap_or(0) as usize;
+            }
+            let lcb = i32_at(wd, pos + 1).unwrap_or(0);
+            let plc = pos + 5;
+            let n = ((lcb - 4) / 12) as usize;
+            let _ = end;
+            let mut at = 0usize;
+            for i in 0..n {
+                let cs = i32_at(wd, plc + 4 * i).unwrap_or(0);
+                let ce = i32_at(wd, plc + 4 * (i + 1)).unwrap_or(0);
+                let fc = i32_at(wd, plc + 4 * (n + 1) + 8 * i + 2).unwrap_or(0) as i64;
+                let len = ce.wrapping_sub(cs).max(0) as usize;
+                spans.push((at, len, fc));
+                at += len;
+                if at >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    if spans.is_empty() {
+        spans.push((0, limit, fc_min));
+    }
+    // The bytes of the text, and the byte offset in the stream of each.
+    let mut raw: Vec<u8> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    for &(_, len, fc) in &spans {
+        if fc < 0 || fc >= wd.len() as i64 {
+            continue;
+        }
+        let take = len.min(wd.len() - fc as usize).min(limit - raw.len());
+        pieces.push(Piece { cp_start: raw.len(), cp_end: raw.len() + take, byte_start: fc, bytes_per_char: 1 });
+        raw.extend_from_slice(&wd[fc as usize..fc as usize + take]);
+        if raw.len() >= limit {
+            break;
+        }
+    }
+    // The character set of each font, from the font table (SttbfFfn: a 2-byte total, then FFN records).
+    let mut font_pages: Vec<Option<u32>> = Vec::new();
+    if let (Some(ff), Some(lf)) = (i32_at(wd, 0xD0), i32_at(wd, 0xD4)) {
+        if ff > 0 && lf > 2 && ff as i64 + lf as i64 <= wd.len() as i64 {
+            let tbl = &wd[ff as usize..(ff + lf) as usize];
+            let mut p = 2usize;
+            while p < tbl.len() && font_pages.len() < 4096 {
+                let cb = tbl[p] as usize + 1;
+                font_pages.push(tbl.get(p + 4).and_then(|&c| crate::doc::codepage::of_charset(c as i32)));
+                p += cb;
+            }
+        }
+    }
+    let lid_cp = lid_code_page(u16_at(wd, 0x06).unwrap_or(0x409));
+    // Formats of each character: bold, italic, underline and font, from the CHPX pages (bin table of 2-byte page numbers).
+    let total = raw.len();
+    let mut flags = vec![0u8; total];
+    let mut fonts: Vec<u16> = vec![0; total];
+    if let (Some(fc), Some(lcb)) = (i32_at(wd, 0xB8), i32_at(wd, 0xBC)) {
+        if fc > 0 && lcb >= 6 && fc as i64 + lcb as i64 <= wd.len() as i64 {
+            let fc = fc as usize;
+            let n = ((lcb - 4) / 6) as usize;
+            for k in 0..n {
+                let Some(pn) = u16_at(wd, fc + 4 * (n + 1) + 2 * k) else { continue };
+                let page = pn as usize * 512;
+                if page + 512 > wd.len() {
+                    continue;
+                }
+                let crun = wd[page + 511] as usize;
+                for j in 0..crun {
+                    let (Some(fs), Some(fe)) = (i32_at(wd, page + 4 * j), i32_at(wd, page + 4 * (j + 1))) else { break };
+                    let off = wd.get(page + 4 * (crun + 1) + j).copied().unwrap_or(0) as usize * 2;
+                    if off == 0 || off >= 511 {
+                        continue;
+                    }
+                    let cb = wd[page + off] as usize;
+                    let mut q = page + off + 1;
+                    let end = (q + cb).min(page + 511);
+                    let (mut f, mut ftc): (u8, Option<u16>) = (0, None);
+                    while q < end {
+                        let op = wd[q];
+                        q += 1;
+                        let size = match sprm6_size(op) {
+                            Some(z) => z,
+                            None if matches!(op, 68 | 74 | 81 | 103 | 105 | 106 | 108) && q < end => {
+                                let z = wd[q] as usize;
+                                q += 1;
+                                z
+                            }
+                            None => break,
+                        };
+                        if q + size > end {
+                            break;
+                        }
+                        let v = if size > 0 { wd[q] } else { 0 };
+                        match op {
+                            85 => f = if v == 1 { f | 1 } else if v == 0 { f & !1 } else { f },
+                            86 => f = if v == 1 { f | 2 } else if v == 0 { f & !2 } else { f },
+                            94 => f = if v != 0 { f | 4 } else { f & !4 },
+                            93 => ftc = u16_at(wd, q).map(|x| x as u16),
+                            _ => {}
+                        }
+                        q += size;
+                    }
+                    if f == 0 && ftc.is_none() {
+                        continue;
+                    }
+                    for pc in &pieces {
+                        let ps = pc.byte_start;
+                        let pe = ps + (pc.cp_end - pc.cp_start) as i64;
+                        let a = (fs as i64).max(ps);
+                        let b = (fe as i64).min(pe);
+                        for x in a..b {
+                            let i = pc.cp_start + (x - ps) as usize;
+                            flags[i] |= f;
+                            if let Some(t) = ftc {
+                                fonts[i] = t;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Decode each byte in its font's code page; a two-byte code page takes the next byte as well.
+    let mut sb: Vec<u16> = Vec::with_capacity(total);
+    let mut sb_flags: Vec<u8> = Vec::with_capacity(total);
+    let mut i = 0usize;
+    while i < total {
+        let b = raw[i];
+        let cp = font_pages.get(fonts[i] as usize).copied().flatten().unwrap_or(lid_cp);
+        let (c, used) = if b < 0x80 {
+            (b as char, 1)
+        } else if crate::doc::codepage::is_lead(cp, b) && i + 1 < total {
+            (crate::doc::codepage::decode2(cp, b, raw[i + 1]).unwrap_or('\u{FFFD}'), 2)
+        } else {
+            let one = crate::doc::codepage::decode(cp, b).unwrap_or_else(|| cp1252(&[b]).chars().next().unwrap_or('\u{FFFD}'));
+            (one, 1)
+        };
+        let mut buf = [0u16; 2];
+        for &u in c.encode_utf16(&mut buf).iter() {
+            sb.push(u);
+            sb_flags.push(flags[i]);
+        }
+        i += used;
+    }
+    Ok(doc_from_units(&sb, &sb_flags))
 }
 
 /// Character formatting from the CHPX bin tables: bold (sprmCFBold), italic, underline per character position.
