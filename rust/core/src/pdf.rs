@@ -12,13 +12,69 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 /// Loads a PDF. Encrypted files are opened with `password` (an empty one covers files that only restrict permissions).
+/// A damaged file is read again from a mended copy (see [`crate::pdf_repair`]): numbers that lopdf cannot read are
+/// rewritten (otherwise lopdf drops the whole page or annotation that holds them), and a broken /Encrypt entry, which
+/// protects nothing, is ignored.
 fn load_with(bytes: &[u8], password: &str) -> Result<Document, String> {
+    let doc = Document::load_mem(bytes).map_err(|e| format!("Not a readable PDF: {e}"))?;
+    if doc.trailer.has(b"Encrypt") && crate::pdf_repair::broken_encrypt(&doc) {
+        let plain = crate::pdf_repair::drop_encrypt(bytes);
+        if plain != bytes {
+            return load_with(&plain, password);
+        }
+    }
+    if crate::pdf_repair::lost_objects(bytes, &doc) {
+        if let Some(fixed) = crate::pdf_repair::fix_numbers(bytes) {
+            if let Ok(mut d) = load_plain(&fixed, password) {
+                if crate::pdf_repair::page_tree_broken(&d) {
+                    crate::pdf_repair::rebuild_page_tree(&mut d);
+                }
+                return Ok(d);
+            }
+        }
+    }
+    let mut doc = if doc.is_encrypted() { load_plain(bytes, password)? } else { doc };
+    // A loop or junk in the page tree would make the tools count pages that are not there (and the page numbers would
+    // not agree with the screen): use a clean page tree instead.
+    if crate::pdf_repair::page_tree_broken(&doc) {
+        crate::pdf_repair::rebuild_page_tree(&mut doc);
+    }
+    Ok(doc)
+}
+
+/// Loads with `password` (decrypting while loading, which also unpacks encrypted object streams).
+fn load_plain(bytes: &[u8], password: &str) -> Result<Document, String> {
     let doc = Document::load_mem(bytes).map_err(|e| format!("Not a readable PDF: {e}"))?;
     if !doc.is_encrypted() {
         return Ok(doc);
     }
-    // Encrypted files are decrypted while loading (this also unpacks encrypted object streams).
-    Document::load_mem_with_options(bytes, lopdf::LoadOptions::with_password(password)).map_err(|_| if password.is_empty() { "This PDF is password protected".to_string() } else { "Incorrect password".to_string() })
+    if let Some(why) = unsupported_protection(&doc) {
+        return Err(why);
+    }
+    let rev = doc.get_encrypted().ok().and_then(|e| e.get(b"R").ok()).and_then(|r| r.as_i64().ok()).unwrap_or(0);
+    let open = |pw: &str| Document::load_mem_with_options(bytes, lopdf::LoadOptions::with_password(pw));
+    open(password)
+        .or_else(|e| {
+            // Revisions 2 to 4 take the password in PDFDocEncoding, but many programs wrote its UTF-8 bytes instead (as
+            // PDFium accepts). Try those bytes too.
+            match (rev <= 4 && !password.is_ascii()).then(|| crate::pdf_repair::pdfdoc_twin(password.as_bytes())).flatten() {
+                Some(twin) => open(&twin),
+                None => Err(e),
+            }
+        })
+        .map_err(|_| if password.is_empty() { "This PDF is password protected".to_string() } else { "Incorrect password".to_string() })
+}
+
+/// The message for protection that no password can open here: certificate encryption, another program's security
+/// handler (a DRM plug-in), or an unknown revision. The app shows it instead of asking for a password.
+pub const UNSUPPORTED_PROTECTION: &str = "This PDF uses a kind of protection that Voffice cannot open";
+
+fn unsupported_protection(doc: &Document) -> Option<String> {
+    let enc = doc.get_encrypted().ok()?;
+    let filter = enc.get(b"Filter").ok().and_then(|f| f.as_name().ok()).unwrap_or(b"");
+    let num = |k: &[u8]| enc.get(k).ok().and_then(|o| o.as_i64().ok()).unwrap_or(0);
+    let known = filter == b"Standard" && (1..=6).contains(&num(b"R")) && (0..=5).contains(&num(b"V"));
+    (!known).then(|| UNSUPPORTED_PROTECTION.to_string())
 }
 
 pub(crate) fn load(bytes: &[u8]) -> Result<Document, String> {
