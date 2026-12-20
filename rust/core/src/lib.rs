@@ -36,6 +36,7 @@ pub mod pdf_repair;
 pub mod pdf_sign;
 pub mod pdf_text;
 pub mod refs;
+pub mod save_loss;
 pub mod scan_export;
 pub mod sheet;
 pub mod sheet_analysis;

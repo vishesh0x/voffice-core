@@ -1,0 +1,575 @@
+//! What a save keeps and what it drops.
+//!
+//! The DOCX, XLSX, ODT and ODS writers make a new package from the model, so content that the model does not hold
+//! (pivot tables, macros, threaded comments, Excel Tables, print setup, SmartArt ...) is not in the saved file. This
+//! module does two things after the writer:
+//!
+//! 1. [`keep`] copies the parts that can go back unchanged from the original package into the saved one: custom XML
+//!    data and custom document properties (OOXML), print setup of each sheet (XLSX), macros and document metadata
+//!    (OpenDocument).
+//! 2. [`losses`] counts the content of each kind in the original and in the saved package. Each kind that has fewer
+//!    items after the save is a loss, so the app can warn before it writes over the original file.
+//!
+//! [`report`] does both: the bytes to write and the list of losses.
+
+use crate::platform_logic::zip_read;
+use crate::xml::{self, Node};
+use std::collections::{BTreeMap, HashSet};
+
+/// The package formats that this module knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PkgKind {
+    Docx,
+    Xlsx,
+    Pptx,
+    Odt,
+    Ods,
+    Odp,
+}
+
+impl PkgKind {
+    /// The kind for a file name or extension ("report.docx", "xlsm", ".ods").
+    pub fn from_name(name: &str) -> Option<PkgKind> {
+        let ext = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
+        Some(match ext.as_str() {
+            "docx" | "docm" | "dotx" | "dotm" => PkgKind::Docx,
+            "xlsx" | "xlsm" | "xltx" | "xltm" => PkgKind::Xlsx,
+            "pptx" | "pptm" | "potx" | "potm" | "ppsx" | "ppsm" => PkgKind::Pptx,
+            "odt" | "ott" => PkgKind::Odt,
+            "ods" | "ots" => PkgKind::Ods,
+            "odp" | "otp" => PkgKind::Odp,
+            _ => return None,
+        })
+    }
+
+    fn ooxml(self) -> bool {
+        matches!(self, PkgKind::Docx | PkgKind::Xlsx | PkgKind::Pptx)
+    }
+}
+
+/// One kind of content that the saved file has less of than the original.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loss {
+    /// A stable name for the kind ("pivot_tables", "macros" ...): the app shows a translated text for it.
+    pub id: &'static str,
+    /// How many items of this kind the original has.
+    pub before: u32,
+    /// How many are left in the saved file.
+    pub after: u32,
+}
+
+/// The result of [`report`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveReport {
+    /// The saved package, with the parts that [`keep`] could put back.
+    pub bytes: Vec<u8>,
+    /// What the saved package still drops.
+    pub losses: Vec<Loss>,
+    /// The kinds of content that [`keep`] put back.
+    pub kept: Vec<&'static str>,
+}
+
+type Entries = Vec<(String, Vec<u8>)>;
+
+fn text(b: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(b)
+}
+
+fn lower(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+fn count_parts(e: &Entries, f: impl Fn(&str) -> bool) -> u32 {
+    e.iter().filter(|(n, _)| f(&lower(n))).count() as u32
+}
+
+/// Occurrences of any of `needles` in the parts that `part` selects.
+fn count_in(e: &Entries, part: impl Fn(&str) -> bool, needles: &[&str]) -> u32 {
+    e.iter()
+        .filter(|(n, _)| part(&lower(n)))
+        .map(|(_, b)| {
+            let t = text(b);
+            needles.iter().map(|n| t.matches(n).count() as u32).sum::<u32>()
+        })
+        .sum()
+}
+
+/// Parts in which at least one of `needles` is found.
+fn parts_with(e: &Entries, part: impl Fn(&str) -> bool, needles: &[&str]) -> u32 {
+    e.iter().filter(|(n, b)| part(&lower(n)) && needles.iter().any(|x| text(b).contains(x))).count() as u32
+}
+
+fn is_xml_in(n: &str, dir: &str, stem: &str) -> bool {
+    n.starts_with(dir) && n[dir.len()..].starts_with(stem) && n.ends_with(".xml") && !n[dir.len()..].contains('/')
+}
+
+/// The amount of each kind of content that some writers drop.
+pub fn features(kind: PkgKind, e: &Entries) -> BTreeMap<&'static str, u32> {
+    let mut f: BTreeMap<&'static str, u32> = BTreeMap::new();
+    let mut put = |id: &'static str, n: u32| {
+        if n > 0 {
+            *f.entry(id).or_insert(0) += n;
+        }
+    };
+    if kind.ooxml() {
+        put("macros", count_parts(e, |n| n.ends_with("vbaproject.bin")));
+        put("custom_xml", count_parts(e, |n| n.starts_with("customxml/item") && !n.starts_with("customxml/itemprops") && n.ends_with(".xml")));
+        put("custom_properties", count_parts(e, |n| n == "docprops/custom.xml"));
+        put("embedded_objects", count_parts(e, |n| n.contains("/embeddings/")));
+        put("smartart", count_parts(e, |n| n.contains("/diagrams/data") && n.ends_with(".xml")));
+        put("charts", count_parts(e, |n| n.contains("/charts/chart") && n.ends_with(".xml")));
+        put("form_controls", count_parts(e, |n| (n.contains("/activex/") || n.starts_with("xl/ctrlprops/")) && n.ends_with(".xml")));
+        put("digital_signatures", count_parts(e, |n| n.starts_with("_xmlsignatures/sig") && n.ends_with(".xml")));
+    }
+    match kind {
+        PkgKind::Xlsx => {
+            put("pivot_tables", count_parts(e, |n| is_xml_in(n, "xl/pivottables/", "pivottable")));
+            put("excel_tables", count_parts(e, |n| is_xml_in(n, "xl/tables/", "table")));
+            put("threaded_comments", count_in(e, |n| n.starts_with("xl/threadedcomments/") && n.ends_with(".xml"), &["<threadedComment "]));
+            put("external_links", count_parts(e, |n| is_xml_in(n, "xl/externallinks/", "externallink")));
+            put("slicers", count_parts(e, |n| (n.starts_with("xl/slicers/") || n.starts_with("xl/timelines/")) && n.ends_with(".xml")));
+            put(
+                "data_connections",
+                count_parts(e, |n| n == "xl/connections.xml" || (n.starts_with("xl/querytables/") && n.ends_with(".xml")) || n.starts_with("xl/model/")),
+            );
+            let sheet = |n: &str| n.starts_with("xl/worksheets/") && n.ends_with(".xml") && !n.contains("/_rels/");
+            put("print_setup", parts_with(e, sheet, &["pageSetup ", "pageSetup>", "<printOptions", "<headerFooter", "<rowBreaks", "<colBreaks", ":pageSetup ", ":headerFooter"]));
+            put("shapes", count_in(e, |n| n.starts_with("xl/drawings/drawing") && n.ends_with(".xml"), &["<xdr:sp>", "<xdr:sp ", "<xdr:cxnSp"]));
+        }
+        PkgKind::Docx => {
+            let doc = |n: &str| n == "word/document.xml";
+            put("threaded_comments", count_in(e, |n| n == "word/commentsextended.xml", &["paraIdParent="]));
+            put("glossary", count_parts(e, |n| n == "word/glossary/document.xml"));
+            put("equations", count_in(e, doc, &["<m:oMath>", "<m:oMath "]));
+            put("content_controls", count_in(e, doc, &["<w:sdt>", "<w:sdt "]));
+            put("shapes", count_in(e, doc, &["<wps:wsp>", "<wps:wsp ", "<v:shape ", "<v:rect ", "<v:oval "]));
+            put("fields", count_in(e, doc, &["w:fldCharType=\"begin\"", "<w:fldSimple "]));
+            put("headers_footers", count_parts(e, |n| is_xml_in(n, "word/", "header") || is_xml_in(n, "word/", "footer")));
+        }
+        PkgKind::Odt | PkgKind::Ods | PkgKind::Odp => {
+            let content = |n: &str| n == "content.xml";
+            put("macros", count_parts(e, |n| n.starts_with("basic/") || n.starts_with("scripts/") || n.starts_with("dialogs/")));
+            put("document_properties", count_parts(e, |n| n == "meta.xml"));
+            put("embedded_objects", count_parts(e, |n| n.starts_with("object ") && n.ends_with("/content.xml")));
+            put("forms", count_in(e, content, &["<form:form "]));
+            put("shapes", count_in(e, content, &["<draw:custom-shape", "<draw:rect ", "<draw:ellipse ", "<draw:line ", "<draw:polygon ", "<draw:path "]));
+            put("text_boxes", count_in(e, content, &["<draw:text-box"]));
+            if kind == PkgKind::Ods {
+                put("pivot_tables", count_in(e, content, &["<table:data-pilot-table "]));
+                put("database_ranges", count_in(e, content, &["<table:database-range "]));
+                put("print_setup", count_in(e, content, &["table:print-ranges="]));
+            }
+            if kind == PkgKind::Odt {
+                put("sections", count_in(e, content, &["<text:section "]));
+                put(
+                    "indexes",
+                    count_in(e, content, &["<text:alphabetical-index ", "<text:bibliography ", "<text:illustration-index ", "<text:table-index ", "<text:object-index ", "<text:user-index "]),
+                );
+                put("fields", count_in(e, content, &["<text:sequence ", "<text:user-field-get ", "<text:variable-get ", "<text:bibliography-mark "]));
+            }
+        }
+        PkgKind::Pptx => {}
+    }
+    f
+}
+
+/// The kinds of content that the original has more of than the saved package.
+pub fn losses(kind: PkgKind, original: &Entries, saved: &Entries) -> Vec<Loss> {
+    let after = features(kind, saved);
+    features(kind, original)
+        .into_iter()
+        .filter_map(|(id, before)| {
+            let after = after.get(id).copied().unwrap_or(0);
+            (after < before).then_some(Loss { id, before, after })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------- keep
+
+fn get<'a>(e: &'a Entries, name: &str) -> Option<&'a Vec<u8>> {
+    e.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, b)| b)
+}
+
+fn has(e: &Entries, name: &str) -> bool {
+    get(e, name).is_some()
+}
+
+fn set(e: &mut Entries, name: &str, bytes: Vec<u8>) {
+    match e.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        Some(slot) => slot.1 = bytes,
+        None => e.push((name.to_string(), bytes)),
+    }
+}
+
+/// Inserts `add` before the closing tag `close` of a part (or at the end when there is none).
+fn insert_before_close(part: &str, close: &str, add: &str) -> String {
+    match part.rfind(close) {
+        Some(i) => format!("{}{}{}", &part[..i], add, &part[i..]),
+        None => format!("{part}{add}"),
+    }
+}
+
+/// Adds a content-type override, unless the part already has one.
+fn add_override(e: &mut Entries, part: &str, content_type: &str) {
+    let Some(ct) = get(e, "[Content_Types].xml").map(|b| text(b).into_owned()) else { return };
+    if ct.contains(&format!("PartName=\"/{part}\"")) {
+        return;
+    }
+    let add = format!("<Override PartName=\"/{part}\" ContentType=\"{content_type}\"/>");
+    set(e, "[Content_Types].xml", insert_before_close(&ct, "</Types>", &add).into_bytes());
+}
+
+/// Adds a default content type for an extension, unless there is one.
+fn add_default(e: &mut Entries, ext: &str, content_type: &str) {
+    let Some(ct) = get(e, "[Content_Types].xml").map(|b| text(b).into_owned()) else { return };
+    if ct.to_ascii_lowercase().contains(&format!("extension=\"{ext}\"")) {
+        return;
+    }
+    let add = format!("<Default Extension=\"{ext}\" ContentType=\"{content_type}\"/>");
+    set(e, "[Content_Types].xml", insert_before_close(&ct, "</Types>", &add).into_bytes());
+}
+
+/// Adds a relationship to a .rels part (made when missing), with a fresh id.
+fn add_rel(e: &mut Entries, rels: &str, rel_type: &str, target: &str) {
+    let cur = get(e, rels)
+        .map(|b| text(b).into_owned())
+        .unwrap_or_else(|| "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".into());
+    if cur.contains(&format!("Target=\"{target}\"")) {
+        return;
+    }
+    let mut k = 1;
+    while cur.contains(&format!("Id=\"rIdKeep{k}\"")) {
+        k += 1;
+    }
+    let add = format!("<Relationship Id=\"rIdKeep{k}\" Type=\"{rel_type}\" Target=\"{target}\"/>");
+    set(e, rels, insert_before_close(&cur, "</Relationships>", &add).into_bytes());
+}
+
+const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// The main part of an OOXML package and its relationships part ("word/document.xml", "word/_rels/document.xml.rels").
+fn main_part(kind: PkgKind) -> (&'static str, &'static str) {
+    match kind {
+        PkgKind::Xlsx => ("xl/workbook.xml", "xl/_rels/workbook.xml.rels"),
+        PkgKind::Pptx => ("ppt/presentation.xml", "ppt/_rels/presentation.xml.rels"),
+        _ => ("word/document.xml", "word/_rels/document.xml.rels"),
+    }
+}
+
+/// Custom XML data parts (customXml/item*.xml with their properties and relationships) and custom document properties.
+fn keep_ooxml_package_parts(kind: PkgKind, original: &Entries, saved: &mut Entries, kept: &mut Vec<&'static str>) {
+    if !has(saved, "[Content_Types].xml") {
+        return;
+    }
+    let (main, main_rels) = main_part(kind);
+    if !has(saved, main) {
+        return;
+    }
+    // Custom XML data: the items, their properties, and their own relationships (item -> itemProps).
+    let custom: Vec<&(String, Vec<u8>)> = original.iter().filter(|(n, _)| lower(n).starts_with("customxml/")).collect();
+    if !custom.is_empty() && !saved.iter().any(|(n, _)| lower(n).starts_with("customxml/")) {
+        for (n, b) in &custom {
+            saved.push((n.clone(), b.clone()));
+            let l = lower(n);
+            if l.starts_with("customxml/itemprops") && l.ends_with(".xml") {
+                add_override(saved, n, "application/vnd.openxmlformats-officedocument.customXmlProperties+xml");
+            } else if l.starts_with("customxml/item") && l.ends_with(".xml") && !l.contains("/_rels/") {
+                add_rel(saved, main_rels, &format!("{REL_NS}/customXml"), &format!("../{n}"));
+            }
+        }
+        add_default(saved, "xml", "application/xml");
+        add_default(saved, "rels", "application/vnd.openxmlformats-package.relationships+xml");
+        kept.push("custom_xml");
+    }
+    // Custom document properties (docProps/custom.xml): names and values that other programs and document
+    // management systems set.
+    if let Some(b) = get(original, "docProps/custom.xml") {
+        if !has(saved, "docProps/custom.xml") {
+            saved.push(("docProps/custom.xml".into(), b.clone()));
+            add_override(saved, "docProps/custom.xml", "application/vnd.openxmlformats-officedocument.custom-properties+xml");
+            add_rel(saved, "_rels/.rels", &format!("{REL_NS}/custom-properties"), "docProps/custom.xml");
+            kept.push("custom_properties");
+        }
+    }
+}
+
+/// The worksheet parts of a workbook, in sheet order.
+fn sheet_parts(e: &Entries) -> Vec<String> {
+    let Some(wb) = get(e, "xl/workbook.xml").and_then(|b| xml::parse_lenient(b).ok()) else { return Vec::new() };
+    let rels: BTreeMap<String, String> = get(e, "xl/_rels/workbook.xml.rels")
+        .and_then(|b| xml::parse_lenient(b).ok())
+        .map(|r| {
+            r.all_local("Relationship")
+                .iter()
+                .filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    wb.all_local("sheet")
+        .iter()
+        .filter_map(|s| {
+            let id = s.attrs.iter().find(|(k, _)| k == "r:id" || k.ends_with(":id"))?.1.clone();
+            let t = rels.get(&id)?.replace('\\', "/");
+            Some(if let Some(abs) = t.strip_prefix('/') { abs.to_string() } else { format!("xl/{t}") })
+        })
+        .collect()
+}
+
+/// The element without namespace prefixes (the saved sheets use the default namespace) and without the r:id of a
+/// printer-settings part that is not kept.
+fn plain(mut n: Node) -> Node {
+    if let Some((_, local)) = n.name.split_once(':') {
+        n.name = local.to_string();
+    }
+    n.attrs.retain(|(k, _)| !k.ends_with(":id") && !k.starts_with("xmlns"));
+    n.children = n.children.into_iter().map(plain).collect();
+    n
+}
+
+/// Print setup of each sheet (print options, margins, page setup, header and footer, page breaks): the XLSX model
+/// does not hold it, so it goes back into the saved sheet of the same name, at its place in the schema order.
+fn keep_xlsx_print_setup(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'static str>) {
+    const ORDER: [&str; 6] = ["printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks"];
+    // Elements of the saved sheet that come after the print setup in the schema order.
+    const AFTER: [&str; 9] = ["<customProperties", "<cellWatches", "<ignoredErrors", "<smartTags", "<drawing", "<legacyDrawing", "<picture", "<tableParts", "<extLst"];
+    let (from, to) = (sheet_parts(original), sheet_parts(saved));
+    let mut any = false;
+    for (src, dst) in from.iter().zip(to.iter()) {
+        let Some(src_node) = get(original, src).and_then(|b| xml::parse_lenient(b).ok()) else { continue };
+        let Some(dst_text) = get(saved, dst).map(|b| text(b).into_owned()) else { continue };
+        let mut add = String::new();
+        for name in ORDER {
+            if dst_text.contains(&format!("<{name}")) {
+                continue;
+            }
+            let local = |n: &&Node| n.name == name || n.name.rsplit(':').next() == Some(name);
+            if let Some(el) = src_node.children.iter().find(|c| local(c)) {
+                plain(el.clone()).to_xml(&mut add);
+            }
+        }
+        if add.is_empty() {
+            continue;
+        }
+        let at = AFTER.iter().filter_map(|t| dst_text.find(t)).min().or_else(|| dst_text.rfind("</worksheet>"));
+        let Some(at) = at else { continue };
+        let out = format!("{}{}{}", &dst_text[..at], add, &dst_text[at..]);
+        set(saved, dst, out.into_bytes());
+        any = true;
+    }
+    if any {
+        kept.push("print_setup");
+    }
+}
+
+/// Macros (Basic/, Scripts/, Dialogs/) and the document properties (meta.xml) of an OpenDocument package, with their
+/// manifest entries.
+fn keep_odf_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'static str>) {
+    let Some(manifest) = get(saved, "META-INF/manifest.xml").map(|b| text(b).into_owned()) else { return };
+    let mut add = String::new();
+    let have: HashSet<String> = saved.iter().map(|(n, _)| n.clone()).collect();
+    let mut took_macros = false;
+    let mut took_meta = false;
+    for (n, b) in original {
+        let l = lower(n);
+        let is_macro = l.starts_with("basic/") || l.starts_with("scripts/") || l.starts_with("dialogs/");
+        let is_meta = l == "meta.xml";
+        if !(is_macro || is_meta) || have.contains(n) {
+            continue;
+        }
+        saved.push((n.clone(), b.clone()));
+        let mime = if l.ends_with(".xml") { "text/xml" } else { "application/binary" };
+        if !manifest.contains(&format!("manifest:full-path=\"{}\"", xml::esc(n))) {
+            add.push_str(&format!("<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{mime}\"/>", xml::esc(n)));
+        }
+        took_macros |= is_macro;
+        took_meta |= is_meta;
+    }
+    if !add.is_empty() {
+        set(saved, "META-INF/manifest.xml", insert_before_close(&manifest, "</manifest:manifest>", &add).into_bytes());
+    }
+    if took_macros {
+        kept.push("macros");
+    }
+    if took_meta {
+        kept.push("document_properties");
+    }
+}
+
+/// Puts back, into the saved package, the parts of the original that can go back unchanged.
+pub fn keep(kind: PkgKind, original: &Entries, saved: &mut Entries) -> Vec<&'static str> {
+    let mut kept = Vec::new();
+    match kind {
+        PkgKind::Docx | PkgKind::Xlsx => {
+            keep_ooxml_package_parts(kind, original, saved, &mut kept);
+            if kind == PkgKind::Xlsx {
+                keep_xlsx_print_setup(original, saved, &mut kept);
+            }
+        }
+        PkgKind::Odt | PkgKind::Ods => keep_odf_parts(original, saved, &mut kept),
+        // The slide editors change the original package in place, so they keep everything already.
+        PkgKind::Pptx | PkgKind::Odp => {}
+    }
+    kept
+}
+
+/// The bytes to write after a save over `original`, and what they still drop. When either package cannot be read,
+/// the saved bytes are given back unchanged with no losses: this check must never stop a save.
+pub fn report(kind: PkgKind, original: &[u8], saved: Vec<u8>) -> SaveReport {
+    let (Ok(orig), Ok(mut out)) = (zip_read(original), zip_read(&saved)) else {
+        return SaveReport { bytes: saved, losses: Vec::new(), kept: Vec::new() };
+    };
+    if orig.is_empty() || out.is_empty() {
+        return SaveReport { bytes: saved, losses: Vec::new(), kept: Vec::new() };
+    }
+    let kept = keep(kind, &orig, &mut out);
+    let losses = losses(kind, &orig, &out);
+    let bytes = if kept.is_empty() { saved } else { crate::doc::odt::write_package(&out) };
+    SaveReport { bytes, losses, kept }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
+        crate::doc::odt::write_package(&parts.iter().map(|(n, b)| (n.to_string(), b.as_bytes().to_vec())).collect::<Vec<_>>())
+    }
+
+    fn fixture(path: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/fixtures/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap_or_default()
+    }
+
+    #[test]
+    fn kind_from_the_name() {
+        assert_eq!(PkgKind::from_name("Budget.XLSM"), Some(PkgKind::Xlsx));
+        assert_eq!(PkgKind::from_name("ods"), Some(PkgKind::Ods));
+        assert_eq!(PkgKind::from_name("notes.txt"), None);
+    }
+
+    #[test]
+    fn xlsx_losses_name_each_kind() {
+        let wb = "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
+        let rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"x/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>";
+        let orig = zip(&[
+            ("[Content_Types].xml", "<Types></Types>"),
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", "<worksheet><sheetData/></worksheet>"),
+            ("xl/pivotTables/pivotTable1.xml", "<pivotTableDefinition/>"),
+            ("xl/pivotTables/pivotTable2.xml", "<pivotTableDefinition/>"),
+            ("xl/tables/table1.xml", "<table/>"),
+            ("xl/vbaProject.bin", "macro"),
+        ]);
+        let saved = zip(&[("[Content_Types].xml", "<Types></Types>"), ("xl/workbook.xml", wb), ("xl/_rels/workbook.xml.rels", rels), ("xl/worksheets/sheet1.xml", "<worksheet><sheetData/></worksheet>")]);
+        let r = report(PkgKind::Xlsx, &orig, saved);
+        let ids: Vec<(&str, u32)> = r.losses.iter().map(|l| (l.id, l.before)).collect();
+        assert_eq!(ids, vec![("excel_tables", 1), ("macros", 1), ("pivot_tables", 2)]);
+    }
+
+    #[test]
+    fn xlsx_print_setup_goes_back_into_its_sheet() {
+        let wb = "<workbook xmlns:r=\"r\"><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
+        let rels = "<Relationships><Relationship Id=\"rId1\" Type=\"x/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>";
+        let orig = zip(&[
+            ("[Content_Types].xml", "<Types></Types>"),
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", rels),
+            (
+                "xl/worksheets/sheet1.xml",
+                "<x:worksheet xmlns:x=\"m\" xmlns:r=\"r\"><x:sheetData/><x:pageMargins left=\"0.5\" right=\"0.5\" top=\"1\" bottom=\"1\" header=\"0.3\" footer=\"0.3\"/><x:pageSetup orientation=\"landscape\" r:id=\"rId9\"/><x:headerFooter><x:oddFooter>Page &amp;P</x:oddFooter></x:headerFooter></x:worksheet>",
+            ),
+        ]);
+        let saved = zip(&[
+            ("[Content_Types].xml", "<Types></Types>"),
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", "<worksheet xmlns=\"m\"><sheetData/><drawing r:id=\"rId1\"/></worksheet>"),
+        ]);
+        let r = report(PkgKind::Xlsx, &orig, saved);
+        assert_eq!(r.kept, vec!["print_setup"]);
+        assert!(r.losses.is_empty(), "{:?}", r.losses);
+        let out = zip_read(&r.bytes).unwrap_or_default();
+        let sheet = text(get(&out, "xl/worksheets/sheet1.xml").map(|b| b.as_slice()).unwrap_or_default()).into_owned();
+        assert!(sheet.contains("<pageMargins left=\"0.5\""), "{sheet}");
+        assert!(sheet.contains("<pageSetup orientation=\"landscape\"/>"), "printer settings part id dropped: {sheet}");
+        assert!(sheet.contains("<oddFooter>Page &amp;P</oddFooter>"), "{sheet}");
+        assert!(sheet.find("<headerFooter").unwrap_or(usize::MAX) < sheet.find("<drawing").unwrap_or(0), "schema order: {sheet}");
+    }
+
+    #[test]
+    fn custom_xml_and_custom_properties_are_kept() {
+        let orig = zip(&[
+            ("[Content_Types].xml", "<Types></Types>"),
+            ("_rels/.rels", "<Relationships></Relationships>"),
+            ("word/document.xml", "<w:document/>"),
+            ("customXml/item1.xml", "<b:Sources/>"),
+            ("customXml/itemProps1.xml", "<ds:datastoreItem/>"),
+            ("customXml/_rels/item1.xml.rels", "<Relationships/>"),
+            ("docProps/custom.xml", "<Properties/>"),
+        ]);
+        let saved = zip(&[
+            ("[Content_Types].xml", "<Types><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"),
+            ("_rels/.rels", "<Relationships></Relationships>"),
+            ("word/document.xml", "<w:document/>"),
+            ("word/_rels/document.xml.rels", "<Relationships></Relationships>"),
+        ]);
+        let r = report(PkgKind::Docx, &orig, saved);
+        assert_eq!(r.kept, vec!["custom_xml", "custom_properties"]);
+        assert!(r.losses.is_empty(), "{:?}", r.losses);
+        let out = zip_read(&r.bytes).unwrap_or_default();
+        let ct = text(get(&out, "[Content_Types].xml").map(|b| b.as_slice()).unwrap_or_default()).into_owned();
+        assert!(ct.contains("/customXml/itemProps1.xml") && ct.contains("/docProps/custom.xml"), "{ct}");
+        let rels = text(get(&out, "word/_rels/document.xml.rels").map(|b| b.as_slice()).unwrap_or_default()).into_owned();
+        assert!(rels.contains("Target=\"../customXml/item1.xml\""), "{rels}");
+        let root = text(get(&out, "_rels/.rels").map(|b| b.as_slice()).unwrap_or_default()).into_owned();
+        assert!(root.contains("custom-properties"), "{root}");
+    }
+
+    #[test]
+    fn odf_macros_and_metadata_are_kept() {
+        let man = "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/></manifest:manifest>";
+        let orig = zip(&[
+            ("mimetype", "application/vnd.oasis.opendocument.text"),
+            ("content.xml", "<office:document-content/>"),
+            ("meta.xml", "<office:document-meta/>"),
+            ("Basic/script-lc.xml", "<library:libraries/>"),
+            ("Basic/Standard/Module1.xml", "<script:module/>"),
+            ("META-INF/manifest.xml", man),
+        ]);
+        let saved = zip(&[("mimetype", "application/vnd.oasis.opendocument.text"), ("content.xml", "<office:document-content/>"), ("META-INF/manifest.xml", man)]);
+        let r = report(PkgKind::Odt, &orig, saved);
+        assert_eq!(r.kept, vec!["macros", "document_properties"]);
+        assert!(r.losses.is_empty(), "{:?}", r.losses);
+        let out = zip_read(&r.bytes).unwrap_or_default();
+        assert_eq!(out.first().map(|(n, _)| n.as_str()), Some("mimetype"), "mimetype stays first");
+        let m = text(get(&out, "META-INF/manifest.xml").map(|b| b.as_slice()).unwrap_or_default()).into_owned();
+        assert!(m.contains("Basic/Standard/Module1.xml") && m.contains("meta.xml"), "{m}");
+    }
+
+    #[test]
+    fn a_save_with_nothing_unmodelled_reports_nothing() {
+        for name in ["corpus/sales.xlsx", "corpus/lo-sales.xlsx", "corpus/report.docx", "corpus/lo-report.docx", "corpus/comments.docx", "corpus/hf-notes.docx", "corpus/sales.ods", "corpus/report.odt", "corpus/comments.odt", "corpus/hf-notes.odt"] {
+            let orig = fixture(name);
+            if orig.is_empty() {
+                continue;
+            }
+            let kind = PkgKind::from_name(name).unwrap_or(PkgKind::Xlsx);
+            let saved = match kind {
+                PkgKind::Xlsx => crate::xlsx::read(&orig).and_then(|w| crate::xlsx::write(&w)).unwrap_or_default(),
+                PkgKind::Ods => crate::ods::read(&orig).and_then(|w| crate::ods::write(&w)).unwrap_or_default(),
+                PkgKind::Odt => crate::doc::odt::read(&orig, false).map(|d| crate::doc::odt::write(&d)).unwrap_or_default(),
+                _ => crate::doc::docx::read(&orig, false, true).map(|d| crate::doc::docx::write(&d)).unwrap_or_default(),
+            };
+            let r = report(kind, &orig, saved);
+            assert!(r.losses.is_empty(), "{name}: {:?}", r.losses);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_package_never_stops_the_save() {
+        let r = report(PkgKind::Docx, b"not a zip", vec![1, 2, 3]);
+        assert_eq!(r.bytes, vec![1, 2, 3]);
+        assert!(r.losses.is_empty() && r.kept.is_empty());
+    }
+}
