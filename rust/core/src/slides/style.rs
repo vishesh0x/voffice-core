@@ -239,7 +239,7 @@ fn children_of(s: &str, whole: bool) -> Option<(usize, usize, Vec<(String, usize
         match ev {
             Event::Start(e) => {
                 if depth == kid_depth {
-                    cur = Some((local_of(&e.name().as_ref().to_string()).to_string(), pos));
+                    cur = Some((local_of(e.name().as_ref()).to_string(), pos));
                 }
                 depth += 1;
                 if whole && depth == 1 {
@@ -247,7 +247,7 @@ fn children_of(s: &str, whole: bool) -> Option<(usize, usize, Vec<(String, usize
                 }
             }
             Event::Empty(e) if depth == kid_depth => {
-                kids.push((local_of(&e.name().as_ref().to_string()).to_string(), pos, end))
+                kids.push((local_of(e.name().as_ref()).to_string(), pos, end))
             }
             Event::End(_) => {
                 depth = depth.checked_sub(1)?;
@@ -328,7 +328,7 @@ pub fn apply_sppr(sp_pr_xml: &str, style: &ShapeStyle) -> String {
         None => {
             if let Some(k) = find(4) {
                 if src[k.1..k.2].contains("outerShdw") {
-                    let empty = parse(src[k.1..k.2].as_bytes()).ok().and_then(|n| {
+                    let empty = parse(&src.as_bytes()[k.1..k.2]).ok().and_then(|n| {
                         let rest: Vec<_> = n.children.iter().filter(|c| local_of(&c.name) != "outerShdw").collect();
                         rest.is_empty().then(|| "<a:effectLst/>".to_string())
                     });

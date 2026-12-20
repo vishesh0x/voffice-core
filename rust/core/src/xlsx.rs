@@ -1858,7 +1858,6 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
             }
         }
     }
-    drop(put);
     for (si, s) in wb.sheets.iter().enumerate() {
         for (k, p) in s.pictures.iter().enumerate() {
             z.start_file(format!("xl/media/s{}p{}.{}", si + 1, k + 1, pic_ext(&p.ext)), opts).map_err(|e| e.to_string())?;

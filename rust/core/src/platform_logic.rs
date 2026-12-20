@@ -70,7 +70,7 @@ pub fn safe_entry_name(raw: &str) -> Option<String> {
         .map(|p| p.trim())
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
-    if parts.is_empty() || parts.iter().any(|p| *p == "..") {
+    if parts.is_empty() || parts.contains(&"..") {
         return None;
     }
     let cleaned: String = parts

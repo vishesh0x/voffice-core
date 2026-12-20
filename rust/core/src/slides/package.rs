@@ -86,7 +86,7 @@ fn elements(s: &str, name: &str) -> Vec<(usize, usize)> {
 
 /// The attributes of the element in `s[range]`.
 fn attrs(s: &str, (a, b): (usize, usize)) -> Vec<(String, String)> {
-    parse(s[a..b].as_bytes()).map(|n| n.attrs).unwrap_or_default()
+    parse(&s.as_bytes()[a..b]).map(|n| n.attrs).unwrap_or_default()
 }
 
 fn get<'a>(attrs: &'a [(String, String)], k: &str) -> Option<&'a str> {

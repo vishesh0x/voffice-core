@@ -5,8 +5,7 @@
 //! Cloud functions (WEBSERVICE, GOOGLEFINANCE, TRANSLATE, STOCKHISTORY, CUBE*, RTD...) stay #NAME? on purpose:
 //! this app has no network.
 
-#[path = "text_regex.rs"]
-mod text_regex;
+use super::text_regex;
 
 use super::base::{boolean, civil, days_from_civil, epoch, err, grid, int_arg, month_days};
 use super::Ctx;

@@ -610,7 +610,7 @@ impl OdtLooks {
                 };
             }
             if let Some(b) = p.attr("fo:border-bottom") {
-                l.rule_below = if b == "none" { 0 } else { Self::color(b.split(' ').last()).unwrap_or(0xFF000000u32 as i32) };
+                l.rule_below = if b == "none" { 0 } else { Self::color(b.split(' ').next_back()).unwrap_or(0xFF000000u32 as i32) };
             }
             if let Some(c) = p.attr("style:contextual-spacing") {
                 l.contextual = c == "true";

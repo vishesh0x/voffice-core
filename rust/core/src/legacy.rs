@@ -2384,7 +2384,7 @@ impl PptReader {
         walk(self, r, 0, &mut -1, &mut out);
         let joined = out
             .iter()
-            .map(|t| t.replace('\r', "\n").replace('\u{B}', "\n"))
+            .map(|t| t.replace(['\r', '\u{B}'], "\n"))
             .collect::<Vec<_>>()
             .join("\n");
         kt_trim(&joined).to_string()

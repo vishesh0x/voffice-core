@@ -1511,8 +1511,8 @@ pub fn import_xfdf_counted(bytes: &[u8], xfdf: &str) -> Result<(Vec<u8>, usize),
     for x in &items {
         let Some(page) = x.page.filter(|p| *p < page_ids.len()) else { continue };
         let pid = page_ids[page];
-        if !frames.contains_key(&page) {
-            frames.insert(page, Frame::of(&doc, &flat_page(&doc, pid)?));
+        if let std::collections::btree_map::Entry::Vacant(e) = frames.entry(page) {
+            e.insert(Frame::of(&doc, &flat_page(&doc, pid)?));
         }
         let fr = frames[&page];
         let frac_rect = x.rect.map(|r| fr.shown_rect(r));

@@ -47,7 +47,7 @@ fn all(cases: &[(&str, &str)]) {
 
 #[test]
 fn inverse_trigonometry() {
-    near("=ACOS(0.5)", 1.0471975511966);
+    near("=ACOS(0.5)", std::f64::consts::FRAC_PI_3);
     near("=ACOS(-1)", std::f64::consts::PI);
     near("=ACOSH(10)", 2.99322284612638);
     near("=ACOT(2)", 0.463647609000806);
@@ -55,10 +55,10 @@ fn inverse_trigonometry() {
     near("=ACOT(-2)", 2.67794504458899);
     near("=ACOTH(6)", 0.168236118310606);
     near("=ACOTH(-3)", -0.346573590279973);
-    near("=ASIN(-0.5)", -0.523598775598299);
+    near("=ASIN(-0.5)", -std::f64::consts::FRAC_PI_6);
     near("=ASINH(-2.5)", -1.64723114637110);
     near("=ATAN(-100)", -1.56079666010823);
-    near("=ATAN2(1,1)", 0.785398163397448);
+    near("=ATAN2(1,1)", std::f64::consts::FRAC_PI_4);
     near("=ATAN2(-1,-1)", -2.35619449019234);
     near("=ATAN2(-1,0)", std::f64::consts::PI);
     near("=ATANH(-0.1)", -0.100335347731076);
