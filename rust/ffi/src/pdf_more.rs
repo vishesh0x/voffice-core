@@ -6,7 +6,7 @@ use documents_core as core;
 use core::pdf_annot::{AnnotKind, NewAnnot};
 
 fn io(e: std::io::Error) -> CoreError {
-    CoreError::Invalid { message: e.to_string() }
+    CoreError::new(e.to_string())
 }
 
 fn read(path: &str) -> Result<Vec<u8>, CoreError> {

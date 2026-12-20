@@ -15,6 +15,7 @@ pub mod core_more;
 pub mod csv;
 pub mod doc;
 pub mod epub;
+pub mod error;
 pub mod formula_help;
 pub mod docs;
 pub mod imaging;

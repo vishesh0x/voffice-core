@@ -307,18 +307,65 @@ pub struct ChartContent {
     pub series: Vec<SeriesData>,
 }
 
-/// Failure to read a file. Flat on the Kotlin side: `CoreException(message)` carries the text, so the message does not clash with `Throwable.message`.
+/// Failure of a call into the core, by kind, so the app can show a message in the user's language for each kind.
+/// Flat on the Kotlin side: each variant is a subclass of `CoreException` that carries the English detail as its
+/// message, so the message does not clash with `Throwable.message`. Code that catches `CoreException` still catches all.
 #[derive(uniffi::Error, Debug)]
 #[uniffi(flat_error)]
 pub enum CoreError {
+    /// Anything that has no kind of its own: a bad argument, a page out of range, a value the user typed.
     Invalid { message: String },
+    /// The file is encrypted and needs a password (or Voffice cannot open this kind of protected file yet).
+    PasswordRequired { message: String },
+    /// The password does not open the file.
+    WrongPassword { message: String },
+    /// The file is damaged, cut short or not well formed.
+    Corrupt { message: String },
+    /// The file uses a feature or version that Voffice does not support.
+    Unsupported { message: String },
+    /// The file, or a part inside it, is above a size limit.
+    TooLarge { message: String },
+    /// The file is not of the type that was asked for.
+    WrongFormat { message: String },
+}
+
+impl CoreError {
+    /// The error for a message from the core, with the kind that `documents_core::error::kind_of` gives it.
+    pub fn new(message: String) -> CoreError {
+        use core::error::ErrorKind as K;
+        match core::error::kind_of(&message) {
+            K::PasswordRequired => CoreError::PasswordRequired { message },
+            K::WrongPassword => CoreError::WrongPassword { message },
+            K::Corrupt => CoreError::Corrupt { message },
+            K::Unsupported => CoreError::Unsupported { message },
+            K::TooLarge => CoreError::TooLarge { message },
+            K::WrongFormat => CoreError::WrongFormat { message },
+            K::Other => CoreError::Invalid { message },
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            CoreError::Invalid { message }
+            | CoreError::PasswordRequired { message }
+            | CoreError::WrongPassword { message }
+            | CoreError::Corrupt { message }
+            | CoreError::Unsupported { message }
+            | CoreError::TooLarge { message }
+            | CoreError::WrongFormat { message } => message,
+        }
+    }
+}
+
+impl From<String> for CoreError {
+    fn from(message: String) -> CoreError {
+        CoreError::new(message)
+    }
 }
 
 impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CoreError::Invalid { message } => write!(f, "{message}"),
-        }
+        f.write_str(self.message())
     }
 }
 
@@ -900,7 +947,7 @@ pub fn read_csv(text: String) -> Arc<SheetEngine> {
 /// Reads an .xlsx file into one engine per sheet.
 #[uniffi::export]
 pub fn read_xlsx(data: Vec<u8>) -> Result<Vec<Arc<SheetEngine>>, CoreError> {
-    let wb = core::xlsx::read(&data).map_err(|message| CoreError::Invalid { message })?;
+    let wb = core::xlsx::read(&data).map_err(CoreError::new)?;
     Ok(wb.sheets.into_iter().map(|s| Arc::new(SheetEngine { inner: Mutex::new(s) })).collect())
 }
 
@@ -908,13 +955,13 @@ pub fn read_xlsx(data: Vec<u8>) -> Result<Vec<Arc<SheetEngine>>, CoreError> {
 #[uniffi::export]
 pub fn write_xlsx(sheets: Vec<Arc<SheetEngine>>) -> Result<Vec<u8>, CoreError> {
     let wb = core::xlsx::Workbook { sheets: sheets.iter().map(|e| e.with(|s| s.clone())).collect() };
-    core::xlsx::write(&wb).map_err(|message| CoreError::Invalid { message })
+    core::xlsx::write(&wb).map_err(CoreError::new)
 }
 
 /// Reads an .ods file into one engine per sheet.
 #[uniffi::export]
 pub fn read_ods(data: Vec<u8>) -> Result<Vec<Arc<SheetEngine>>, CoreError> {
-    let wb = core::ods::read(&data).map_err(|message| CoreError::Invalid { message })?;
+    let wb = core::ods::read(&data).map_err(CoreError::new)?;
     Ok(wb.sheets.into_iter().map(|s| Arc::new(SheetEngine { inner: Mutex::new(s) })).collect())
 }
 
@@ -922,7 +969,7 @@ pub fn read_ods(data: Vec<u8>) -> Result<Vec<Arc<SheetEngine>>, CoreError> {
 #[uniffi::export]
 pub fn write_ods(sheets: Vec<Arc<SheetEngine>>) -> Result<Vec<u8>, CoreError> {
     let wb = core::xlsx::Workbook { sheets: sheets.iter().map(|e| e.with(|s| s.clone())).collect() };
-    core::ods::write(&wb).map_err(|message| CoreError::Invalid { message })
+    core::ods::write(&wb).map_err(CoreError::new)
 }
 
 /// Page corners found in a live camera frame, in the frame after rotation.
@@ -1005,11 +1052,11 @@ pub fn whiteboard(rgba: Vec<u8>, width: u32, height: u32) -> Result<Vec<u8>, Cor
 // ------------------------------------------------------------------ PDF (files are read and written on the Rust side, so large documents are not copied through the bridge)
 
 fn io(e: std::io::Error) -> CoreError {
-    CoreError::Invalid { message: e.to_string() }
+    CoreError::new(e.to_string())
 }
 
 pub(crate) fn invalid(message: String) -> CoreError {
-    CoreError::Invalid { message }
+    CoreError::new(message)
 }
 
 /// One output page of `pdf_organize`: `src` is the zero-based source page or -1 for a blank page; `rotation` adds clockwise degrees.
@@ -1373,6 +1420,18 @@ pub fn core_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_carry_their_kind() {
+        assert!(matches!(crate::doc::read_docx(b"hello".to_vec(), false, false), Err(CoreError::WrongFormat { .. })));
+        assert!(matches!(read_xlsx(b"hello".to_vec()), Err(CoreError::WrongFormat { .. })));
+        assert!(matches!(CoreError::new(core::legacy::PASSWORD.into()), CoreError::PasswordRequired { .. }));
+        assert!(matches!(CoreError::new("Incorrect password".into()), CoreError::WrongPassword { .. }));
+        assert!(matches!(CoreError::new("Broken Word document".into()), CoreError::Corrupt { .. }));
+        assert!(matches!(CoreError::new("Page 4 is not in this document".into()), CoreError::Invalid { .. }));
+        // The text stays the same for every kind.
+        assert_eq!(CoreError::new("Unsupported Word version".into()).to_string(), "Unsupported Word version");
+    }
 
     #[test]
     fn wrapper_round_trip() {

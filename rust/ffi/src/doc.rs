@@ -452,7 +452,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
 }
 
 fn err(e: d::DocError) -> CoreError {
-    CoreError::Invalid { message: e.0 }
+    CoreError::new(e.0)
 }
 
 /// Reads an RTF file.

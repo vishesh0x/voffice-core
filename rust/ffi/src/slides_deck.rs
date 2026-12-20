@@ -465,13 +465,13 @@ fn entries_in(entries: Vec<DeckEntry>) -> m::Entries {
 pub fn deck_package_entries(data: Vec<u8>) -> Result<Vec<DeckEntry>, CoreError> {
     m::package_entries(&data)
         .map(|e| e.into_iter().map(|(name, bytes)| DeckEntry { name, bytes }).collect())
-        .map_err(|message| CoreError::Invalid { message })
+        .map_err(CoreError::new)
 }
 
 /// Reads a `.pptx` (or variant) package into a deck.
 #[uniffi::export]
 pub fn pptx_read(data: Vec<u8>) -> Result<SlideDeck, CoreError> {
-    pptx::read(&data).map(deck_out).map_err(|message| CoreError::Invalid { message })
+    pptx::read(&data).map(deck_out).map_err(CoreError::new)
 }
 
 /// Writes a deck as a new `.pptx` package from scratch.
@@ -483,7 +483,7 @@ pub fn pptx_write_deck(deck: SlideDeck) -> Vec<u8> {
 /// Reads an `.odp` package into a deck (flat `.fodp` is converted by the caller, as before).
 #[uniffi::export]
 pub fn odp_read(data: Vec<u8>) -> Result<SlideDeck, CoreError> {
-    odp::read(&data).map(deck_out).map_err(|message| CoreError::Invalid { message })
+    odp::read(&data).map(deck_out).map_err(CoreError::new)
 }
 
 /// Writes a deck as a new `.odp` package from scratch.
@@ -514,14 +514,14 @@ impl DeckHandle {
     /// Opens a `.pptx` package from its entries, in file order.
     #[uniffi::constructor]
     pub fn pptx(entries: Vec<DeckEntry>) -> Result<Arc<Self>, CoreError> {
-        let doc = pptx::PptxDoc::try_new(entries_in(entries)).map_err(|message| CoreError::Invalid { message })?;
+        let doc = pptx::PptxDoc::try_new(entries_in(entries)).map_err(CoreError::new)?;
         Ok(Arc::new(DeckHandle { inner: Mutex::new(Box::new(doc)) }))
     }
 
     /// Opens an `.odp` package from its entries, in file order.
     #[uniffi::constructor]
     pub fn odp(entries: Vec<DeckEntry>) -> Result<Arc<Self>, CoreError> {
-        let doc = odp::OdpDoc::try_new(entries_in(entries)).map_err(|message| CoreError::Invalid { message })?;
+        let doc = odp::OdpDoc::try_new(entries_in(entries)).map_err(CoreError::new)?;
         Ok(Arc::new(DeckHandle { inner: Mutex::new(Box::new(doc)) }))
     }
 

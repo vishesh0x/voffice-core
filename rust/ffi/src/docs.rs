@@ -21,7 +21,7 @@ pub fn doc_from_html(html_text: String) -> DocData {
 /// chapter that can be read, gives an error with a sentence for the user.
 #[uniffi::export]
 pub fn doc_from_epub(bytes: Vec<u8>) -> Result<DocData, CoreError> {
-    let d = documents_core::docs::epub_read::read_epub(&bytes).map_err(|message| CoreError::Invalid { message })?;
+    let d = documents_core::docs::epub_read::read_epub(&bytes).map_err(CoreError::new)?;
     Ok(doc_out(bridge::to_doc(&d, None)))
 }
 
@@ -29,7 +29,7 @@ pub fn doc_from_epub(bytes: Vec<u8>) -> Result<DocData, CoreError> {
 #[uniffi::export]
 pub fn doc_to_epub(doc: DocData, title: String, language: String, id: String, modified_utc: String) -> Result<Vec<u8>, CoreError> {
     epub::write_epub(&bridge::from_doc(&doc_in(doc)), &title, &language, &id, &modified_utc)
-        .map_err(|message| CoreError::Invalid { message })
+        .map_err(CoreError::new)
 }
 
 /// The result of a comparison: the revised document with the differences as tracked changes, and counts.

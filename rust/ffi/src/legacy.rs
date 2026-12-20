@@ -8,7 +8,7 @@ use documents_core::legacy;
 use std::sync::{Arc, Mutex};
 
 fn err(message: String) -> CoreError {
-    CoreError::Invalid { message }
+    CoreError::new(message)
 }
 
 /// An opened OLE2 / Compound File: streams by name (the Kotlin `Cfb`).

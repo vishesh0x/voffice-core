@@ -321,7 +321,7 @@ pub fn flat_odf_mime(kind: String) -> String {
 pub fn flat_odf_package(bytes: Vec<u8>) -> Result<Vec<ArchiveEntryRec>, CoreError> {
     om::flat_odf_package(&bytes)
         .map(|entries| entries.into_iter().map(|(name, bytes)| ArchiveEntryRec { name, bytes }).collect())
-        .map_err(|message| CoreError::Invalid { message })
+        .map_err(CoreError::new)
 }
 
 // ------------------------------------------------------------------ SheetCalc value decoder
@@ -342,5 +342,5 @@ pub fn decode_formula_values(bytes: Vec<u8>) -> Result<Vec<FormulaValueRec>, Cor
         .map(|values| values.into_iter().map(|v| FormulaValueRec {
             row: v.row, col: v.col, kind: v.kind, num: v.num, text: v.text, flag: v.flag,
         }).collect())
-        .map_err(|message| CoreError::Invalid { message })
+        .map_err(CoreError::new)
 }
