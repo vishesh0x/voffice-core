@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [docx, odt, rtf, pptx, odp, xlsx, ods, ole2, text, pdf, epub]
+        target: [docx, odt, rtf, pptx, odp, xlsx, ods, ole2, text, pdf, epub, cms]
     steps:
       - uses: actions/checkout@v7
       # A dated nightly, so a nightly change cannot break the job without a commit. cargo-fuzz needs nightly.

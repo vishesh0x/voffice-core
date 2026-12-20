@@ -20,6 +20,7 @@ seed ods '*.ods' '*.fods'
 seed ole2 '*.doc' '*.xls' '*.ppt'
 seed text '*.csv' '*.md' '*.txt' '*.xml'
 seed pdf '*.pdf'
+seed cms '*.der'
 seed epub '*.epub'
 python3 -I "$here/restore.py" "$here"/corpus/{docx,odt,pptx,odp,xlsx,ods,epub}
 for d in "$here"/corpus/*; do echo "$(basename "$d"): $(ls "$d" | wc -l) seeds"; done

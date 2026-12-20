@@ -838,6 +838,15 @@ const FORMATS: [&str; 4] = ["adbe.pkcs7.detached", "ETSI.CAdES.detached", "adbe.
 /// Finds and checks every signed signature field, in the order the signatures were made. Supports the adbe.pkcs7.detached,
 /// ETSI.CAdES.detached and adbe.pkcs7.sha1 formats and document time stamps (ETSI.RFC3161); SHA-1/256/384/512 digests; RSA
 /// (PKCS #1 v1.5 and PSS) and ECDSA P-256 signatures. Trust (chain, revocation) is not checked; see [`SigReport`].
+/// For the fuzz target `cms` only: the DER, X.509 and CMS readers on raw bytes, as a signature's /Contents and a
+/// certificate would give them.
+#[doc(hidden)]
+pub fn fuzz_der(data: &[u8]) {
+    let _ = check_cms(data, &[b"signed bytes"], "adbe.pkcs7.detached");
+    let _ = check_cms(data, &[b"signed bytes"], "ETSI.RFC3161");
+    let _ = identity_info(data);
+}
+
 pub fn verify(bytes: &[u8]) -> Result<Vec<SigReport>, String> {
     let doc = crate::pdf::load(bytes)?;
     let mut found = Vec::new();

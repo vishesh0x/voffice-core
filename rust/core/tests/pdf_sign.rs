@@ -257,3 +257,45 @@ fn check_samples() {
     }
     std::fs::write(format!("{dir}/plus-cert.der"), &id().cert_der).unwrap();
 }
+
+/// Walks every TLV with the `der` crate, which accepts only strict DER (minimal lengths, definite lengths, minimal
+/// integers): an independent check of the hand-written writer in pdf_sign.rs. Returns the number of TLVs.
+fn strict_der_walk(bytes: &[u8]) -> usize {
+    use der::asn1::{AnyRef, IntRef};
+    use der::{Decode, Reader, SliceReader, Tag, Tagged};
+    let mut r = SliceReader::new(bytes).expect("reader");
+    let mut n = 0;
+    while !r.is_finished() {
+        let any = AnyRef::decode(&mut r).expect("strict DER");
+        n += 1;
+        if any.tag() == Tag::Integer {
+            IntRef::try_from(any).expect("minimal INTEGER");
+        }
+        if any.tag().is_constructed() {
+            n += strict_der_walk(any.value());
+        }
+    }
+    n
+}
+
+#[test]
+fn the_hand_written_der_is_strict_der() {
+    // The certificate of a new identity.
+    let id = new_identity("Strict Der", "der@example.com", "Org", 2).unwrap();
+    assert!(strict_der_walk(&id.cert_der) > 20);
+    // The CMS SignedData of a signature: the first TLV of /Contents (the rest is zero padding).
+    let out = sign(&pdf(&[0], true), &id, &opts()).unwrap();
+    let d = Document::load_mem(&out).unwrap();
+    let cms = d
+        .objects
+        .values()
+        .find_map(|o| {
+            let dict = o.as_dict().ok()?;
+            (dict.get(b"Type").ok()?.as_name().ok()? == b"Sig").then(|| dict.get(b"Contents").ok()?.as_str().ok().map(|s| s.to_vec()))?
+        })
+        .expect("a signature dictionary");
+    let mut r = der::SliceReader::new(&cms).unwrap();
+    let first = <der::asn1::AnyRef as der::Decode>::decode(&mut r).expect("strict DER CMS");
+    let len = der::Encode::encoded_len(&first).map(|l| u32::from(l) as usize).unwrap();
+    assert!(strict_der_walk(&cms[..len]) > 40);
+}

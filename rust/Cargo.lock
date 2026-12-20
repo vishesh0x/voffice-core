@@ -460,6 +460,7 @@ name = "documents-core"
 version = "0.1.0"
 dependencies = [
  "chardetng",
+ "der",
  "encoding_rs",
  "getrandom",
  "lopdf",
