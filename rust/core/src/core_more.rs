@@ -1862,12 +1862,16 @@ pub fn duplicate_sheet_name(base: &str, existing: &[String]) -> String {
     }
 }
 
-/// `SheetSnap.trim`: how many oldest undo steps to drop (at most 40 steps and about
+/// The most undo steps of a sheet (Excel keeps 100). The limit of 1.5 million kept entries (about 100 MB) still holds, so a
+/// large sheet keeps fewer steps.
+pub const UNDO_STEPS: usize = 100;
+
+/// `SheetSnap.trim`: how many oldest undo steps to drop (at most [UNDO_STEPS] steps and about
 /// 1,500,000 kept entries in all, always keeping the newest step).
 pub fn snap_trim_drop(sizes: &[i64]) -> i32 {
     let mut total: i64 = sizes.iter().sum();
     let mut drop = 0usize;
-    while sizes.len() - drop > 1 && (sizes.len() - drop > 40 || total > 1_500_000) {
+    while sizes.len() - drop > 1 && (sizes.len() - drop > UNDO_STEPS || total > 1_500_000) {
         total -= sizes[drop];
         drop += 1;
     }
@@ -3052,5 +3056,19 @@ mod tests {
             false,
         );
         assert_eq!(keep, vec![false, true]);
+    }
+}
+
+#[cfg(test)]
+mod undo_steps {
+    use super::*;
+
+    #[test]
+    fn undo_keeps_100_steps_within_the_memory_limit() {
+        assert_eq!(snap_trim_drop(&[10; 100]), 0);
+        assert_eq!(snap_trim_drop(&[10; 130]), 30);
+        // Big steps: the memory limit drops more, but the newest step always stays.
+        assert_eq!(snap_trim_drop(&[1_000_000; 5]), 4);
+        assert_eq!(snap_trim_drop(&[2_000_000]), 0);
     }
 }
