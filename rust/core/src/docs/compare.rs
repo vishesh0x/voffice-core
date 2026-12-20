@@ -632,10 +632,10 @@ fn cleanup_segments(segs: Vec<Seg>, b: &str, tb: &[(usize, usize)]) -> Vec<Seg> 
         if s.eq && out.last().is_some_and(|l| !l.eq) && it.peek().is_some_and(|n| !n.eq)
             && span(b, tb, s.b0, s.b1).chars().all(char::is_whitespace)
         {
-            let next = it.next().unwrap();
-            let last = out.last_mut().unwrap();
-            last.a1 = next.a1;
-            last.b1 = next.b1;
+            if let (Some(next), Some(last)) = (it.next(), out.last_mut()) {
+                last.a1 = next.a1;
+                last.b1 = next.b1;
+            }
             continue;
         }
         out.push(s);
@@ -707,7 +707,9 @@ fn patience_anchors<T: Copy + Eq + Hash>(a: &[T], b: &[T]) -> Vec<(usize, usize)
         if pos == tails.len() { tails.push(k); } else { tails[pos] = k; }
     }
     let mut chain = Vec::with_capacity(tails.len());
-    let mut k = *tails.last().unwrap();
+    // `cands` is not empty, so the loop above pushed at least one tail.
+    let Some(&last) = tails.last() else { return chain };
+    let mut k = last;
     loop {
         chain.push(cands[k]);
         if prev[k] == usize::MAX { break; }

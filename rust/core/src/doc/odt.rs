@@ -786,7 +786,7 @@ fn reject_regions(root: &mut Node, regions: &[(String, bool, String)]) {
                     }
                 }
                 Item::Child(i) => {
-                    let mut c = children[i].take().expect("child taken once");
+                    let Some(mut c) = children.get_mut(i).and_then(Option::take) else { continue };
                     let id = c.attr("text:change-id").map(|v| v.to_string());
                     match (c.name.as_str(), id.as_deref()) {
                         ("text:change-start", Some(id)) if kind.get(id) == Some(&false) => *skipping = Some(id.to_string()),
@@ -1455,11 +1455,7 @@ impl<'a> Reader<'a> {
                 r.resize(cols, String::new());
                 r
             }).collect();
-            let widths = if widths.len() == cols && widths.iter().all(|w| w.is_some()) {
-                Some(widths.into_iter().map(|w| w.unwrap()).collect())
-            } else {
-                None
-            };
+            let widths = if widths.len() == cols { widths.into_iter().collect::<Option<Vec<_>>>() } else { None };
             let mut td = Table::new(padded, lines, widths);
             td.rich = rich;
             td.spans = spans;
@@ -2642,17 +2638,19 @@ pub fn write_package(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let deflated = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    // Writing to memory fails only for a name the zip format refuses (a second part with the same name): that part is
+    // left out, the way the readers keep only the first part of a name.
     if let Some((_, mb)) = entries.iter().find(|(k, _)| k == "mimetype") {
-        z.start_file("mimetype", stored).expect("zip write");
-        z.write_all(mb).expect("zip write");
-    }
-    for (k, v) in entries {
-        if k != "mimetype" {
-            z.start_file(k, deflated).expect("zip write");
-            z.write_all(v).expect("zip write");
+        if z.start_file("mimetype", stored).is_ok() {
+            let _ = z.write_all(mb);
         }
     }
-    z.finish().expect("zip write").into_inner()
+    for (k, v) in entries {
+        if k != "mimetype" && z.start_file(k, deflated).is_ok() {
+            let _ = z.write_all(v);
+        }
+    }
+    z.finish().map(Cursor::into_inner).unwrap_or_default()
 }
 
 fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, pictures: &[(String, Vec<u8>)]) -> Vec<u8> {

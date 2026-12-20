@@ -2708,7 +2708,7 @@ impl DeckEditor for PptxDoc {
                 .map_or(0, |i| i + 1);
             sp_pr.insert(at, Node::new("a:ln", &[]));
         }
-        let ln = sp_pr.child_mut("a:ln").unwrap();
+        let Some(ln) = sp_pr.child_mut("a:ln") else { return };
         ln.retain_children(|c| c.name != "a:headEnd" && c.name != "a:tailEnd");
         let names = ["none", "triangle", "stealth", "diamond", "oval", "arrow"];
         let at = ln.children.iter().position(|c| c.name == "a:extLst").unwrap_or(ln.children.len());
@@ -2817,7 +2817,7 @@ impl DeckEditor for PptxDoc {
         let tree = self.tree_of_mut(slide)?;
         // The group goes where the last grouped node was: insert it after that node, then take the
         // grouped nodes out (the group itself stays).
-        let last_id = id_of(nodes.last().unwrap());
+        let last_id = nodes.last().and_then(id_of);
         let at = tree
             .children
             .iter()
@@ -3046,7 +3046,7 @@ impl DeckEditor for PptxDoc {
         let mut new_tbl = t.clone();
         if !merged {
             // columns: drop the extra, copy the last; the table keeps its width
-            let grid = new_tbl.child_mut("a:tblGrid").unwrap();
+            let Some(grid) = new_tbl.child_mut("a:tblGrid") else { return false };
             let cols: Vec<Node> = grid.kids("a:gridCol").cloned().collect();
             let total: i64 = cols.iter().filter_map(|col| col.attr("w").and_then(|v| v.parse::<i64>().ok())).sum();
             let total = if total > 0 { total } else { (self.w_e * 0.8) as i64 };
@@ -3061,7 +3061,8 @@ impl DeckEditor for PptxDoc {
             let keep: Vec<Node> = new_tbl.children.iter().filter(|ch| ch.name != "a:tr").cloned().collect();
             let mut new_rows: Vec<Node> = Vec::new();
             for ri in 0..r {
-                let src = rows.get(ri).cloned().unwrap_or_else(|| rows.last().unwrap().clone());
+                // A table with no rows has nothing to copy a new row from.
+                let Some(src) = rows.get(ri).or(rows.last()).cloned() else { return false };
                 let tcs: Vec<Node> = src.kids("a:tc").cloned().collect();
                 let mut out = src.clone();
                 out.children.clear();
@@ -3538,7 +3539,7 @@ impl DeckEditor for PptxDoc {
                 if r.child("a:rPr").is_none() {
                     r.insert(0, Node::new("a:rPr", &[("lang", "en-US")]));
                 }
-                let rpr = r.child_mut("a:rPr").unwrap();
+                let Some(rpr) = r.child_mut("a:rPr") else { continue };
                 if let Some(b) = f.bold {
                     rpr.set_attr("b", Some(if b { "1" } else { "0" }));
                 }
@@ -3564,7 +3565,7 @@ impl DeckEditor for PptxDoc {
                     if r.child("a:rPr").is_none() {
                         r.insert(0, Node::new("a:rPr", &[("lang", "en-US")]));
                     }
-                    let rpr = r.child_mut("a:rPr").unwrap();
+                    let Some(rpr) = r.child_mut("a:rPr") else { continue };
                     rpr.retain_children(|c| c.name != "a:latin" && c.name != "a:cs");
                     // a:latin comes after the fills and effects, before ea / cs / sym / links
                     let at = rpr
@@ -3577,10 +3578,7 @@ impl DeckEditor for PptxDoc {
                 }
             }
             if f.align.is_some() || f.level.is_some() || f.list.is_some() || f.spacing.is_some() {
-                if p.child("a:pPr").is_none() {
-                    p.insert(0, Node::new("a:pPr", &[]));
-                }
-                let ppr = p.child_mut("a:pPr").unwrap();
+                let ppr = p.child_or_insert(0, "a:pPr");
                 if let Some(align) = f.align {
                     ppr.set_attr("algn", Some(match align {
                         1 => "ctr",
@@ -3707,10 +3705,7 @@ impl DeckEditor for PptxDoc {
                 None
             }
             if let Some(body) = find_body(&mut root) {
-                if body.child("p:txBody").is_none() {
-                    body.add(Node::new("p:txBody", &[]));
-                }
-                let tx = body.child_mut("p:txBody").unwrap();
+                let tx = body.child_or_add("p:txBody");
                 tx.retain_children(|c| c.name != "a:p");
                 if tx.child("a:bodyPr").is_none() {
                     tx.insert(0, Node::new("a:bodyPr", &[]));
@@ -4318,7 +4313,7 @@ impl DeckEditor for PptxDoc {
                     let extra = template
                         .clone()
                         .unwrap_or_else(|| parse_frag(&format!("<c:ser><c:idx val=\"{i}\"/><c:order val=\"{i}\"/></c:ser>")));
-                    let host_idx = plot.children.iter().position(|c| chart_types.contains(&c.name.as_str())).unwrap();
+                    let Some(host_idx) = plot.children.iter().position(|c| chart_types.contains(&c.name.as_str())) else { return false };
                     let host = &mut plot.children[host_idx];
                     let at = host
                         .children
@@ -4338,7 +4333,7 @@ impl DeckEditor for PptxDoc {
         }
         // Title: set, make or remove, with autoTitleDeleted saying which.
         let t = title.trim().to_string();
-        let chart_el = root.child_mut("c:chart").unwrap();
+        let Some(chart_el) = root.child_mut("c:chart") else { return false };
         chart_el.retain_children(|c| c.name != "c:title");
         if !t.is_empty() {
             chart_el.insert(
@@ -4670,11 +4665,8 @@ impl DeckEditor for PptxDoc {
             return false;
         }
         let mut new_tbl = t.clone();
-        if new_tbl.child("a:tblPr").is_none() {
-            new_tbl.insert(0, Node::new("a:tblPr", &[]));
-        }
         {
-            let pr = new_tbl.child_mut("a:tblPr").unwrap();
+            let pr = new_tbl.child_or_insert(0, "a:tblPr");
             pr.retain_children(|c| c.name != "a:tableStyleId");
             if style == "none" {
                 pr.set_attr("firstRow", None);
@@ -4933,7 +4925,7 @@ fn set_cell_text(tc: &mut Node, text: &str) {
         body.add(Node::new("a:lstStyle", &[]));
         tc.insert(0, body);
     }
-    let body = tc.child_mut("a:txBody").unwrap();
+    let Some(body) = tc.child_mut("a:txBody") else { return };
     let p0 = body.child("a:p").cloned();
     let p_pr = p0.as_ref().and_then(|p| p.child("a:pPr")).cloned();
     let r_pr = p0
@@ -4991,7 +4983,7 @@ fn set_fill_node(n: &mut Node, color: Option<i32>) {
         let at = n.children.iter().position(|c| c.name.starts_with("p:nv")).map_or(0, |i| i + 1);
         n.insert(at, Node::new("p:spPr", &[]));
     }
-    let sp_pr = n.child_mut("p:spPr").unwrap();
+    let Some(sp_pr) = n.child_mut("p:spPr") else { return };
     sp_pr.retain_children(|c| !FILLS.contains(&c.name.as_str()));
     let at = sp_pr
         .children
@@ -5300,7 +5292,9 @@ impl PptxDoc {
                 let at = n.children.iter().position(|c| c.name.starts_with("p:nv")).map_or(0, |i| i + 1);
                 n.insert(at, Node::new(holder_name, &[]));
             }
-            n.child_mut(holder_name).unwrap().insert(0, xf);
+            if let Some(holder) = n.child_mut(holder_name) {
+                holder.insert(0, xf);
+            }
         }
         true
     }
@@ -5698,8 +5692,8 @@ impl PptxDoc {
             y0,
             (x1 - x0).max(0.001),
             (y1 - y0).max(0.001),
-            Some(pts.last().unwrap().0 < pts.first().unwrap().0),
-            Some(pts.last().unwrap().1 < pts.first().unwrap().1),
+            pts.last().zip(pts.first()).map(|(l, f)| l.0 < f.0),
+            pts.last().zip(pts.first()).map(|(l, f)| l.1 < f.1),
         );
         // The elbow sits where the route turns: bentConnector3's adj1 is that x as a fraction of the width.
         if pts.len() >= 3 && x1 > x0 {
@@ -5707,10 +5701,7 @@ impl PptxDoc {
                 if let Some(geom) = n.child_mut("p:spPr").and_then(|p| p.child_mut("a:prstGeom")) {
                     if geom.attr("prst").is_some_and(|p| p.starts_with("bentConnector")) {
                         let adj = (((pts[1].0 - x0) / (x1 - x0)).clamp(0.0, 1.0) * 100000.0) as i32;
-                        if geom.child("a:avLst").is_none() {
-                            geom.add(Node::new("a:avLst", &[]));
-                        }
-                        let av = geom.child_mut("a:avLst").unwrap();
+                        let av = geom.child_or_add("a:avLst");
                         av.retain_children(|c| !(c.name == "a:gd" && c.attr("name") == Some("adj1")));
                         av.insert(0, Node::new("a:gd", &[("name", "adj1"), ("fmla", &format!("val {adj}"))]));
                     }
@@ -6113,7 +6104,7 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
             sb.push_str("<p:nextCondLst><p:cond evt=\"onNext\" delay=\"0\"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>");
             for (i, sh) in &media_shapes {
                 let spid = i + 2;
-                let tag = if sh.media.as_ref().unwrap().kind == media::AUDIO { "p:audio" } else { "p:video" };
+                let tag = if sh.media.as_ref().is_some_and(|m| m.kind == media::AUDIO) { "p:audio" } else { "p:video" };
                 sb.push_str(&format!(
                     "<p:par><p:cTn id=\"{}\" fill=\"hold\"><p:stCondLst><p:cond delay=\"indefinite\" evt=\"onClick\"><p:tgtEl><p:spTgt spid=\"{spid}\"/></p:tgtEl></p:cond></p:stCondLst><p:childTnLst>",
                     nid()

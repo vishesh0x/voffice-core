@@ -65,7 +65,7 @@ impl MotionPath {
             return Self::from_points(points, Join::Straight);
         }
         let mut kept: Vec<(f32, f32)> = points[..MAX_POINTS - 1].to_vec();
-        kept.push(*points.last().unwrap());
+        kept.extend(points.last().copied());
         Self::from_points(&kept, Join::Straight)
     }
 
@@ -104,7 +104,7 @@ impl MotionPath {
 
     /// Where the path ends, relative to the start.
     pub fn end(&self) -> (f32, f32) {
-        *self.points().last().unwrap()
+        self.points().last().copied().unwrap_or((0.0, 0.0))
     }
 
     /// The path flattened to a polyline (an arc becomes 24 segments), for length and sampling.
@@ -147,7 +147,7 @@ impl MotionPath {
             }
             want -= seg;
         }
-        *line.last().unwrap()
+        line.last().copied().unwrap_or((0.0, 0.0))
     }
 
     /// `n + 1` evenly spaced (by arc length) points along the path, start and end included.

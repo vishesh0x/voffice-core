@@ -1,5 +1,9 @@
 //! Kotlin-facing API (generated with UniFFI). Thin wrappers only: all logic lives in `documents-core`.
 
+// No unwrap() or expect() outside the tests: a hostile file must give an error, not a panic. CI runs clippy with
+// these lints (see .github/workflows/ci.yml).
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
+
 use documents_core as core;
 use std::sync::{Arc, Mutex};
 

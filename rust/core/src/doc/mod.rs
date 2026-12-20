@@ -52,7 +52,7 @@ impl PStyle {
     }
 
     pub fn index(self) -> u8 {
-        PStyle::ALL.iter().position(|&s| s == self).unwrap() as u8
+        PStyle::ALL.iter().position(|&s| s == self).unwrap_or(0) as u8
     }
 
     pub fn from_index(i: u8) -> PStyle {

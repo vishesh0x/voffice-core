@@ -567,8 +567,8 @@ pub(crate) fn srgb_icc_profile() -> Vec<u8> {
     put(76, &s15_fixed16(0.8249));
     put(80, b"voff"); // creator
     put(128, &(tag_count as u32).to_be_bytes());
-    let trc_offset = *offsets.last().unwrap();
-    let trc_size = tags.last().unwrap().1.len();
+    let trc_offset = offsets.last().copied().unwrap_or(0);
+    let trc_size = tags.last().map_or(0, |t| t.1.len());
     let entries: Vec<(&[u8; 4], usize, usize)> = tags
         .iter()
         .zip(&offsets)

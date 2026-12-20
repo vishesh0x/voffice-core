@@ -5,6 +5,10 @@
 //! its quirks, so both can be run against the same test cases (see `tests/engine.rs`); intentional differences
 //! are listed in `README.md`.
 
+// No unwrap() or expect() outside the tests: a hostile file must give an error, not a panic. CI runs clippy with
+// these lints (see .github/workflows/ci.yml).
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
+
 pub mod book;
 mod stack;
 pub mod core_more;

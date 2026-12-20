@@ -1665,8 +1665,10 @@ fn format_sections(code: &str) -> Vec<String> {
     let (mut quoted, mut esc) = (false, false);
     for ch in code.chars() {
         if esc {
-            out.last_mut().unwrap().push('\\');
-            out.last_mut().unwrap().push(ch);
+            if let Some(cur) = out.last_mut() {
+                cur.push('\\');
+                cur.push(ch);
+            }
             esc = false;
             continue;
         }
@@ -1674,10 +1676,12 @@ fn format_sections(code: &str) -> Vec<String> {
             '\\' if !quoted => esc = true,
             '"' => {
                 quoted = !quoted;
-                out.last_mut().unwrap().push(ch);
+                out.last_mut().map(|s| s.push(ch));
             }
             ';' if !quoted => out.push(String::new()),
-            _ => out.last_mut().unwrap().push(ch),
+            _ => {
+                out.last_mut().map(|s| s.push(ch));
+            }
         }
     }
     out

@@ -523,9 +523,11 @@ fn split_sections(code: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let (mut quoted, mut esc) = (false, false);
     for ch in code.chars() {
+        // `out` always has a section to write to: it starts with one and only grows.
+        let cur = out.len() - 1;
         if esc {
-            out.last_mut().unwrap().push('\\');
-            out.last_mut().unwrap().push(ch);
+            out[cur].push('\\');
+            out[cur].push(ch);
             esc = false;
             continue;
         }
@@ -533,14 +535,15 @@ fn split_sections(code: &str) -> Vec<String> {
             '\\' if !quoted => esc = true,
             '"' => {
                 quoted = !quoted;
-                out.last_mut().unwrap().push(ch);
+                out[cur].push(ch);
             }
             ';' if !quoted => out.push(String::new()),
-            _ => out.last_mut().unwrap().push(ch),
+            _ => out[cur].push(ch),
         }
     }
     if esc {
-        out.last_mut().unwrap().push('\\');
+        let cur = out.len() - 1;
+        out[cur].push('\\');
     }
     out
 }

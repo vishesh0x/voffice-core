@@ -206,8 +206,8 @@ pub fn set_outline(bytes: &[u8], marks: &[Bookmark]) -> Result<Vec<u8>, String> 
         outlines,
         Object::Dictionary(dictionary! {
             "Type" => "Outlines",
-            "First" => Object::Reference(ids[top[0]]),
-            "Last" => Object::Reference(ids[*top.last().unwrap()]),
+            "First" => Object::Reference(ids[top.first().copied().unwrap_or(0)]),
+            "Last" => Object::Reference(ids[top.last().copied().unwrap_or(0)]),
             "Count" => Object::Integer(marks.len() as i64),
         }),
     );

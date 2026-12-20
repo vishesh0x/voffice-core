@@ -1018,8 +1018,7 @@ pub fn md_inline(s: &str) -> Vec<Run> {
                     k += 1;
                 }
             }
-        } else if c == '[' && footnote_ref(&chars, k).is_some() {
-            let (n, len) = footnote_ref(&chars, k).unwrap();
+        } else if let Some((n, len)) = if c == '[' { footnote_ref(&chars, k) } else { None } {
             sb.push_str(&notes_sup(n));
             k += len;
         } else if c == '[' {
@@ -1283,7 +1282,7 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
     let footnotes = if defs.is_empty() {
         Vec::new()
     } else {
-        let max = *defs.keys().max().unwrap();
+        let max = defs.keys().max().copied().unwrap_or(0);
         (1..=max).map(|n| defs.get(&n).cloned().unwrap_or_default()).collect()
     };
     (out, footnotes)
@@ -1560,7 +1559,7 @@ pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
         fn shift(txt: &mut String, open: &mut Vec<&'static str>, want: &[&'static str]) {
             let keep = open.iter().zip(want).take_while(|(a, b)| a == b).count();
             while open.len() > keep {
-                txt.push_str(open.pop().unwrap());
+                txt.push_str(open.pop().unwrap_or_default());
             }
             for m in &want[keep..] {
                 txt.push_str(m);
@@ -2478,7 +2477,7 @@ pub fn clip_paste_plan(
             (writes, w, h)
         }
         1 => {
-            let cells = clip_parse(if own { own_text.unwrap() } else { text });
+            let cells = clip_parse(if own { own_text.unwrap_or(text) } else { text });
             paste_cells(&cells, r, c, &mut writes)
         }
         _ => {
@@ -2730,7 +2729,7 @@ pub fn rust_doc_plan(
     if trim_end && keep.iter().filter(|&&k| k).count() < n {
         let mut kept_idx: Vec<usize> = (0..n).filter(|&k| keep[k]).collect();
         while kept_idx.len() > 1 {
-            let last = *kept_idx.last().unwrap();
+            let Some(&last) = kept_idx.last() else { break };
             if text_empty.get(last).copied().unwrap_or(false)
                 && !is_block.get(last).copied().unwrap_or(false)
             {

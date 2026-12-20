@@ -252,7 +252,7 @@ pub fn date_value(text: &str, this_year: i64) -> Option<i64> {
     let mut cur = String::new();
     for ch in text.chars() {
         let kind = |c: char| if c.is_ascii_digit() { 1 } else if c.is_ascii_alphabetic() { 2 } else { 0 };
-        if kind(ch) == 0 || (!cur.is_empty() && kind(cur.chars().next().unwrap()) != kind(ch)) {
+        if kind(ch) == 0 || (!cur.is_empty() && cur.chars().next().map(kind) != Some(kind(ch))) {
             if !cur.is_empty() {
                 tokens.push(std::mem::take(&mut cur));
             }

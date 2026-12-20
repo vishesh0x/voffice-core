@@ -75,7 +75,7 @@ fn parse(code: &str) -> Vec<Section> {
     };
     while i < c.len() {
         let ch = c[i];
-        let s = out.last_mut().unwrap();
+        let Some(s) = out.last_mut() else { break };
         let run = |ch: char| c[i..].iter().take_while(|x| x.eq_ignore_ascii_case(&ch)).count();
         match ch {
             ';' => {

@@ -1187,7 +1187,11 @@ fn segments(p: &Node, path: &Option<Vec<usize>>) -> Vec<Seg> {
     ) {
         for item in &n.order {
             match item {
-                Item::Text(t) => groups.last_mut().unwrap().push((t.clone(), span)),
+                Item::Text(t) => {
+                    if let Some(g) = groups.last_mut() {
+                        g.push((t.clone(), span));
+                    }
+                }
                 Item::Child(i) => {
                     let Some(c) = n.children.get(*i) else { continue };
                     let cp = path.as_ref().map(|p| {
@@ -1209,7 +1213,9 @@ fn segments(p: &Node, path: &Option<Vec<usize>>) -> Vec<Seg> {
                             let mut holder = Node::new("text:p", &[]);
                             holder.children.push(c.clone());
                             rebuild_order(&mut holder);
-                            groups.last_mut().unwrap().push((plain(&holder), span));
+                            if let Some(g) = groups.last_mut() {
+                                g.push((plain(&holder), span));
+                            }
                         }
                         "text:note" | "office:annotation" => {}
                         _ => walk(c, &cp, span, spans, groups),
@@ -1218,7 +1224,9 @@ fn segments(p: &Node, path: &Option<Vec<usize>>) -> Vec<Seg> {
             }
         }
         if n.order.is_empty() && !n.text.is_empty() {
-            groups.last_mut().unwrap().push((n.text.clone(), span));
+            if let Some(g) = groups.last_mut() {
+                        g.push((n.text.clone(), span));
+                    }
         }
     }
     walk(p, path, None, &mut spans, &mut groups);
@@ -1822,8 +1830,13 @@ impl OdpDoc {
     }
 
     fn holder_mut(&mut self) -> &mut Node {
-        let path = self.holder_path.clone();
-        node_at_mut(&mut self.root, &path).expect("holder")
+        // A holder path that no longer points at a node falls back to the root, as holder() does.
+        let path = if node_at(&self.root, &self.holder_path).is_some() { self.holder_path.clone() } else { Vec::new() };
+        let mut n = &mut self.root;
+        for i in path {
+            n = &mut n.children[i];
+        }
+        n
     }
 
     /// Child indices of the pages inside the holder, in slide order.
@@ -2200,12 +2213,12 @@ impl OdpDoc {
         let cur = self.page(slide)?.attr("draw:style-name").map(|s| s.to_string());
         let shared = cur.as_deref().map(|cur| self.page_slots().iter().filter(|&&s| self.holder().children[s].attr("draw:style-name") == Some(cur)).count() > 1).unwrap_or(false);
         let existing = cur.as_deref().and_then(|name| self.style_node(Some(name))).cloned();
-        let name = if let (Some(_), Some(cur)) = (&existing, &cur) {
+        let name = if let (Some(existing), Some(cur)) = (&existing, &cur) {
             if !shared {
                 cur.clone()
             } else {
                 let name = self.fresh_style("VofDp");
-                let mut copy = existing.clone().unwrap();
+                let mut copy = existing.clone();
                 copy.set_attr("style:name", Some(&name));
                 if let Some(path) = self.styles_path() {
                     if let Some(styles) = node_at_mut(&mut self.root, &path) {
@@ -2239,10 +2252,7 @@ impl OdpDoc {
     fn set_page_props(&mut self, slide: i32, changes: &[(String, Option<String>)]) {
         let Some(name) = self.own_page_style(slide) else { return };
         let Some(st) = self.style_node_mut(&name) else { return };
-        if st.child("style:drawing-page-properties").is_none() {
-            st.add(Node::new("style:drawing-page-properties", &[]));
-        }
-        let props = st.child_mut("style:drawing-page-properties").unwrap();
+        let props = st.child_or_add("style:drawing-page-properties");
         for (k, v) in changes {
             props.set_attr(k, v.as_deref());
         }
@@ -2363,10 +2373,7 @@ fn look_odf(style: &ShapeStyle, gradient_name: &str) -> (Vec<(String, Option<Str
 
 /// Puts each definition into office:styles unless one of that name is there.
 fn add_defs(styles_root: &mut Node, defs: &[(String, String)]) {
-    if styles_root.child("office:styles").is_none() {
-        styles_root.insert(0, Node::new("office:styles", &[]));
-    }
-    let office = styles_root.child_mut("office:styles").unwrap();
+    let office = styles_root.child_or_insert(0, "office:styles");
     for (name, xml) in defs {
         let el = parse_fragment(xml);
         remove_children(office, false, |c| c.name == el.name && c.attr("draw:name") == Some(name.as_str()) && name.starts_with("Voffice"));
@@ -2558,34 +2565,30 @@ impl OdpDoc {
                 top_style = Some(item.style.clone());
             }
             // descend `level` nested lists under the top list, creating the way as needed
-            let mut holder = Node::new("holder", &[]);
-            set_children(&mut holder, std::mem::take(&mut out));
-            let mut list_path = vec![top.unwrap()];
-            for _ in 0..item.level {
-                let list = node_at_mut(&mut holder, &list_path).unwrap();
-                let li_idx = match list.children.iter().rposition(|c| c.name == "text:list-item") {
+            // The last child with this name, appended when there is none.
+            fn last_or_add<'a>(n: &'a mut Node, name: &str) -> &'a mut Node {
+                let i = match n.children.iter().rposition(|c| c.name == name) {
                     Some(i) => i,
                     None => {
-                        list.add(Node::new("text:list-item", &[]));
-                        list.children.len() - 1
+                        n.add(Node::new(name, &[]));
+                        n.children.len() - 1
                     }
                 };
-                list_path.push(li_idx);
-                let li = node_at_mut(&mut holder, &list_path).unwrap();
-                let sub_idx = match li.children.iter().rposition(|c| c.name == "text:list") {
-                    Some(i) => i,
-                    None => {
-                        li.add(Node::new("text:list", &[]));
-                        li.children.len() - 1
-                    }
-                };
-                list_path.push(sub_idx);
+                &mut n.children[i]
             }
-            let list = node_at_mut(&mut holder, &list_path).unwrap();
             let mut li = Node::new("text:list-item", &[]);
             li.add(item.p);
-            list.add(li);
-            out = holder.children;
+            match top.and_then(|t| out.get_mut(t)) {
+                Some(top_list) => {
+                    let mut list = top_list;
+                    for _ in 0..item.level {
+                        let item_node = last_or_add(list, "text:list-item");
+                        list = last_or_add(item_node, "text:list");
+                    }
+                    list.add(li);
+                }
+                None => out.push(li),
+            }
         }
         if let Some(box_node) = node_at_mut(&mut self.root, &box_path) {
             let at = box_node
@@ -2726,12 +2729,13 @@ impl OdpDoc {
             return false;
         }
         let (pw, ph) = (self.page_w, self.page_h);
+        let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else { return false };
         if let Some(page) = self.page_mut(slide) {
             if let Some(n) = page.children.get_mut(index) {
-                n.set_attr("svg:x1", Some(&cm(pts.first().unwrap().0 * pw)));
-                n.set_attr("svg:y1", Some(&cm(pts.first().unwrap().1 * ph)));
-                n.set_attr("svg:x2", Some(&cm(pts.last().unwrap().0 * pw)));
-                n.set_attr("svg:y2", Some(&cm(pts.last().unwrap().1 * ph)));
+                n.set_attr("svg:x1", Some(&cm(first.0 * pw)));
+                n.set_attr("svg:y1", Some(&cm(first.1 * ph)));
+                n.set_attr("svg:x2", Some(&cm(last.0 * pw)));
+                n.set_attr("svg:y2", Some(&cm(last.1 * ph)));
             }
         }
         true
@@ -3397,7 +3401,7 @@ impl DeckEditor for OdpDoc {
             return false;
         }
         let src_idx = after.clamp(0, count as i32 - 1);
-        let src = self.page(src_idx).cloned().unwrap();
+        let Some(src) = self.page(src_idx).cloned() else { return false };
         let names: HashSet<String> = self
             .page_slots()
             .iter()
@@ -3469,7 +3473,7 @@ impl DeckEditor for OdpDoc {
             let span_path: Vec<usize> = if node.name == "text:span" {
                 path.clone()
             } else {
-                let p = node_at(&self.root, &p_path).cloned().unwrap();
+                let Some(p) = node_at(&self.root, &p_path).cloned() else { return };
                 let spans: Vec<usize> = p.children.iter().enumerate().filter(|(_, c)| c.name == "text:span").map(|(i, _)| i).collect();
                 if spans.len() == 1 {
                     let mut sp = p_path.clone();
@@ -3624,10 +3628,7 @@ impl DeckEditor for OdpDoc {
         let paras: Vec<Node> = text.trim_end().lines().map(|l| text_el("text:p", &[], l)).collect();
         let paras = if paras.is_empty() { vec![text_el("text:p", &[], "")] } else { paras };
         let Some(page) = self.page_mut(slide) else { return };
-        if page.child("presentation:notes").is_none() {
-            page.add(Node::new("presentation:notes", &[]));
-        }
-        let notes = page.child_mut("presentation:notes").unwrap();
+        let notes = page.child_or_add("presentation:notes");
         let frame_idx = match notes.all("draw:frame").into_iter().position(|f| f.attr("presentation:class") == Some("notes")) {
             Some(_) => {
                 // find its path under notes
@@ -3896,10 +3897,15 @@ impl DeckEditor for OdpDoc {
                     None => {
                         let tr = Node::new("anim:par", &[("presentation:node-type", "timing-root")]);
                         match page.children.iter().position(|c| c.name == "presentation:notes") {
-                            Some(notes) => page.insert(notes, tr),
-                            None => page.add(tr),
+                            Some(notes) => {
+                                page.insert(notes, tr);
+                                notes
+                            }
+                            None => {
+                                page.add(tr);
+                                page.children.len() - 1
+                            }
                         }
-                        page.children.iter().position(|c| c.name == "anim:par" && c.attr("presentation:node-type") == Some("timing-root")).unwrap()
                     }
                 };
                 page.children[idx].add(seq);
@@ -4059,7 +4065,7 @@ impl DeckEditor for OdpDoc {
         if rows.is_empty() {
             return false;
         }
-        let frame = self.page(slide).map(|p| p.children[frame_idx].clone()).unwrap();
+        let Some(frame) = self.page(slide).and_then(|p| p.children.get(frame_idx)).cloned() else { return false };
         let mut table = t;
         if !merged_in(&table) {
             let r = cells.len();
@@ -4098,7 +4104,8 @@ impl DeckEditor for OdpDoc {
             }
             let new_rows: Vec<Node> = (0..r)
                 .map(|ri| {
-                    let src = rows.get(ri).unwrap_or_else(|| rows.last().unwrap());
+                    // `rows` is not empty: set_table returned above when it was.
+                    let src = &rows[ri.min(rows.len() - 1)];
                     let tcs: Vec<Node> = src.kids("table:table-cell").cloned().collect();
                     let mut out = Node::new(&src.name, &[]);
                     out.attrs = src.attrs.clone();
@@ -4129,8 +4136,7 @@ impl DeckEditor for OdpDoc {
                 })
                 .collect();
             insert_children(&mut table, at, new_rows);
-            if hs.iter().all(|h| h.is_some()) {
-                let total: f32 = hs.iter().map(|h| h.unwrap()).sum();
+            if let Some(total) = hs.iter().copied().sum::<Option<f32>>() {
                 if let Some(page) = self.page_mut(slide) {
                     page.children[frame_idx].set_attr("svg:height", Some(&cm(total)));
                 }
@@ -4376,7 +4382,7 @@ impl DeckEditor for OdpDoc {
         let mut g = Node::new("draw:g", &[("draw:name", &format!("Voffice group {id}"))]);
         set_children(&mut g, nodes);
         if let Some(page) = self.page_mut(slide) {
-            let at = idx.last().unwrap() + 1;
+            let at = idx.last().map_or(0, |i| i + 1);
             page.insert(at, g);
             // remove the originals (now shifted by the insert when they were before it)
             let mut remove: Vec<usize> = idx.clone();
@@ -4542,10 +4548,7 @@ impl DeckEditor for OdpDoc {
                         .unwrap_or(false)
                 }) {
                     if let Some(dp) = node_at_mut(st, dp_path) {
-                        if dp.child("style:drawing-page-properties").is_none() {
-                            dp.add(Node::new("style:drawing-page-properties", &[]));
-                        }
-                        let pr = dp.child_mut("style:drawing-page-properties").unwrap();
+                        let pr = dp.child_or_add("style:drawing-page-properties");
                         pr.attrs.retain(|(k, _)| !BG_KEYS.contains(&k.as_str()));
                         pr.set_attr("draw:fill", Some("solid"));
                         pr.set_attr("draw:fill-color", Some(&lt));
@@ -4559,10 +4562,7 @@ impl DeckEditor for OdpDoc {
                 }
                 let name = node_at(st, p).and_then(|s| s.attr("style:name")).unwrap_or("").to_string();
                 if let Some(ps) = node_at_mut(st, p) {
-                    if ps.child("style:text-properties").is_none() {
-                        ps.add(Node::new("style:text-properties", &[]));
-                    }
-                    let tp = ps.child_mut("style:text-properties").unwrap();
+                    let tp = ps.child_or_add("style:text-properties");
                     tp.set_attr("style:font-name", None);
                     tp.set_attr("fo:color", Some(&dk));
                     let font = if name.to_lowercase().contains("title") { &theme.major_font } else { &theme.minor_font };
@@ -4595,10 +4595,7 @@ impl DeckEditor for OdpDoc {
                 let name = node_at(st, &p).and_then(|l| l.attr("style:name")).map(|s| s.to_string());
                 if name.map(|n| used.contains(&n)).unwrap_or(false) {
                     if let Some(pl) = node_at_mut(st, &p) {
-                        if pl.child("style:page-layout-properties").is_none() {
-                            pl.add(Node::new("style:page-layout-properties", &[]));
-                        }
-                        let pr = pl.child_mut("style:page-layout-properties").unwrap();
+                        let pr = pl.child_or_add("style:page-layout-properties");
                         for (k, v) in &page_props {
                             pr.set_attr(k, Some(v));
                         }
@@ -5505,12 +5502,12 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
                 let start_ref = conn
                     .and_then(|c| c.start_id)
                     .and_then(|id| key_to_index.get(&id))
-                    .map(|idx| format!(" draw:start-shape=\"shape{}\" draw:start-glue-point=\"{}\"", idx + 1, connectors::site_of(conn.unwrap().start_side)))
+                    .map(|idx| format!(" draw:start-shape=\"shape{}\" draw:start-glue-point=\"{}\"", idx + 1, connectors::site_of(conn.map_or(1, |c| c.start_side))))
                     .unwrap_or_default();
                 let end_ref = conn
                     .and_then(|c| c.end_id)
                     .and_then(|id| key_to_index.get(&id))
-                    .map(|idx| format!(" draw:end-shape=\"shape{}\" draw:end-glue-point=\"{}\"", idx + 1, connectors::site_of(conn.unwrap().end_side)))
+                    .map(|idx| format!(" draw:end-shape=\"shape{}\" draw:end-glue-point=\"{}\"", idx + 1, connectors::site_of(conn.map_or(3, |c| c.end_side))))
                     .unwrap_or_default();
                 let tag = if conn.is_some() { "draw:connector" } else { "draw:line" };
                 let ty = if conn.is_some() {

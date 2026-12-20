@@ -87,7 +87,7 @@ fn kt_float(v: f32) -> String {
     if a != 0.0 && !(1e-3..1e7).contains(&a) {
         // Rust {:e} gives e.g. "1.5e7" / "1e-4"; Java wants "1.5E7" / "1.0E-4".
         let s = format!("{v:e}");
-        let (m, e) = s.split_once('e').unwrap();
+        let (m, e) = s.split_once('e').unwrap_or((s.as_str(), "0"));
         let m = if m.contains('.') { m.to_string() } else { format!("{m}.0") };
         return format!("{m}E{e}");
     }
@@ -690,7 +690,7 @@ pub fn html_write(doc: &Doc, title: &str) -> String {
     let mut open: Vec<&str> = Vec::new();
     fn close_lists(sb: &mut String, open: &mut Vec<&str>, to: usize) {
         while open.len() > to {
-            let tag = open.pop().unwrap();
+            let Some(tag) = open.pop() else { break };
             sb.push_str(&format!("</li></{tag}>"));
         }
     }
@@ -1945,8 +1945,8 @@ pub fn flat_odf_package(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> 
             let gt = after + xml[after..].find('>')?;
             let attrs = xml[after..gt].strip_suffix('/').unwrap_or(&xml[after..gt]);
             let mut j = gt + 1;
-            while j < xml.len() && regex_space(xml[j..].chars().next().unwrap()) {
-                j += xml[j..].chars().next().unwrap().len_utf8();
+            while let Some(ch) = xml[j..].chars().next().filter(|&c| regex_space(c)) {
+                j += ch.len_utf8();
             }
             let data_start = j + "<office:binary-data>".len();
             if !xml[j..].starts_with("<office:binary-data>") {
@@ -1998,12 +1998,14 @@ pub fn flat_odf_package(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> 
         let Some(tag_end) = xml[o..].find('>').map(|p| o + p) else { break };
         let close = xml[tag_end..].find("</draw:object>").map(|p| tag_end + p);
         let inner = xml[tag_end..].find("<office:document").map(|p| tag_end + p);
-        if xml.as_bytes()[tag_end - 1] == b'/' || close.is_none() || inner.is_none() || inner > close {
-            body.push_str(&xml[pos..=tag_end]);
-            pos = tag_end + 1;
-            continue;
-        }
-        let inner = inner.unwrap();
+        let inner = match inner {
+            Some(inner) if xml.as_bytes()[tag_end - 1] != b'/' && close.is_some() && Some(inner) <= close => inner,
+            _ => {
+                body.push_str(&xml[pos..=tag_end]);
+                pos = tag_end + 1;
+                continue;
+            }
+        };
         let Some(doc_end) = flat_matching_end(&xml, inner) else { break };
         objects += 1;
         let name = format!("Object {objects}");
@@ -2021,7 +2023,7 @@ pub fn flat_odf_package(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> 
     for (name, _) in &out.entries {
         if name.starts_with("Object ") && name.ends_with("/content.xml") {
             manifest.push_str(&format!("<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"application/vnd.oasis.opendocument.chart\"/>",
-                name.strip_suffix("content.xml").unwrap()));
+                name.strip_suffix("content.xml").unwrap_or(name)));
         }
     }
     for (name, _) in &out.entries {
@@ -2063,17 +2065,20 @@ pub fn decode_formula_values(buf: &[u8]) -> Result<Vec<FormulaValue>, String> {
         *pos += n;
         Ok(s)
     }
+    fn take_n<const N: usize>(buf: &[u8], pos: &mut usize) -> Result<[u8; N], String> {
+        take(buf, pos, N)?.try_into().map_err(|_| "Truncated formula values".to_string())
+    }
     let mut pos = 0usize;
     let mut out = Vec::new();
     while pos < buf.len() {
-        let row = i32::from_le_bytes(take(buf, &mut pos, 4)?.try_into().unwrap());
-        let col = i32::from_le_bytes(take(buf, &mut pos, 4)?.try_into().unwrap());
+        let row = i32::from_le_bytes(take_n(buf, &mut pos)?);
+        let col = i32::from_le_bytes(take_n(buf, &mut pos)?);
         let tag = take(buf, &mut pos, 1)?[0] as i8;
         let mut value = FormulaValue { row, col, kind: tag as i32, num: 0.0, text: String::new(), flag: false };
         match tag {
-            0 => value.num = f64::from_le_bytes(take(buf, &mut pos, 8)?.try_into().unwrap()),
+            0 => value.num = f64::from_le_bytes(take_n(buf, &mut pos)?),
             1 | 3 => {
-                let len = i32::from_le_bytes(take(buf, &mut pos, 4)?.try_into().unwrap());
+                let len = i32::from_le_bytes(take_n(buf, &mut pos)?);
                 if len < 0 {
                     return Err("Truncated formula values".into());
                 }

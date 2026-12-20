@@ -93,7 +93,7 @@ impl Comp {
         while self.eat('|') {
             alts.push(self.seq(f)?);
         }
-        Ok(if alts.len() == 1 { alts.pop().unwrap() } else { Node::Alt(alts) })
+        Ok(if alts.len() == 1 { alts.remove(0) } else { Node::Alt(alts) })
     }
 
     fn seq(&mut self, f: &mut Flags) -> CR<Node> {
@@ -116,7 +116,7 @@ impl Comp {
             let atom = self.quant(atom)?;
             out.push(atom);
         }
-        Ok(if out.len() == 1 { out.pop().unwrap() } else { Node::Seq(out) })
+        Ok(if out.len() == 1 { out.remove(0) } else { Node::Seq(out) })
     }
 
     fn number(&mut self) -> Option<u32> {

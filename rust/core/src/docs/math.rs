@@ -464,7 +464,7 @@ fn has_text(n: &MathNode, depth: usize) -> bool {
 
 fn row(mut v: Vec<MathNode>) -> MathNode {
     if v.len() == 1 {
-        v.pop().unwrap()
+        v.remove(0)
     } else {
         MathNode::Row(v)
     }
@@ -492,7 +492,7 @@ fn items_of(n: &MathNode) -> &[MathNode] {
 fn make_fenced(open: String, close: String, body: MathNode) -> MathNode {
     match body {
         MathNode::Matrix { kind: MatrixKind::Plain, rows } if MatrixKind::from_delims(&open, &close).is_some() => {
-            MathNode::Matrix { kind: MatrixKind::from_delims(&open, &close).unwrap(), rows }
+            MathNode::Matrix { kind: MatrixKind::from_delims(&open, &close).unwrap_or(MatrixKind::Plain), rows }
         }
         body => MathNode::Fenced { open, close, body: Box::new(body) },
     }
@@ -1133,10 +1133,16 @@ impl ScriptState {
                 }
                 if (is_sup && self.prime) || self.chain >= 3 {
                     if is_sup {
-                        sup = Some(Box::new(concat(*sup.unwrap(), arg)));
+                        sup = Some(Box::new(match sup {
+                            Some(s) => concat(*s, arg),
+                            None => arg,
+                        }));
                         self.prime = self.prime && is_prime;
                     } else {
-                        sub = Some(Box::new(concat(*sub.unwrap(), arg)));
+                        sub = Some(Box::new(match sub {
+                            Some(s) => concat(*s, arg),
+                            None => arg,
+                        }));
                     }
                     return MathNode::Scripts { base: b, sub, sup };
                 }

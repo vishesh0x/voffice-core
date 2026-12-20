@@ -361,7 +361,7 @@ fn detect_rows(ink: &[bool], w: usize, h: usize, m: f64) -> Vec<RuleLine> {
     for cand in cands {
         let mut best: Option<(usize, i32)> = None;
         for (i, cl) in clusters.iter().enumerate() {
-            let last = cl.rows.last().unwrap();
+            let Some(last) = cl.rows.last() else { continue };
             if cand.pos - last.pos > 2 || cand.pos < last.pos {
                 continue;
             }
@@ -382,8 +382,7 @@ fn detect_rows(ink: &[bool], w: usize, h: usize, m: f64) -> Vec<RuleLine> {
     };
     let mut lines: Vec<RuleLine> = Vec::new();
     for cl in clusters {
-        let first = cl.rows.first().unwrap().pos;
-        let last = cl.rows.last().unwrap().pos;
+        let (Some(first), Some(last)) = (cl.rows.first().map(|r| r.pos), cl.rows.last().map(|r| r.pos)) else { continue };
         let thickness = last - first + 1;
         if thickness > max_thick {
             continue; // a shaded band, a photo, a shadow edge: not a rule

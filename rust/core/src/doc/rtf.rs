@@ -242,7 +242,7 @@ fn cp1252(b: u8) -> char {
         0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178,
     ];
     if (0x80..0xA0).contains(&b) {
-        char::from_u32(HI[(b - 0x80) as usize] as u32).unwrap()
+        char::from_u32(HI[(b - 0x80) as usize] as u32).unwrap_or('\u{FFFD}')
     } else {
         b as char
     }
@@ -1265,10 +1265,10 @@ pub fn write(m0: &Doc) -> Vec<u8> {
                 g.push_str(&format!("\\fs{}", kt::round(r.size * 2.0)));
             }
             if r.color != 0 {
-                g.push_str(&format!("\\cf{}", color_list.iter().position(|&x| x == r.color).unwrap()));
+                g.push_str(&format!("\\cf{}", color_list.iter().position(|&x| x == r.color).unwrap_or(0)));
             }
             if r.hl != 0 {
-                g.push_str(&format!("\\highlight{}", color_list.iter().position(|&x| x == r.hl).unwrap()));
+                g.push_str(&format!("\\highlight{}", color_list.iter().position(|&x| x == r.hl).unwrap_or(0)));
             }
             if r.va == 1 {
                 g.push_str("\\super");

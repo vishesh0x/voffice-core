@@ -10,7 +10,7 @@ pub fn col_name(c: u32) -> String {
         n = (n - 1) / 26;
     }
     out.reverse();
-    String::from_utf8(out).unwrap()
+    out.into_iter().map(char::from).collect()
 }
 
 /// Column letters -> 0-based index. Letters must be A-Z (case-insensitive); other characters are ignored like the Kotlin version never produces them.

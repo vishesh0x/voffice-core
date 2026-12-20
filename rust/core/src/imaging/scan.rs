@@ -18,12 +18,12 @@ fn max_cos(p: &[Pt]) -> f64 {
 }
 
 fn order(p: &[Pt]) -> Quad {
-    let f = |q: Pt| (q.0 as f64, q.1 as f64);
-    let tl = p.iter().min_by_key(|q| q.0 + q.1).unwrap();
-    let br = p.iter().max_by_key(|q| q.0 + q.1).unwrap();
-    let tr = p.iter().min_by_key(|q| q.1 - q.0).unwrap();
-    let bl = p.iter().max_by_key(|q| q.1 - q.0).unwrap();
-    [f(*tl), f(*tr), f(*br), f(*bl)]
+    let f = |q: Option<&Pt>| q.map_or((0.0, 0.0), |q| (q.0 as f64, q.1 as f64));
+    let tl = p.iter().min_by_key(|q| q.0 + q.1);
+    let br = p.iter().max_by_key(|q| q.0 + q.1);
+    let tr = p.iter().min_by_key(|q| q.1 - q.0);
+    let bl = p.iter().max_by_key(|q| q.1 - q.0);
+    [f(tl), f(tr), f(br), f(bl)]
 }
 
 /// The largest convex, nearly right-angled quadrilateral found by several edge and brightness passes: the page.

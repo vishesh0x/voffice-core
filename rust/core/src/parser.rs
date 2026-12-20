@@ -492,7 +492,9 @@ impl<'a> Parser<'a> {
                 _ => return err("#ERR!"),
             };
             let v = if self.peek(&["%"]).is_some() { self.i += 1; Val::Num(Self::num(&v)? / 100.0) } else { v };
-            rows.last_mut().unwrap().push(v);
+            if let Some(row) = rows.last_mut() {
+                row.push(v);
+            }
             match self.peek(&[",", ";", "}"]) {
                 Some(",") => self.i += 1,
                 Some(";") => { self.i += 1; rows.push(Vec::new()); }
@@ -772,7 +774,7 @@ impl<'a> Parser<'a> {
             self.i += 1;
         }
         let w: String = self.s[st..self.i].iter().collect();
-        if w.is_empty() || !w.chars().next().unwrap().is_alphabetic() && !w.starts_with('_') {
+        if w.is_empty() || !w.chars().next().is_some_and(char::is_alphabetic) && !w.starts_with('_') {
             return err("#ERR!");
         }
         Ok(w)

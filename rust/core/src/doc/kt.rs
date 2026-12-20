@@ -82,10 +82,10 @@ pub fn fixed(v: f64, prec: usize) -> String {
     if v.is_sign_negative() {
         s.push('-');
     }
-    s.push_str(std::str::from_utf8(&num[..split]).unwrap());
+    s.push_str(&String::from_utf8_lossy(&num[..split]));
     if prec > 0 {
         s.push('.');
-        s.push_str(std::str::from_utf8(&num[split..]).unwrap());
+        s.push_str(&String::from_utf8_lossy(&num[split..]));
     }
     s
 }
@@ -111,8 +111,8 @@ fn java_string(v: f64, sci: String) -> String {
     if v == 0.0 {
         return if neg { "-0.0".into() } else { "0.0".into() };
     }
-    let (mant, exp) = sci.split_once('e').unwrap();
-    let exp: i32 = exp.parse().unwrap();
+    let (mant, exp) = sci.split_once('e').unwrap_or((sci.as_str(), "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
     let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();
     let mut s = String::new();
     if neg {

@@ -2077,10 +2077,9 @@ impl<'a> Reader<'a> {
                 .iter()
                 .map(|(a, alt)| {
                     let side = b.child(a).or_else(|| b.child(alt));
-                    if !visible(side) {
+                    let Some(side) = side.filter(|_| visible(side)) else {
                         return Edge::default();
-                    }
-                    let side = side.unwrap();
+                    };
                     let eighths = f32_of(side.attr("w:sz")).unwrap_or(4.0);
                     Edge { width: (eighths / 8.0).clamp(0.25, 6.0), color: side.attr("w:color").map(hex_color).unwrap_or(0) }
                 })
@@ -2561,8 +2560,7 @@ fn field_runs_xml(r: &Run) -> String {
             let mut j = inner_start;
             let mut count = 0usize;
             let mut ok = false;
-            while j < r.text.len() {
-                let ch = r.text[j..].chars().next().unwrap();
+            while let Some(ch) = r.text.get(j..).and_then(|t| t.chars().next()) {
                 if ch == '»' {
                     ok = (1..=64).contains(&count);
                     break;

@@ -637,7 +637,7 @@ fn ets(vals: &[f64], times: &[f64], target: f64, seasonality: i64) -> R<Ets> {
             }
         }
     }
-    let (sse, alpha, beta, gamma, level, trend, season, errors) = best.unwrap();
+    let Some((sse, alpha, beta, gamma, level, trend, season, errors)) = best else { return err("#NUM!") };
     let m = if period > 1 { period } else { 1 };
     let forecast = level + trend * horizon as f64 + season[(n + horizon - 1) % m];
     let k = errors.len().max(1) as f64;
@@ -948,7 +948,7 @@ fn filterxml(args: &[Val]) -> R<Val> {
     if nodes.is_empty() {
         return err("#N/A");
     }
-    let vals: Vec<Val> = nodes
+    let mut vals: Vec<Val> = nodes
         .iter()
         .map(|n| {
             let s = match &attr_out {
@@ -962,7 +962,7 @@ fn filterxml(args: &[Val]) -> R<Val> {
         })
         .collect();
     if vals.len() == 1 {
-        Ok(vals.into_iter().next().unwrap())
+        Ok(vals.remove(0))
     } else {
         Ok(Val::Grid(Grid { rows: vals.len(), cols: 1, cells: vals.into_iter().map(Some).collect() }))
     }

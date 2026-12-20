@@ -214,8 +214,12 @@ fn parse_with(bytes: &[u8], lenient: bool) -> Result<Node, String> {
         match ev {
             Event::Start(e) => {
                 if stack.len() >= MAX_DEPTH {
-                    let n = stack.pop().expect("MAX_DEPTH > 0");
-                    stack.last_mut().expect("MAX_DEPTH > 1").push_child(n);
+                    if let Some(n) = stack.pop() {
+                        match stack.last_mut() {
+                            Some(p) => p.push_child(n),
+                            None => root = Some(n),
+                        }
+                    }
                     early += 1;
                 }
                 stack.push(element(&e));
@@ -235,7 +239,7 @@ fn parse_with(bytes: &[u8], lenient: bool) -> Result<Node, String> {
                     // nothing when no open element has that name.
                     if let Some(at) = stack.iter().rposition(|t| t.name.as_str() == e.name().into_inner()) {
                         while stack.len() > at {
-                            let n = stack.pop().expect("len > at");
+                            let Some(n) = stack.pop() else { break };
                             match stack.last_mut() {
                                 Some(p) => p.push_child(n),
                                 None => root = Some(n),
@@ -314,6 +318,31 @@ impl Node {
     /// The first direct child with this name, mutably.
     pub fn child_mut(&mut self, name: &str) -> Option<&mut Node> {
         self.children.iter_mut().find(|c| c.name == name)
+    }
+
+    /// The first direct child with this name, appended as an empty element when there is none.
+    pub fn child_or_add(&mut self, name: &str) -> &mut Node {
+        let i = match self.children.iter().position(|c| c.name == name) {
+            Some(i) => i,
+            None => {
+                self.add(Node::new(name, &[]));
+                self.children.len() - 1
+            }
+        };
+        &mut self.children[i]
+    }
+
+    /// The first direct child with this name, inserted as an empty element at `at` (clamped) when there is none.
+    pub fn child_or_insert(&mut self, at: usize, name: &str) -> &mut Node {
+        let i = match self.children.iter().position(|c| c.name == name) {
+            Some(i) => i,
+            None => {
+                let i = at.min(self.children.len());
+                self.insert(i, Node::new(name, &[]));
+                i
+            }
+        };
+        &mut self.children[i]
     }
 
     /// Appends a child, keeping the mixed-content order in step.

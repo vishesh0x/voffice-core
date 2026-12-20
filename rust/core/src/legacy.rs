@@ -1100,7 +1100,7 @@ pub fn decode_xls_formula(b: &[u8], start: i32, cce: i32) -> Option<String> {
         }
     }
     if st.len() == 1 && p == end {
-        Some(st.pop().unwrap().s)
+        st.pop().map(|e| e.s)
     } else {
         None
     }
@@ -1214,13 +1214,15 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
 
     let mut pos = 0usize;
     while pos + 4 <= wbs.len() {
-        let op = u16_at(&wbs, pos).unwrap();
-        let len = u16_at(&wbs, pos + 2).unwrap() as usize;
+        let (Some(op), Some(len)) = (u16_at(&wbs, pos), u16_at(&wbs, pos + 2)) else { break };
+        let len = len as usize;
         let d = pos + 4;
         if d + len > wbs.len() {
             break;
         }
         let in_sheet = cur.is_some() && stack.last() == Some(&0x0010);
+        // The current sheet; only read in arms guarded by `in_sheet`, where `cur` is set.
+        let ci = cur.unwrap_or(0);
         // Cell helpers, as closures over the current sheet would fight the borrow checker: plain code at each use
         // would repeat the format rule, so the number-format lookup is a function of the tables.
         let style_num = |xf: i32, formats: &HashMap<i32, String>, xf_format: &[i32]| -> Option<i32> {
@@ -1290,7 +1292,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     let v = |i: usize| u16_at(&wbs, o + i * 2).unwrap_or(0) as u32;
                     let (r1, r2, c1, c2) = (v(0), v(1), v(2), v(3));
                     if r1 <= r2 && c1 <= c2 && (r1 != r2 || c1 != c2) {
-                        sheets[cur.unwrap()].merges.push([r1, c1, r2, c2]);
+                        sheets[ci].merges.push([r1, c1, r2, c2]);
                     }
                 }
             }
@@ -1299,7 +1301,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let (a, b) = (u16_at(&wbs, d).unwrap_or(0) as u32, u16_at(&wbs, d + 2).unwrap_or(0) as u32);
                 let width = u16_at(&wbs, d + 4).unwrap_or(0) as f32 / 256.0;
                 let flags = u16_at(&wbs, d + 8).unwrap_or(0);
-                let sh = &mut sheets[cur.unwrap()];
+                let sh = &mut sheets[ci];
                 for c in a..=b.min(16_383) {
                     if width > 0.0 {
                         sh.set_col_width(c, Some(width.min(255.0)));
@@ -1318,7 +1320,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let r = u16_at(&wbs, d).unwrap_or(0) as u32;
                 let height = u16_at(&wbs, d + 6).unwrap_or(0) & 0x7FFF;
                 let flags = u16_at(&wbs, d + 12).unwrap_or(0);
-                let sh = &mut sheets[cur.unwrap()];
+                let sh = &mut sheets[ci];
                 if flags & 0x20 != 0 {
                     sh.hidden_rows.insert(r);
                 }
@@ -1336,7 +1338,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let mut chunks: Vec<Vec<u8>> = vec![wbs[d + 8..d + len].to_vec()];
                 let mut q = d + len;
                 while q + 4 <= wbs.len() && u16_at(&wbs, q) == Some(0x003C) {
-                    let l2 = u16_at(&wbs, q + 2).unwrap() as usize;
+                    let l2 = u16_at(&wbs, q + 2).unwrap_or(0) as usize;
                     // copyOfRange past the end padded with zeros in Kotlin; keep that.
                     let mut chunk = vec![0u8; l2];
                     let avail = wbs.len().saturating_sub(q + 4).min(l2);
@@ -1375,20 +1377,20 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let idx = i32_at(&wbs, d + 6).ok_or_else(broken)?;
                 let text = if idx >= 0 { sst.get(idx as usize).cloned().unwrap_or_default() } else { String::new() };
-                sheets[cur.unwrap()].set_text(r, c, &text);
+                sheets[ci].set_text(r, c, &text);
             }
             0x0203 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
-                set_num(&mut sheets[cur.unwrap()], r, c, double_at(d + 6)?);
+                set_num(&mut sheets[ci], r, c, double_at(d + 6)?);
                 if let Some(n) = style_num(u16_at(&wbs, d + 4).ok_or_else(broken)?, &formats, &xf_format) {
-                    sheets[cur.unwrap()].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
+                    sheets[ci].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
                 }
             }
             0x027E if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
-                set_num(&mut sheets[cur.unwrap()], r, c, rk(i32_at(&wbs, d + 6).ok_or_else(broken)?));
+                set_num(&mut sheets[ci], r, c, rk(i32_at(&wbs, d + 6).ok_or_else(broken)?));
                 if let Some(n) = style_num(u16_at(&wbs, d + 4).ok_or_else(broken)?, &formats, &xf_format) {
-                    sheets[cur.unwrap()].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
+                    sheets[ci].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
                 }
             }
             0x00BD if in_sheet => {
@@ -1396,9 +1398,9 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let mut c = u16_at(&wbs, d + 2).ok_or_else(broken)? as u32;
                 let mut o = d + 4;
                 while o + 6 <= d + len.saturating_sub(2) {
-                    set_num(&mut sheets[cur.unwrap()], r, c, rk(i32_at(&wbs, o + 2).ok_or_else(broken)?));
+                    set_num(&mut sheets[ci], r, c, rk(i32_at(&wbs, o + 2).ok_or_else(broken)?));
                     if let Some(n) = style_num(u16_at(&wbs, o).ok_or_else(broken)?, &formats, &xf_format) {
-                        sheets[cur.unwrap()].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
+                        sheets[ci].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
                     }
                     c += 1;
                     o += 6;
@@ -1408,15 +1410,15 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
             0x0204 | 0x00D6 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let text = str8(d + 6)?;
-                sheets[cur.unwrap()].set_text(r, c, &text);
+                sheets[ci].set_text(r, c, &text);
             }
             0x0205 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let v = *wbs.get(d + 6).ok_or_else(broken)?;
                 if *wbs.get(d + 7).ok_or_else(broken)? == 0 {
-                    sheets[cur.unwrap()].set(r, c, if v != 0 { "TRUE" } else { "FALSE" });
+                    sheets[ci].set(r, c, if v != 0 { "TRUE" } else { "FALSE" });
                 } else if let Some(e) = xls_error(v as i32) {
-                    sheets[cur.unwrap()].set(r, c, e);
+                    sheets[ci].set(r, c, e);
                 }
             }
             0x0006 if in_sheet => {
@@ -1429,7 +1431,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     None
                 };
                 if let Some(n) = style_num(u16_at(&wbs, d + 4).ok_or_else(broken)?, &formats, &xf_format) {
-                    sheets[cur.unwrap()].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
+                    sheets[ci].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
                 }
                 // The saved result: a number, or (when bytes 6 and 12-13 say so) text in a STRING record that follows,
                 // a Boolean or an error.
@@ -1445,7 +1447,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     Some(Value::Number(double_at(d + 6)?))
                 };
                 let text_follows = *wbs.get(d + 12).ok_or_else(broken)? == 0xFF && *wbs.get(d + 13).ok_or_else(broken)? == 0xFF && *wbs.get(d + 6).ok_or_else(broken)? == 0;
-                let sh = &mut sheets[cur.unwrap()];
+                let sh = &mut sheets[ci];
                 pending = None;
                 if let Some(ftxt) = ftxt {
                     sh.set(r, c, &format!("={ftxt}"));
@@ -1453,10 +1455,10 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                         sh.saved_values.insert((r, c), v);
                     }
                     if text_follows {
-                        pending = Some((cur.unwrap(), r, c, true));
+                        pending = Some((ci, r, c, true));
                     }
                 } else if text_follows {
-                    pending = Some((cur.unwrap(), r, c, false));
+                    pending = Some((ci, r, c, false));
                 } else {
                     match result {
                         Some(Value::Number(n)) => set_num(sh, r, c, n),
