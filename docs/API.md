@@ -12,9 +12,15 @@ cd rust && cargo run -p uniffi-bindgen -- generate --library target/debug/libdoc
 
 Ground rules: no platform types cross the bridge (pictures stay encoded bytes, colours are ARGB ints, sizes are
 points/pixels as documented per record); office formats cross as bytes/records, PDF/scan operations take file
-paths; errors are thrown exceptions with user-readable messages; legacy formats (.doc/.xls/.ppt) are read-only —
+paths; errors are thrown exceptions of a kind (`CoreError`: `Invalid`, `PasswordRequired`, `WrongPassword`, `Corrupt`,
+`Unsupported`, `TooLarge`, `WrongFormat`) with a user-readable English message, so the app can show a translated text per kind; legacy formats (.doc/.xls/.ppt) are read-only —
 saving writes a modern copy.
 
 The Kotlin model/glue API the Android screens code against (`Formats`, `DocModel`, `Sheet`, `Deck`, …) moved
 with the `shared/` module to voffice-android on 2026-12-18; it is documented in that repository's
 `docs/API.md`. How the repositories connect is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Saving over a file: after a writer made the new bytes, call `save_check(file_name, original, saved)`. It returns the
+bytes to write (with the parts of the original that can go back unchanged) and the kinds of content that the save still
+drops (`SaveLoss`: a stable id, the count before and after). See ROBUSTNESS.md.
+

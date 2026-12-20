@@ -18,6 +18,27 @@ the Android Robolectric/emulator tests and the screenshot tests live in voffice-
 `docs/TESTING.md`. Its CI runs `:shared:test -PhostOnly=true` against the pinned core submodule, which is
 where the corpus files (`shared/src/test/resources/corpus`, `complex/`) now live.
 
+## Fuzzing
+
+`rust/fuzz` has coverage-guided fuzz targets (cargo-fuzz, libFuzzer with AddressSanitizer) for every reader that takes a
+file from outside: DOCX, ODT, RTF, PPTX, ODP, XLSX, ODS, the OLE2 formats (.doc, .wps, BIFF .xls, .ppt), text formats, PDF,
+EPUB, and the DER/CMS/X.509 readers of the signature code. Each target reads the input and writes it again. See
+`rust/fuzz/README.md` to run them. CI (`.github/workflows/fuzz.yml`) runs each target for 60 s on every push and for 20 min
+every night, with a kept corpus; a failing input is uploaded as an artifact. Add each input that failed as a test.
+
+## Speed gate
+
+`core/tests/perf_gate.rs` runs each reader and writer at a size n and at 4n; the time must grow less than 9 times. Linear
+work gives about 4, quadratic work 16, so the gate finds a quadratic step on any machine. It is `#[ignore]` in a debug run;
+CI runs it in release mode: `cargo test --release -p documents-core --test perf_gate -- --ignored`.
+
+## CI gates
+
+- `cargo test --workspace` on the pinned Rust of `rust/rust-toolchain.toml`.
+- clippy: correctness, suspicious and performance lints fail the build, and so does `unwrap()` or `expect()` in library code.
+- `cargo audit` on both lock files, on every push and every week.
+- The speed gate, and the bindings for Kotlin and Swift.
+
 ## Robustness tests (2.4.0)
 
 Each file family has a test file with damaged, strange and very large files (see `docs/ROBUSTNESS.md`):

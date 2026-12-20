@@ -64,3 +64,22 @@ notes, not in this repository.
 - File type detection: pictures (JPEG, PNG, GIF, WebP, HEIC, AVIF, BMP) and other binary files are not
   opened as text. An unknown binary file gives "unsupported".
 - Tests: `tests/other_files.rs` (with fuzz tests for the readers and the text round trip).
+
+## Saving over a file (save_loss.rs)
+
+The DOCX, XLSX, ODT and ODS writers make a new package from the model. After the writer, `save_loss::report` (FFI
+`save_check`) compares the new package with the file as it is:
+
+- It puts back what can go back unchanged: custom XML data and custom document properties (DOCX, XLSX), the print setup
+  of each sheet (XLSX), and macros and document properties (ODT, ODS).
+- It counts each kind of content that the model does not hold (pivot tables, Excel Tables, macros, comment replies,
+  external links, slicers, data connections, charts, SmartArt, embedded objects, equations, content controls, fields,
+  headers and footers, forms, shapes, sections, indexes ...) in both packages. A kind with fewer items after the save is a
+  loss; the app shows the losses before it writes over the file, and offers a copy instead. Auto-save never writes a save
+  with a loss.
+
+## Errors
+
+Each error has a kind (`documents_core::error::ErrorKind`, FFI `CoreError`): password required, wrong password, damaged,
+unsupported, too large, wrong type, or other. The app shows a translated message for each kind.
+

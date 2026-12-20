@@ -50,9 +50,9 @@ debug and R8 release). It has still never been run on a device or emulator here 
 | androidx.exifinterface | 1.4.2 | Photo orientation | Apache-2.0 |
 | androidx.window | 1.5.1 | Fold / posture detection | Apache-2.0 |
 | CameraX (core, camera2, lifecycle, view) | 1.7.0 | Camera preview, capture, live analysis | Apache-2.0 |
-| PDFBox-Android (`com.tom-roush`) | 2.0.27.0 | PDF merge / split / edit / encrypt / text | Apache-2.0 |
+| ~~PDFBox-Android~~ | removed | Replaced by the Rust core (`pdf*.rs` on lopdf) | |
 | ML Kit Text Recognition v2, bundled models (Latin, Devanagari, Chinese, Japanese, Korean) | 16.0.1 | On-device OCR, offline | ML Kit Terms of Service |
-| OpenCV (`org.opencv`) | 4.12.0 | Edge detection, shadow-removing filters | Apache-2.0 |
+| ~~OpenCV~~ | removed | Replaced by the Rust core (`imaging`) | |
 | material-icons-extended | via BOM | Icons | Apache-2.0 |
 | Font: Paper Mono (variable, from Geist Mono) | bundled | Typography | OFL 1.1 (docs/licenses/PaperMono-OFL.txt) |
 | Font: Atkinson Hyperlegible Next (variable) | bundled | File and document names | OFL 1.1 (docs/licenses/AtkinsonHyperlegibleNext-OFL.txt) |
