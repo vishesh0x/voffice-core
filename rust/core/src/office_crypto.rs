@@ -8,8 +8,8 @@
 //!
 //! [`decrypt`] gives back the zip package, which the normal readers then open. [`encrypt`] does the reverse for a save:
 //! it protects a package with a password as Office 2010 and later do (SHA-512, AES-256, 100,000 hashes, with the data
-//! integrity check). The older "Standard Encryption" of Office 2007 and the RC4 encryption of the binary formats (.doc,
-//! .xls, .ppt) are not supported: they get a message that says so.
+//! integrity check). The "Standard Encryption" of Office 2007 (AES in ECB mode) opens too. The RC4 encryption of the
+//! binary formats (.doc, .xls, .ppt) and Extensible Encryption are not supported: they get a message that says so.
 
 use crate::legacy::Cfb;
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
@@ -175,8 +175,11 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
         return Err(damaged());
     }
     let (major, minor) = (u16::from_le_bytes([info[0], info[1]]), u16::from_le_bytes([info[2], info[3]]));
+    if matches!(major, 2..=4) && minor == 2 {
+        return decrypt_standard(&info, &pkg, password);
+    }
     if !(major == 4 && minor == 4) {
-        // 3.2 / 4.2 Standard Encryption (Office 2007), 4.3 Extensible: not supported.
+        // 4.3 Extensible Encryption: not supported.
         return Err(UNSUPPORTED.into());
     }
     let doc = crate::xml::parse_lenient(&info[8..]).map_err(|_| damaged())?;
@@ -230,6 +233,98 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
             break;
         }
     }
+    if (out.len() as u64) < size {
+        return Err(damaged());
+    }
+    out.truncate(size as usize);
+    Ok(out)
+}
+
+/// `data` decrypted with AES in ECB mode (Standard Encryption has no IV), or None for a bad key or length.
+fn aes_ecb(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};
+    if data.len() % 16 != 0 {
+        return None;
+    }
+    let mut out = data.to_vec();
+    macro_rules! run {
+        ($t:ty) => {{
+            let c = <$t>::new_from_slice(key).ok()?;
+            for chunk in out.chunks_exact_mut(16) {
+                let block: &mut Array<u8, _> = chunk.try_into().ok()?;
+                c.decrypt_block(block);
+            }
+        }};
+    }
+    match key.len() {
+        16 => run!(aes::Aes128),
+        24 => run!(aes::Aes192),
+        32 => run!(aes::Aes256),
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// "Standard Encryption" of Office 2007 ([MS-OFFCRYPTO] 2.3.4.5 to 2.3.4.9): SHA-1 hashed 50,000 times, AES in ECB mode.
+fn decrypt_standard(info: &[u8], pkg: &[u8], password: &str) -> Result<Vec<u8>, String> {
+    let damaged = || "This protected file is damaged".to_string();
+    let u32_at = |b: &[u8], at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    let flags = u32_at(info, 4).ok_or_else(damaged)?;
+    let header_size = u32_at(info, 8).ok_or_else(damaged)? as usize;
+    let header = info.get(12..12 + header_size).ok_or_else(damaged)?;
+    let (alg, alg_hash, key_bits) = (u32_at(header, 8).ok_or_else(damaged)?, u32_at(header, 12).ok_or_else(damaged)?, u32_at(header, 16).ok_or_else(damaged)?);
+    // AES (fAES 0x20, with fCryptoAPI 0x04) and SHA-1 only; RC4 CryptoAPI and external keys are not supported.
+    let aes = matches!(alg, 0x660E..=0x6610) || (alg == 0 && flags & 0x20 != 0);
+    if !aes || flags & 0x10 != 0 || !(alg_hash == 0x8004 || alg_hash == 0) {
+        return Err(UNSUPPORTED.into());
+    }
+    let key_len = match key_bits {
+        0 | 128 => 16,
+        192 => 24,
+        256 => 32,
+        _ => return Err(UNSUPPORTED.into()),
+    };
+    let v = info.get(12 + header_size..).ok_or_else(damaged)?;
+    let salt_size = u32_at(v, 0).ok_or_else(damaged)? as usize;
+    if salt_size != 16 {
+        return Err(damaged());
+    }
+    let salt = v.get(4..20).ok_or_else(damaged)?;
+    let enc_verifier = v.get(20..36).ok_or_else(damaged)?;
+    let hash_size = u32_at(v, 36).ok_or_else(damaged)? as usize;
+    let enc_hash = v.get(40..72).ok_or_else(damaged)?;
+
+    let pw: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let sha1 = Hash::Sha1;
+    let mut h = sha1.digest(&[salt, &pw]);
+    for i in 0..50_000u32 {
+        h = sha1.digest(&[&i.to_le_bytes(), &h]);
+    }
+    let h = sha1.digest(&[&h, &0u32.to_le_bytes()]);
+    let derive = |pad: u8| {
+        let mut buf = [pad; 64];
+        for (b, x) in buf.iter_mut().zip(&h) {
+            *b ^= x;
+        }
+        sha1.digest(&[&buf])
+    };
+    let mut x = derive(0x36);
+    x.extend(derive(0x5c));
+    let key = &x[..key_len];
+
+    let verifier = aes_ecb(key, enc_verifier).ok_or_else(damaged)?;
+    let expect = aes_ecb(key, enc_hash).ok_or_else(damaged)?;
+    let n = hash_size.min(20);
+    if n == 0 || sha1.digest(&[&verifier])[..n] != expect[..n] {
+        return Err(WRONG_PASSWORD.into());
+    }
+    let size = u64::from_le_bytes(pkg.get(..8).ok_or_else(damaged)?.try_into().map_err(|_| damaged())?);
+    if size > MAX_PACKAGE {
+        return Err("The package is too large to open".into());
+    }
+    let body = &pkg[8..];
+    let whole = body.len() - body.len() % 16;
+    let mut out = aes_ecb(key, &body[..whole]).ok_or_else(damaged)?;
     if (out.len() as u64) < size {
         return Err(damaged());
     }
@@ -619,5 +714,16 @@ mod tests {
         assert_eq!(decrypt(&protected, "x").expect("decrypt"), big);
         let tiny = encrypt(b"PK", "x").expect("tiny");
         assert_eq!(decrypt(&tiny, "x").expect("decrypt tiny"), b"PK");
+    }
+    #[test]
+    fn office_2007_standard_encryption_opens_too() {
+        let f = fixture("standard-report.docx");
+        assert!(is_encrypted_package(&f));
+        let plain = decrypt(&f, PW).expect("standard");
+        assert_eq!(plain, decrypt(&fixture("agile-report.docx"), PW).expect("agile"));
+        assert_eq!(decrypt(&f, "wrong").unwrap_err(), WRONG_PASSWORD);
+        let mut cut = f.clone();
+        cut.truncate(f.len() - 4096);
+        assert!(decrypt(&cut, PW).is_err());
     }
 }

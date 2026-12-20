@@ -26,7 +26,7 @@ drops (`SaveLoss`: a stable id, the count before and after). See ROBUSTNESS.md.
 
 Password-protected Office files (.docx, .xlsx, .pptx, Office 2010 and later Agile Encryption): `office_is_encrypted(data)`
 tells the app to ask for the password; `office_decrypt(data, password)` returns the plain package that the readers
-open. A wrong password gives `CoreError.WrongPassword`. Older protection (Office 97–2007 RC4 and Standard Encryption)
-gives `CoreError.Unsupported`. To save with a password, write the package as usual and call
+open. Office 2007 Standard Encryption opens too. A wrong password gives `CoreError.WrongPassword`. The RC4 protection of
+the old binary files (.doc, .xls, .ppt) gives `CoreError.Unsupported`. To save with a password, write the package as usual and call
 `office_encrypt(package, password)`: Word, Excel, PowerPoint and LibreOffice open the result with that password.
 
