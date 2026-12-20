@@ -24,3 +24,8 @@ Saving over a file: after a writer made the new bytes, call `save_check(file_nam
 bytes to write (with the parts of the original that can go back unchanged) and the kinds of content that the save still
 drops (`SaveLoss`: a stable id, the count before and after). See ROBUSTNESS.md.
 
+Password-protected Office files (.docx, .xlsx, .pptx, Office 2010 and later Agile Encryption): `office_is_encrypted(data)`
+tells the app to ask for the password; `office_decrypt(data, password)` returns the plain package that the readers
+open. A wrong password gives `CoreError.WrongPassword`. Older protection (Office 97–2007 RC4 and Standard Encryption)
+gives `CoreError.Unsupported`. Saving back with a password is not done yet: a decrypted file is saved without one.
+

@@ -22,6 +22,7 @@ mod office_more;
 pub use office_more::*;
 mod docs;
 mod pdf_more;
+mod protect;
 mod save;
 mod scan;
 mod number_format;
