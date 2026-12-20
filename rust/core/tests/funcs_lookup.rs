@@ -475,3 +475,59 @@ fn prefixed_names() {
     assert_eq!(one("=_xlfn.XLOOKUP(2,{1,2},{\"a\",\"b\"})"), "b");
     assert_eq!(arr("=_xlfn._xlws.SORT({2;1})", 2, 1), "1;2");
 }
+
+/// GETPIVOTDATA reads a pivot table's cells as Excel shows them (the layouts of Excel's compact form).
+#[test]
+fn getpivotdata_reads_the_pivot_tables_cells() {
+    // One row field, one data field.
+    let rows = [
+        ("A3", "Row Labels"), ("B3", "Sum of Sales"),
+        ("A4", "East"), ("B4", "100"),
+        ("A5", "West"), ("B5", "250"),
+        ("A6", "Grand Total"), ("B6", "350"),
+    ];
+    let with = |f: &str| {
+        let mut all = rows.to_vec();
+        all.push(("Z1", f));
+        shown(&sheet(&all), "Z1")
+    };
+    assert_eq!(with("=GETPIVOTDATA(\"Sales\",$A$3)"), "350");
+    assert_eq!(with("=GETPIVOTDATA(\"Sum of Sales\",B5)"), "350");
+    assert_eq!(with("=GETPIVOTDATA(\"Sales\",$A$3,\"Region\",\"West\")"), "250");
+    assert_eq!(with("=GETPIVOTDATA(\"sales\",$A$3,\"Region\",\"east\")"), "100");
+    assert_eq!(with("=GETPIVOTDATA(\"Sales\",$A$3,\"Region\",\"North\")"), "#REF!");
+    assert_eq!(with("=GETPIVOTDATA(\"Units\",$A$3)"), "#REF!");
+    assert_eq!(with("=GETPIVOTDATA(\"Sales\",$A$3,\"Region\")"), "#REF!");
+
+    // A row field and a column field.
+    let grid = [
+        ("A1", "Sum of Sales"), ("B1", "Column Labels"),
+        ("A2", "Row Labels"), ("B2", "Q1"), ("C2", "Q2"), ("D2", "Grand Total"),
+        ("A3", "East"), ("B3", "10"), ("C3", "20"), ("D3", "30"),
+        ("A4", "West"), ("B4", "1"), ("C4", "2"), ("D4", "3"),
+        ("A5", "Grand Total"), ("B5", "11"), ("C5", "22"), ("D5", "33"),
+    ];
+    let at = |f: &str| {
+        let mut all = grid.to_vec();
+        all.push(("Z1", f));
+        shown(&sheet(&all), "Z1")
+    };
+    assert_eq!(at("=GETPIVOTDATA(\"Sales\",A1)"), "33");
+    assert_eq!(at("=GETPIVOTDATA(\"Sales\",A1,\"Region\",\"West\",\"Quarter\",\"Q2\")"), "2");
+    assert_eq!(at("=GETPIVOTDATA(\"Sales\",A1,\"Quarter\",\"Q1\")"), "11");
+    assert_eq!(at("=GETPIVOTDATA(\"Sales\",A1,\"Region\",\"East\")"), "30");
+
+    // Two data fields side by side.
+    let two = [
+        ("A1", "Row Labels"), ("B1", "Sum of Sales"), ("C1", "Sum of Units"),
+        ("A2", "East"), ("B2", "100"), ("C2", "7"),
+        ("A3", "Grand Total"), ("B3", "100"), ("C3", "7"),
+    ];
+    let both = |f: &str| {
+        let mut all = two.to_vec();
+        all.push(("Z1", f));
+        shown(&sheet(&all), "Z1")
+    };
+    assert_eq!(both("=GETPIVOTDATA(\"Units\",A1)"), "7");
+    assert_eq!(both("=GETPIVOTDATA(\"Sales\",A1,\"Region\",\"East\")"), "100");
+}

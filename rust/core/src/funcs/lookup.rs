@@ -75,7 +75,7 @@ pub(crate) const HELP: &[(&str, &str, &str)] = &[
     ("MINVERSE", "MINVERSE(array)", "The inverse of a square matrix."),
     ("MDETERM", "MDETERM(array)", "The determinant of a square matrix."),
     ("MUNIT", "MUNIT(dimension)", "The identity matrix of a size."),
-    ("GETPIVOTDATA", "GETPIVOTDATA(data_field, pivot_table, ...)", "Data from a pivot table (not supported: #REF!)."),
+    ("GETPIVOTDATA", "GETPIVOTDATA(data_field, pivot_table, [field1, item1], ...)", "A value from a pivot table's cells: the total of data_field, or the value for the items named."),
     ("FLATTEN", "FLATTEN(range1, [range2], ...)", "All values of the ranges in one column."),
     ("ARRAYFORMULA", "ARRAYFORMULA(array_formula)", "The result of a formula over arrays."),
     ("MAP", "MAP(array1, [array2], ..., lambda)", "Applies a LAMBDA to each value of arrays."),
@@ -145,8 +145,7 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
         "MINVERSE" => |a, _| minverse(a),
         "MDETERM" => |a, _| mdeterm(a),
         "MUNIT" => |a, _| munit(a),
-        // Pivot tables are not part of the engine: the function is known, its value is #REF! (as for a missing pivot table).
-        "GETPIVOTDATA" => |_, _| err("#REF!"),
+        "GETPIVOTDATA" => getpivotdata,
         "FLATTEN" => |a, _| flatten(a),
         "ARRAYFORMULA" => |a, _| arg(a, 0).cloned(),
         "MAP" => map,
@@ -1441,4 +1440,123 @@ fn make_array(args: &[Val], cx: &Ctx) -> R<Val> {
 /// cell also counts as left out (a written reference to an empty cell does not).
 fn isomitted(args: &[Val], cx: &Ctx) -> R<Val> {
     Ok(Val::Bool(matches!(args.first(), None | Some(Val::Blank)) && cx.area(0).is_none()))
+}
+
+/// The block of filled cells around `a` (Excel's "current region"), at most 5,000 rows by 200 columns.
+fn current_region(sheet: &crate::sheet::Sheet, a: &Area) -> Area {
+    let (mut r1, mut c1, mut r2, mut c2) = (a.r1, a.c1, a.r2, a.c2);
+    let filled_row = |r: u32, c1: u32, c2: u32| (c1..=c2).any(|c| sheet.has(r, c));
+    let filled_col = |c: u32, r1: u32, r2: u32| (r1..=r2).any(|r| sheet.has(r, c));
+    loop {
+        let (lc, rc) = (c1.saturating_sub(1), (c2 + 1).min(MAX_COL as u32 - 1));
+        let mut grew = false;
+        if r1 > 0 && filled_row(r1 - 1, lc, rc) {
+            r1 -= 1;
+            grew = true;
+        }
+        if r2 + 1 < MAX_ROW as u32 && filled_row(r2 + 1, lc, rc) {
+            r2 += 1;
+            grew = true;
+        }
+        if c1 > 0 && filled_col(c1 - 1, r1.saturating_sub(1), r2 + 1) {
+            c1 -= 1;
+            grew = true;
+        }
+        if c2 + 1 < MAX_COL as u32 && filled_col(c2 + 1, r1.saturating_sub(1), r2 + 1) {
+            c2 += 1;
+            grew = true;
+        }
+        if !grew || r2 - r1 >= 5_000 || c2 - c1 >= 200 {
+            break;
+        }
+    }
+    Area { sheet: a.sheet.clone(), r1, c1, r2, c2 }
+}
+
+/// GETPIVOTDATA(data_field, pivot_table, [field1, item1], ...): the engine has no pivot model, so the value is read from the
+/// pivot table's cells, as Excel and LibreOffice show them. `pivot_table` is any cell of the table; the table is the block of
+/// filled cells around it. A value cell belongs to the labels on its row (left of the values) and above it (the header rows);
+/// the result is the one value cell whose labels hold every item, under a header that names `data_field` ("Sales" or
+/// "Sum of Sales"), with only totals ("Grand Total", "East Total") for the fields not named. No such cell, or more than one,
+/// is #REF!, as in Excel.
+fn getpivotdata(args: &[Val], cx: &Ctx) -> R<Val> {
+    let field = Parser::text(arg(args, 0)?)?.trim().to_lowercase();
+    let a = reference(args, cx, 1)?.clone();
+    if args.len() % 2 != 0 {
+        return err("#REF!");
+    }
+    let mut items = Vec::new();
+    for k in (3..args.len()).step_by(2) {
+        items.push(Parser::text(arg(args, k)?)?.trim().to_lowercase());
+    }
+    let sheet = cx.area_sheet(&a)?;
+    let region = current_region(sheet, &a);
+    let Val::Grid(g) = cx.area_val(&region)? else { return err("#REF!") };
+    let text = |r: usize, c: usize| -> Option<String> {
+        match g.at(r, c) {
+            Some(Val::Text(t)) if !t.trim().is_empty() => Some(t.trim().to_lowercase()),
+            _ => None,
+        }
+    };
+    let num = |r: usize, c: usize| matches!(g.at(r, c), Some(Val::Num(_)));
+    // Header rows: the rows above the first row with a number.
+    let Some(first) = (0..g.rows).find(|&r| (0..g.cols).any(|c| num(r, c))) else { return err("#REF!") };
+    // Each column's header labels; a label fills the empty header cells to its right (merged headers).
+    let mut heads: Vec<Vec<String>> = vec![Vec::new(); g.cols];
+    for r in 0..first {
+        let mut carry: Option<String> = None;
+        for (c, h) in heads.iter_mut().enumerate() {
+            if let Some(t) = text(r, c) {
+                carry = Some(t);
+            }
+            if let Some(t) = &carry {
+                h.push(t.clone());
+            }
+        }
+    }
+    let names = |t: &str| t == field || t.ends_with(&format!(" of {field}")) || t.ends_with(&format!(" - {field}"));
+    let named_anywhere = heads.iter().flatten().any(|t| names(t)) || (0..first).any(|r| (0..g.cols).any(|c| text(r, c).is_some_and(|t| names(&t))));
+    if !named_anywhere {
+        return err("#REF!");
+    }
+    // Several data fields ("Sum of Sales", "Sum of Units" over the columns): only the columns under this one.
+    let mut data_heads: Vec<&String> = heads.iter().flatten().filter(|t| t.contains(" of ")).collect();
+    data_heads.sort();
+    data_heads.dedup();
+    let several = data_heads.len() > 1;
+    let total = |t: &str| t == "grand total" || t == "total" || t.ends_with(" total") || t == "row labels" || t == "column labels" || t == "values" || t == "(blank)";
+    let matches_item = |t: &str| items.iter().any(|i| t == i || *t == format!("{i} total"));
+    let mut found: Vec<Val> = Vec::new();
+    for r in first..g.rows {
+        // The row's labels: its text cells left of its first number; an empty first cell takes the label above (repeated items).
+        let Some(fc) = (0..g.cols).find(|&c| num(r, c)) else { continue };
+        let mut labels: Vec<String> = (0..fc).filter_map(|c| text(r, c)).collect();
+        if labels.is_empty() {
+            continue;
+        }
+        if text(r, 0).is_none() {
+            if let Some(up) = (first..r).rev().find_map(|k| text(k, 0)) {
+                labels.insert(0, up);
+            }
+        }
+        for c in fc..g.cols {
+            if !num(r, c) {
+                continue;
+            }
+            let h = &heads[c];
+            if several && !h.iter().any(|t| names(t)) {
+                continue;
+            }
+            let keys: Vec<&String> = labels.iter().chain(h.iter()).collect();
+            let every_item = items.iter().all(|i| keys.iter().any(|t| *t == i || **t == format!("{i} total")));
+            let rest_are_totals = keys.iter().all(|t| matches_item(t) || total(t) || names(t));
+            if every_item && rest_are_totals {
+                found.push(g.at(r, c).clone().unwrap_or(Val::Blank));
+            }
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        _ => err("#REF!"),
+    }
 }
