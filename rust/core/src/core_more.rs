@@ -397,17 +397,20 @@ pub fn find_in_text(text: &str, find: &str, match_case: bool, whole_words: bool)
     let eq = |x: char, y: char| x == y || (!match_case && x.eq_ignore_ascii_case(&y));
     let mut out = Vec::new();
     let mut at = 0usize;
+    // The UTF-16 position of t[at], kept as `at` moves: summing t[..at] at each match made many matches quadratic.
+    let mut at16: i32 = 0;
+    let len: i32 = f.iter().map(|c| c.len_utf16() as i32).sum();
     while at + f.len() <= t.len() {
         if (0..f.len()).all(|k| eq(t[at + k], f[k]))
             && (!whole_words
                 || ((at == 0 || !word_char(t[at - 1]))
                     && (at + f.len() >= t.len() || !word_char(t[at + f.len()]))))
         {
-            let start: i32 = t[..at].iter().map(|c| c.len_utf16() as i32).sum();
-            let len: i32 = f.iter().map(|c| c.len_utf16() as i32).sum();
-            out.push((start, start + len));
+            out.push((at16, at16 + len));
             at += f.len();
+            at16 += len;
         } else {
+            at16 += t[at].len_utf16() as i32;
             at += 1;
         }
     }
@@ -2844,6 +2847,8 @@ mod tests {
         assert_eq!(find_in_text("Cat cat", "cat", true, false), vec![(4, 7)]);
         // Regex case folding is ASCII only: K (Kelvin) does not match k.
         assert!(find_in_text("\u{212A}", "k", false, false).is_empty());
+        // Positions count UTF-16 units: an emoji before a match moves it by two.
+        assert_eq!(find_in_text("😀 cat 😀 cat", "cat", false, true), vec![(3, 6), (10, 13)]);
         let (texts, n) = find_replace_texts(&["aA a".to_string()], "a", "b", false, false);
         assert_eq!((texts, n), (vec!["bb b".to_string()], 3));
     }

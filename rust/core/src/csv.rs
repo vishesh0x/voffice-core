@@ -153,8 +153,10 @@ pub fn read(text: &str) -> Sheet {
 /// Writes the displayed (General-format) values, comma separated, quoting cells that contain a comma, quote or line end.
 pub fn write(s: &Sheet) -> String {
     let mut out = String::new();
-    for r in 0..s.rows() {
-        for c in 0..s.cols() {
+    // rows() and cols() look at every cell: once, not once per row (that made a 40,000-row sheet take 17 s).
+    let (rows, cols) = (s.rows(), s.cols());
+    for r in 0..rows {
+        for c in 0..cols {
             if c > 0 {
                 out.push(',');
             }
