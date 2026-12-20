@@ -500,6 +500,15 @@ pub struct DeckHandle {
     inner: Mutex<Box<dyn m::DeckEditor + Send>>,
 }
 
+impl DeckHandle {
+    /// The editor behind the lock. A panic in an earlier call poisons the lock; UniFFI has already turned that panic
+    /// into an exception for that one call, and the deck stays open: later calls go on with the same data instead of
+    /// panicking again on the poisoned lock, so one bad action cannot wedge the whole deck.
+    fn editor(&self) -> std::sync::MutexGuard<'_, Box<dyn m::DeckEditor + Send>> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 #[uniffi::export]
 impl DeckHandle {
     /// Opens a `.pptx` package from its entries, in file order.
@@ -517,13 +526,13 @@ impl DeckHandle {
     }
 
     pub fn version(&self) -> i32 {
-        self.inner.lock().unwrap().version()
+        self.editor().version()
     }
     pub fn changed(&self) -> bool {
-        self.inner.lock().unwrap().changed()
+        self.editor().changed()
     }
     pub fn caps(&self) -> DeckCaps {
-        let c = self.inner.lock().unwrap().caps();
+        let c = self.editor().caps();
         DeckCaps {
             supports_objects: c.supports_objects,
             edits_all_objects: c.edits_all_objects,
@@ -543,43 +552,43 @@ impl DeckHandle {
         }
     }
     pub fn deck(&self) -> SlideDeck {
-        deck_out(self.inner.lock().unwrap().deck())
+        deck_out(self.editor().deck())
     }
     pub fn set_text(&self, ref_id: i64, text: String) {
-        self.inner.lock().unwrap().set_text(ref_id, &text)
+        self.editor().set_text(ref_id, &text)
     }
     pub fn move_slide(&self, i: i32, to: i32) {
-        self.inner.lock().unwrap().move_slide(i, to)
+        self.editor().move_slide(i, to)
     }
     pub fn delete(&self, i: i32) {
-        self.inner.lock().unwrap().delete(i)
+        self.editor().delete(i)
     }
     pub fn duplicate(&self, i: i32) {
-        self.inner.lock().unwrap().duplicate(i)
+        self.editor().duplicate(i)
     }
     pub fn write(&self) -> Vec<u8> {
-        self.inner.lock().unwrap().write()
+        self.editor().write()
     }
     pub fn objects(&self, slide: i32) -> Vec<DeckObject> {
-        self.inner.lock().unwrap().objects(slide).into_iter().map(object_out).collect()
+        self.editor().objects(slide).into_iter().map(object_out).collect()
     }
     pub fn add_picture(&self, slide: i32, img: DeckImage) -> bool {
-        self.inner.lock().unwrap().add_picture(slide, &image_in(&img))
+        self.editor().add_picture(slide, &image_in(&img))
     }
     pub fn add_shape(&self, slide: i32, kind: String, color: i32) -> bool {
-        self.inner.lock().unwrap().add_shape(slide, &kind, color)
+        self.editor().add_shape(slide, &kind, color)
     }
     pub fn update_object(&self, slide: i32, id: i32, x: f32, y: f32, w: f32, h: f32, color: Option<i32>) {
-        self.inner.lock().unwrap().update_object(slide, id, x, y, w, h, color)
+        self.editor().update_object(slide, id, x, y, w, h, color)
     }
     pub fn remove_object(&self, slide: i32, id: i32) {
-        self.inner.lock().unwrap().remove_object(slide, id)
+        self.editor().remove_object(slide, id)
     }
     pub fn add_slide(&self, after: i32, layout: i32, texts: Vec<String>) -> bool {
-        self.inner.lock().unwrap().add_slide(after, layout, &texts)
+        self.editor().add_slide(after, layout, &texts)
     }
     pub fn add_text_box(&self, slide: i32, text: String) -> bool {
-        self.inner.lock().unwrap().add_text_box(slide, &text)
+        self.editor().add_text_box(slide, &text)
     }
     pub fn format_line(&self, ref_id: i64, f: DeckLineFmt) {
         let fmt = m::LineFmt {
@@ -594,164 +603,204 @@ impl DeckHandle {
             level: f.level,
             spacing: f.spacing,
         };
-        self.inner.lock().unwrap().format_line(ref_id, &fmt)
+        self.editor().format_line(ref_id, &fmt)
     }
     pub fn set_background(&self, slide: i32, color: Option<i32>) {
-        self.inner.lock().unwrap().set_background(slide, color)
+        self.editor().set_background(slide, color)
     }
     pub fn set_notes(&self, slide: i32, text: String) {
-        self.inner.lock().unwrap().set_notes(slide, &text)
+        self.editor().set_notes(slide, &text)
     }
     pub fn reorder_object(&self, slide: i32, id: i32, forward: bool) {
-        self.inner.lock().unwrap().reorder_object(slide, id, forward)
+        self.editor().reorder_object(slide, id, forward)
     }
     pub fn duplicate_object(&self, slide: i32, id: i32) -> Option<i32> {
-        self.inner.lock().unwrap().duplicate_object(slide, id)
+        self.editor().duplicate_object(slide, id)
     }
     pub fn set_fill(&self, slide: i32, id: i32, color: Option<i32>) {
-        self.inner.lock().unwrap().set_fill(slide, id, color)
+        self.editor().set_fill(slide, id, color)
     }
     pub fn set_outline(&self, slide: i32, id: i32, color: Option<i32>, width_pt: f32) {
-        self.inner.lock().unwrap().set_outline(slide, id, color, width_pt)
+        self.editor().set_outline(slide, id, color, width_pt)
     }
     pub fn set_rotation(&self, slide: i32, id: i32, degrees: f32) {
-        self.inner.lock().unwrap().set_rotation(slide, id, degrees)
+        self.editor().set_rotation(slide, id, degrees)
     }
     pub fn set_transition(&self, slide: i32, kind: i32) {
-        self.inner.lock().unwrap().set_transition(slide, kind)
+        self.editor().set_transition(slide, kind)
     }
     pub fn set_builds(&self, slide: i32, keys: Vec<i32>, effects: Vec<i32>) {
-        self.inner.lock().unwrap().set_builds(slide, &keys, &effects)
+        self.editor().set_builds(slide, &keys, &effects)
     }
     pub fn set_transition_fx(&self, slide: i32, t: SlideTransition) {
-        self.inner.lock().unwrap().set_transition_fx(slide, &transition_in(&t))
+        self.editor().set_transition_fx(slide, &transition_in(&t))
     }
     pub fn set_anims(&self, slide: i32, anims: Vec<SlideAnim>) {
         let anims: Vec<_> = anims.iter().map(anim_in).collect();
-        self.inner.lock().unwrap().set_anims(slide, &anims)
+        self.editor().set_anims(slide, &anims)
     }
     pub fn set_hidden(&self, slide: i32, hidden: bool) {
-        self.inner.lock().unwrap().set_hidden(slide, hidden)
+        self.editor().set_hidden(slide, hidden)
     }
     pub fn set_slide_numbers(&self, on: bool) {
-        self.inner.lock().unwrap().set_slide_numbers(on)
+        self.editor().set_slide_numbers(on)
     }
     pub fn add_table(&self, slide: i32, rows: i32, cols: i32) -> Option<i32> {
-        self.inner.lock().unwrap().add_table(slide, rows, cols)
+        self.editor().add_table(slide, rows, cols)
     }
     pub fn table_cells(&self, slide: i32, id: i32) -> Option<Vec<Vec<String>>> {
-        self.inner.lock().unwrap().table_cells(slide, id)
+        self.editor().table_cells(slide, id)
     }
     pub fn set_table(&self, slide: i32, id: i32, cells: Vec<Vec<String>>) -> bool {
-        self.inner.lock().unwrap().set_table(slide, id, &cells)
+        self.editor().set_table(slide, id, &cells)
     }
     pub fn table_has_merged_cells(&self, slide: i32, id: i32) -> bool {
-        self.inner.lock().unwrap().table_has_merged_cells(slide, id)
+        self.editor().table_has_merged_cells(slide, id)
     }
     pub fn link_of(&self, slide: i32, id: i32) -> Option<String> {
-        self.inner.lock().unwrap().link_of(slide, id)
+        self.editor().link_of(slide, id)
     }
     pub fn set_link(&self, slide: i32, id: i32, url: Option<String>) {
-        self.inner.lock().unwrap().set_link(slide, id, url.as_deref())
+        self.editor().set_link(slide, id, url.as_deref())
     }
     pub fn add_chart(&self, slide: i32, kind: i32, categories: Vec<String>, series: Vec<DeckSeries>, title: String) -> Option<i32> {
         let series: Vec<(String, Vec<f64>)> = series.into_iter().map(|s| (s.name, s.values)).collect();
-        self.inner.lock().unwrap().add_chart(slide, kind, &categories, &series, &title)
+        self.editor().add_chart(slide, kind, &categories, &series, &title)
     }
     pub fn add_line(&self, slide: i32, kind: String, color: i32, head: i32, tail: i32) -> Option<i32> {
-        self.inner.lock().unwrap().add_line(slide, &kind, color, head, tail)
+        self.editor().add_line(slide, &kind, color, head, tail)
     }
     pub fn set_line_ends(&self, slide: i32, id: i32, head: i32, tail: i32) {
-        self.inner.lock().unwrap().set_line_ends(slide, id, head, tail)
+        self.editor().set_line_ends(slide, id, head, tail)
     }
     pub fn flip_object(&self, slide: i32, id: i32, horizontal: bool) {
-        self.inner.lock().unwrap().flip_object(slide, id, horizontal)
+        self.editor().flip_object(slide, id, horizontal)
     }
     pub fn order_objects(&self, slide: i32, ids: Vec<i32>, how: i32) {
-        self.inner.lock().unwrap().order_objects(slide, &ids, how)
+        self.editor().order_objects(slide, &ids, how)
     }
     pub fn group_objects(&self, slide: i32, ids: Vec<i32>) -> Option<i32> {
-        self.inner.lock().unwrap().group_objects(slide, &ids)
+        self.editor().group_objects(slide, &ids)
     }
     pub fn ungroup_object(&self, slide: i32, id: i32) -> Vec<i32> {
-        self.inner.lock().unwrap().ungroup_object(slide, id)
+        self.editor().ungroup_object(slide, id)
     }
     pub fn shape_style(&self, slide: i32, id: i32) -> Option<SlideShapeStyle> {
-        self.inner.lock().unwrap().shape_style(slide, id).map(style_out)
+        self.editor().shape_style(slide, id).map(style_out)
     }
     pub fn set_shape_style(&self, slide: i32, id: i32, style: SlideShapeStyle) {
-        self.inner.lock().unwrap().set_shape_style(slide, id, &style_in(&style))
+        self.editor().set_shape_style(slide, id, &style_in(&style))
     }
     pub fn set_background_fill(&self, slide: i32, fill: Option<SlideFill>) {
         let fill = fill.as_ref().map(fill_in);
-        self.inner.lock().unwrap().set_background_fill(slide, fill.as_ref())
+        self.editor().set_background_fill(slide, fill.as_ref())
     }
     pub fn set_background_picture(&self, slide: i32, img: DeckImage) -> bool {
-        self.inner.lock().unwrap().set_background_picture(slide, &image_in(&img))
+        self.editor().set_background_picture(slide, &image_in(&img))
     }
     pub fn apply_background_to_all(&self, from: i32) {
-        self.inner.lock().unwrap().apply_background_to_all(from)
+        self.editor().apply_background_to_all(from)
     }
     pub fn theme(&self) -> Option<SlideTheme> {
-        self.inner.lock().unwrap().theme().map(theme_out)
+        self.editor().theme().map(theme_out)
     }
     pub fn apply_theme(&self, theme: SlideTheme) {
-        self.inner.lock().unwrap().apply_theme(&theme_in(&theme))
+        self.editor().apply_theme(&theme_in(&theme))
     }
     pub fn set_slide_size(&self, w_pt: f32, h_pt: f32, fit: i32) {
-        self.inner.lock().unwrap().set_slide_size(w_pt, h_pt, fit)
+        self.editor().set_slide_size(w_pt, h_pt, fit)
     }
     pub fn add_media(&self, slide: i32, bytes: Vec<u8>, mime: String, kind: i32, poster: Option<DeckImage>, name: String) -> Option<i32> {
         let poster = poster.as_ref().map(image_in);
-        self.inner.lock().unwrap().add_media(slide, &bytes, &mime, kind, poster.as_ref(), &name)
+        self.editor().add_media(slide, &bytes, &mime, kind, poster.as_ref(), &name)
     }
     pub fn media_of(&self, slide: i32, id: i32) -> Option<DeckMedia> {
-        self.inner.lock().unwrap().media_of(slide, id).map(media_out)
+        self.editor().media_of(slide, id).map(media_out)
     }
     pub fn connect_shapes(&self, slide: i32, start_id: i32, end_id: i32, start_side: i32, end_side: i32, color: i32, kind: String) -> Option<i32> {
-        self.inner.lock().unwrap().connect_shapes(slide, start_id, end_id, start_side, end_side, color, &kind)
+        self.editor().connect_shapes(slide, start_id, end_id, start_side, end_side, color, &kind)
     }
     pub fn connector_of(&self, slide: i32, id: i32) -> Option<DeckConnector> {
-        self.inner.lock().unwrap().connector_of(slide, id).map(connector_out)
+        self.editor().connector_of(slide, id).map(connector_out)
     }
     pub fn set_connector_ends(&self, slide: i32, id: i32, start_id: Option<i32>, start_side: i32, end_id: Option<i32>, end_side: i32) -> bool {
-        self.inner.lock().unwrap().set_connector_ends(slide, id, start_id, start_side, end_id, end_side)
+        self.editor().set_connector_ends(slide, id, start_id, start_side, end_id, end_side)
     }
     pub fn alt_text_of(&self, slide: i32, id: i32) -> Option<String> {
-        self.inner.lock().unwrap().alt_text_of(slide, id)
+        self.editor().alt_text_of(slide, id)
     }
     pub fn set_alt_text(&self, slide: i32, id: i32, text: Option<String>) {
-        self.inner.lock().unwrap().set_alt_text(slide, id, text.as_deref())
+        self.editor().set_alt_text(slide, id, text.as_deref())
     }
     pub fn crop_of(&self, slide: i32, id: i32) -> Option<DeckCrop> {
-        self.inner.lock().unwrap().crop_of(slide, id).map(crop_out)
+        self.editor().crop_of(slide, id).map(crop_out)
     }
     pub fn set_crop(&self, slide: i32, id: i32, crop: Option<DeckCrop>) -> bool {
-        self.inner.lock().unwrap().set_crop(slide, id, crop.as_ref().map(crop_in))
+        self.editor().set_crop(slide, id, crop.as_ref().map(crop_in))
     }
     pub fn replace_picture(&self, slide: i32, id: i32, img: DeckImage) -> bool {
-        self.inner.lock().unwrap().replace_picture(slide, id, &image_in(&img))
+        self.editor().replace_picture(slide, id, &image_in(&img))
     }
     pub fn chart_of(&self, slide: i32, id: i32) -> Option<DeckChart> {
-        self.inner.lock().unwrap().chart_of(slide, id).map(chart_out)
+        self.editor().chart_of(slide, id).map(chart_out)
     }
     pub fn update_chart(&self, slide: i32, id: i32, categories: Vec<String>, series: Vec<DeckSeries>, title: String) -> bool {
         let series: Vec<(String, Vec<f64>)> = series.into_iter().map(|s| (s.name, s.values)).collect();
-        self.inner.lock().unwrap().update_chart(slide, id, &categories, &series, &title)
+        self.editor().update_chart(slide, id, &categories, &series, &title)
     }
     pub fn change_layout(&self, slide: i32, layout: i32) -> bool {
-        self.inner.lock().unwrap().change_layout(slide, layout)
+        self.editor().change_layout(slide, layout)
     }
     pub fn merge_table_cells(&self, slide: i32, id: i32, r1: i32, c1: i32, r2: i32, c2: i32) -> bool {
-        self.inner.lock().unwrap().merge_table_cells(slide, id, r1, c1, r2, c2)
+        self.editor().merge_table_cells(slide, id, r1, c1, r2, c2)
     }
     pub fn split_table_cell(&self, slide: i32, id: i32, row: i32, col: i32) -> bool {
-        self.inner.lock().unwrap().split_table_cell(slide, id, row, col)
+        self.editor().split_table_cell(slide, id, row, col)
     }
     pub fn table_style_of(&self, slide: i32, id: i32) -> Option<String> {
-        self.inner.lock().unwrap().table_style_of(slide, id)
+        self.editor().table_style_of(slide, id)
     }
     pub fn set_table_style(&self, slide: i32, id: i32, style: String) -> bool {
-        self.inner.lock().unwrap().set_table_style(slide, id, &style)
+        self.editor().set_table_style(slide, id, &style)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An editor whose `set_text` panics, the way a codec fault would.
+    struct Faulty(i32);
+    impl m::DeckEditor for Faulty {
+        fn version(&self) -> i32 {
+            self.0
+        }
+        fn changed(&self) -> bool {
+            false
+        }
+        fn deck(&mut self) -> m::Deck {
+            m::Deck::default()
+        }
+        fn set_text(&mut self, _ref_id: i64, _text: &str) {
+            self.0 += 1;
+            panic!("fault in an edit");
+        }
+        fn move_slide(&mut self, _i: i32, _to: i32) {}
+        fn delete(&mut self, _i: i32) {}
+        fn duplicate(&mut self, _i: i32) {}
+        fn write(&mut self) -> Vec<u8> {
+            vec![1, 2, 3]
+        }
+    }
+
+    #[test]
+    fn one_panic_does_not_wedge_the_deck() {
+        let h = DeckHandle { inner: Mutex::new(Box::new(Faulty(1))) };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.set_text(1, "x".into())));
+        assert!(r.is_err(), "the fault reaches the caller (UniFFI makes it an exception)");
+        assert!(h.inner.is_poisoned());
+        // Later calls still work on the same deck.
+        assert_eq!(h.version(), 2);
+        assert_eq!(h.write(), vec![1, 2, 3]);
     }
 }
