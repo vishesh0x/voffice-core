@@ -128,6 +128,14 @@ pub struct DeckShape {
     pub alt_text: Option<String>,
     pub crop: Option<DeckCrop>,
     pub connector: Option<DeckConnector>,
+    /// 0 to 1: how opaque the shape is drawn (a picture's transparency).
+    pub opacity: f32,
+    /// -1 not known (shrink to fit), 0 text runs over the box, 1 the file shrinks it (already in the sizes), 2 the box grows.
+    pub text_fit: i32,
+    /// Text insets in points: left, top, right, bottom; empty: the defaults.
+    pub insets: Vec<f32>,
+    /// Text wraps at the box's width; false: one line per paragraph.
+    pub wrap: bool,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -327,6 +335,10 @@ fn shape_out(s: m::SShape) -> DeckShape {
         alt_text: s.alt_text,
         crop: s.crop.map(crop_out),
         connector: s.connector.map(connector_out),
+        opacity: s.opacity,
+        text_fit: s.text_fit,
+        insets: s.insets,
+        wrap: s.wrap,
     }
 }
 fn shape_in(s: &DeckShape) -> m::SShape {
@@ -362,6 +374,10 @@ fn shape_in(s: &DeckShape) -> m::SShape {
         alt_text: s.alt_text.clone(),
         crop: s.crop.as_ref().map(crop_in),
         connector: s.connector.as_ref().map(connector_in),
+        opacity: s.opacity,
+        text_fit: s.text_fit,
+        insets: s.insets.clone(),
+        wrap: s.wrap,
     }
 }
 

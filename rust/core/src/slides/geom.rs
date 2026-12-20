@@ -451,6 +451,11 @@ impl Cx<'_> {
 pub fn outline(name: &str, w: f32, h: f32, adj: &[f32]) -> Outline {
     let w = if w.is_finite() { w.max(0.0) } else { 0.0 };
     let h = if h.is_finite() { h.max(0.0) } else { 0.0 };
+    if let Some(spec) = name.strip_prefix(CUSTOM) {
+        if let Some(o) = custom(spec, w, h) {
+            return o;
+        }
+    }
     let x = Cx { w, h, ss: w.min(h), hc: w / 2.0, vc: h / 2.0, adj };
     lines(name, &x)
         .or_else(|| basic(name, &x))
@@ -1650,5 +1655,150 @@ mod tests {
                 assert!(finite(&outline(n, 100.0, 70.0, &adj)), "{n} {adj:?}");
             }
         }
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Custom geometry (DrawingML a:custGeom)
+
+/// Prefix of a shape's geometry name that holds its own outline (DrawingML `a:custGeom`), written by [`custom_spec`].
+pub const CUSTOM: &str = "cust:";
+
+/// A custom outline as a geometry name: `cust:` then one part per path, separated by `;`. A part starts with two flags,
+/// fill and stroke (`1` or `0`), then steps `M x y`, `L x y`, `C x1 y1 x2 y2 x y`, `Q x1 y1 x y` and `Z`, with x and y as
+/// fractions of the box (0..1, values outside are kept).
+pub fn custom_spec(parts: &[SubPath]) -> String {
+    let n = |v: f32| {
+        let s = format!("{:.4}", if v.is_finite() { v } else { 0.0 });
+        let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+        if s == "-0" || s.is_empty() { "0".to_string() } else { s }
+    };
+    let mut out = String::from(CUSTOM);
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        out.push(if p.fill { '1' } else { '0' });
+        out.push(if p.stroke { '1' } else { '0' });
+        for c in &p.cmds {
+            let t = match *c {
+                PathCmd::Move(x, y) => format!(" M {} {}", n(x), n(y)),
+                PathCmd::Line(x, y) => format!(" L {} {}", n(x), n(y)),
+                PathCmd::Cubic(a, b, c2, d, e, f) => format!(" C {} {} {} {} {} {}", n(a), n(b), n(c2), n(d), n(e), n(f)),
+                PathCmd::Quad(a, b, c2, d) => format!(" Q {} {} {} {}", n(a), n(b), n(c2), n(d)),
+                PathCmd::Close => " Z".to_string(),
+            };
+            out.push_str(&t);
+        }
+    }
+    out
+}
+
+/// The outline of a `cust:` geometry name in a w x h box, or None when the name cannot be read.
+fn custom(spec: &str, w: f32, h: f32) -> Option<Outline> {
+    let mut paths = Vec::new();
+    for part in spec.split(';') {
+        let mut it = part.split_whitespace();
+        let flags = it.next()?.as_bytes();
+        if flags.len() != 2 {
+            return None;
+        }
+        let num = |it: &mut std::str::SplitWhitespace| -> Option<f32> { it.next()?.parse::<f32>().ok().filter(|v| v.is_finite()) };
+        let mut cmds = Vec::new();
+        while let Some(op) = it.next() {
+            let c = match op {
+                "M" => PathCmd::Move(num(&mut it)? * w, num(&mut it)? * h),
+                "L" => PathCmd::Line(num(&mut it)? * w, num(&mut it)? * h),
+                "C" => PathCmd::Cubic(num(&mut it)? * w, num(&mut it)? * h, num(&mut it)? * w, num(&mut it)? * h, num(&mut it)? * w, num(&mut it)? * h),
+                "Q" => PathCmd::Quad(num(&mut it)? * w, num(&mut it)? * h, num(&mut it)? * w, num(&mut it)? * h),
+                "Z" => PathCmd::Close,
+                _ => return None,
+            };
+            cmds.push(c);
+        }
+        paths.push(SubPath { cmds, fill: flags[0] == b'1', stroke: flags[1] == b'1', shade: 0 });
+    }
+    if paths.iter().all(|p| p.cmds.is_empty()) {
+        return None;
+    }
+    Some(Outline { paths, text: (0.0, 0.0, w, h), open: false })
+}
+
+/// Cubic curves for an elliptical arc of radii (wr, hr) that starts at `from`, at angle `st` (degrees, clockwise from the
+/// x axis, as DrawingML measures it on the ellipse), and turns by `sw` degrees. Returns the curves and the end point.
+pub fn arc_cubics(from: Pt, wr: f32, hr: f32, st: f32, sw: f32) -> (Vec<PathCmd>, Pt) {
+    // DrawingML angles are visual angles: the point of the ellipse in that direction from the centre.
+    let param = |deg: f32| {
+        let a = deg.to_radians();
+        (a.sin() * wr).atan2(a.cos() * hr)
+    };
+    let t0 = param(st);
+    let centre = (from.0 - wr * t0.cos(), from.1 - hr * t0.sin());
+    let n = ((sw.abs() / 90.0).ceil() as usize).clamp(1, 16);
+    let mut out = Vec::with_capacity(n);
+    let mut prev_t = t0;
+    let mut prev_deg = st;
+    let mut end = from;
+    for i in 1..=n {
+        let deg = st + sw * i as f32 / n as f32;
+        // The parameter follows the visual angle, turning the same way and by about the same amount.
+        let mut t = param(deg);
+        let turn = (deg - prev_deg).to_radians();
+        while t - prev_t > turn + std::f32::consts::PI {
+            t -= 2.0 * std::f32::consts::PI;
+        }
+        while t - prev_t < turn - std::f32::consts::PI {
+            t += 2.0 * std::f32::consts::PI;
+        }
+        let k = 4.0 / 3.0 * ((t - prev_t) / 4.0).tan();
+        let p0 = (centre.0 + wr * prev_t.cos(), centre.1 + hr * prev_t.sin());
+        let p3 = (centre.0 + wr * t.cos(), centre.1 + hr * t.sin());
+        let c1 = (p0.0 - k * wr * prev_t.sin(), p0.1 + k * hr * prev_t.cos());
+        let c2 = (p3.0 + k * wr * t.sin(), p3.1 - k * hr * t.cos());
+        out.push(PathCmd::Cubic(c1.0, c1.1, c2.0, c2.1, p3.0, p3.1));
+        end = p3;
+        prev_t = t;
+        prev_deg = deg;
+    }
+    (out, end)
+}
+
+#[cfg(test)]
+mod custom_tests {
+    use super::*;
+
+    #[test]
+    fn custom_spec_round_trip_and_scale() {
+        let parts = vec![SubPath {
+            cmds: vec![PathCmd::Move(0.0, 0.0), PathCmd::Line(1.0, 0.0), PathCmd::Cubic(1.0, 0.5, 0.5, 1.0, 0.0, 1.0), PathCmd::Close],
+            fill: true,
+            stroke: false,
+            shade: 0,
+        }];
+        let name = custom_spec(&parts);
+        assert_eq!(name, "cust:10 M 0 0 L 1 0 C 1 0.5 0.5 1 0 1 Z");
+        let o = outline(&name, 200.0, 100.0, &[]);
+        assert_eq!(o.paths.len(), 1);
+        assert!(o.paths[0].fill && !o.paths[0].stroke);
+        assert_eq!(o.paths[0].cmds[1], PathCmd::Line(200.0, 0.0));
+        assert_eq!(o.paths[0].cmds[2], PathCmd::Cubic(200.0, 50.0, 100.0, 100.0, 0.0, 100.0));
+        // A damaged name is a rectangle, never a panic.
+        assert_eq!(outline("cust:1 M x", 10.0, 10.0, &[]).paths[0].cmds.len(), rect(10.0, 10.0).len());
+        assert_eq!(outline("cust:", 10.0, 10.0, &[]).paths[0].cmds.len(), rect(10.0, 10.0).len());
+    }
+
+    #[test]
+    fn arc_of_a_circle_ends_where_it_should() {
+        // A half circle of radius 10 from (20, 10) (angle 0) turning 180 degrees ends at (0, 10).
+        let (c, end) = arc_cubics((20.0, 10.0), 10.0, 10.0, 0.0, 180.0);
+        assert_eq!(c.len(), 2);
+        assert!((end.0 - 0.0).abs() < 0.01 && (end.1 - 10.0).abs() < 0.01, "{end:?}");
+        // A full ellipse comes back to its start.
+        let (_, end) = arc_cubics((30.0, 10.0), 30.0, 10.0, 0.0, 360.0);
+        assert!((end.0 - 30.0).abs() < 0.01 && (end.1 - 10.0).abs() < 0.01, "{end:?}");
+        // Counter-clockwise works too.
+        let (_, end) = arc_cubics((20.0, 10.0), 10.0, 10.0, 0.0, -90.0);
+        assert!((end.0 - 10.0).abs() < 0.01 && end.1.abs() < 0.01, "{end:?}");
     }
 }

@@ -193,6 +193,15 @@ pub struct SShape {
     pub alt_text: Option<String>,
     pub crop: Option<SCrop>,
     pub connector: Option<SConnector>,
+    /// How opaque the shape is drawn, 0 to 1 (a picture's a:alphaModFix; 1 for everything else).
+    pub opacity: f32,
+    /// How text that does not fit is handled: -1 not known (the app shrinks it to fit), 0 it runs over the box (PowerPoint's
+    /// default and "do not autofit"), 1 the file shrinks it (normAutofit, already in the sizes), 2 the box grows (spAutoFit).
+    pub text_fit: i32,
+    /// Space between the box and its text in points, left, top, right, bottom (bodyPr lIns...); empty: the defaults.
+    pub insets: Vec<f32>,
+    /// Text wraps at the box's width (bodyPr wrap="square"); false: one line per paragraph (wrap="none").
+    pub wrap: bool,
 }
 
 impl Default for SShape {
@@ -229,6 +238,10 @@ impl Default for SShape {
             alt_text: None,
             crop: None,
             connector: None,
+            opacity: 1.0,
+            text_fit: -1,
+            insets: Vec::new(),
+            wrap: true,
         }
     }
 }
@@ -787,6 +800,14 @@ fn clean_crop(c: Option<SCrop>) -> Option<SCrop> {
 }
 
 fn sanitize_shape(sh: &mut SShape) {
+    sh.opacity = if sh.opacity.is_finite() { sh.opacity.clamp(0.0, 1.0) } else { 1.0 };
+    if sh.insets.len() != 4 || sh.insets.iter().any(|v| !v.is_finite()) {
+        sh.insets.clear();
+    } else {
+        for v in &mut sh.insets {
+            *v = v.clamp(0.0, 1000.0);
+        }
+    }
     sh.x = pos(sh.x);
     sh.y = pos(sh.y);
     sh.w = extent(sh.w);

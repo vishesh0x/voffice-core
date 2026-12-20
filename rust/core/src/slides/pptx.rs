@@ -464,6 +464,113 @@ fn alt_of(n: &Node) -> Option<String> {
     let c = first_all(n, "p:cNvPr")?;
     c.attr("descr").or_else(|| c.attr("title")).filter(|t| !t.trim().is_empty()).map(|t| t.to_string())
 }
+/// The geometry of a shape from its spPr: the preset's name (a:prstGeom), or its own outline (a:custGeom) as a
+/// [`geom::CUSTOM`] name, so that it is drawn as it is and not as a box. A custom outline that cannot be read is "rect".
+fn geom_of(sp_pr: Option<&Node>) -> String {
+    let Some(sp_pr) = sp_pr else { return "rect".into() };
+    if let Some(p) = sp_pr.child("a:prstGeom").and_then(|g| g.attr("prst")) {
+        return p.to_string();
+    }
+    let Some(cg) = sp_pr.child("a:custGeom") else { return "rect".into() };
+    let ext = sp_pr.child("a:xfrm").and_then(|x| x.child("a:ext"));
+    let (ew, eh) = (ext.and_then(|e| attr_f(e, "cx")).unwrap_or(0.0), ext.and_then(|e| attr_f(e, "cy")).unwrap_or(0.0));
+    custom_geom(cg, ew, eh).unwrap_or_else(|| "rect".into())
+}
+
+/// A custom geometry's paths as a [`geom::CUSTOM`] name; `ew` x `eh` is the shape's size in EMU (the paths' own size when they
+/// give none). Values may be numbers or guides of the form "val N"; other formulas are not read (None: drawn as a box).
+fn custom_geom(cg: &Node, ew: f32, eh: f32) -> Option<String> {
+    use super::geom::{PathCmd, SubPath};
+    let mut guides: HashMap<String, f32> = HashMap::new();
+    for list in ["a:avLst", "a:gdLst"] {
+        for gd in cg.child(list).into_iter().flat_map(|l| l.kids("a:gd")) {
+            let f = gd.attr("fmla").unwrap_or("");
+            if let (Some(n), Some(v)) = (gd.attr("name"), f.strip_prefix("val ").and_then(|v| v.trim().parse::<f32>().ok())) {
+                guides.insert(n.to_string(), v);
+            }
+        }
+    }
+    let val = |s: Option<&str>| -> Option<f32> {
+        let s = s?.trim();
+        s.parse::<f32>().ok().or_else(|| guides.get(s).copied()).filter(|v| v.is_finite())
+    };
+    let mut parts = Vec::new();
+    for path in cg.child("a:pathLst")?.kids("a:path") {
+        let pw = val(path.attr("w")).filter(|v| *v > 0.0).unwrap_or(ew);
+        let ph = val(path.attr("h")).filter(|v| *v > 0.0).unwrap_or(eh);
+        if pw <= 0.0 || ph <= 0.0 {
+            return None;
+        }
+        let pt = |n: &Node| -> Option<(f32, f32)> { Some((val(n.attr("x"))?, val(n.attr("y"))?)) };
+        let mut cmds = Vec::new();
+        let mut cur = (0.0f32, 0.0f32);
+        let mut start = cur;
+        for c in &path.children {
+            let pts: Vec<&Node> = c.kids("a:pt").collect();
+            match c.name.as_str() {
+                "a:moveTo" => {
+                    cur = pt(pts.first()?)?;
+                    start = cur;
+                    cmds.push(PathCmd::Move(cur.0 / pw, cur.1 / ph));
+                }
+                "a:lnTo" => {
+                    cur = pt(pts.first()?)?;
+                    cmds.push(PathCmd::Line(cur.0 / pw, cur.1 / ph));
+                }
+                "a:cubicBezTo" if pts.len() >= 3 => {
+                    let (a, b, e) = (pt(pts[0])?, pt(pts[1])?, pt(pts[2])?);
+                    cur = e;
+                    cmds.push(PathCmd::Cubic(a.0 / pw, a.1 / ph, b.0 / pw, b.1 / ph, e.0 / pw, e.1 / ph));
+                }
+                "a:quadBezTo" if pts.len() >= 2 => {
+                    let (a, e) = (pt(pts[0])?, pt(pts[1])?);
+                    cur = e;
+                    cmds.push(PathCmd::Quad(a.0 / pw, a.1 / ph, e.0 / pw, e.1 / ph));
+                }
+                "a:arcTo" => {
+                    let (wr, hr) = (val(c.attr("wR"))?, val(c.attr("hR"))?);
+                    let (st, sw) = (val(c.attr("stAng"))? / 60000.0, val(c.attr("swAng"))? / 60000.0);
+                    if wr <= 0.0 || hr <= 0.0 || sw == 0.0 {
+                        continue;
+                    }
+                    let (curves, end) = super::geom::arc_cubics(cur, wr, hr, st, sw);
+                    for k in curves {
+                        if let PathCmd::Cubic(a, b, c2, d, e, f) = k {
+                            cmds.push(PathCmd::Cubic(a / pw, b / ph, c2 / pw, d / ph, e / pw, f / ph));
+                        }
+                    }
+                    cur = end;
+                }
+                "a:close" => {
+                    cmds.push(PathCmd::Close);
+                    cur = start;
+                }
+                _ => {}
+            }
+            if cmds.len() > 100_000 {
+                return None;
+            }
+        }
+        let fill = path.attr("fill") != Some("none");
+        let stroke = !matches!(path.attr("stroke"), Some("0") | Some("false"));
+        if !cmds.is_empty() {
+            parts.push(SubPath { cmds, fill, stroke, shade: 0 });
+        }
+    }
+    (!parts.is_empty()).then(|| super::geom::custom_spec(&parts))
+}
+
+/// How opaque a picture is drawn: a:alphaModFix amt in its a:blip, in 100000ths (1 when it has none).
+fn opacity_of_fill(bf: &Node) -> f32 {
+    bf.child("a:blip").and_then(|b| b.child("a:alphaModFix")).and_then(|a| attr_f(a, "amt")).map_or(1.0, |v| (v / 100000.0).clamp(0.0, 1.0))
+}
+/// How a picture fill is cropped: its a:srcRect.
+fn crop_of_fill(bf: &Node) -> Option<SCrop> {
+    let r = bf.child("a:srcRect")?;
+    let v = |k: &str| attr_f(r, k).unwrap_or(0.0) / 100000.0;
+    let crop = SCrop { left: v("l"), top: v("t"), right: v("r"), bottom: v("b") };
+    (!crop.is_empty()).then_some(crop)
+}
 /// How a picture is cropped: a:srcRect in 100000ths of the whole picture.
 fn crop_of_node(n: &Node) -> Option<SCrop> {
     let r = n.child("p:blipFill")?.child("a:srcRect")?;
@@ -629,6 +736,8 @@ struct Reader<'a> {
     ptr_map: HashMap<usize, (Option<i32>, usize)>,
     /// Groups inside groups being read now (see MAX_GROUP_DEPTH).
     group_depth: usize,
+    /// The picture fill (a:blipFill) of the shape about to be read, with its crop and opacity.
+    pic_fill: Option<(Picture, Option<SCrop>, f32)>,
 }
 
 impl<'a> Reader<'a> {
@@ -650,6 +759,7 @@ impl<'a> Reader<'a> {
             cur_slide: String::new(),
             ptr_map: HashMap::new(),
             group_depth: 0,
+            pic_fill: None,
         }
     }
 
@@ -963,7 +1073,14 @@ impl<'a> Reader<'a> {
                 "p:sp" | "p:cxnSp" => {
                     if !(artwork && ph_of(n).is_some()) {
                         let ctx = self.ctx_for(n, th, artwork, mode);
+                        // A shape filled with a picture shows the picture, cut to the shape (before: not drawn at all).
+                        self.pic_fill = n.child("p:spPr").and_then(|p| p.child("a:blipFill")).and_then(|bf| {
+                            let rid = bf.child("a:blip").and_then(|b| b.attr("r:embed")).map(|s| s.to_string());
+                            let pic = self.picture(part, rid.as_deref())?;
+                            Some((pic, crop_of_fill(bf), opacity_of_fill(bf)))
+                        });
                         self.shape(n, &ctx, xf, out);
+                        self.pic_fill = None;
                     }
                 }
                 "p:pic" => {
@@ -977,7 +1094,9 @@ impl<'a> Reader<'a> {
                                 // at its place, so the slide keeps its layout and the gap does not look like a mistake.
                                 out.push(picture_gap(b, n));
                             } else {
-                                let mut sh = SShape { x: b[0], y: b[1], w: b[2], h: b[3], image: poster, rotation: b[4], ..Default::default() };
+                                // The picture is cut to its shape (a rounded box, a circle, its own outline), as in PowerPoint.
+                                let geom = geom_of(n.child("p:spPr"));
+                                let mut sh = SShape { x: b[0], y: b[1], w: b[2], h: b[3], image: poster, rotation: b[4], geom, ..Default::default() };
                                 if let Some(x) = n.child("p:spPr").and_then(|p| p.child("a:xfrm")) {
                                     sh.flip_h = x.attr("flipH") == Some("1");
                                     sh.flip_v = x.attr("flipV") == Some("1");
@@ -985,6 +1104,7 @@ impl<'a> Reader<'a> {
                                 sh.media = media;
                                 sh.alt_text = alt_of(n);
                                 sh.crop = crop_of_node(n);
+                                sh.opacity = n.child("p:blipFill").map_or(1.0, opacity_of_fill);
                                 out.push(sh);
                             }
                         }
@@ -1226,7 +1346,7 @@ impl<'a> Reader<'a> {
             .and_then(|s| s.child("a:fontRef"))
             .and_then(|f| f.children.first())
             .and_then(|e| color_el(e, &c.th, None));
-        let geom = sp_pr.and_then(|p| p.child("a:prstGeom")).and_then(|g| g.attr("prst")).unwrap_or("rect").to_string();
+        let geom = geom_of(sp_pr);
         let xfo = sp_pr.and_then(|p| p.child("a:xfrm"));
 
         let bodies: Vec<&Node> = c.chain.iter().filter_map(|n| n.child("p:txBody")).collect();
@@ -1387,10 +1507,38 @@ impl<'a> Reader<'a> {
                 spacing: spacing.clamp(0.5, 3.0),
             });
         }
-        if lines.is_empty() && fill.is_none() && line.is_none() {
+        let pic_fill = self.pic_fill.take();
+        if lines.is_empty() && fill.is_none() && line.is_none() && pic_fill.is_none() {
             return;
         }
+        // How the text sits in the box (the first bodyPr up the placeholder chain that says).
+        let body_attr = |k: &str| bodies.iter().find_map(|b| b.child("a:bodyPr").and_then(|p| attr_f(p, k)));
+        let text_fit = bodies
+            .iter()
+            .find_map(|b| {
+                let p = b.child("a:bodyPr")?;
+                if p.child("a:normAutofit").is_some() {
+                    Some(1)
+                } else if p.child("a:spAutoFit").is_some() {
+                    Some(2)
+                } else if p.child("a:noAutofit").is_some() {
+                    Some(0)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        let insets = vec![
+            body_attr("lIns").unwrap_or(91440.0) / EMU,
+            body_attr("tIns").unwrap_or(45720.0) / EMU,
+            body_attr("rIns").unwrap_or(91440.0) / EMU,
+            body_attr("bIns").unwrap_or(45720.0) / EMU,
+        ];
+        let wrap = bodies.iter().find_map(|b| b.child("a:bodyPr").and_then(|p| p.attr("wrap"))) != Some("none");
         let mut sh = SShape {
+            text_fit,
+            insets,
+            wrap,
             x: b[0],
             y: b[1],
             w: b[2],
@@ -1424,6 +1572,11 @@ impl<'a> Reader<'a> {
         sh.line_w = ln.and_then(|l| attr_f(l, "w")).unwrap_or(0.0) / EMU;
         sh.alt_text = alt_of(sp);
         sh.connector = connector_of_node(sp);
+        if let Some((pic, crop, opacity)) = pic_fill {
+            sh.image = Some(pic);
+            sh.crop = crop;
+            sh.opacity = opacity;
+        }
         out.push(sh);
     }
 }
@@ -1607,11 +1760,7 @@ fn parse_slide(
                     lines,
                     fill,
                     center: is_title && ph == Some("ctrTitle"),
-                    geom: sp_pr
-                        .and_then(|p| p.child("a:prstGeom"))
-                        .and_then(|g| g.attr("prst"))
-                        .unwrap_or("rect")
-                        .to_string(),
+                    geom: geom_of(sp_pr),
                     ..Default::default()
                 });
             }
@@ -5667,6 +5816,7 @@ fn shape_xml(
     }
     let prst = match sh.geom.as_str() {
         "line" | "lineInv" => "line",
+        g if g.starts_with(super::geom::CUSTOM) => "rect",
         other => other,
     };
     let mut sb = format!(
@@ -6049,6 +6199,47 @@ mod tests {
     }
     fn png() -> ImageInput {
         ImageInput { bytes: media::placeholder_poster(), ext: "png".into(), w_px: 1, h_px: 1 }
+    }
+
+    /// Slide 1 of launch.pptx with `shapes` added to its tree and a PNG as rId900.
+    fn with_shapes(shapes: &str) -> Deck {
+        let mut e = read_entries(&corpus("launch.pptx")).unwrap();
+        let slide = String::from_utf8(e.iter().find(|(n, _)| n == "ppt/slides/slide1.xml").unwrap().1.clone()).unwrap();
+        set_entry(&mut e, "ppt/slides/slide1.xml", slide.replacen("</p:spTree>", &format!("{shapes}</p:spTree>"), 1).into_bytes());
+        let rels = String::from_utf8(e.iter().find(|(n, _)| n == "ppt/slides/_rels/slide1.xml.rels").unwrap().1.clone()).unwrap();
+        let rel = "<Relationship Id=\"rId900\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/v900.png\"/>";
+        set_entry(&mut e, "ppt/slides/_rels/slide1.xml.rels", rels.replacen("</Relationships>", &format!("{rel}</Relationships>"), 1).into_bytes());
+        set_entry(&mut e, "ppt/media/v900.png", png().bytes);
+        read(&write_entries(&e, false)).unwrap()
+    }
+
+    #[test]
+    fn custom_outlines_picture_fills_transparency_and_text_boxes() {
+        let xf = "<a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"914400\" cy=\"914400\"/></a:xfrm>";
+        let d = with_shapes(&format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"901\" name=\"Dot\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{xf}<a:custGeom><a:avLst/><a:gdLst/>\
+             <a:pathLst><a:path w=\"100\" h=\"100\"><a:moveTo><a:pt x=\"100\" y=\"50\"/></a:moveTo><a:arcTo wR=\"50\" hR=\"50\" stAng=\"0\" swAng=\"21600000\"/><a:close/></a:path></a:pathLst>\
+             </a:custGeom><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></p:spPr></p:sp>\
+             <p:sp><p:nvSpPr><p:cNvPr id=\"902\" name=\"Photo frame\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{xf}<a:prstGeom prst=\"ellipse\"><a:avLst/></a:prstGeom>\
+             <a:blipFill><a:blip r:embed=\"rId900\"><a:alphaModFix amt=\"50000\"/></a:blip><a:srcRect l=\"10000\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:spPr></p:sp>\
+             <p:pic><p:nvPicPr><p:cNvPr id=\"903\" name=\"Hidden\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId900\"><a:alphaModFix amt=\"0\"/></a:blip>\
+             <a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{xf}<a:prstGeom prst=\"roundRect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>\
+             <p:sp><p:nvSpPr><p:cNvPr id=\"904\" name=\"Big title\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr>{xf}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>\
+             <p:txBody><a:bodyPr wrap=\"none\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:spAutoFit/></a:bodyPr><a:p><a:r><a:rPr sz=\"7200\"/><a:t>Introduction</a:t></a:r></a:p></p:txBody></p:sp>"
+        ));
+        let s = &d.slides[0].shapes;
+        let dot = s.iter().find(|sh| sh.fill == Some(0xFFFF0000u32 as i32) && sh.geom.starts_with("cust:")).expect("custom outline read");
+        let o = super::super::geom::outline(&dot.geom, 100.0, 100.0, &[]);
+        assert!(o.paths[0].cmds.len() >= 5, "a circle of curves: {:?}", o.paths[0].cmds);
+        let frame = s.iter().find(|sh| sh.geom == "ellipse" && sh.image.is_some()).expect("picture fill read");
+        assert!((frame.opacity - 0.5).abs() < 0.001 && frame.crop.is_some_and(|c| (c.left - 0.1).abs() < 0.001));
+        let hidden = s.iter().find(|sh| sh.geom == "roundRect" && sh.image.is_some()).expect("picture cut to its shape");
+        assert_eq!(hidden.opacity, 0.0);
+        let title = s.iter().find(|sh| sh.lines.iter().any(|l| l.text == "Introduction")).unwrap();
+        assert_eq!((title.text_fit, title.wrap), (2, false));
+        assert_eq!(title.insets, vec![0.0; 4]);
+        // Shapes of the file keep the defaults: PowerPoint does not shrink text that has no autofit.
+        assert!(d.slides[0].shapes.iter().filter(|sh| !sh.lines.is_empty()).all(|sh| sh.text_fit >= 0 && sh.insets.len() == 4));
     }
 
     #[test]
