@@ -1,5 +1,7 @@
 [workspace]
 members = ["core", "ffi", "uniffi-bindgen"]
+# The fuzz crate is its own workspace (it needs nightly); see fuzz/README.md.
+exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]

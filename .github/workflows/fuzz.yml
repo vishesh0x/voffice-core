@@ -1,0 +1,61 @@
+name: Fuzz
+# Coverage-guided fuzzing (cargo-fuzz, libFuzzer with AddressSanitizer) of every file reader.
+# On each push and pull request each target runs for a short time; every night each target runs longer and the
+# grown corpus is kept in the Actions cache. A crash, a time-out (10 s per input) or a memory blow-up (2 GB) fails
+# the job, and the input that caused it is uploaded as an artifact: reproduce it with
+#   cd rust/fuzz && cargo +nightly fuzz run TARGET path/to/crash-file
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [docx, odt, rtf, pptx, odp, xlsx, ods, ole2, text, pdf, epub]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Restore the corpus
+        uses: actions/cache/restore@v4
+        with:
+          path: rust/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Seed from the test fixtures
+        run: bash rust/fuzz/seed.sh
+      - name: Fuzz
+        working-directory: rust/fuzz
+        run: |
+          secs=60
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then secs=1200; fi
+          mkdir -p artifacts/${{ matrix.target }}
+          cargo +nightly fuzz run -O ${{ matrix.target }} corpus/${{ matrix.target }} -- \
+            -max_total_time=$secs -rss_limit_mb=2048 -timeout=10 -max_len=262144 \
+            -artifact_prefix=artifacts/${{ matrix.target }}/
+      - name: Keep the grown corpus
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: rust/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - name: Upload the failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}-failure
+          path: rust/fuzz/artifacts/${{ matrix.target }}
