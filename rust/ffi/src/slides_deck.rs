@@ -48,6 +48,9 @@ pub struct DeckLine {
     pub prefix: String,
     pub font: Option<String>,
     pub spacing: f32,
+    /// Space before / after the paragraph in points; -1: not given.
+    pub space_before: f32,
+    pub space_after: f32,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -242,6 +245,8 @@ fn line_out(l: m::SLine) -> DeckLine {
         prefix: l.prefix,
         font: l.font,
         spacing: l.spacing,
+        space_before: l.space_before,
+        space_after: l.space_after,
     }
 }
 fn line_in(l: &DeckLine) -> m::SLine {
@@ -260,6 +265,8 @@ fn line_in(l: &DeckLine) -> m::SLine {
         prefix: l.prefix.clone(),
         font: l.font.clone(),
         spacing: l.spacing,
+        space_before: l.space_before,
+        space_after: l.space_after,
     }
 }
 fn chart_out(c: m::SChart) -> DeckChart {

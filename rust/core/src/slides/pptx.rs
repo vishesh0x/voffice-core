@@ -1468,6 +1468,21 @@ impl<'a> Reader<'a> {
                 .and_then(|l| l.attr("typeface"))
                 .filter(|t| !t.starts_with('+'))
                 .map(|s| s.to_string());
+            // Space before / after: points (spcPts, 1/100 pt) or a share of the font size (spcPct); -1 when no level says.
+            let para_space = |name: &str| -> f32 {
+                p_chain
+                    .iter()
+                    .find_map(|n| n.child(name))
+                    .and_then(|sp| {
+                        if let Some(v) = sp.child("a:spcPts").and_then(|v| attr_f(v, "val")) {
+                            Some(v / 100.0)
+                        } else {
+                            sp.child("a:spcPct").and_then(|v| attr_f(v, "val")).map(|v| v / 100000.0 * size)
+                        }
+                    })
+                    .filter(|v| v.is_finite())
+                    .map_or(-1.0, |v| v.clamp(0.0, 1000.0))
+            };
             let spacing = p_chain
                 .iter()
                 .find_map(|n| {
@@ -1505,6 +1520,8 @@ impl<'a> Reader<'a> {
                 prefix,
                 font,
                 spacing: spacing.clamp(0.5, 3.0),
+                space_before: para_space("a:spcBef"),
+                space_after: para_space("a:spcAft"),
             });
         }
         let pic_fill = self.pic_fill.take();
@@ -6225,7 +6242,7 @@ mod tests {
              <p:pic><p:nvPicPr><p:cNvPr id=\"903\" name=\"Hidden\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId900\"><a:alphaModFix amt=\"0\"/></a:blip>\
              <a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{xf}<a:prstGeom prst=\"roundRect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>\
              <p:sp><p:nvSpPr><p:cNvPr id=\"904\" name=\"Big title\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr>{xf}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>\
-             <p:txBody><a:bodyPr wrap=\"none\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:spAutoFit/></a:bodyPr><a:p><a:r><a:rPr sz=\"7200\"/><a:t>Introduction</a:t></a:r></a:p></p:txBody></p:sp>"
+             <p:txBody><a:bodyPr wrap=\"none\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:spAutoFit/></a:bodyPr><a:p><a:pPr><a:spcBef><a:spcPts val=\"600\"/></a:spcBef><a:spcAft><a:spcPct val=\"50000\"/></a:spcAft></a:pPr><a:r><a:rPr sz=\"7200\"/><a:t>Introduction</a:t></a:r></a:p></p:txBody></p:sp>"
         ));
         let s = &d.slides[0].shapes;
         let dot = s.iter().find(|sh| sh.fill == Some(0xFFFF0000u32 as i32) && sh.geom.starts_with("cust:")).expect("custom outline read");
@@ -6238,6 +6255,7 @@ mod tests {
         let title = s.iter().find(|sh| sh.lines.iter().any(|l| l.text == "Introduction")).unwrap();
         assert_eq!((title.text_fit, title.wrap), (2, false));
         assert_eq!(title.insets, vec![0.0; 4]);
+        assert_eq!((title.lines[0].space_before, title.lines[0].space_after), (6.0, 36.0));
         // Shapes of the file keep the defaults: PowerPoint does not shrink text that has no autofit.
         assert!(d.slides[0].shapes.iter().filter(|sh| !sh.lines.is_empty()).all(|sh| sh.text_fit >= 0 && sh.insets.len() == 4));
     }

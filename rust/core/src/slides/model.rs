@@ -67,6 +67,9 @@ pub struct SLine {
     pub prefix: String,
     pub font: Option<String>,
     pub spacing: f32,
+    /// Space before and after the paragraph in points (a:spcBef / a:spcAft); -1: the file does not say.
+    pub space_before: f32,
+    pub space_after: f32,
 }
 
 impl Default for SLine {
@@ -86,6 +89,8 @@ impl Default for SLine {
             prefix: String::new(),
             font: None,
             spacing: 1.0,
+            space_before: -1.0,
+            space_after: -1.0,
         }
     }
 }

@@ -965,6 +965,8 @@ impl<'a> Reader<'a> {
                     prefix: prefix.clone(),
                     font: t("fo:font-family").or_else(|| t("style:font-name")).map(|f| f.trim_matches(|c| c == '\'' || c == '"').to_string()),
                     spacing: lh.clamp(0.5, 3.0),
+                    space_before: -1.0,
+                    space_after: -1.0,
                 });
             }
         }
