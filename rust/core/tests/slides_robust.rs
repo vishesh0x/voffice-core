@@ -361,7 +361,7 @@ fn password_protected_pptx_says_so() {
     b[at..at + 64].fill(0);
     b[at..at + new.len()].copy_from_slice(&new);
     b[at + 64..at + 66].copy_from_slice(&(new.len() as u16).to_le_bytes());
-    assert_eq!(package_entries(&b).unwrap_err(), PASSWORD_MESSAGE);
+    assert_eq!(package_entries(&b).unwrap_err(), documents_core::office_crypto::PASSWORD_NEEDED);
 }
 
 /// A picture that cannot be drawn (damaged, missing, EMF) left nothing on the slide; now a grey box at its place.

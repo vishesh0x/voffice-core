@@ -115,7 +115,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
         let cfb = crate::legacy::Cfb::new(bytes.to_vec())?;
         if cfb.open("EncryptionInfo").is_some() || cfb.open("EncryptedPackage").is_some() {
-            return Err(crate::legacy::PASSWORD.to_string());
+            // With its password, crate::office_crypto::decrypt gives the package back for this reader.
+            return Err(crate::office_crypto::PASSWORD_NEEDED.to_string());
         }
         return crate::legacy::read_xls(bytes).map(|sheets| Workbook { sheets });
     }

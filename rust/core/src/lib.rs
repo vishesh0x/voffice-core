@@ -23,6 +23,7 @@ pub mod legacy;
 pub mod logic;
 pub mod office_logic;
 pub mod office_more;
+pub mod office_crypto;
 pub mod platform_logic;
 pub mod number_format;
 pub mod numfmt;

@@ -20,6 +20,9 @@ sha2 = { version = "0.11", default-features = false, features = ["oid"] }
 sha1 = { version = "0.11", default-features = false, features = ["oid"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
+# Password-protected Office files (office_crypto.rs): AES-CBC. The same versions that lopdf already uses for PDF encryption.
+aes = { version = "0.9", default-features = false }
+cbc = { version = "0.2", default-features = false }
 # Text in legacy code pages (Windows-1251, Shift_JIS, GBK, Big5, EUC-KR, KOI8-R ...): the WHATWG Encoding Standard
 # decoders from Firefox, and Firefox's detector that picks the code page of a file with no byte-order mark.
 encoding_rs = "0.8"

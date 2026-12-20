@@ -950,7 +950,8 @@ pub fn package_entries(data: &[u8]) -> Result<Entries, String> {
         let encrypted = crate::legacy::Cfb::new(data.to_vec())
             .ok()
             .is_some_and(|c| c.open("EncryptedPackage").is_some() || c.open("EncryptionInfo").is_some());
-        return Err(if encrypted { PASSWORD_MESSAGE.into() } else { "Not a .pptx file".into() });
+        // With its password, crate::office_crypto::decrypt gives the package back for this reader.
+        return Err(if encrypted { crate::office_crypto::PASSWORD_NEEDED.into() } else { "Not a .pptx file".into() });
     }
     read_entries(data)
 }

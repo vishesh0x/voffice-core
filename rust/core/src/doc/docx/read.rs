@@ -89,7 +89,8 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         let cfb = crate::legacy::Cfb::new(data.to_vec()).ok();
         let locked = cfb.as_ref().is_some_and(|c| c.open("EncryptedPackage").is_some() || c.open("EncryptionInfo").is_some());
-        return Err(DocError(if locked { crate::doc::odt::ENCRYPTED.into() } else { "This is an old Word (.doc) file, not a .docx file".into() }));
+        // With its password, crate::office_crypto::decrypt gives the package back for this reader.
+        return Err(DocError(if locked { crate::office_crypto::PASSWORD_NEEDED.into() } else { "This is an old Word (.doc) file, not a .docx file".into() }));
     }
     let (z, bad_parts) = match flat_word_parts(data) {
         Some(z) => (z, Vec::new()),

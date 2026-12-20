@@ -459,6 +459,8 @@ dependencies = [
 name = "documents-core"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "cbc",
  "chardetng",
  "der",
  "encoding_rs",
