@@ -766,7 +766,37 @@ pub(crate) fn bullet_mark(t: &str) -> String {
     }
 }
 
-pub(super) fn numbering_xml(looks: &Looks) -> String {
+/// The numId of each numbered paragraph, and the extra list instances (numId, level, first number) Word needs so that its
+/// numbers are the model's: Word counts each numId on through the whole document, while the model's lists start again
+/// after a paragraph between them unless an item says where it starts. A new instance starts wherever the two would differ.
+pub(super) fn list_instances(ps: &[Para]) -> (Vec<u32>, Vec<(u32, i32, i32)>) {
+    let model = lists::numbers(ps);
+    let mut ids = vec![0u32; ps.len()];
+    let mut extra: Vec<(u32, i32, i32)> = Vec::new();
+    let mut cur = 2u32;
+    let mut word = [0i32; lists::MAX as usize + 1];
+    for (i, p) in ps.iter().enumerate() {
+        if p.style != PStyle::Number || !lists::is_list(p) {
+            continue;
+        }
+        let l = p.level.clamp(0, lists::MAX) as usize;
+        let n = model[i];
+        if word[l] + 1 != n {
+            cur = 3 + extra.len() as u32;
+            extra.push((cur, l as i32, n));
+            word = [0; lists::MAX as usize + 1];
+            word[l] = n - 1;
+        }
+        word[l] = n;
+        for c in word.iter_mut().skip(l + 1) {
+            *c = 0;
+        }
+        ids[i] = cur;
+    }
+    (ids, extra)
+}
+
+pub(super) fn numbering_xml(looks: &Looks, extra: &[(u32, i32, i32)]) -> String {
     let mut sb = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
     );
@@ -787,7 +817,13 @@ pub(super) fn numbering_xml(looks: &Looks) -> String {
             720 + 360 * l
         ));
     }
-    sb.push_str("</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num></w:numbering>");
+    sb.push_str("</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>");
+    for (id, level, start) in extra {
+        sb.push_str(&format!(
+            "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"{level}\"><w:startOverride w:val=\"{start}\"/></w:lvlOverride></w:num>"
+        ));
+    }
+    sb.push_str("</w:numbering>");
     sb
 }
 
@@ -1014,6 +1050,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let mut rev_id = 0usize;
     let mut image_no = 0usize;
     let mut sec_idx = 0usize;
+    let (list_ids, list_extra) = list_instances(&m.paras);
     for (pi, p) in m.paras.iter().enumerate() {
         // A section break on a block paragraph rides in its w:pPr (a table gets a following empty
         // paragraph with the sectPr, the only place Word allows it after a table).
@@ -1080,7 +1117,11 @@ pub fn write(m: &Doc) -> Vec<u8> {
         sb.push_str(&format!("<w:pStyle w:val=\"{}\"/>", esc(&style_id_for(m, p))));
         match p.style {
             PStyle::Bullet => sb.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"1\"/></w:numPr>", p.level.clamp(0, lists::MAX))),
-            PStyle::Number => sb.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"2\"/></w:numPr>", p.level.clamp(0, lists::MAX))),
+            PStyle::Number => sb.push_str(&format!(
+                "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{}\"/></w:numPr>",
+                p.level.clamp(0, lists::MAX),
+                list_ids.get(pi).copied().filter(|&n| n > 0).unwrap_or(2)
+            )),
             _ => {}
         }
         if p.page_break {
@@ -1298,7 +1339,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         put!("word/footnotes.xml", f);
     }
     put!("word/styles.xml", styles_xml(m));
-    put!("word/numbering.xml", numbering_xml(&m.looks));
+    put!("word/numbering.xml", numbering_xml(&m.looks, &list_extra));
     for (k, im) in images.iter().enumerate() {
         entries.push((format!("word/media/image{}.{}", k + 1, image_ext(im)), im.bytes.clone()));
     }

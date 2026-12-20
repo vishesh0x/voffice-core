@@ -364,6 +364,9 @@ pub struct Para {
     /// A small picture in front of the paragraph's text, on the same line (a mark before a label). Its size is `frac`
     /// of the text width, as for a block picture.
     pub mark: Option<Image>,
+    /// The number of a numbered item that does not count on from the item before (0: it counts on). A list that starts
+    /// again at 1 after another list, a list that starts at 5, or a list that goes on after a paragraph between.
+    pub start: i32,
 }
 
 impl Default for Para {
@@ -394,6 +397,7 @@ impl Para {
             section_break: false,
             text_box: None,
             mark: None,
+            start: 0,
         }
     }
 
@@ -447,13 +451,38 @@ pub mod lists {
                 *c = 0;
             }
             if p.style == PStyle::Number {
-                counters[l] += 1;
+                counters[l] = if p.start > 0 { p.start } else { counters[l] + 1 };
                 out[i] = counters[l];
             } else {
                 counters[l] = 0;
             }
         }
         out
+    }
+
+    /// Takes away each `start` that only says what counting on gives anyway, so that an item put in front of it later
+    /// moves the numbers on as expected.
+    pub fn drop_needless_starts(ps: &mut [Para]) {
+        let mut counters = [0i32; MAX as usize + 1];
+        for p in ps.iter_mut() {
+            if !is_list(p) {
+                counters = [0; MAX as usize + 1];
+                continue;
+            }
+            let l = p.level.clamp(0, MAX) as usize;
+            for c in counters.iter_mut().skip(l + 1) {
+                *c = 0;
+            }
+            if p.style == PStyle::Number {
+                if p.start == counters[l] + 1 {
+                    p.start = 0;
+                }
+                counters[l] = if p.start > 0 { p.start } else { counters[l] + 1 };
+            } else {
+                p.start = 0;
+                counters[l] = 0;
+            }
+        }
     }
 
     pub fn alpha(n: i32) -> String {

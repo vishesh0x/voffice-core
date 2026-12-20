@@ -893,6 +893,8 @@ struct Reader<'a> {
     para_master: HashMap<usize, String>, // master page named by a paragraph's style, if any
     section_ends: Vec<usize>,       // paras.len() at the end of each top-level text:section
     list_depth: i32,
+    /// The text:start-value of the list item being read: its first numbered paragraph takes it.
+    item_start: Option<i32>,
 }
 
 impl<'a> Reader<'a> {
@@ -1166,7 +1168,11 @@ impl<'a> Reader<'a> {
                         self.list_depth -= 1;
                     }
                 }
-                "text:list-item" | "text:list-header" => self.block(c, list, false),
+                "text:list-item" | "text:list-header" => {
+                    self.item_start = c.attr("text:start-value").and_then(|v| v.trim().parse::<i32>().ok()).filter(|&n| n > 0);
+                    self.block(c, list, false);
+                    self.item_start = None;
+                }
                 "table:table" => self.table(c),
                 "text:section" => {
                     self.block(c, list, false);
@@ -1295,6 +1301,11 @@ impl<'a> Reader<'a> {
             }
             p
         };
+        let take_start = |reader: &mut Reader, p: &mut Para| {
+            if p.style == PStyle::Number {
+                p.start = reader.item_start.take().unwrap_or(0);
+            }
+        };
         match &img {
             Img::Some(im) if text_blank && boxes.is_empty() && !im.ready() => {
                 // The platform may still leave this picture out; the stand-in keeps the paragraph then.
@@ -1304,12 +1315,15 @@ impl<'a> Reader<'a> {
             }
             Img::Some(_) => {
                 if !text_blank {
-                    created.push(make_text_para(self, runs));
+                    let mut p = make_text_para(self, runs);
+                    take_start(self, &mut p);
+                    created.push(p);
                 }
             }
             Img::None | Img::Unreadable => {
                 if !text_blank || boxes.is_empty() {
                     let mut p = make_text_para(self, runs);
+                    take_start(self, &mut p);
                     if matches!(img, Img::Unreadable) && text_blank {
                         p.stand_in = true;
                     }
@@ -1541,6 +1555,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         para_master: HashMap::new(),
         section_ends: Vec::new(),
         list_depth: 0,
+        item_start: None,
     };
     // Content styles first, then styles.xml: the latter win where both define a name (as in Kotlin).
     let mut style_nodes: Vec<&Node> = root.all("style:style");
@@ -1696,7 +1711,9 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         page.line_numbers = true;
     }
     let looks = Looks { by_style: base_looks.by_style, by_id, page, bullets: Vec::new() };
-    let mut doc = Doc::new(reader.paras, looks);
+    let mut paras = reader.paras;
+    lists::drop_needless_starts(&mut paras);
+    let mut doc = Doc::new(paras, looks);
     doc.footnotes = reader.notes;
     doc.comments = reader.comments;
     doc.bookmarks = reader.bookmarks;
@@ -2249,7 +2266,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             let outline = if level > 0 { format!(" text:outline-level=\"{level}\"") } else { String::new() };
             let x = format!("<{tag} text:style-name=\"{style_name}\"{outline}>{bookmarks}{anns}{runs}</{tag}>");
             if w.open.is_some() {
-                w.body.push_str(&format!("<text:list-item>{x}"));
+                let start = if p.style == PStyle::Number && p.start > 0 { format!(" text:start-value=\"{}\"", p.start) } else { String::new() };
+                w.body.push_str(&format!("<text:list-item{start}>{x}"));
                 w.item_open[w.depth as usize] = true;
             } else {
                 w.body.push_str(&x);

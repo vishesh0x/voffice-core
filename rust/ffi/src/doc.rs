@@ -119,6 +119,9 @@ pub struct DocPara {
     pub text_box: Option<DocTextBox>,
     /// A small picture in front of the text, on the same line (a mark before a label).
     pub mark: Option<DocImage>,
+    /// The number of a numbered item that does not count on from the item before (0: it counts on).
+    #[uniffi(default = 0)]
+    pub start: i32,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -330,6 +333,7 @@ fn para_out(p: d::Para) -> DocPara {
         section_break: p.section_break,
         text_box: p.text_box.map(|t| DocTextBox { text: t.text, shape: t.shape, fill: t.fill }),
         mark: p.mark.map(image_out),
+        start: p.start,
     }
 }
 
@@ -352,6 +356,7 @@ fn para_in(p: DocPara) -> d::Para {
     q.section_break = p.section_break;
     q.text_box = p.text_box.map(|t| d::TextBox { text: t.text, shape: t.shape, fill: t.fill });
     q.mark = p.mark.map(image_in);
+    q.start = p.start;
     q
 }
 

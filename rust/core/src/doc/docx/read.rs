@@ -246,6 +246,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let mut abstract_fmt: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut abstract_text: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut num_to_abstract: HashMap<String, String> = HashMap::new();
+    let mut num_start: HashMap<(String, i32), i32> = HashMap::new();
     if let Some(num) = &numbering {
         for a in num.kids("w:abstractNum") {
             if let Some(id) = a.attr("w:abstractNumId") {
@@ -276,6 +277,31 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                 n.attr("w:numId").unwrap_or("").to_string(),
                 n.child("w:abstractNumId").and_then(|x| x.attr("w:val")).unwrap_or("").to_string(),
             );
+        }
+        // Where each list level starts: the list's override, else the abstract level's w:start.
+        let mut abstract_start: HashMap<(String, i32), i32> = HashMap::new();
+        for a in num.kids("w:abstractNum") {
+            for l in a.kids("w:lvl") {
+                if let (Some(id), Some(lv), Some(st)) =
+                    (a.attr("w:abstractNumId"), i32_of(l.attr("w:ilvl")), i32_of(l.child("w:start").and_then(|x| x.attr("w:val"))))
+                {
+                    abstract_start.insert((id.to_string(), lv), st);
+                }
+            }
+        }
+        for n in num.kids("w:num") {
+            let id = n.attr("w:numId").unwrap_or("").to_string();
+            let abs = n.child("w:abstractNumId").and_then(|x| x.attr("w:val")).unwrap_or("").to_string();
+            for lv in 0..=lists::MAX {
+                if let Some(&st) = abstract_start.get(&(abs.clone(), lv)) {
+                    num_start.insert((id.clone(), lv), st);
+                }
+            }
+            for o in n.kids("w:lvlOverride") {
+                if let (Some(lv), Some(st)) = (i32_of(o.attr("w:ilvl")), i32_of(o.child("w:startOverride").and_then(|x| x.attr("w:val")))) {
+                    num_start.insert((id.clone(), lv), st);
+                }
+            }
         }
     }
     let mut style_num: HashMap<String, (String, Option<String>)> = HashMap::new();
@@ -312,11 +338,15 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         break_next: false,
         table_depth: 0,
         bullet_uses: HashMap::new(),
+        num_start: &num_start,
+        word_counts: HashMap::new(),
     };
     for child in &body.children {
         reader.walk(child, 0);
     }
-    let Reader { notes, out, para_of, bookmark_src, section_src, bullet_uses, .. } = reader;
+    let Reader { notes, mut out, para_of, bookmark_src, section_src, bullet_uses, .. } = reader;
+    // Each numbered item holds Word's number for now: keep it only where counting on would give another number.
+    lists::drop_needless_starts(&mut out);
 
     let mut doc = Doc::new(out, looks.looks());
     doc.looks.bullets = file_bullets(&bullet_uses, &abstract_fmt, &abstract_text);
@@ -798,6 +828,10 @@ pub(super) struct Reader<'a> {
     pub(super) table_depth: usize,
     /// How many bullet paragraphs use each abstract list, to find the file's main bullet marks.
     pub(super) bullet_uses: HashMap<String, usize>,
+    /// The first number of each list level, by numId and level (the level's w:start, or the list's w:startOverride).
+    pub(super) num_start: &'a HashMap<(String, i32), i32>,
+    /// Word's count of each list (numId) so far, by level (0: not started).
+    pub(super) word_counts: HashMap<String, [i32; lists::MAX as usize + 1]>,
 }
 
 /// One piece of a paragraph's inline content, with the hyperlink it sits in and its tracked-change mark.
@@ -1105,6 +1139,24 @@ impl<'a> Reader<'a> {
                     .or(suffix)
                     .unwrap_or(0)
                     .clamp(0, lists::MAX);
+                // Word's number for the item: each list (numId) counts on through the whole document, from its start.
+                let num_id = num_pr
+                    .and_then(|np| np.child("w:numId"))
+                    .and_then(|n| n.attr("w:val"))
+                    .map(str::to_string)
+                    .or_else(|| self.style_num.get(&sty).map(|(id, _)| id.clone()));
+                if let Some(id) = num_id.filter(|id| id != "0" && self.table_depth == 0) {
+                    let l = para.level as usize;
+                    let first = self.num_start.get(&(id.clone(), para.level)).copied().unwrap_or(1);
+                    let counts = self.word_counts.entry(id).or_insert([0; lists::MAX as usize + 1]);
+                    for c in counts.iter_mut().skip(l + 1) {
+                        *c = 0;
+                    }
+                    if style == PStyle::Number {
+                        counts[l] = if counts[l] == 0 { first } else { counts[l] + 1 };
+                        para.start = counts[l];
+                    }
+                }
             }
             para.style_id = style_raw.map(|s| self.looks.remap_id(s)).or_else(|| self.looks.default_id.as_deref().map(|s| self.looks.remap_id(s)));
             let look = self.looks.look(style_raw.or(self.looks.default_id.as_deref()));
