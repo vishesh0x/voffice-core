@@ -208,6 +208,34 @@ fn redaction_replaces_pages_and_leaves_no_trace_of_the_old_content() {
 }
 
 #[test]
+fn redaction_removes_metadata_xmp_and_structure_text() {
+    use lopdf::{dictionary, Object, Stream};
+    let mut s = ScanPdf::new();
+    s.add_jpeg_page(RGB, false, &[line("page text")]).unwrap();
+    let src = s.finish().unwrap();
+    let mut d = lopdf::Document::load_mem(&src).unwrap();
+    let info = d.add_object(dictionary! { "Title" => Object::string_literal("SECRET-TITLE"), "Keywords" => Object::string_literal("SECRET-KEYWORD") });
+    d.trailer.set("Info", info);
+    let mut xmp = Stream::new(dictionary! { "Type" => "Metadata", "Subtype" => "XML" }, b"<x:xmpmeta><dc:title>SECRET-XMP</dc:title></x:xmpmeta>".to_vec());
+    xmp.allows_compression = false;
+    let xmp = d.add_object(xmp);
+    let tree = d.add_object(dictionary! { "Type" => "StructTreeRoot", "K" => dictionary! { "S" => "P", "ActualText" => Object::string_literal("SECRET-ACTUAL") } });
+    let root = d.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    let cat = d.get_object_mut(root).unwrap().as_dict_mut().unwrap();
+    cat.set("Metadata", xmp);
+    cat.set("StructTreeRoot", tree);
+    let mut with = Vec::new();
+    d.save_to(&mut with).unwrap();
+    assert!(String::from_utf8_lossy(&with).contains("SECRET-XMP"));
+    let out = replace_pages_with_jpegs(&with, &[(0, GRAY.to_vec())]).unwrap();
+    let text = String::from_utf8_lossy(&out);
+    for secret in ["SECRET-TITLE", "SECRET-KEYWORD", "SECRET-XMP", "SECRET-ACTUAL"] {
+        assert!(!text.contains(secret), "{secret} is still in the redacted file");
+    }
+    assert_eq!(page_count(&out).unwrap(), 1);
+}
+
+#[test]
 fn protect_and_unlock_round_trip() {
     let src = doc(3);
     let locked = protect(&src, "s3cret").unwrap();

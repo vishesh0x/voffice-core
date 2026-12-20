@@ -832,8 +832,36 @@ pub fn replace_pages_with_jpegs(bytes: &[u8], pages: &[(usize, Vec<u8>)]) -> Res
                 cat.remove(b"AcroForm");
             }
         }
+        scrub_hidden_text(&mut doc);
     }
     save(doc)
+}
+
+/// Removes the places outside the page content where a redacted word can stay: the document information (title,
+/// author, subject, keywords ...), XMP metadata of the document and of every object, private application data
+/// (PieceInfo), and the structure tree, whose alternate and actual texts repeat the words of the old pages. The
+/// objects that only these held are dropped when the file is saved (save prunes them).
+fn scrub_hidden_text(doc: &mut Document) {
+    doc.trailer.remove(b"Info");
+    if let Ok(root) = doc.trailer.get(b"Root").and_then(|r| r.as_reference()) {
+        if let Ok(Object::Dictionary(cat)) = doc.get_object_mut(root) {
+            for key in [&b"StructTreeRoot"[..], b"MarkInfo", b"Metadata", b"PieceInfo"] {
+                cat.remove(key);
+            }
+        }
+    }
+    for obj in doc.objects.values_mut() {
+        let dict = match obj {
+            Object::Dictionary(d) => d,
+            Object::Stream(s) => &mut s.dict,
+            _ => continue,
+        };
+        dict.remove(b"Metadata");
+        dict.remove(b"PieceInfo");
+        // A page's place in the removed structure tree.
+        dict.remove(b"StructParents");
+        dict.remove(b"StructParent");
+    }
 }
 
 fn old_parent(doc: &Document, id: ObjectId) -> Option<ObjectId> {
