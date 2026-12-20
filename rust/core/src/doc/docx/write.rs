@@ -1,0 +1,1315 @@
+//! Writing the document model as a .docx package.
+use super::*;
+
+// ------------------------------------------------------------------ writing
+
+pub(super) fn std_id(s: PStyle) -> &'static str {
+    match s {
+        PStyle::Body => "Normal",
+        PStyle::Title => "Title",
+        PStyle::H1 => "Heading1",
+        PStyle::H2 => "Heading2",
+        PStyle::H3 => "Heading3",
+        PStyle::Subtitle => "Subtitle",
+        PStyle::H4 => "Heading4",
+        PStyle::H5 => "Heading5",
+        PStyle::H6 => "Heading6",
+        PStyle::Code => "HTMLPreformatted",
+        PStyle::Quote => "Quote",
+        PStyle::Bullet | PStyle::Number => "ListParagraph",
+    }
+}
+
+pub(super) fn std_name(id: &str) -> &'static str {
+    match id {
+        "Title" => "Title",
+        "Heading1" => "heading 1",
+        "Heading2" => "heading 2",
+        "Heading3" => "heading 3",
+        "Subtitle" => "Subtitle",
+        "Heading4" => "heading 4",
+        "Heading5" => "heading 5",
+        "Heading6" => "heading 6",
+        "HTMLPreformatted" => "HTML Preformatted",
+        "Quote" => "Quote",
+        "ListParagraph" => "List Paragraph",
+        "Caption" => "Caption",
+        _ => "Normal",
+    }
+}
+
+/// A custom style's id in the file (the model keeps it under `VofficeCustom:`).
+pub(super) fn custom_id(id: &str) -> String {
+    let rest = id.strip_prefix(CUSTOM_PREFIX).unwrap_or(id);
+    format!("VofficeCustom_{}", rest.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect::<String>())
+}
+
+/// The style a paragraph is saved with: the file's own style while it still has that look, else the
+/// standard one for its app style.
+pub(super) fn style_id_for(m: &Doc, p: &Para) -> String {
+    if let Some(own) = &p.style_id {
+        if own.starts_with(CUSTOM_PREFIX) {
+            return custom_id(own);
+        }
+        if own == CAPTION_ID {
+            return "Caption".to_string();
+        }
+    }
+    let std = std_id(p.style);
+    let Some(own) = &p.style_id else {
+        return std.to_string();
+    };
+    if m.looks.id(own).is_none() || PStyle::ALL.iter().any(|&s| std_id(s) == own) {
+        return std.to_string();
+    }
+    // Body text keeps the file's own style; headings, titles, quotes and lists get the standard id as a
+    // prefix ("Heading1_P2"), so the exact look is kept and Word / this app still read the kind.
+    if p.style == PStyle::Body {
+        own.clone()
+    } else {
+        format!("{std}_{own}")
+    }
+}
+
+/// One paragraph style with every property of its look written out.
+pub(super) fn style_xml(id: &str, name: &str, l: &Look, default: bool) -> String {
+    let mut sb = format!(
+        "<w:style w:type=\"paragraph\"{} w:styleId=\"{}\"><w:name w:val=\"{}\"/>",
+        if default { " w:default=\"1\"" } else { "" },
+        esc(id),
+        esc(name)
+    );
+    if !default {
+        sb.push_str("<w:basedOn w:val=\"Normal\"/>");
+    }
+    sb.push_str(&format!(
+        "<w:qFormat/><w:pPr><w:spacing w:before=\"{}\" w:after=\"{}\" w:line=\"{}\" w:lineRule=\"auto\"/>",
+        round(l.before * 20.0),
+        round(l.after * 20.0),
+        round(l.line * 240.0)
+    ));
+    if l.contextual {
+        sb.push_str("<w:contextualSpacing/>");
+    }
+    if l.rule_below != 0 {
+        sb.push_str(&format!("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"4\" w:color=\"{}\"/></w:pBdr>", hex(l.rule_below)));
+    }
+    match l.align {
+        1 => sb.push_str("<w:jc w:val=\"center\"/>"),
+        2 => sb.push_str("<w:jc w:val=\"right\"/>"),
+        3 => sb.push_str("<w:jc w:val=\"both\"/>"),
+        _ => {}
+    }
+    sb.push_str(&format!(
+        "</w:pPr><w:rPr><w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"/>",
+        esc(&l.font)
+    ));
+    sb.push_str(if l.bold { "<w:b/>" } else { "<w:b w:val=\"0\"/>" });
+    sb.push_str(if l.italic { "<w:i/>" } else { "<w:i w:val=\"0\"/>" });
+    sb.push_str(&format!(
+        "<w:color w:val=\"{}\"/><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr></w:style>",
+        if l.color != 0 { hex(l.color) } else { "auto".to_string() },
+        round(l.size_pt * 2.0),
+        round(l.size_pt * 2.0)
+    ));
+    sb
+}
+
+pub(super) fn styles_xml(m: &Doc) -> String {
+    let lk = &m.looks;
+    let body = lk.body();
+    let mut sb = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
+    );
+    sb.push_str(&format!(
+        "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"/><w:sz w:val=\"{1}\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>",
+        esc(&body.font),
+        round(body.size_pt * 2.0)
+    ));
+    let mut written: HashSet<String> = HashSet::new();
+    // The standard styles, in the Kotlin writer's order (ListParagraph once, with the bullet look).
+    for s in [
+        PStyle::Body,
+        PStyle::Title,
+        PStyle::H1,
+        PStyle::H2,
+        PStyle::H3,
+        PStyle::Subtitle,
+        PStyle::H4,
+        PStyle::H5,
+        PStyle::H6,
+        PStyle::Code,
+        PStyle::Quote,
+        PStyle::Bullet,
+        PStyle::Number,
+    ] {
+        let id = std_id(s);
+        if written.insert(id.to_string()) {
+            let look = lk.style(s).cloned().unwrap_or_else(|| body.clone());
+            sb.push_str(&style_xml(id, std_name(id), &look, id == "Normal"));
+        }
+    }
+    // Custom styles and the caption style, with their looks.
+    for (id, l) in &lk.by_id {
+        if id.starts_with(CUSTOM_PREFIX) && written.insert(custom_id(id)) {
+            sb.push_str(&style_xml(&custom_id(id), id.strip_prefix(CUSTOM_PREFIX).unwrap_or(id), l, false));
+        }
+    }
+    let all_paras: Vec<&Para> = m
+        .paras
+        .iter()
+        .chain(m.paras.iter().filter_map(|p| p.table.as_ref()).flat_map(|t| t.rich.iter().flat_map(|(_, ps)| ps.iter())))
+        .collect();
+    if all_paras.iter().any(|p| p.style_id.as_deref() == Some(CAPTION_ID)) && written.insert("Caption".to_string()) {
+        let look = lk.id(CAPTION_ID).cloned().unwrap_or(Look { size_pt: 10.0, italic: true, align: 1, ..body.clone() });
+        sb.push_str(&style_xml("Caption", "Caption", &look, false));
+    }
+    // The file's own styles that paragraphs still use (Subtitle, Intense Quote...), with their looks.
+    for p in all_paras {
+        let Some(own) = &p.style_id else { continue };
+        let Some(l) = lk.id(own) else { continue };
+        let id = style_id_for(m, p);
+        if !PStyle::ALL.iter().any(|&s| std_id(s) == id) && written.insert(id.clone()) {
+            let name = if id == *own {
+                own.clone()
+            } else {
+                format!("{} ({})", std_name(std_id(p.style)), own)
+            };
+            sb.push_str(&style_xml(&id, &name, l, false));
+        }
+    }
+    sb.push_str("</w:styles>");
+    sb
+}
+
+pub(super) fn run_xml(r: &Run) -> String {
+    let mut pr = String::new();
+    if let Some(f) = &r.font {
+        pr.push_str(&format!("<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"/>", esc(f)));
+    }
+    if r.b {
+        pr.push_str("<w:b/>");
+    }
+    if r.i {
+        pr.push_str("<w:i/>");
+    }
+    if r.strike {
+        pr.push_str("<w:strike/>");
+    }
+    if r.color != 0 {
+        pr.push_str(&format!("<w:color w:val=\"{}\"/>", hex(r.color)));
+    }
+    if r.size > 0.0 {
+        pr.push_str(&format!("<w:sz w:val=\"{0}\"/><w:szCs w:val=\"{0}\"/>", (r.size * 2.0) as i32));
+    }
+    if r.u {
+        pr.push_str(&format!("<w:u w:val=\"{}\"/>", ["single", "double", "dotted", "wave", "dash"][r.u_style.clamp(0, 4) as usize]));
+    }
+    if r.spacing != 0.0 {
+        pr.push_str(&format!("<w:spacing w:val=\"{}\"/>", round(r.spacing * 20.0)));
+    }
+    if r.small_caps {
+        pr.push_str("<w:smallCaps/>");
+    }
+    if r.hl != 0 {
+        pr.push_str(&format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", hex(r.hl)));
+    }
+    if r.va != 0 {
+        pr.push_str(&format!("<w:vertAlign w:val=\"{}\"/>", if r.va == 1 { "superscript" } else { "subscript" }));
+    }
+    let mut body = String::new();
+    let parts: Vec<&str> = r.text.split('\n').collect();
+    for (k, line) in parts.iter().enumerate() {
+        for (t, seg) in line.split('\t').enumerate() {
+            if t > 0 {
+                body.push_str("<w:tab/>");
+            }
+            if !seg.is_empty() {
+                body.push_str(&format!("<w:t xml:space=\"preserve\">{}</w:t>", esc(seg)));
+            }
+        }
+        if k + 1 < parts.len() {
+            body.push_str("<w:br/>");
+        }
+    }
+    format!("<w:r><w:rPr>{pr}</w:rPr>{body}</w:r>")
+}
+
+/// A run whose footnote marks (¹, ²...) of notes 1..`notes` become footnote references.
+pub(super) fn marked_runs_xml(r: &Run, notes_count: usize) -> String {
+    notes::split(&r.text, notes_count)
+        .iter()
+        .map(|(t, n)| {
+            if *n != 0 {
+                format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{n}\"/></w:r>")
+            } else if t.is_empty() {
+                String::new()
+            } else {
+                run_xml(&Run { text: t.clone(), ..r.clone() })
+            }
+        })
+        .collect()
+}
+
+/// A run whose «Field» placeholders are written as MERGEFIELD fields (showing «Field», as Word does).
+pub(super) fn field_runs_xml(r: &Run) -> String {
+    if !r.text.contains('«') {
+        return run_xml(r);
+    }
+    // MailMerge.FIELD = «([^«»\n]{1,64})»
+    let mut matches: Vec<(usize, usize, String)> = Vec::new();
+    let bytes = r.text.as_bytes();
+    let mut i = 0;
+    while i < r.text.len() {
+        if r.text[i..].starts_with('«') {
+            let start = i;
+            let inner_start = i + '«'.len_utf8();
+            let mut j = inner_start;
+            let mut count = 0usize;
+            let mut ok = false;
+            while let Some(ch) = r.text.get(j..).and_then(|t| t.chars().next()) {
+                if ch == '»' {
+                    ok = (1..=64).contains(&count);
+                    break;
+                }
+                if ch == '«' || ch == '\n' || count >= 64 {
+                    break;
+                }
+                count += 1;
+                j += ch.len_utf8();
+            }
+            if ok {
+                matches.push((start, j + '»'.len_utf8(), r.text[inner_start..j].to_string()));
+                i = j + '»'.len_utf8();
+                continue;
+            }
+        }
+        i += r.text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        let _ = bytes;
+    }
+    if matches.is_empty() {
+        return run_xml(r);
+    }
+    let mut sb = String::new();
+    let mut at = 0;
+    for (start, end, name) in matches {
+        if start > at {
+            sb.push_str(&run_xml(&Run { text: r.text[at..start].to_string(), ..r.clone() }));
+        }
+        let name = trim(&name);
+        let q = if name.contains(' ') {
+            format!("&quot;{}&quot;", esc(name).replace('"', "&quot;"))
+        } else {
+            esc(name).replace('"', "&quot;")
+        };
+        sb.push_str(&format!(
+            "<w:fldSimple w:instr=\" MERGEFIELD {q} \\* MERGEFORMAT \">{}</w:fldSimple>",
+            run_xml(&Run { text: r.text[start..end].to_string(), ..r.clone() })
+        ));
+        at = end;
+    }
+    if at < r.text.len() {
+        sb.push_str(&run_xml(&Run { text: r.text[at..].to_string(), ..r.clone() }));
+    }
+    sb
+}
+
+/// A formatted paragraph inside a table cell: its style, alignment, spacing and runs.
+pub(super) fn cell_para_xml(m: &Doc, p: &Para) -> String {
+    let mut sb = format!("<w:p><w:pPr><w:pStyle w:val=\"{}\"/>", esc(&style_id_for(m, p)));
+    match p.style {
+        PStyle::Bullet => sb.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"1\"/></w:numPr>", p.level.clamp(0, lists::MAX))),
+        PStyle::Number => sb.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"2\"/></w:numPr>", p.level.clamp(0, lists::MAX))),
+        _ => {}
+    }
+    if p.before.is_some() || p.after.is_some() || p.line.is_some() {
+        sb.push_str("<w:spacing");
+        if let Some(v) = p.before {
+            sb.push_str(&format!(" w:before=\"{}\"", round(v * 20.0)));
+        }
+        if let Some(v) = p.after {
+            sb.push_str(&format!(" w:after=\"{}\"", round(v * 20.0)));
+        }
+        if let Some(v) = p.line {
+            sb.push_str(&format!(" w:line=\"{}\" w:lineRule=\"auto\"", (v * 240.0) as i32));
+        }
+        sb.push_str("/>");
+    }
+    if p.indent != 0.0 {
+        sb.push_str(&format!("<w:ind w:left=\"{}\"/>", (p.indent * 20.0) as i32));
+    }
+    match p.align {
+        1 => sb.push_str("<w:jc w:val=\"center\"/>"),
+        2 => sb.push_str("<w:jc w:val=\"right\"/>"),
+        3 => sb.push_str("<w:jc w:val=\"both\"/>"),
+        _ => {}
+    }
+    sb.push_str("</w:pPr>");
+    for r in &p.runs {
+        if !r.text.is_empty() {
+            sb.push_str(&marked_runs_xml(&Run { link: None, rev: 0, ..r.clone() }, m.footnotes.len()));
+        }
+    }
+    sb.push_str("</w:p>");
+    sb
+}
+
+pub(super) fn image_ext(im: &Image) -> String {
+    let ext: String = im.ext.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+    if !ext.is_empty() {
+        ext
+    } else {
+        crate::doc::picture::type_of(&im.bytes).unwrap_or("bin").to_string()
+    }
+}
+
+pub(super) fn image_aspect(im: &Image) -> f32 {
+    if im.w <= 0 || im.h <= 0 {
+        return 1.0;
+    }
+    let cl = im.crop_l.clamp(0.0, 0.9);
+    let cr = im.crop_r.clamp(0.0, 0.9);
+    let ct = im.crop_t.clamp(0.0, 0.9);
+    let cb = im.crop_b.clamp(0.0, 0.9);
+    let a = (im.w as f32 * (1.0 - cl - cr)) / (im.h as f32 * (1.0 - ct - cb)).max(1.0);
+    let rot = ((im.rotation % 360) + 360) % 360;
+    if rot % 180 == 90 {
+        1.0 / a
+    } else {
+        a
+    }
+}
+
+pub(super) fn image_xml(im: &Image, n: usize, ppr: &str, markers: (&str, &str)) -> String {
+    let cx = (im.frac * TEXT_WIDTH_EMU) as i64;
+    let cy = (cx as f32 / image_aspect(im).max(0.05)) as i64;
+    let cropped = im.crop_l > 0.0 || im.crop_t > 0.0 || im.crop_r > 0.0 || im.crop_b > 0.0;
+    let crop = if cropped {
+        format!(
+            "<a:srcRect l=\"{}\" t=\"{}\" r=\"{}\" b=\"{}\"/>",
+            round(im.crop_l.clamp(0.0, 0.9) * 100_000.0),
+            round(im.crop_t.clamp(0.0, 0.9) * 100_000.0),
+            round(im.crop_r.clamp(0.0, 0.9) * 100_000.0),
+            round(im.crop_b.clamp(0.0, 0.9) * 100_000.0)
+        )
+    } else {
+        String::new()
+    };
+    let rot_norm = ((im.rotation % 360) + 360) % 360;
+    let rot = if rot_norm != 0 { format!(" rot=\"{}\"", rot_norm as i64 * 60_000) } else { String::new() };
+    let pic = format!(
+        "<a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{n}\" name=\"image{n}.{ext}\"/><pic:cNvPicPr/></pic:nvPicPr>\
+         <pic:blipFill><a:blip r:embed=\"rIdImg{n}\"/>{crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+         <pic:spPr><a:xfrm{rot}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
+         </a:graphicData></a:graphic>",
+        ext = image_ext(im)
+    );
+    if im.wrap == 0 {
+        return format!(
+            "<w:p>{ppr}{pre}<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Picture {n}\"/>{pic}</wp:inline></w:drawing></w:r>{post}</w:p>", pre = markers.0, post = markers.1
+        );
+    }
+    let wrap = match im.wrap {
+        3 | 4 => "<wp:wrapNone/>",
+        2 => "<wp:wrapSquare wrapText=\"left\"/>",
+        _ => "<wp:wrapSquare wrapText=\"right\"/>",
+    };
+    let align = if im.wrap == 2 { "right" } else { "left" };
+    format!(
+        "<w:p>{ppr}{pre}<w:r><w:drawing><wp:anchor simplePos=\"0\" relativeHeight=\"251659264\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">\
+         <wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"margin\"><wp:align>{align}</wp:align></wp:positionH>\
+         <wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
+         <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}<wp:docPr id=\"{n}\" name=\"Picture {n}\"/><wp:cNvGraphicFramePr/>{pic}</wp:anchor></w:drawing></w:r>{post}</w:p>",
+        if im.wrap == 3 { 1 } else { 0 },
+        post = markers.1,
+        pre = markers.0
+    )
+}
+
+/// A paragraph's mark: an inline picture run at the start of its text.
+pub(super) fn mark_run(im: &Image, n: usize) -> String {
+    let cx = (im.frac * TEXT_WIDTH_EMU).round() as i64;
+    let cy = (cx as f32 / image_aspect(im).max(0.05)).round() as i64;
+    format!(
+        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Mark {n}\"/>\
+         <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{n}\" name=\"image{n}.{ext}\"/><pic:cNvPicPr/></pic:nvPicPr>\
+         <pic:blipFill><a:blip r:embed=\"rIdImg{n}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+         <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
+         </a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
+        ext = image_ext(im)
+    )
+}
+
+/// A text box / shape block as a DrawingML shape with a text body.
+pub(super) fn text_box_xml(tb: &TextBox, n: usize, ppr: &str, markers: (&str, &str)) -> String {
+    let geom = ["rect", "roundRect", "ellipse", "line"][tb.shape.clamp(0, 3) as usize];
+    let cx = (0.7 * TEXT_WIDTH_EMU) as i64;
+    let cy = cx / 3;
+    let fill = if tb.fill != 0 {
+        format!("<a:solidFill><a:srgbClr val=\"{}\"/></a:solidFill>", hex(tb.fill))
+    } else {
+        "<a:noFill/>".to_string()
+    };
+    let paras: String = tb
+        .text
+        .split('\n')
+        .map(|line| format!("<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", esc(line)))
+        .collect();
+    format!(
+        "<w:p>{ppr}{pre}<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"TextBox {n}\"/>\
+         <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">\
+         <wps:wsp xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:cNvSpPr><a:spLocks noChangeAspect=\"1\"/></wps:cNvSpPr>\
+         <wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"{geom}\"><a:avLst/></a:prstGeom>{fill}\
+         <a:ln><a:solidFill><a:srgbClr val=\"808080\"/></a:solidFill></a:ln></wps:spPr>\
+         <wps:txbx><w:txbxContent>{paras}</w:txbxContent></wps:txbx>\
+         <wps:bodyPr rot=\"0\" vert=\"horz\"><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>{post}</w:p>",
+        pre = markers.0,
+        post = markers.1
+    )
+}
+
+pub(super) fn span_at(t: &Table, r: usize, c: usize) -> (u32, u32) {
+    t.spans.iter().find(|(k, _)| *k == (r as u32, c as u32)).map(|(_, s)| *s).unwrap_or((1, 1))
+}
+
+/// The top-left cell covering (r, c), or None when (r, c) is not covered by a merge.
+pub(super) fn covered_by(t: &Table, r: usize, c: usize) -> Option<(usize, usize)> {
+    for ((sr, sc), s) in &t.spans {
+        let (sr, sc) = (*sr as usize, *sc as usize);
+        if (sr != r || sc != c) && r >= sr && r < sr + s.0 as usize && c >= sc && c < sc + s.1 as usize {
+            return Some((sr, sc));
+        }
+    }
+    None
+}
+
+pub(super) fn table_xml(m: &Doc, t: &Table) -> String {
+    let total = round(m.looks.page.text_width() * 20.0);
+    let cols = t.col_count().max(1);
+    let ws: Vec<i32> = t.fractions().iter().map(|f| round(f * total as f32)).collect();
+    let style_val = ["single", "double", "dashed", "dotted", "single"][t.border_style.clamp(0, 4) as usize];
+    let sz = if t.border_style == 4 { 18 } else { 4 };
+    let line = if t.borders {
+        format!("w:val=\"{style_val}\" w:sz=\"{sz}\" w:space=\"0\" w:color=\"000000\"")
+    } else {
+        "w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"".to_string()
+    };
+    let pad = round(t.cell_pad * 20.0);
+    let pad_v = round(t.cell_pad * 10.0);
+    let mut sb = format!("<w:tbl><w:tblPr><w:tblW w:w=\"{total}\" w:type=\"dxa\"/><w:tblBorders>");
+    for (k, side) in ["top", "left", "bottom", "right", "insideH", "insideV"].iter().enumerate() {
+        match t.lines.get(k).filter(|_| t.borders && t.lines.len() == 6) {
+            // The table's own line for this side.
+            Some(e) if e.width > 0.0 => {
+                let color = if e.color == 0 { "auto".to_string() } else { hex(e.color) };
+                sb.push_str(&format!("<w:{side} w:val=\"{style_val}\" w:sz=\"{}\" w:space=\"0\" w:color=\"{color}\"/>", round(e.width * 8.0).max(2)));
+            }
+            Some(_) => sb.push_str(&format!("<w:{side} w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>")),
+            None => sb.push_str(&format!("<w:{side} {line}/>")),
+        }
+    }
+    sb.push_str(&format!(
+        "</w:tblBorders><w:tblCellMar><w:top w:w=\"{pad_v}\" w:type=\"dxa\"/><w:left w:w=\"{pad}\" w:type=\"dxa\"/><w:bottom w:w=\"{pad_v}\" w:type=\"dxa\"/><w:right w:w=\"{pad}\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>"
+    ));
+    for c in 0..cols {
+        sb.push_str(&format!("<w:gridCol w:w=\"{}\"/>", ws.get(c).copied().unwrap_or(total / cols as i32)));
+    }
+    sb.push_str("</w:tblGrid>");
+    for (r, row) in t.rows.iter().enumerate() {
+        sb.push_str("<w:tr>");
+        if r == 0 && t.repeat_header {
+            sb.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+        }
+        let mut c = 0usize;
+        while c < cols {
+            let covered = covered_by(t, r, c);
+            // Horizontally covered cells have no w:tc of their own in the file.
+            if let Some((sr, _)) = covered {
+                if sr == r {
+                    c += 1;
+                    continue;
+                }
+            }
+            let span = if let Some((sr, sc)) = covered { span_at(t, sr, sc) } else { span_at(t, r, c) };
+            let wsum: i32 = (c..(c + span.1 as usize).min(cols)).map(|k| ws.get(k).copied().unwrap_or(total / cols as i32)).sum();
+            sb.push_str(&format!("<w:tc><w:tcPr><w:tcW w:w=\"{wsum}\" w:type=\"dxa\"/>"));
+            if span.1 > 1 {
+                sb.push_str(&format!("<w:gridSpan w:val=\"{}\"/>", span.1));
+            }
+            if covered.is_some() {
+                sb.push_str("<w:vMerge/>");
+            } else if span.0 > 1 {
+                sb.push_str("<w:vMerge w:val=\"restart\"/>");
+            }
+            if let Some((_, color)) = t.shading.iter().find(|(k, _)| *k == (r as u32, c as u32)) {
+                sb.push_str(&format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", hex(*color)));
+            }
+            match t.text_dir.iter().find(|(k, _)| *k == (r as u32, c as u32)).map(|(_, v)| *v) {
+                Some(1) => sb.push_str("<w:textDirection w:val=\"btLr\"/>"),
+                Some(2) => sb.push_str("<w:textDirection w:val=\"tbRl\"/>"),
+                _ => {}
+            }
+            sb.push_str("</w:tcPr>");
+            if covered.is_none() {
+                match t.rich_at(r, c) {
+                    Some(ps) => {
+                        for p in ps.iter().filter(|p| p.image.is_none() && p.table.is_none()) {
+                            sb.push_str(&cell_para_xml(m, p));
+                        }
+                    }
+                    None => {
+                        let text = row.get(c).map(|s| s.as_str()).unwrap_or("");
+                        for ln in text.split('\n') {
+                            sb.push_str(&format!(
+                                "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>{}</w:p>",
+                                marked_runs_xml(&Run::plain(ln), m.footnotes.len())
+                            ));
+                        }
+                    }
+                }
+            } else {
+                sb.push_str("<w:p/>");
+            }
+            sb.push_str("</w:tc>");
+            c += span.1.max(1) as usize;
+        }
+        sb.push_str("</w:tr>");
+    }
+    sb.push_str("</w:tbl>");
+    sb
+}
+
+/// A header / footer as WordprocessingML paragraphs: centred lines, {PAGE} / {PAGES} as fields.
+pub(super) fn hf_xml(tag: &str, text: &str, watermark: &str, width_tw: i32) -> String {
+    hf_xml_art(tag, text, watermark, width_tw, &HfArt::default())
+}
+
+/// The place of a header or footer picture in the text: a character the runs turn into the picture.
+pub(super) const HF_PIC: char = '\u{E000}';
+
+/// A header or footer part with its picture (relationship "rIdHfPic") and its line.
+pub(super) fn hf_xml_art(tag: &str, text: &str, watermark: &str, width_tw: i32, art: &HfArt) -> String {
+    let mut ps = String::new();
+    let mut lines: Vec<String> = text.split('\n').map(|l| l.to_string()).collect();
+    if art.pic.is_some() {
+        // The picture goes at the start of the text of its tab place on the first line.
+        let line = &lines[0];
+        let tabs = line.matches('\t').count();
+        let seg = match tabs { 0 => 0, 1 => if art.slot <= 0 { 0 } else { 1 }, n => (art.slot.max(0) as usize).min(n).min(2) };
+        let mut parts: Vec<String> = line.split('\t').map(|p| p.to_string()).collect();
+        parts[seg].insert(0, HF_PIC);
+        lines[0] = parts.join("\t");
+    }
+    let rule = |top: bool| -> String {
+        if art.rule.is_empty() { return String::new(); }
+        let side = if top { "top" } else { "bottom" };
+        format!("<w:pBdr><w:{side} w:val=\"single\" w:color=\"{}\" w:sz=\"4\" w:space=\"6\"/></w:pBdr>", esc(&art.rule))
+    };
+    let n_lines = lines.len();
+    for (k, line) in lines.iter().enumerate() {
+        let line = line.as_str();
+        // The line goes under the header's last paragraph and over the footer's first.
+        let bdr = if tag == "hdr" && k + 1 == n_lines { rule(false) } else if tag == "ftr" && k == 0 { rule(true) } else { String::new() };
+        // Text at tab stops: left, then centre and right stops, as notes::tab_parts reads it back.
+        match line.matches('\t').count() {
+            0 => ps.push_str(&format!("<w:p><w:pPr>{bdr}<w:jc w:val=\"center\"/></w:pPr>")),
+            1 => ps.push_str(&format!("<w:p><w:pPr>{bdr}<w:tabs><w:tab w:val=\"right\" w:pos=\"{width_tw}\"/></w:tabs></w:pPr>")),
+            _ => ps.push_str(&format!(
+                "<w:p><w:pPr>{bdr}<w:tabs><w:tab w:val=\"center\" w:pos=\"{}\"/><w:tab w:val=\"right\" w:pos=\"{width_tw}\"/></w:tabs></w:pPr>",
+                width_tw / 2
+            )),
+        }
+        let mut rest = line;
+        loop {
+            let page_at = rest.find(notes::PAGE);
+            let pages_at = rest.find(notes::PAGES);
+            let (at, tok, instr) = match (page_at, pages_at) {
+                (Some(a), Some(b)) if b < a => (b, notes::PAGES, "NUMPAGES"),
+                (Some(a), _) => (a, notes::PAGE, "PAGE"),
+                (None, Some(b)) => (b, notes::PAGES, "NUMPAGES"),
+                (None, None) => break,
+            };
+            if at > 0 {
+                ps.push_str(&hf_run_art(&rest[..at], art, width_tw));
+            }
+            ps.push_str(&format!("<w:fldSimple w:instr=\" {instr} \"><w:r><w:t>1</w:t></w:r></w:fldSimple>"));
+            rest = &rest[at + tok.len()..];
+        }
+        if !rest.is_empty() {
+            ps.push_str(&hf_run_art(rest, art, width_tw));
+        }
+        ps.push_str("</w:p>");
+    }
+    let mark = if trim(watermark).is_empty() { String::new() } else { watermark_xml(watermark) };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:{tag} xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+         xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" \
+         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
+         xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+         xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">{mark}{ps}</w:{tag}>"
+    )
+}
+
+/// Word's text watermark: a WordArt shape behind the text, silver and half transparent, at 315°.
+/// A header or footer run, with its tabs as Word tabs.
+/// A header or footer run in which HF_PIC becomes the picture of `art`.
+pub(super) fn hf_run_art(t: &str, art: &HfArt, width_tw: i32) -> String {
+    let Some(im) = art.pic.as_ref().filter(|_| t.contains(HF_PIC)) else { return hf_run_look(t, art) };
+    let cx = ((width_tw as f32 * 635.0) * im.frac.clamp(0.01, 1.0)).round() as i64;
+    let cy = (cx as f32 / image_aspect(im).max(0.01)).round() as i64;
+    let draw = format!(
+        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"9001\" name=\"Logo\"/>\
+         <a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Logo\"/><pic:cNvPicPr/></pic:nvPicPr>\
+         <pic:blipFill><a:blip r:embed=\"rIdHfPic\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+         <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+    );
+    t.split(HF_PIC).map(|p| if p.is_empty() { String::new() } else { hf_run_look(p, art) }).collect::<Vec<_>>().join(&draw)
+}
+
+/// A header or footer run, with the font, colour and size of the header's text where the file gave them.
+pub(super) fn hf_run_look(t: &str, art: &HfArt) -> String {
+    let inner = t.split('\t').map(|p| if p.is_empty() { String::new() } else { format!("<w:t xml:space=\"preserve\">{}</w:t>", esc(p)) }).collect::<Vec<_>>().join("<w:tab/>");
+    let mut rpr = String::new();
+    if !art.font.is_empty() {
+        let f = esc(&art.font);
+        rpr.push_str(&format!("<w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:cs=\"{f}\" w:eastAsia=\"{f}\"/>"));
+    }
+    if !art.color.is_empty() {
+        rpr.push_str(&format!("<w:color w:val=\"{}\"/>", esc(&art.color)));
+    }
+    if art.size > 0.0 {
+        let hp = (art.size * 2.0).round() as i32;
+        rpr.push_str(&format!("<w:sz w:val=\"{hp}\"/><w:szCs w:val=\"{hp}\"/>"));
+    }
+    if rpr.is_empty() { format!("<w:r>{inner}</w:r>") } else { format!("<w:r><w:rPr>{rpr}</w:rPr>{inner}</w:r>") }
+}
+
+pub(super) fn watermark_xml(text: &str) -> String {
+    let formulas: String = [
+        "sum #0 0 10800",
+        "prod #0 2 1",
+        "sum 21600 0 @1",
+        "sum 0 0 @2",
+        "sum 21600 0 @3",
+        "if @0 @3 0",
+        "if @0 21600 @1",
+        "if @0 0 @2",
+        "if @0 @4 21600",
+        "mid @5 @6",
+        "mid @8 @5",
+        "mid @7 @8",
+        "mid @6 @7",
+        "sum @6 0 @5",
+    ]
+    .iter()
+    .map(|f| format!("<v:f eqn=\"{f}\"/>"))
+    .collect();
+    let w = (text.chars().count() as i64 * 52).clamp(150, 468);
+    format!(
+        "<w:p><w:pPr><w:pStyle w:val=\"Header\"/></w:pPr><w:r><w:pict>\
+         <v:shapetype id=\"_x0000_t136\" coordsize=\"21600,21600\" o:spt=\"136\" adj=\"10800\" path=\"m@7,l@8,m@5,21600l@6,21600e\"><v:formulas>{formulas}</v:formulas>\
+         <v:path textpathok=\"t\" o:connecttype=\"custom\" o:connectlocs=\"@9,0;@10,10800;@11,21600;@12,10800\" o:connectangles=\"270,180,90,0\"/><v:textpath on=\"t\" fitshape=\"t\"/>\
+         <o:lock v:ext=\"edit\" text=\"t\" shapetype=\"t\"/></v:shapetype>\
+         <v:shape id=\"PowerPlusWaterMarkObject\" o:spid=\"_x0000_s2049\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;margin-top:0;width:{w}pt;height:{}pt;rotation:315;z-index:-251657216;\
+         mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\" fillcolor=\"silver\" stroked=\"f\">\
+         <v:fill opacity=\".5\"/><v:textpath style=\"font-family:&quot;Calibri&quot;;font-size:1pt\" string=\"{}\"/></v:shape></w:pict></w:r></w:p>",
+        w / 4,
+        esc(text)
+    )
+}
+
+/// The bullet marks of the list that most bullet paragraphs use, one for each level ("" where the
+/// file gives no mark). Symbol-font marks become the Unicode mark that looks the same. Empty when no
+/// paragraph is a bullet.
+pub(super) fn file_bullets(
+    uses: &HashMap<String, usize>,
+    fmt: &HashMap<String, HashMap<String, String>>,
+    text: &HashMap<String, HashMap<String, String>>,
+) -> Vec<String> {
+    let Some((main, _)) = uses.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))) else {
+        return Vec::new();
+    };
+    (0..=lists::MAX)
+        .map(|l| {
+            let k = l.to_string();
+            let is_bullet = fmt.get(main).and_then(|m| m.get(&k)).map_or(false, |f| f == "bullet");
+            let t = text.get(main).and_then(|m| m.get(&k)).map(|t| t.as_str()).unwrap_or("");
+            if is_bullet { bullet_mark(t) } else { String::new() }
+        })
+        .collect()
+}
+
+/// A list mark as Unicode: Word's Symbol and Wingdings marks are private-use characters or plain
+/// letters that only look like bullets in those fonts.
+pub(crate) fn bullet_mark(t: &str) -> String {
+    let t = t.trim();
+    let mut cs = t.chars();
+    let (Some(c), None) = (cs.next(), cs.next()) else {
+        return t.chars().take(4).collect();
+    };
+    match c as u32 {
+        0xF0B7 | 0xF06C | 0xF09F | 0xF0A1 => "•".into(),
+        0xF0A7 | 0xF06E | 0xF0A2 => "▪".into(),
+        0xF0D8 => "➢".into(),
+        0xF0FC => "✓".into(),
+        0xF076 => "❖".into(),
+        0xF0A8 | 0xF071 => "□".into(),
+        0xF0E0 => "➔".into(),
+        0xF02D => "–".into(),
+        0xF000..=0xF0FF => "•".into(),
+        _ if c == 'o' => "◦".into(),
+        _ if c == '§' => "▪".into(),
+        _ => c.to_string(),
+    }
+}
+
+pub(super) fn numbering_xml(looks: &Looks) -> String {
+    let mut sb = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
+    );
+    sb.push_str("<w:abstractNum w:abstractNumId=\"0\"><w:multiLevelType w:val=\"hybridMultilevel\"/>");
+    for l in 0..=lists::MAX {
+        sb.push_str(&format!(
+            "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"{}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{}\" w:hanging=\"360\"/></w:pPr></w:lvl>",
+            esc(&looks.bullet(l)),
+            720 + 360 * l
+        ));
+    }
+    sb.push_str("</w:abstractNum><w:abstractNum w:abstractNumId=\"1\"><w:multiLevelType w:val=\"hybridMultilevel\"/>");
+    for l in 0..=lists::MAX {
+        sb.push_str(&format!(
+            "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{}\"/><w:lvlText w:val=\"%{}.\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{}\" w:hanging=\"360\"/></w:pPr></w:lvl>",
+            ["decimal", "lowerLetter", "lowerRoman"][(l % 3) as usize],
+            l + 1,
+            720 + 360 * l
+        ));
+    }
+    sb.push_str("</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num></w:numbering>");
+    sb
+}
+
+/// The current UTC time as ISO 8601 seconds, for tracked-change dates.
+pub(super) fn now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mo <= 2 { y + 1 } else { y };
+    format!("{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+/// Writes a .docx file, with the same parts and structure as the Kotlin writer.
+pub fn write(m: &Doc) -> Vec<u8> {
+    // Marks and block pictures share one numbering, in the order the paragraphs write them.
+    let images: Vec<&Image> = m.paras.iter().flat_map(|p| p.mark.iter().chain(p.image.iter())).collect();
+    // External links get a relationship each (rIdLink1...); "#name" links point at a bookmark.
+    let mut links: Vec<&str> = Vec::new();
+    for p in &m.paras {
+        for r in &p.runs {
+            if let Some(l) = &r.link {
+                if !l.starts_with('#') && !links.contains(&l.as_str()) {
+                    links.push(l.as_str());
+                }
+            }
+        }
+    }
+    let mut sec_heads: Vec<(&str, &str)> = vec![(m.header.as_str(), m.footer.as_str())];
+    sec_heads.extend(m.sections.iter().map(|s| (s.header.as_str(), s.footer.as_str())));
+    let breaks = m.paras.iter().filter(|p| p.section_break).count();
+    let n_sec = sec_heads.len().max(breaks + 1);
+    let multi_sec = n_sec > 1;
+    let art_used = |a: &HfArt| !multi_sec && (a.pic.is_some() || !a.rule.is_empty());
+    let has_header = sec_heads.iter().any(|h| !trim(h.0).is_empty()) || !trim(&m.watermark).is_empty() || art_used(&m.header_art);
+    let has_footer = sec_heads.iter().any(|h| !trim(h.1).is_empty()) || art_used(&m.footer_art);
+    let first = m.first_page;
+    let comments: Vec<&Comment> = m.comments.iter().filter(|c| c.para.is_some_and(|i| i < m.paras.len())).collect();
+    let ln_num = if m.looks.page.line_numbers { "<w:lnNumType w:countBy=\"1\" w:restart=\"newPage\"/>" } else { "" };
+    let sec_refs = |i: usize| -> String {
+        if !multi_sec {
+            return format!(
+                "{}{}",
+                if has_header { "<w:headerReference w:type=\"default\" r:id=\"rIdHdr\"/>" } else { "" },
+                if has_footer { "<w:footerReference w:type=\"default\" r:id=\"rIdFtr\"/>" } else { "" }
+            );
+        }
+        let (h, f) = sec_heads.get(i).copied().unwrap_or(("", ""));
+        format!(
+            "{}{}",
+            if !trim(h).is_empty() || !trim(&m.watermark).is_empty() {
+                format!("<w:headerReference w:type=\"default\" r:id=\"rIdHdrS{i}\"/>")
+            } else {
+                String::new()
+            },
+            if !trim(f).is_empty() {
+                format!("<w:footerReference w:type=\"default\" r:id=\"rIdFtrS{i}\"/>")
+            } else {
+                String::new()
+            }
+        )
+    };
+    let first_refs = "<w:headerReference w:type=\"first\" r:id=\"rIdHdr1\"/><w:footerReference w:type=\"first\" r:id=\"rIdFtr1\"/>";
+
+    // [Content_Types].xml
+    let mut content_types = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+         <Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>",
+    );
+    let mut exts: Vec<String> = Vec::new();
+    for im in &images {
+        let e = image_ext(im);
+        if e != "png" && e != "jpeg" && !exts.contains(&e) {
+            exts.push(e);
+        }
+    }
+    for a in [&m.header_art, &m.footer_art] {
+        if let Some(im) = a.pic.as_ref().filter(|_| !multi_sec) {
+            let e = image_ext(im);
+            if e != "png" && e != "jpeg" && !exts.contains(&e) {
+                exts.push(e);
+            }
+        }
+    }
+    for e in &exts {
+        let mime = match e.as_str() {
+            "jpg" => "image/jpeg",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "webp" => "image/webp",
+            "tif" | "tiff" => "image/tiff",
+            "emf" => "image/x-emf",
+            "wmf" => "image/x-wmf",
+            "svg" => "image/svg+xml",
+            _ => "application/octet-stream",
+        };
+        content_types.push_str(&format!("<Default Extension=\"{e}\" ContentType=\"{mime}\"/>"));
+    }
+    content_types.push_str(
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+         <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+         <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
+         <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>",
+    );
+    if !m.fonts.is_empty() {
+        content_types.push_str(
+            "<Default Extension=\"odttf\" ContentType=\"application/vnd.openxmlformats-officedocument.obfuscatedFont\"/>\
+             <Override PartName=\"/word/fontTable.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml\"/>",
+        );
+    }
+    if has_header {
+        content_types.push_str("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>");
+    }
+    if has_footer {
+        content_types.push_str("<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>");
+    }
+    if first {
+        content_types.push_str(
+            "<Override PartName=\"/word/header2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\
+             <Override PartName=\"/word/footer2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>",
+        );
+    }
+    if !m.footnotes.is_empty() {
+        content_types.push_str("<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>");
+    }
+    if !comments.is_empty() {
+        content_types.push_str("<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>");
+    }
+    if multi_sec {
+        for i in 0..n_sec {
+            let (h, f) = sec_heads.get(i).copied().unwrap_or(("", ""));
+            if !trim(h).is_empty() || !trim(&m.watermark).is_empty() {
+                content_types.push_str(&format!(
+                    "<Override PartName=\"/word/headerS{i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>"
+                ));
+            }
+            if !trim(f).is_empty() {
+                content_types.push_str(&format!(
+                    "<Override PartName=\"/word/footerS{i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>"
+                ));
+            }
+        }
+    }
+    content_types.push_str("</Types>");
+
+    // word/_rels/document.xml.rels
+    let mut rels = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+         <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\
+         <Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>",
+    );
+    for (k, im) in images.iter().enumerate() {
+        rels.push_str(&format!(
+            "<Relationship Id=\"rIdImg{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image{}.{}\"/>",
+            k + 1,
+            k + 1,
+            image_ext(im)
+        ));
+    }
+    if has_header {
+        rels.push_str("<Relationship Id=\"rIdHdr\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>");
+    }
+    if has_footer {
+        rels.push_str("<Relationship Id=\"rIdFtr\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>");
+    }
+    if first {
+        rels.push_str(
+            "<Relationship Id=\"rIdHdr1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header2.xml\"/>\
+             <Relationship Id=\"rIdFtr1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer2.xml\"/>",
+        );
+    }
+    if !m.fonts.is_empty() {
+        rels.push_str("<Relationship Id=\"rIdFontTable\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable\" Target=\"fontTable.xml\"/>");
+    }
+    if !m.footnotes.is_empty() {
+        rels.push_str("<Relationship Id=\"rIdNotes\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/>");
+    }
+    if !comments.is_empty() {
+        rels.push_str("<Relationship Id=\"rIdComments\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/>");
+    }
+    for (k, l) in links.iter().enumerate() {
+        rels.push_str(&format!(
+            "<Relationship Id=\"rIdLink{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>",
+            k + 1,
+            esc(l)
+        ));
+    }
+    if multi_sec {
+        for i in 0..n_sec {
+            let (h, f) = sec_heads.get(i).copied().unwrap_or(("", ""));
+            if !trim(h).is_empty() || !trim(&m.watermark).is_empty() {
+                rels.push_str(&format!(
+                    "<Relationship Id=\"rIdHdrS{i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"headerS{i}.xml\"/>"
+                ));
+            }
+            if !trim(f).is_empty() {
+                rels.push_str(&format!(
+                    "<Relationship Id=\"rIdFtrS{i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footerS{i}.xml\"/>"
+                ));
+            }
+        }
+    }
+    rels.push_str("</Relationships>");
+
+    // word/document.xml
+    let mut sb = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>",
+    );
+    let rev_date = now_iso();
+    let mut rev_id = 0usize;
+    let mut image_no = 0usize;
+    let mut sec_idx = 0usize;
+    for (pi, p) in m.paras.iter().enumerate() {
+        // A section break on a block paragraph rides in its w:pPr (a table gets a following empty
+        // paragraph with the sectPr, the only place Word allows it after a table).
+        let block_ppr = |sec_idx: usize| -> String {
+            let mut inner = String::new();
+            if p.page_break {
+                inner.push_str("<w:pageBreakBefore/>");
+            }
+            if p.section_break && multi_sec {
+                inner.push_str(&format!("<w:sectPr>{}{ln_num}</w:sectPr>", sec_refs(sec_idx)));
+            }
+            if inner.is_empty() {
+                String::new()
+            } else {
+                format!("<w:pPr>{inner}</w:pPr>")
+            }
+        };
+        // Bookmark and comment markers of this paragraph (a comment covers its whole paragraph).
+        let my_bookmarks: Vec<(usize, &Bookmark)> = m.bookmarks.iter().enumerate().filter(|(_, b)| b.para == Some(pi)).collect();
+        let mine: Vec<usize> = comments.iter().enumerate().filter(|(_, c)| c.para == Some(pi)).map(|(k, _)| k).collect();
+        let mut marker_pre = String::new();
+        for (bi, b) in &my_bookmarks {
+            marker_pre.push_str(&format!("<w:bookmarkStart w:id=\"{}\" w:name=\"{}\"/>", 700 + bi, esc(&b.name)));
+        }
+        for k in &mine {
+            marker_pre.push_str(&format!("<w:commentRangeStart w:id=\"{k}\"/>"));
+        }
+        let mut marker_post = String::new();
+        for k in &mine {
+            marker_post.push_str(&format!("<w:commentRangeEnd w:id=\"{k}\"/><w:r><w:commentReference w:id=\"{k}\"/></w:r>"));
+        }
+        for (bi, _) in &my_bookmarks {
+            marker_post.push_str(&format!("<w:bookmarkEnd w:id=\"{}\"/>", 700 + bi));
+        }
+        if let Some(im) = &p.image {
+            image_no += 1;
+            sb.push_str(&image_xml(im, image_no, &block_ppr(sec_idx), (&marker_pre, &marker_post)));
+            if p.section_break {
+                sec_idx += 1;
+            }
+            continue;
+        }
+        if let Some(tb) = &p.text_box {
+            sb.push_str(&text_box_xml(tb, 500 + pi, &block_ppr(sec_idx), (&marker_pre, &marker_post)));
+            if p.section_break {
+                sec_idx += 1;
+            }
+            continue;
+        }
+        if let Some(t) = &p.table {
+            if p.page_break {
+                sb.push_str("<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>");
+            }
+            sb.push_str(&table_xml(m, t));
+            if p.section_break && multi_sec {
+                sb.push_str(&format!("<w:p><w:pPr><w:sectPr>{}{ln_num}</w:sectPr></w:pPr></w:p>", sec_refs(sec_idx)));
+            }
+            if p.section_break {
+                sec_idx += 1;
+            }
+            continue;
+        }
+        sb.push_str("<w:p><w:pPr>");
+        sb.push_str(&format!("<w:pStyle w:val=\"{}\"/>", esc(&style_id_for(m, p))));
+        match p.style {
+            PStyle::Bullet => sb.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"1\"/></w:numPr>", p.level.clamp(0, lists::MAX))),
+            PStyle::Number => sb.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"2\"/></w:numPr>", p.level.clamp(0, lists::MAX))),
+            _ => {}
+        }
+        if p.page_break {
+            sb.push_str("<w:pageBreakBefore/>");
+        }
+        if p.before.is_some() || p.after.is_some() || p.line.is_some() {
+            sb.push_str("<w:spacing");
+            if let Some(v) = p.before {
+                sb.push_str(&format!(" w:before=\"{}\"", round(v * 20.0)));
+            }
+            if let Some(v) = p.after {
+                sb.push_str(&format!(" w:after=\"{}\"", round(v * 20.0)));
+            }
+            if let Some(v) = p.line {
+                sb.push_str(&format!(" w:line=\"{}\" w:lineRule=\"auto\"", (v * 240.0) as i32));
+            }
+            sb.push_str("/>");
+        }
+        if p.indent != 0.0 || p.first_line != 0.0 {
+            sb.push_str(&format!("<w:ind w:left=\"{}\"", (p.indent * 20.0) as i32));
+            if p.first_line > 0.0 {
+                sb.push_str(&format!(" w:firstLine=\"{}\"", (p.first_line * 20.0) as i32));
+            } else if p.first_line < 0.0 {
+                sb.push_str(&format!(" w:hanging=\"{}\"", (-p.first_line * 20.0) as i32));
+            }
+            sb.push_str("/>");
+        }
+        match p.align {
+            1 => sb.push_str("<w:jc w:val=\"center\"/>"),
+            2 => sb.push_str("<w:jc w:val=\"right\"/>"),
+            3 => sb.push_str("<w:jc w:val=\"both\"/>"),
+            _ => {}
+        }
+        if p.drop_cap {
+            sb.push_str("<w:framePr w:dropCap=\"drop\" w:lines=\"3\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"text\"/>");
+        }
+        if p.section_break && multi_sec {
+            let first_here = if first && sec_idx == 0 { first_refs } else { "" };
+            let title_pg = if first && sec_idx == 0 { "<w:titlePg/>" } else { "" };
+            sb.push_str(&format!("<w:sectPr>{}{first_here}{ln_num}{title_pg}</w:sectPr>", sec_refs(sec_idx)));
+        }
+        sb.push_str("</w:pPr>");
+        sb.push_str(&marker_pre);
+        if let Some(im) = &p.mark {
+            image_no += 1;
+            sb.push_str(&mark_run(im, image_no));
+        }
+        let mut open_link: Option<String> = None;
+        for r in &p.runs {
+            if r.text.is_empty() {
+                continue;
+            }
+            for (t, n) in notes::split(&r.text, m.footnotes.len()) {
+                let want_link = if n == 0 { r.link.clone() } else { None };
+                if want_link != open_link {
+                    if open_link.is_some() {
+                        sb.push_str("</w:hyperlink>");
+                    }
+                    if let Some(l) = &want_link {
+                        if let Some(anchor) = l.strip_prefix('#') {
+                            sb.push_str(&format!("<w:hyperlink w:anchor=\"{}\">", esc(anchor)));
+                        } else {
+                            let k = links.iter().position(|x| *x == l.as_str()).map(|k| k + 1).unwrap_or(1);
+                            sb.push_str(&format!("<w:hyperlink r:id=\"rIdLink{k}\" w:history=\"1\">"));
+                        }
+                    }
+                    open_link = want_link;
+                }
+                if n == 0 && r.rev != 0 && !t.is_empty() {
+                    // A tracked change: Word's w:ins / w:del around the run, deleted text as w:delText.
+                    rev_id += 1;
+                    let attrs = format!("w:id=\"{}\" w:author=\"{}\" w:date=\"{rev_date}\"", 1000 + rev_id, esc(&m.rev_author));
+                    let run = run_xml(&Run { text: t.clone(), ..r.clone() });
+                    if r.rev == 1 {
+                        sb.push_str(&format!("<w:ins {attrs}>{run}</w:ins>"));
+                    } else {
+                        sb.push_str(&format!(
+                            "<w:del {attrs}>{}</w:del>",
+                            run.replace("<w:t ", "<w:delText ").replace("</w:t>", "</w:delText>")
+                        ));
+                    }
+                } else if n == 0 {
+                    if !t.is_empty() {
+                        sb.push_str(&field_runs_xml(&Run { text: t, ..r.clone() }));
+                    }
+                } else {
+                    sb.push_str(&format!(
+                        "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{n}\"/></w:r>"
+                    ));
+                }
+            }
+        }
+        if open_link.is_some() {
+            sb.push_str("</w:hyperlink>");
+        }
+        sb.push_str(&marker_post);
+        sb.push_str("</w:p>");
+        if p.section_break {
+            sec_idx += 1;
+        }
+    }
+    if m.paras.is_empty() || m.paras.last().is_some_and(|p| p.table.is_some()) {
+        sb.push_str("<w:p/>");
+    }
+    let pg = &m.looks.page;
+    let tw = |v: f32| round(v * 20.0);
+    let first_final = first && (!multi_sec || breaks == 0);
+    sb.push_str(&format!(
+        "<w:sectPr>{}{}{}<w:pgSz w:w=\"{}\" w:h=\"{}\"{} /><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>{}{}{}</w:sectPr></w:body></w:document>",
+        sec_refs(n_sec - 1),
+        if first_final { first_refs } else { "" },
+        "",
+        tw(pg.w),
+        tw(pg.h),
+        if pg.w > pg.h { " w:orient=\"landscape\"" } else { "" },
+        tw(pg.top),
+        tw(pg.right),
+        tw(pg.bottom),
+        tw(pg.left),
+        if pg.cols > 1 { format!("<w:cols w:num=\"{}\" w:space=\"{}\"/>", pg.cols, tw(pg.col_gap)) } else { String::new() },
+        ln_num,
+        if first_final { "<w:titlePg/>" } else { "" }
+    ));
+
+    // Assemble the package in the Kotlin writer's entry order.
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    macro_rules! put {
+        ($name:expr, $body:expr) => {
+            entries.push(($name.to_string(), $body.into_bytes()))
+        };
+    }
+    put!("[Content_Types].xml", content_types);
+    put!(
+        "_rels/.rels",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+         <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
+            .to_string()
+    );
+    put!("word/_rels/document.xml.rels", rels);
+    if !m.fonts.is_empty() {
+        let (table, font_rels, parts) = fonts_parts(&m.fonts);
+        put!("word/fontTable.xml", table);
+        put!("word/_rels/fontTable.xml.rels", font_rels);
+        entries.extend(parts);
+    }
+    if !comments.is_empty() {
+        let mut c = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
+        );
+        for (k, comment) in comments.iter().enumerate() {
+            let initials: String = comment.author.split(' ').filter(|s| !s.is_empty()).filter_map(|s| s.chars().next()).take(3).collect();
+            c.push_str(&format!(
+                "<w:comment w:id=\"{k}\" w:author=\"{}\"{} w:initials=\"{}\">",
+                esc(&comment.author),
+                if trim(&comment.date).is_empty() { String::new() } else { format!(" w:date=\"{}\"", esc(&comment.date)) },
+                esc(&initials)
+            ));
+            for line in comment.text.split('\n') {
+                c.push_str(&format!("<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", esc(line)));
+            }
+            c.push_str("</w:comment>");
+        }
+        c.push_str("</w:comments>");
+        put!("word/comments.xml", c);
+    }
+    let tw = (m.looks.page.text_width() * 20.0).round() as i32;
+    if !multi_sec && has_header {
+        put!("word/header1.xml", hf_xml_art("hdr", &m.header, &m.watermark, tw, &m.header_art));
+    }
+    if !multi_sec && has_footer {
+        put!("word/footer1.xml", hf_xml_art("ftr", &m.footer, "", tw, &m.footer_art));
+    }
+    // A header or footer picture is a part of its own, named in the header's or footer's relationships.
+    for (part, a, name) in [("header1", &m.header_art, "hdrpic"), ("footer1", &m.footer_art, "ftrpic")] {
+        let Some(im) = a.pic.as_ref() else { continue };
+        if multi_sec || (part == "header1" && !has_header) || (part == "footer1" && !has_footer) {
+            continue;
+        }
+        let ext = image_ext(im);
+        put!(&format!("word/_rels/{part}.xml.rels"), format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+             <Relationship Id=\"rIdHfPic\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/{name}.{ext}\"/></Relationships>"
+        ));
+        entries.push((format!("word/media/{name}.{ext}"), im.bytes.clone()));
+    }
+    if multi_sec {
+        for i in 0..n_sec {
+            let (h, f) = sec_heads.get(i).copied().unwrap_or(("", ""));
+            if !trim(h).is_empty() || !trim(&m.watermark).is_empty() {
+                put!(&format!("word/headerS{i}.xml"), hf_xml("hdr", h, &m.watermark, tw));
+            }
+            if !trim(f).is_empty() {
+                put!(&format!("word/footerS{i}.xml"), hf_xml("ftr", f, "", tw));
+            }
+        }
+    }
+    if first {
+        put!("word/header2.xml", hf_xml("hdr", &m.first_header, &m.watermark, tw));
+        put!("word/footer2.xml", hf_xml("ftr", &m.first_footer, "", tw));
+    }
+    if !m.footnotes.is_empty() {
+        let mut f = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             <w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>\
+             <w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>",
+        );
+        for (k, t) in m.footnotes.iter().enumerate() {
+            f.push_str(&format!(
+                "<w:footnote w:id=\"{}\"><w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> {}</w:t></w:r></w:p></w:footnote>",
+                k + 1,
+                esc(t)
+            ));
+        }
+        f.push_str("</w:footnotes>");
+        put!("word/footnotes.xml", f);
+    }
+    put!("word/styles.xml", styles_xml(m));
+    put!("word/numbering.xml", numbering_xml(&m.looks));
+    for (k, im) in images.iter().enumerate() {
+        entries.push((format!("word/media/image{}.{}", k + 1, image_ext(im)), im.bytes.clone()));
+    }
+    put!("word/document.xml", sb);
+
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, body) in &entries {
+        if zip.start_file(name, opts).is_err() || zip.write_all(body).is_err() {
+            return Vec::new();
+        }
+    }
+    zip.finish().map(|c| c.into_inner()).unwrap_or_default()
+}

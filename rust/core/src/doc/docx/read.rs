@@ -1,0 +1,1735 @@
+//! Reading a .docx package into the document model.
+use super::*;
+
+// ------------------------------------------------------------------ reading
+
+/// The namespaces the reader knows, with the prefix it looks for (Transitional and Strict OOXML). A part that uses other
+/// prefixes is renamed to these (xml::canon_prefixes).
+pub(super) const DOCX_NS: &[(&str, &str)] = &[
+    ("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "w"),
+    ("http://purl.oclc.org/ooxml/wordprocessingml/main", "w"),
+    ("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "r"),
+    ("http://purl.oclc.org/ooxml/officeDocument/relationships", "r"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "wp"),
+    ("http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing", "wp"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/main", "a"),
+    ("http://purl.oclc.org/ooxml/drawingml/main", "a"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/picture", "pic"),
+    ("http://purl.oclc.org/ooxml/drawingml/picture", "pic"),
+    ("http://schemas.openxmlformats.org/officeDocument/2006/math", "m"),
+    ("http://purl.oclc.org/ooxml/officeDocument/math", "m"),
+    ("http://schemas.openxmlformats.org/markup-compatibility/2006", "mc"),
+    ("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", "wps"),
+    ("http://schemas.microsoft.com/office/word/2010/wordml", "w14"),
+    ("urn:schemas-microsoft-com:vml", "v"),
+    // Word 2003 XML uses the same names for paragraphs, runs and tables.
+    ("http://schemas.microsoft.com/office/word/2003/wordml", "w"),
+    ("http://schemas.openxmlformats.org/package/2006/relationships", ""),
+];
+
+/// A part of the package as a tree, with the usual prefixes and one branch of each mc:AlternateContent.
+pub(super) fn parse_part(b: &[u8]) -> Result<xml::Node, String> {
+    let mut n = xml::parse(b)?;
+    xml::canon_prefixes(&mut n, DOCX_NS);
+    select_alternates(&mut n, 0);
+    Ok(n)
+}
+
+/// The namespaces that Word understands in an mc:Choice's Requires (the newer drawing, shape and Word 2010 to 2019 parts).
+pub(super) const KNOWN_REQUIRES: &[&str] = &[
+    "wps", "wpg", "wpc", "wpi", "w14", "w15", "w16", "w16se", "w16cid", "w16cex", "w16sdtdh", "wp14", "a14", "a15", "a16", "m", "v", "cx", "cx1",
+    "cx2", "cx3", "cx4", "cx5", "cx6", "cx7", "cx8", "aink", "am3d", "o", "w10",
+];
+
+/// Keeps one branch of each mc:AlternateContent, as Word does: the first mc:Choice whose Requires it understands, else the
+/// mc:Fallback. The kept branch is named mc:Choice, which the readers walk into; the others are dropped. Before, the readers
+/// always walked the Choice and never the Fallback, so text that a file kept only in the Fallback was lost.
+pub(super) fn select_alternates(n: &mut xml::Node, depth: usize) {
+    if depth > xml::MAX_DEPTH + 2 {
+        return;
+    }
+    if n.name == "mc:AlternateContent" {
+        let pick = n
+            .children
+            .iter()
+            .position(|c| c.name == "mc:Choice" && c.attr("Requires").is_some_and(|r| r.split_whitespace().all(|p| KNOWN_REQUIRES.contains(&p))))
+            .or_else(|| n.children.iter().position(|c| c.name == "mc:Fallback"))
+            .or_else(|| n.children.iter().position(|c| c.name == "mc:Choice"));
+        if let Some(k) = pick {
+            let mut i = 0;
+            n.retain_children(|_| {
+                let keep = i == k;
+                i += 1;
+                keep
+            });
+            if let Some(c) = n.children.first_mut() {
+                c.name = "mc:Choice".into();
+            }
+        }
+    }
+    for c in n.children.iter_mut() {
+        select_alternates(c, depth + 1);
+    }
+}
+
+/// The widest cell span kept. Word itself has at most 63 columns; a span of 2,000,000,000 asked for 48 GB and stopped the app.
+pub(super) const MAX_SPAN: i32 = 64;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Accept,
+    Reject,
+    Keep,
+}
+
+/// Reads a .docx; tracked changes are accepted, or rejected with `reject` (the document as it was before
+/// them), or kept marked in the runs with `keep` (in tables they are accepted, as in Kotlin).
+pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
+    // A .docx with a password is not a zip: Word keeps it encrypted inside an OLE file (EncryptedPackage).
+    if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        let cfb = crate::legacy::Cfb::new(data.to_vec()).ok();
+        let locked = cfb.as_ref().is_some_and(|c| c.open("EncryptedPackage").is_some() || c.open("EncryptionInfo").is_some());
+        return Err(DocError(if locked { crate::doc::odt::ENCRYPTED.into() } else { "This is an old Word (.doc) file, not a .docx file".into() }));
+    }
+    let (z, bad_parts) = match flat_word_parts(data) {
+        Some(z) => (z, Vec::new()),
+        None => read_zip_marked(data)?,
+    };
+    let z = normalize_package(z);
+    let Some(document_xml) = z.get("word/document.xml") else {
+        return Err(DocError(if data.starts_with(b"PK") { "This file is damaged: its main part is missing".into() } else { "Not a .docx file".into() }));
+    };
+    // The main part is read even when it is damaged: the text up to the fault is shown, and the document is marked damaged.
+    let (document, bad_xml) = xml::parse_marked(document_xml).map(|(mut n, bad)| {
+        xml::canon_prefixes(&mut n, DOCX_NS);
+        select_alternates(&mut n, 0);
+        (n, bad)
+    }).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
+    let damaged = bad_xml || bad_parts.iter().any(|p| p.eq_ignore_ascii_case("word/document.xml") || p.ends_with("document.xml"));
+    let Some(body) = document.child("w:body") else {
+        let mut d = Doc::new(Vec::new(), Looks::default_looks());
+        d.damaged = damaged;
+        return Ok(d);
+    };
+    let rels: HashMap<String, String> = z
+        .get("word/_rels/document.xml.rels")
+        .and_then(|b| parse_part(b).ok())
+        .map(|r| {
+            r.all("Relationship")
+                .iter()
+                .filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let looks = DocxLooks::new(&z, &document);
+    // Notes: footnotes and endnotes become footnotes numbered in the order they are referenced.
+    let note_texts = |part: &str, tag: &str| -> HashMap<String, String> {
+        z.get(part)
+            .and_then(|b| parse_part(b).ok())
+            .map(|root| {
+                root.all(tag)
+                    .iter()
+                    .filter(|n| n.attr("w:type").is_none())
+                    .map(|n| {
+                        let text = n
+                            .all("w:p")
+                            .iter()
+                            .map(|p| p.all("w:t").iter().map(|t| t.text.as_str()).collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (n.attr("w:id").unwrap_or("").to_string(), trim(&text).to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let foot_src = note_texts("word/footnotes.xml", "w:footnote");
+    let end_src = note_texts("word/endnotes.xml", "w:endnote");
+    // Comments: their text from comments.xml; the paragraph and the words they cover from the markers.
+    struct Src {
+        author: String,
+        date: String,
+        text: String,
+    }
+    let comment_src: Vec<(String, Src)> = z
+        .get("word/comments.xml")
+        .and_then(|b| parse_part(b).ok())
+        .map(|root| {
+            root.all("w:comment")
+                .iter()
+                .map(|c| {
+                    let text = c
+                        .all("w:p")
+                        .iter()
+                        .map(|p| p.all("w:t").iter().map(|t| t.text.as_str()).collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (
+                        c.attr("w:id").unwrap_or("").to_string(),
+                        Src {
+                            author: c.attr("w:author").unwrap_or("").to_string(),
+                            date: c.attr("w:date").unwrap_or("").to_string(),
+                            text: trim(&text).to_string(),
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Anchor (the w:p node, by address: the tree is not mutated while reading) and quoted words per comment.
+    let mut anchor_of: HashMap<String, usize> = HashMap::new();
+    let mut quote_of: HashMap<String, String> = HashMap::new();
+    if !comment_src.is_empty() {
+        fn scan(n: &Node, p: Option<usize>, open: &mut Vec<String>, anchor_of: &mut HashMap<String, usize>, quote_of: &mut HashMap<String, String>, depth: usize) {
+            if depth > 500 {
+                return;
+            }
+            for c in &n.children {
+                match c.name.as_str() {
+                    "w:commentRangeStart" => {
+                        if let Some(id) = c.attr("w:id") {
+                            if !open.iter().any(|o| o == id) {
+                                open.push(id.to_string());
+                            }
+                            quote_of.entry(id.to_string()).or_default();
+                            if let Some(p) = p {
+                                anchor_of.entry(id.to_string()).or_insert(p);
+                            }
+                        }
+                    }
+                    "w:commentRangeEnd" => {
+                        if let Some(id) = c.attr("w:id") {
+                            open.retain(|o| o != id);
+                        }
+                    }
+                    "w:commentReference" => {
+                        if let (Some(id), Some(p)) = (c.attr("w:id"), p) {
+                            anchor_of.entry(id.to_string()).or_insert(p);
+                        }
+                    }
+                    "w:t" => {
+                        for id in open.iter() {
+                            if let Some(q) = quote_of.get_mut(id) {
+                                q.push_str(&c.text);
+                            }
+                        }
+                    }
+                    "w:p" => scan(c, Some(c as *const Node as usize), open, anchor_of, quote_of, depth + 1),
+                    _ => scan(c, p, open, anchor_of, quote_of, depth + 1),
+                }
+            }
+        }
+        scan(body, None, &mut Vec::new(), &mut anchor_of, &mut quote_of, 0);
+    }
+    let tracked = (body.all("w:ins").len() + body.all("w:del").len() + body.all("w:moveFrom").len() + body.all("w:moveTo").len()) as i32;
+    let mode = if reject {
+        Mode::Reject
+    } else if keep {
+        Mode::Keep
+    } else {
+        Mode::Accept
+    };
+    let author = if tracked > 0 && mode == Mode::Keep {
+        body.all("w:ins")
+            .into_iter()
+            .next()
+            .or_else(|| body.all("w:del").into_iter().next())
+            .and_then(|n| n.attr("w:author"))
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
+    // Lists: numbering.xml says whether a list level is a bullet or a number; a paragraph is in a list
+    // through its own w:numPr or through its style's.
+    let numbering = z.get("word/numbering.xml").and_then(|b| parse_part(b).ok());
+    let mut abstract_fmt: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut abstract_text: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut num_to_abstract: HashMap<String, String> = HashMap::new();
+    if let Some(num) = &numbering {
+        for a in num.kids("w:abstractNum") {
+            if let Some(id) = a.attr("w:abstractNumId") {
+                abstract_text.insert(
+                    id.to_string(),
+                    a.kids("w:lvl")
+                        .filter_map(|l| {
+                            let t = l.child("w:lvlText").and_then(|n| n.attr("w:val"))?;
+                            Some((l.attr("w:ilvl").unwrap_or("0").to_string(), t.to_string()))
+                        })
+                        .collect(),
+                );
+                abstract_fmt.insert(
+                    id.to_string(),
+                    a.kids("w:lvl")
+                        .map(|l| {
+                            (
+                                l.attr("w:ilvl").unwrap_or("0").to_string(),
+                                l.child("w:numFmt").and_then(|n| n.attr("w:val")).unwrap_or("bullet").to_string(),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+        }
+        for n in num.kids("w:num") {
+            num_to_abstract.insert(
+                n.attr("w:numId").unwrap_or("").to_string(),
+                n.child("w:abstractNumId").and_then(|x| x.attr("w:val")).unwrap_or("").to_string(),
+            );
+        }
+    }
+    let mut style_num: HashMap<String, (String, Option<String>)> = HashMap::new();
+    if let Some(styles) = z.get("word/styles.xml").and_then(|b| parse_part(b).ok()) {
+        for st in styles.kids("w:style") {
+            let np = st.child("w:pPr").and_then(|p| p.child("w:numPr"));
+            if let (Some(np), Some(id)) = (np, st.attr("w:styleId")) {
+                style_num.insert(
+                    id.to_lowercase(),
+                    (
+                        np.child("w:numId").and_then(|n| n.attr("w:val")).unwrap_or("").to_string(),
+                        np.child("w:ilvl").and_then(|n| n.attr("w:val")).map(|s| s.to_string()),
+                    ),
+                );
+            }
+        }
+    }
+
+    let mut reader = Reader {
+        z: &z,
+        rels: &rels,
+        looks: &looks,
+        foot_src: &foot_src,
+        end_src: &end_src,
+        abstract_fmt: &abstract_fmt,
+        num_to_abstract: &num_to_abstract,
+        style_num: &style_num,
+        mode,
+        notes: Vec::new(),
+        out: Vec::new(),
+        para_of: HashMap::new(),
+        bookmark_src: Vec::new(),
+        section_src: Vec::new(),
+        break_next: false,
+        table_depth: 0,
+        bullet_uses: HashMap::new(),
+    };
+    for child in &body.children {
+        reader.walk(child, 0);
+    }
+    let Reader { notes, out, para_of, bookmark_src, section_src, bullet_uses, .. } = reader;
+
+    let mut doc = Doc::new(out, looks.looks());
+    doc.looks.bullets = file_bullets(&bullet_uses, &abstract_fmt, &abstract_text);
+    doc.footnotes = notes;
+    doc.tracked_changes = tracked;
+    if let Some(a) = author {
+        doc.rev_author = a;
+    }
+    for (id, c) in &comment_src {
+        let para = anchor_of.get(id).and_then(|p| para_of.get(p)).copied().or_else(|| doc.paras.len().checked_sub(1));
+        doc.comments.push(Comment {
+            author: c.author.clone(),
+            date: c.date.clone(),
+            text: c.text.clone(),
+            para,
+            quote: quote_of.get(id).map(|q| trim(q).to_string()).unwrap_or_default(),
+        });
+    }
+    for (name, node) in &bookmark_src {
+        if let Some(&para) = para_of.get(node) {
+            doc.bookmarks.push(Bookmark { name: name.clone(), para: Some(para) });
+        }
+    }
+    // Header and footer of the (last) section: the default ones, else the first given.
+    let sect = body.all("w:sectPr").into_iter().last();
+    let part = |tag: &str| -> String {
+        let Some(sect) = sect else { return String::new() };
+        let refs: Vec<&Node> = sect.kids(tag).collect();
+        let Some(r) = refs.iter().find(|r| r.attr("w:type") == Some("default")).or_else(|| refs.iter().find(|r| r.attr("w:type") != Some("first"))) else {
+            return String::new();
+        };
+        hf_text(&z, &rels, r)
+    };
+    let part_of = |tag: &str, ty: &str| -> Option<String> {
+        let r = body.all("w:sectPr").iter().find_map(|s| s.kids(tag).find(|r| r.attr("w:type") == Some(ty)))?;
+        Some(hf_text(&z, &rels, r))
+    };
+    doc.header = part("w:headerReference");
+    doc.footer = part("w:footerReference");
+    // The logo and the line of the default header and footer.
+    let art = |tag: &str, header: bool| -> HfArt {
+        let Some(sect) = sect else { return HfArt::default() };
+        let refs: Vec<&Node> = sect.kids(tag).collect();
+        match refs.iter().find(|r| r.attr("w:type") == Some("default")).or_else(|| refs.iter().find(|r| r.attr("w:type") != Some("first"))) {
+            Some(r) => hf_art(&z, &rels, r, header),
+            None => HfArt::default(),
+        }
+    };
+    doc.header_art = art("w:headerReference", true);
+    doc.footer_art = art("w:footerReference", false);
+    // Earlier sections: each ending sectPr carries its own header/footer; the model's header/footer are
+    // section 0's when there are section breaks, and sections[i] is section i+1's.
+    if !section_src.is_empty() {
+        let part_in = |s: &Node, tag: &str| -> String {
+            let refs: Vec<&Node> = s.kids(tag).collect();
+            match refs.iter().find(|r| r.attr("w:type") == Some("default")).or_else(|| refs.first()) {
+                Some(r) => hf_text(&z, &rels, r),
+                None => String::new(),
+            }
+        };
+        let heads: Vec<(String, String)> = section_src.iter().map(|s| (part_in(s, "w:headerReference"), part_in(s, "w:footerReference"))).collect();
+        doc.header = heads[0].0.clone();
+        doc.footer = heads[0].1.clone();
+        for h in heads.iter().skip(1) {
+            doc.sections.push(SectionProps { header: h.0.clone(), footer: h.1.clone() });
+        }
+        doc.sections.push(SectionProps { header: part("w:headerReference"), footer: part("w:footerReference") });
+    }
+    if sect.and_then(|s| s.child("w:lnNumType")).is_some() {
+        doc.looks.page.line_numbers = true;
+    }
+    doc.first_page = body.all("w:sectPr").iter().any(|s| {
+        s.child("w:titlePg").is_some_and(|t| matches!(t.attr("w:val"), None | Some("1") | Some("true") | Some("on")))
+    });
+    if doc.first_page {
+        doc.first_header = part_of("w:headerReference", "first").unwrap_or_default();
+        doc.first_footer = part_of("w:footerReference", "first").unwrap_or_default();
+    }
+    // A watermark is a WordArt shape in a header: its text is the textpath's string.
+    doc.watermark = sect
+        .map(|s| s.kids("w:headerReference").collect::<Vec<_>>())
+        .unwrap_or_default()
+        .iter()
+        .find_map(|r| {
+            let target = rels.get(r.attr("r:id")?)?;
+            let bytes = part_bytes(&z, target)?;
+            let root = parse_part(bytes).ok()?;
+            root.all("v:textpath")
+                .iter()
+                .find_map(|t| t.attr("string").filter(|s| !trim(s).is_empty()).map(|s| s.to_string()))
+        })
+        .unwrap_or_default();
+    doc.fonts = read_fonts(&z);
+    doc.damaged = damaged;
+    Ok(doc)
+}
+
+/// The parts of a Word document written as one XML file, or None for any other file. Word 2007 flat XML (pkg:package) holds
+/// each part in a pkg:part, as XML (pkg:xmlData) or base64 (pkg:binaryData). Word 2003 XML (w:wordDocument) is one part with
+/// the same paragraphs, runs and tables, so it is read as the main part (its own styles and pictures are not read).
+pub(super) fn flat_word_parts(data: &[u8]) -> Option<HashMap<String, Vec<u8>>> {
+    crate::office_logic::flat_word_kind(data)?;
+    let root = xml::parse_marked(data).ok()?.0;
+    let mut out: HashMap<String, Vec<u8>> = HashMap::new();
+    if root.name.ends_with("package") {
+        for part in root.all_local("part") {
+            let Some(name) = part.attr_local("name") else { continue };
+            let name = name.trim_start_matches('/').to_string();
+            if let Some(x) = part.children.iter().find(|c| c.name.ends_with("xmlData")).and_then(|x| x.children.first()) {
+                let mut s = String::new();
+                x.to_mixed_xml(&mut s);
+                out.insert(name, s.into_bytes());
+            } else if let Some(b) = part.children.iter().find(|c| c.name.ends_with("binaryData")) {
+                if let Some(bytes) = crate::docs::html::base64_decode(&b.text.split_whitespace().collect::<String>()) {
+                    out.insert(name, bytes);
+                }
+            }
+        }
+    } else {
+        out.insert("word/document.xml".into(), data.to_vec());
+    }
+    Some(out)
+}
+
+/// The package with its parts where the reader looks for them. Some programs write the main part somewhere else
+/// ("word/document2.xml", "document.xml" at the top, "Word/Document.xml"), or zip names with back slashes. The package's own
+/// list (_rels/.rels) says where the main part is; it and the parts beside it are moved under word/, and the usual part names
+/// get their usual letter case.
+pub(super) fn normalize_package(z: HashMap<String, Vec<u8>>) -> HashMap<String, Vec<u8>> {
+    let mut z: HashMap<String, Vec<u8>> =
+        z.into_iter().map(|(k, v)| (k.replace('\\', "/").trim_start_matches('/').to_string(), v)).collect();
+    if z.contains_key("word/document.xml") {
+        return z;
+    }
+    let find = |z: &HashMap<String, Vec<u8>>, name: &str| z.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned();
+    // The main part named by the package's relationships, else the usual name in any letter case.
+    let target = find(&z, "_rels/.rels")
+        .and_then(|k| parse_part(&z[&k]).ok())
+        .and_then(|r| {
+            r.all("Relationship")
+                .iter()
+                .find(|n| n.attr("Type").is_some_and(|t| t.ends_with("/officeDocument")))
+                .and_then(|n| n.attr("Target"))
+                .map(|t| t.trim_start_matches('/').replace('\\', "/"))
+        })
+        .and_then(|t| find(&z, &t))
+        .or_else(|| find(&z, "word/document.xml"));
+    let Some(main) = target else { return z };
+    let (dir, file) = match main.rsplit_once('/') {
+        Some((d, f)) => (d.to_string(), f.to_string()),
+        None => (String::new(), main.clone()),
+    };
+    let mut out: HashMap<String, Vec<u8>> = HashMap::new();
+    for (k, v) in z.drain() {
+        let rest = if dir.is_empty() {
+            if k.eq_ignore_ascii_case("[Content_Types].xml") || k.eq_ignore_ascii_case("_rels/.rels") || k.starts_with("docProps/") {
+                out.insert(k, v);
+                continue;
+            }
+            Some(k.clone())
+        } else if k.len() > dir.len() && k[..dir.len()].eq_ignore_ascii_case(&dir) && k.as_bytes()[dir.len()] == b'/' {
+            Some(k[dir.len() + 1..].to_string())
+        } else {
+            None
+        };
+        let Some(rest) = rest else {
+            out.insert(k, v);
+            continue;
+        };
+        let rest = if rest.eq_ignore_ascii_case(&file) {
+            "document.xml".to_string()
+        } else if rest.eq_ignore_ascii_case(&format!("_rels/{file}.rels")) {
+            "_rels/document.xml.rels".to_string()
+        } else {
+            const KNOWN: [&str; 9] = ["styles.xml", "numbering.xml", "footnotes.xml", "endnotes.xml", "comments.xml", "fontTable.xml", "settings.xml", "theme/theme1.xml", "_rels/fontTable.xml.rels"];
+            KNOWN.iter().find(|n| n.eq_ignore_ascii_case(&rest)).map(|n| n.to_string()).unwrap_or(rest)
+        };
+        out.insert(format!("word/{rest}"), v);
+    }
+    out
+}
+
+/// A package part by relationship target ("media/image1.png" is under word/, "/word/..." is absolute). Targets with
+/// "./" and "../", back slashes or %-escapes ("b%20c.png" for "b c.png") are found too.
+pub(super) fn part_bytes<'a>(z: &'a HashMap<String, Vec<u8>>, target: &str) -> Option<&'a [u8]> {
+    let path = |t: &str| -> String {
+        let t = t.replace('\\', "/");
+        let full = match t.strip_prefix('/') {
+            Some(abs) => abs.to_string(),
+            None => format!("word/{t}"),
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        for seg in full.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                s => parts.push(s),
+            }
+        }
+        parts.join("/")
+    };
+    let p = path(target);
+    if let Some(v) = z.get(&p) {
+        return Some(v.as_slice());
+    }
+    let decoded = percent_decode(target);
+    if decoded != target {
+        if let Some(v) = z.get(&path(&decoded)) {
+            return Some(v.as_slice());
+        }
+    }
+    z.iter().find(|(k, _)| k.eq_ignore_ascii_case(&p)).map(|(_, v)| v.as_slice())
+}
+
+/// "%20" and the like as the bytes they stand for (a relationship target is a URI).
+pub(super) fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            let hex = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]));
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The text of a header/footer part referenced by `r`, with PAGE/NUMPAGES fields as {PAGE}/{PAGES}.
+pub(super) fn hf_text(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Node) -> String {
+    let Some(target) = r.attr("r:id").and_then(|id| rels.get(id)) else {
+        return String::new();
+    };
+    let Some(bytes) = part_bytes(z, target) else {
+        return String::new();
+    };
+    let Ok(root) = parse_part(bytes) else {
+        return String::new();
+    };
+    let text = root.all("w:p").iter().map(|p| field_text(p)).collect::<Vec<_>>().join("\n");
+    // Tabs stay: they put the text at the left, centre or right (a logo before a tab is not kept).
+    let text = text.trim_matches(|c: char| c != '\t' && c.is_whitespace());
+    if text.chars().all(|c| c.is_whitespace()) { String::new() } else { text.to_string() }
+}
+
+/// The picture and the line of a header or footer part: the first picture with its tab place, and the line under the
+/// header's last paragraph (or over the footer's first paragraph).
+pub(super) fn hf_art(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Node, header: bool) -> HfArt {
+    let mut art = HfArt::default();
+    let Some(target) = r.attr("r:id").and_then(|id| rels.get(id)) else { return art };
+    let Some(root) = part_bytes(z, target).and_then(|b| parse_part(b).ok()) else { return art };
+    let paras = root.all("w:p");
+    // The line: a paragraph border under the header or over the footer.
+    let edge = if header { paras.last().and_then(|p| p.child("w:pPr")?.child("w:pBdr")?.child("w:bottom")) } else { paras.first().and_then(|p| p.child("w:pPr")?.child("w:pBdr")?.child("w:top")) };
+    if let Some(e) = edge {
+        if !matches!(e.attr("w:val"), None | Some("none") | Some("nil")) {
+            let c = e.attr("w:color").unwrap_or("auto");
+            art.rule = if c.len() == 6 && c.chars().all(|ch| ch.is_ascii_hexdigit()) { c.to_uppercase() } else { "000000".to_string() };
+        }
+    }
+    // The part's own relationships ("header1.xml" has "_rels/header1.xml.rels" beside it).
+    let (dir, name) = match target.trim_start_matches('/').rsplit_once('/') { Some((d, n)) => (format!("{d}/"), n.to_string()), None => (String::new(), target.to_string()) };
+    let rels_path = if target.starts_with('/') { format!("{}_rels/{name}.rels", dir) } else { format!("word/{dir}_rels/{name}.rels") };
+    let part_rels: HashMap<String, String> = z
+        .get(&rels_path)
+        .and_then(|b| parse_part(b).ok())
+        .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
+        .unwrap_or_default();
+    // The look of the text: the first run that has text gives it.
+    if let Some(rpr) = paras.iter().flat_map(|p| p.all("w:r")).find(|r| r.all("w:t").iter().any(|t| !trim(&t.text).is_empty())).and_then(|r| r.child("w:rPr")) {
+        if let Some(f) = rpr.child("w:rFonts").and_then(|f| f.attr("w:ascii").or(f.attr("w:hAnsi"))) {
+            art.font = f.to_string();
+        }
+        if let Some(c) = rpr.child("w:color").and_then(|c| c.attr("w:val")).filter(|c| c.len() == 6 && c.chars().all(|ch| ch.is_ascii_hexdigit())) {
+            art.color = c.to_uppercase();
+        }
+        if let Some(sz) = rpr.child("w:sz").and_then(|s| s.attr("w:val")).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0 && *v < 400.0) {
+            art.size = sz / 2.0;
+        }
+    }
+    for p in &paras {
+        // Tabs before the picture and in the whole paragraph give its tab place.
+        fn walk<'a>(n: &'a Node, tabs: &mut usize, found: &mut Option<(&'a Node, &'a Node, usize)>, container: Option<&'a Node>, depth: usize) {
+            if depth > 200 { return; }
+            for c in &n.children {
+                match c.name.as_str() {
+                    "w:pPr" | "w:rPr" | "mc:Fallback" => {}
+                    "w:tab" | "w:ptab" => *tabs += 1,
+                    // A tab can also be a tab character in the text.
+                    "w:t" => *tabs += c.text.matches('\t').count(),
+                    "wp:inline" | "wp:anchor" => walk(c, tabs, found, Some(c), depth + 1),
+                    "a:blip" => {
+                        if found.is_none() {
+                            if let Some(cn) = container { *found = Some((c, cn, *tabs)); }
+                        }
+                    }
+                    _ => walk(c, tabs, found, container, depth + 1),
+                }
+            }
+        }
+        let mut tabs = 0;
+        let mut found = None;
+        walk(p, &mut tabs, &mut found, None, 0);
+        let Some((blip, container, before)) = found else { continue };
+        let Some(bytes) = blip.attr("r:embed").and_then(|id| part_rels.get(id)).and_then(|t| {
+            if let Some(abs) = t.strip_prefix('/') { z.get(abs) } else { z.get(&format!("word/{dir}{t}")) }
+        }) else { continue };
+        let cx = container.child("wp:extent").and_then(|e| e.attr("cx")).and_then(|v| v.parse::<f32>().ok());
+        let frac = cx.map(|cx| (cx / TEXT_WIDTH_EMU).clamp(0.01, 1.0)).unwrap_or(0.2);
+        let Some(im) = Image::from_raw(bytes.clone(), frac) else { continue };
+        art.pic = Some(im);
+        art.slot = match tabs {
+            0 => 1,
+            1 => if before == 0 { 0 } else { 2 },
+            _ => before.min(2) as i32,
+        };
+        break;
+    }
+    art
+}
+
+/// A header / footer paragraph as text, with PAGE / NUMPAGES fields (simple or complex) as {PAGE} / {PAGES}.
+pub(super) fn field_text(p: &Node) -> String {
+    fn token(instr: &str) -> Option<&'static str> {
+        match trim(instr).split(' ').next().unwrap_or("").to_uppercase().as_str() {
+            "PAGE" => Some(notes::PAGE),
+            "NUMPAGES" | "SECTIONPAGES" => Some(notes::PAGES),
+            _ => None,
+        }
+    }
+    fn walk(n: &Node, sb: &mut String, in_field: &mut i32, shown: &mut bool, depth: usize) {
+        if depth > 500 {
+            return;
+        }
+        for c in &n.children {
+            match c.name.as_str() {
+                // Tab stops in the paragraph's properties are not tabs in the text.
+                "w:pPr" | "w:rPr" => {}
+                "w:fldSimple" => match token(c.attr("w:instr").unwrap_or("")) {
+                    Some(t) => sb.push_str(t),
+                    None => walk(c, sb, in_field, shown, depth + 1),
+                },
+                "w:fldChar" => match c.attr("w:fldCharType") {
+                    Some("begin") => {
+                        *in_field += 1;
+                        *shown = false;
+                    }
+                    Some("end") => {
+                        *in_field = (*in_field - 1).max(0);
+                        *shown = *in_field == 0;
+                    }
+                    _ => {}
+                },
+                "w:instrText" => {
+                    if let Some(t) = token(&c.text) {
+                        sb.push_str(t);
+                    }
+                }
+                "w:t" => {
+                    if *shown {
+                        sb.push_str(&c.text);
+                    }
+                }
+                "w:tab" | "w:ptab" => {
+                    if *shown {
+                        sb.push('\t');
+                    }
+                }
+                _ => walk(c, sb, in_field, shown, depth + 1),
+            }
+        }
+    }
+    let mut sb = String::new();
+    walk(p, &mut sb, &mut 0, &mut true, 0);
+    sb
+}
+
+/// Every file of a zip package, with the Kotlin `readZip` limits (a zip bomb fails instead of exhausting memory).
+/// The reader uses [read_zip_marked]; the tests use this one to look inside a saved package.
+#[cfg(test)]
+pub(super) fn read_zip(data: &[u8]) -> Result<HashMap<String, Vec<u8>>, DocError> {
+    read_zip_marked(data).map(|(z, _)| z)
+}
+
+/// Every file of a zip package (with the same limits), and the names of the parts whose bytes were damaged (a bad checksum or bad compressed data). Such a part keeps
+/// the bytes that could be read: one damaged picture no longer refuses the whole document.
+pub(super) fn read_zip_marked(data: &[u8]) -> Result<(HashMap<String, Vec<u8>>, Vec<String>), DocError> {
+    // The list at the end of the package (the central directory) names every file. When that list is damaged, as in a cut
+    // or corrupted download, the files are read one after another from their own headers instead, as the old Kotlin reader did.
+    let mut files = ZipFiles::default();
+    let listed = (|| -> Result<Result<(), DocError>, zip::result::ZipError> {
+        let mut zip = zip::ZipArchive::new(Cursor::new(data))?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name().map(|n| n.into_owned()).unwrap_or_default();
+            if let Err(e) = files.add(name, &mut entry) {
+                return Ok(Err(e));
+            }
+        }
+        Ok(Ok(()))
+    })();
+    match listed {
+        Ok(Ok(())) => return Ok((files.out, files.damaged)),
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {}
+    }
+    let mut files = ZipFiles::default();
+    for (name, bytes) in crate::zip_salvage::salvage(data) {
+        files.add(name, &mut bytes.as_slice())?;
+    }
+    if files.out.is_empty() {
+        return Err(DocError(if data.starts_with(b"PK") { DAMAGED.into() } else { "Not a .docx file".into() }));
+    }
+    Ok((files.out, files.damaged))
+}
+
+/// The message for a package that is too damaged to show anything.
+pub(super) const DAMAGED: &str = "This file is damaged and has no part that can be read";
+
+/// The files read from a package so far, and the limits that stop a zip bomb.
+#[derive(Default)]
+pub(super) struct ZipFiles {
+    pub(super) out: HashMap<String, Vec<u8>>,
+    pub(super) total: u64,
+    pub(super) damaged: Vec<String>,
+}
+
+impl ZipFiles {
+    pub(super) const MAX_ENTRY: u64 = 64_000_000;
+    pub(super) const MAX_TOTAL: u64 = 256_000_000;
+    pub(super) const MAX_ENTRIES: usize = 20_000;
+
+    pub(super) fn add(&mut self, name: String, entry: &mut dyn Read) -> Result<(), DocError> {
+        if self.out.len() >= Self::MAX_ENTRIES && !self.out.contains_key(&name) {
+            return Err(DocError("Too many files inside the package".into()));
+        }
+        let mut bytes = Vec::new();
+        // On a bad checksum or bad compressed data the bytes read up to the fault are kept (read_to_end keeps them).
+        if entry.take(Self::MAX_ENTRY + 1).read_to_end(&mut bytes).is_err() {
+            self.damaged.push(name.clone());
+        }
+        if bytes.len() as u64 > Self::MAX_ENTRY {
+            return Err(DocError(format!("“{name}” inside the package is too large to open")));
+        }
+        self.total += bytes.len() as u64;
+        if self.total > Self::MAX_TOTAL {
+            return Err(DocError("The package is too large to open".into()));
+        }
+        self.out.insert(name, bytes);
+        Ok(())
+    }
+}
+
+pub(super) struct Reader<'a> {
+    pub(super) z: &'a HashMap<String, Vec<u8>>,
+    pub(super) rels: &'a HashMap<String, String>,
+    pub(super) looks: &'a DocxLooks,
+    pub(super) foot_src: &'a HashMap<String, String>,
+    pub(super) end_src: &'a HashMap<String, String>,
+    pub(super) abstract_fmt: &'a HashMap<String, HashMap<String, String>>,
+    pub(super) num_to_abstract: &'a HashMap<String, String>,
+    pub(super) style_num: &'a HashMap<String, (String, Option<String>)>,
+    pub(super) mode: Mode,
+    pub(super) notes: Vec<String>,
+    pub(super) out: Vec<Para>,
+    pub(super) para_of: HashMap<usize, usize>,
+    pub(super) bookmark_src: Vec<(String, usize)>,
+    pub(super) section_src: Vec<&'a Node>,
+    pub(super) break_next: bool,
+    pub(super) table_depth: usize,
+    /// How many bullet paragraphs use each abstract list, to find the file's main bullet marks.
+    pub(super) bullet_uses: HashMap<String, usize>,
+}
+
+/// One piece of a paragraph's inline content, with the hyperlink it sits in and its tracked-change mark.
+pub(super) enum Item<'a> {
+    Run(&'a Node, Option<String>, i32),
+    Text(String, Option<String>, i32),
+}
+
+impl<'a> Reader<'a> {
+    /// Kept changes stay marked in the body; in tables they are accepted.
+    pub(super) fn eff_mode(&self) -> Mode {
+        if self.table_depth > 0 && self.mode == Mode::Keep {
+            Mode::Accept
+        } else {
+            self.mode
+        }
+    }
+
+    pub(super) fn rev_visible(&self, rev: i32) -> bool {
+        match self.eff_mode() {
+            Mode::Accept => rev != 2,
+            Mode::Reject => rev != 1,
+            Mode::Keep => true,
+        }
+    }
+
+    pub(super) fn rev_out(&self, rev: i32) -> i32 {
+        if self.eff_mode() == Mode::Keep {
+            rev
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn list_kind(&mut self, num_id: Option<&str>, ilvl: Option<&str>) -> Option<PStyle> {
+        let num_id = num_id?;
+        if num_id == "0" {
+            return None;
+        }
+        let abs = self.num_to_abstract.get(num_id);
+        let fmt = abs
+            .and_then(|a| self.abstract_fmt.get(a))
+            .and_then(|m| m.get(ilvl.unwrap_or("0")))
+            .map(|s| s.as_str())
+            .unwrap_or("bullet");
+        let bullet = fmt == "bullet" || fmt == "none";
+        if bullet {
+            if let Some(a) = abs {
+                *self.bullet_uses.entry(a.clone()).or_insert(0) += 1;
+            }
+        }
+        Some(if bullet { PStyle::Bullet } else { PStyle::Number })
+    }
+
+    pub(super) fn walk(&mut self, n: &'a Node, depth: usize) {
+        if depth > 500 {
+            return;
+        }
+        match n.name.as_str() {
+            "w:p" => self.para(n),
+            "w:tbl" => self.table(n),
+            "w:altChunk" => self.alt_chunk(n),
+            "w:sectPr" | "w:pPr" | "w:tblPr" | "w:sdtPr" | "mc:Fallback" => {}
+            _ => {
+                for c in &n.children {
+                    self.walk(c, depth + 1);
+                }
+            }
+        }
+    }
+
+    /// An imported part (w:altChunk): some programs and mail merges put a piece of HTML or RTF into the document this way,
+    /// and Word shows it in place. Its paragraphs are read with the HTML or RTF reader; it showed nothing before.
+    #[inline(never)]
+    pub(super) fn alt_chunk(&mut self, n: &'a Node) {
+        let Some(target) = n.attr("r:id").and_then(|id| self.rels.get(id)) else { return };
+        let Some(bytes) = part_bytes(self.z, target) else { return };
+        let lower = target.to_ascii_lowercase();
+        let doc = if lower.ends_with(".rtf") || bytes.starts_with(b"{\\rtf") {
+            crate::doc::rtf::read(bytes).ok()
+        } else if lower.ends_with(".htm") || lower.ends_with(".html") || lower.ends_with(".xhtml") || bytes.trim_ascii_start().starts_with(b"<") {
+            let html = String::from_utf8_lossy(bytes);
+            Some(crate::docs::bridge::to_doc(&crate::docs::html::from_html(&html), None))
+        } else {
+            None
+        };
+        if let Some(d) = doc {
+            self.out.extend(d.paras.into_iter().filter(|p| !(p.text().trim().is_empty() && !p.is_block())));
+        }
+    }
+
+    /// The runs of a paragraph in order, each with its hyperlink and tracked-change mark. Content controls,
+    /// smart tags and simple fields are transparent; equations and checkbox controls become text.
+    pub(super) fn linked(&self, n: &'a Node, link: &Option<String>, rev: i32, out: &mut Vec<Item<'a>>, depth: usize) {
+        if depth > 500 {
+            return;
+        }
+        for c in &n.children {
+            match c.name.as_str() {
+                "w:r" => out.push(Item::Run(c, link.clone(), rev)),
+                "w:hyperlink" => {
+                    let l = c
+                        .attr("r:id")
+                        .and_then(|id| self.rels.get(id).cloned())
+                        .or_else(|| c.attr("w:anchor").map(|a| format!("#{a}")))
+                        .or_else(|| link.clone());
+                    self.linked(c, &l, rev, out, depth + 1);
+                }
+                "w:ins" | "w:moveTo" => self.linked(c, link, 1, out, depth + 1),
+                "w:del" | "w:moveFrom" => self.linked(c, link, 2, out, depth + 1),
+                "w:pPr" | "w:rPr" | "w:sdtPr" => {}
+                "m:oMath" | "m:oMathPara" => {
+                    let t = omml_text(c);
+                    if !t.is_empty() {
+                        out.push(Item::Text(t, link.clone(), rev));
+                    }
+                }
+                "w:sdt" => {
+                    if let Some(glyph) = checkbox_glyph(c) {
+                        // Word writes the glyph as the control's content too; keep one canonical glyph.
+                        let content = c.child("w:sdtContent");
+                        let text: String = content.map(|x| x.all("w:t").iter().map(|t| t.text.as_str()).collect()).unwrap_or_default();
+                        if text.chars().all(|ch| "☐☑☒□■✓✔✗ ".contains(ch)) {
+                            out.push(Item::Text(glyph.to_string(), link.clone(), rev));
+                        } else {
+                            out.push(Item::Text(glyph.to_string(), link.clone(), rev));
+                            if let Some(content) = content {
+                                self.linked(content, link, rev, out, depth + 1);
+                            }
+                        }
+                    } else {
+                        self.linked(c, link, rev, out, depth + 1);
+                    }
+                }
+                _ => self.linked(c, link, rev, out, depth + 1),
+            }
+        }
+    }
+
+    pub(super) fn para(&mut self, p: &'a Node) {
+        let ppr = p.child("w:pPr");
+        let style_raw = ppr.and_then(|x| x.child("w:pStyle")).and_then(|x| x.attr("w:val"));
+        let sty = style_raw.unwrap_or("").to_lowercase();
+        let num_pr = ppr.and_then(|x| x.child("w:numPr"));
+        let list = if let Some(np) = num_pr {
+            self.list_kind(np.child("w:numId").and_then(|n| n.attr("w:val")), np.child("w:ilvl").and_then(|n| n.attr("w:val")))
+        } else if let Some((id, lvl)) = self.style_num.get(&sty).cloned() {
+            self.list_kind(Some(&id), lvl.as_deref())
+        } else if sty.contains("listbullet") || sty.contains("list bullet") {
+            Some(PStyle::Bullet)
+        } else if sty.contains("listnumber") || sty.contains("list number") {
+            Some(PStyle::Number)
+        } else {
+            None
+        };
+        let style = if sty == "title" || sty.starts_with("title_") {
+            PStyle::Title
+        } else if sty.starts_with("heading1") || sty == "h1" {
+            PStyle::H1
+        } else if sty == "subtitle" || sty.starts_with("subtitle_") {
+            PStyle::Subtitle
+        } else if sty.starts_with("heading2") || sty == "h2" {
+            PStyle::H2
+        } else if sty.starts_with("heading3") || sty == "h3" {
+            PStyle::H3
+        } else if sty.starts_with("heading4") || sty == "h4" {
+            PStyle::H4
+        } else if sty.starts_with("heading5") || sty == "h5" {
+            PStyle::H5
+        } else if sty.starts_with("heading6") || sty == "h6" {
+            PStyle::H6
+        } else if sty.starts_with("heading") {
+            PStyle::H6
+        } else if sty.starts_with("htmlpreformatted") || sty == "code" || sty.starts_with("sourcecode") {
+            PStyle::Code
+        } else if sty.contains("quote") {
+            PStyle::Quote
+        } else if sty.starts_with("listparagraph_") && list.is_none() {
+            PStyle::Body
+        } else if let Some(l) = list {
+            l
+        } else {
+            PStyle::Body
+        };
+
+        let mut items = Vec::new();
+        self.linked(p, &None, 0, &mut items, 0);
+        let mut run_list: Vec<Run> = Vec::new();
+        let mut break_after = false;
+        for item in items {
+            let (node, link, rev) = match item {
+                Item::Text(t, link, rev) => {
+                    if self.rev_visible(rev) && !t.is_empty() {
+                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), ..Run::default() });
+                    }
+                    continue;
+                }
+                Item::Run(n, link, rev) => (n, link, rev),
+            };
+            if !self.rev_visible(rev) {
+                continue;
+            }
+            let rpr = node.child("w:rPr");
+            let ch = self.looks.char_look(rpr.and_then(|r| r.child("w:rStyle")).and_then(|n| n.attr("w:val")), rpr);
+            let mut sb = String::new();
+            for c in &node.children {
+                match c.name.as_str() {
+                    "w:t" | "w:delText" => sb.push_str(&c.text),
+                    "w:tab" => sb.push('\t'),
+                    "w:br" => {
+                        if c.attr("w:type") == Some("page") {
+                            if sb.is_empty() && run_list.is_empty() {
+                                self.break_next = true;
+                            } else {
+                                break_after = true;
+                            }
+                        } else {
+                            sb.push('\n');
+                        }
+                    }
+                    "w:cr" => sb.push('\n'),
+                    "w:footnoteReference" | "w:endnoteReference" => {
+                        let src = if c.name == "w:footnoteReference" { self.foot_src } else { self.end_src };
+                        self.notes.push(c.attr("w:id").and_then(|id| src.get(id)).cloned().unwrap_or_default());
+                        sb.push_str(&notes::sup(self.notes.len()));
+                    }
+                    "w:sym" => {
+                        if let Some(g) = sym_glyph(c) {
+                            sb.push(g);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !sb.is_empty() {
+                run_list.push(Run {
+                    text: sb,
+                    b: ch.bold == Some(true),
+                    i: ch.italic == Some(true),
+                    u: on(rpr.and_then(|r| r.child("w:u"))),
+                    size: ch.size.unwrap_or(0.0),
+                    color: ch.color.unwrap_or(0),
+                    font: ch.font,
+                    strike: on(rpr.and_then(|r| r.child("w:strike"))) || on(rpr.and_then(|r| r.child("w:dstrike"))),
+                    hl: highlight_of(rpr),
+                    va: match rpr.and_then(|r| r.child("w:vertAlign")).and_then(|n| n.attr("w:val")) {
+                        Some("superscript") => 1,
+                        Some("subscript") => 2,
+                        _ => 0,
+                    },
+                    link,
+                    rev: self.rev_out(rev),
+                    u_style: match rpr.and_then(|r| r.child("w:u")).and_then(|n| n.attr("w:val")) {
+                        Some("double") => 1,
+                        Some("dotted") | Some("dottedHeavy") => 2,
+                        Some("wave") | Some("wavyHeavy") | Some("wavyDouble") => 3,
+                        Some("dash") | Some("dashedHeavy") | Some("dashLong") => 4,
+                        _ => 0,
+                    },
+                    spacing: f32_of(rpr.and_then(|r| r.child("w:spacing")).and_then(|n| n.attr("w:val"))).unwrap_or(0.0) / 20.0,
+                    small_caps: on(rpr.and_then(|r| r.child("w:smallCaps"))),
+                });
+            }
+        }
+
+        let images = self.images_of(p);
+        let text_box = self.text_box_of(p);
+        let has_text_box = text_box.is_some();
+        let sect_pr = ppr.and_then(|x| x.child("w:sectPr"));
+        if self.table_depth == 0 {
+            if let Some(s) = sect_pr {
+                self.section_src.push(s);
+            }
+        }
+        // A paragraph that is only a page break: the break carries to the next paragraph.
+        if run_list.is_empty()
+            && images.is_empty()
+            && text_box.is_none()
+            && self.break_next
+            && p.all("w:br").iter().any(|b| b.attr("w:type") == Some("page"))
+        {
+            return;
+        }
+        let page_break = self.break_next || on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
+        let mut first_index: Option<usize> = None;
+        let mut last_index: Option<usize> = None;
+        let text_emitted = !run_list.is_empty() || (images.is_empty() && text_box.is_none());
+        if text_emitted {
+            let mut para = Para::new(style, runs::norm(run_list));
+            if style == PStyle::Bullet || style == PStyle::Number {
+                // No ilvl anywhere (python-docx's List Bullet 2/3 styles carry only a numId): the level
+                // is the style name's digit.
+                let suffix = ["listbullet", "listnumber", "list"].iter().find_map(|pre| {
+                    sty.strip_prefix(pre)
+                        .and_then(|rest| rest.strip_suffix(|c: char| ('2'..='9').contains(&c)).map(|_| rest))
+                        .and_then(|rest| rest.chars().last())
+                        .and_then(|c| c.to_digit(10))
+                        .map(|d| d as i32 - 1)
+                        .filter(|_| sty.len() == pre.len() + 1)
+                });
+                para.level = num_pr
+                    .and_then(|np| np.child("w:ilvl"))
+                    .and_then(|n| i32_of(n.attr("w:val")))
+                    .or_else(|| self.style_num.get(&sty).and_then(|(_, lvl)| i32_of(lvl.as_deref())))
+                    .or(suffix)
+                    .unwrap_or(0)
+                    .clamp(0, lists::MAX);
+            }
+            para.style_id = style_raw.map(|s| self.looks.remap_id(s)).or_else(|| self.looks.default_id.as_deref().map(|s| self.looks.remap_id(s)));
+            let look = self.looks.look(style_raw.or(self.looks.default_id.as_deref()));
+            para.align = ppr
+                .and_then(|x| x.child("w:jc"))
+                .and_then(|n| n.attr("w:val"))
+                .map(jc)
+                .or_else(|| if look.align >= 0 { Some(look.align) } else { None })
+                .unwrap_or(0);
+            if let Some(sp) = ppr.and_then(|x| x.child("w:spacing")) {
+                if let Some(v) = f32_of(sp.attr("w:before")) {
+                    para.before = Some(v / 20.0);
+                }
+                if let Some(v) = f32_of(sp.attr("w:after")) {
+                    para.after = Some(v / 20.0);
+                }
+                if matches!(sp.attr("w:lineRule"), None | Some("auto")) {
+                    if let Some(v) = f32_of(sp.attr("w:line")) {
+                        para.line = Some((v / 240.0).clamp(0.8, 3.0));
+                    }
+                }
+            }
+            if let Some(ind) = ppr.and_then(|x| x.child("w:ind")) {
+                if let Some(v) = f32_of(ind.attr("w:left").or_else(|| ind.attr("w:start"))) {
+                    para.indent = v / 20.0;
+                }
+                if let Some(v) = f32_of(ind.attr("w:firstLine")) {
+                    para.first_line = v / 20.0;
+                }
+                if let Some(v) = f32_of(ind.attr("w:hanging")) {
+                    para.first_line = -v / 20.0;
+                }
+            }
+            if page_break {
+                para.page_break = true;
+                self.break_next = false;
+            }
+            if ppr.and_then(|x| x.child("w:framePr")).and_then(|n| n.attr("w:dropCap")).is_some_and(|v| v != "none") {
+                para.drop_cap = true;
+            }
+            first_index = Some(self.out.len());
+            last_index = first_index;
+            self.out.push(para);
+        }
+        if let Some(tb) = text_box {
+            let mut para = Para::default();
+            para.text_box = Some(tb);
+            if first_index.is_none() && page_break {
+                para.page_break = true;
+                self.break_next = false;
+            }
+            if first_index.is_none() {
+                first_index = Some(self.out.len());
+            }
+            last_index = Some(self.out.len());
+            self.out.push(para);
+        }
+        // A small inline picture before the text (a coloured square before "PROPOSAL") stays on the text's line as the
+        // paragraph's mark, as Word shows it, and is not split off into a picture block.
+        let mut images = images;
+        if images.len() == 1 && text_emitted && !has_text_box && picture_first(p) {
+            if let Some(t) = first_index {
+                let im = &images[0];
+                let cx = im.frac * TEXT_WIDTH_EMU;
+                let cy = cx / image_aspect(im).max(0.05);
+                if im.wrap == 0 && im.ready() && cx <= MARK_MAX_EMU && cy <= MARK_MAX_EMU && self.out[t].image.is_none() {
+                    self.out[t].mark = images.pop();
+                }
+            }
+        }
+        if !images.is_empty() {
+            // A picture-only paragraph that may lose its pictures on the platform gets a stand-in empty
+            // paragraph (kept only when none of the pictures is shown); with text, the text paragraph
+            // is what remains, as in Kotlin.
+            if !text_emitted && images.iter().any(|im| !im.ready()) {
+                let mut stand = Para::new(style, Vec::new());
+                stand.stand_in = true;
+                stand.style_id = style_raw.map(|s| self.looks.remap_id(s));
+                stand.page_break = page_break;
+                self.out.push(stand);
+            }
+            // A picture before the text of its paragraph (a mark before a label) comes first, and every picture takes the
+            // paragraph's alignment, as Word lays it out.
+            let align = ppr.and_then(|x| x.child("w:jc")).and_then(|n| n.attr("w:val")).map(jc).unwrap_or(0);
+            for (k, im) in images.into_iter().enumerate() {
+                let mut para = Para::default();
+                para.image = Some(im);
+                para.align = align;
+                if k == 0 && first_index.is_none() && page_break {
+                    para.page_break = true;
+                    self.break_next = false;
+                }
+                if first_index.is_none() {
+                    first_index = Some(self.out.len());
+                }
+                last_index = Some(self.out.len());
+                self.out.push(para);
+            }
+        }
+        if let (Some(t), true) = (first_index.filter(|_| text_emitted && !has_text_box), picture_first(p)) {
+            let n = self.out.len() - t - 1;
+            if n > 0 && self.out.len() > t + 1 && self.out[t + 1..].iter().all(|q| q.image.is_some()) {
+                let page_break = std::mem::take(&mut self.out[t].page_break);
+                self.out[t..].rotate_right(n);
+                self.out[t].page_break = page_break;
+            }
+        }
+        if sect_pr.is_some() && self.table_depth == 0 {
+            if let Some(i) = last_index.or_else(|| self.out.len().checked_sub(1)) {
+                self.out[i].section_break = true;
+            }
+        }
+        if let Some(i) = first_index {
+            self.para_of.insert(p as *const Node as usize, i);
+        }
+        for bm in p.all("w:bookmarkStart") {
+            if let Some(name) = bm.attr("w:name").filter(|n| !n.starts_with('_')) {
+                self.bookmark_src.push((name.to_string(), p as *const Node as usize));
+            }
+        }
+        if break_after {
+            self.break_next = true;
+        }
+    }
+
+    /// The pictures of a paragraph (each `a:blip`), with crop, rotation and wrap.
+    pub(super) fn images_of(&self, p: &'a Node) -> Vec<Image> {
+        struct Cand<'a> {
+            embed: &'a str,
+            rev: i32,
+            container: Option<&'a Node>,
+        }
+        fn collect<'a>(n: &'a Node, rev: i32, container: Option<&'a Node>, out: &mut Vec<Cand<'a>>, depth: usize) {
+            if depth > 500 {
+                return;
+            }
+            for c in &n.children {
+                match c.name.as_str() {
+                    "mc:Fallback" | "w:txbxContent" | "w:pPr" => {}
+                    "w:ins" | "w:moveTo" => collect(c, 1, container, out, depth + 1),
+                    "w:del" | "w:moveFrom" => collect(c, 2, container, out, depth + 1),
+                    "wp:inline" | "wp:anchor" => collect(c, rev, Some(c), out, depth + 1),
+                    "a:blip" => {
+                        if let Some(embed) = c.attr("r:embed") {
+                            out.push(Cand { embed, rev, container });
+                        }
+                        collect(c, rev, container, out, depth + 1);
+                    }
+                    _ => collect(c, rev, container, out, depth + 1),
+                }
+            }
+        }
+        let mut cands = Vec::new();
+        collect(p, 0, None, &mut cands, 0);
+        let mut images = Vec::new();
+        for cand in cands {
+            if !self.rev_visible(cand.rev) {
+                continue;
+            }
+            let Some(target) = self.rels.get(cand.embed) else { continue };
+            let Some(bytes) = part_bytes(self.z, target) else { continue };
+            let cx = cand
+                .container
+                .and_then(|c| c.child("wp:extent"))
+                .or_else(|| p.all("wp:extent").into_iter().next())
+                .and_then(|e| e.attr("cx"))
+                .and_then(|v| v.parse::<f32>().ok());
+            // A small mark or icon keeps its own size: only a picture wider than the text is made smaller.
+            let frac = cx.map(|cx| (cx / TEXT_WIDTH_EMU).clamp(0.01, 1.0)).unwrap_or(0.6);
+            let mut im = match Image::from_raw(bytes.to_vec(), frac) {
+                Some(im) => im,
+                None => Image {
+                    bytes: bytes.to_vec(),
+                    ext: String::new(),
+                    w: 0,
+                    h: 0,
+                    frac,
+                    crop_l: 0.0,
+                    crop_t: 0.0,
+                    crop_r: 0.0,
+                    crop_b: 0.0,
+                    rotation: 0,
+                    wrap: 0,
+                },
+            };
+            let scope = cand.container.unwrap_or(p);
+            if let Some(sr) = scope.all("a:srcRect").into_iter().next() {
+                let f = |a: &str| (f32_of(sr.attr(a)).unwrap_or(0.0) / 100_000.0).clamp(0.0, 0.9);
+                im.crop_l = f("l");
+                im.crop_t = f("t");
+                im.crop_r = f("r");
+                im.crop_b = f("b");
+            }
+            if let Some(rot) = scope.all("a:xfrm").into_iter().next().and_then(|x| x.attr("rot")).and_then(|v| v.parse::<i64>().ok()) {
+                im.rotation = (((rot / 60_000) % 360 + 360) % 360) as i32;
+            }
+            if let Some(anchor) = cand.container.filter(|c| c.name == "wp:anchor") {
+                im.wrap = if anchor.attr("behindDoc") == Some("1") {
+                    3
+                } else if anchor.child("wp:wrapNone").is_some() {
+                    4
+                } else if anchor.child("wp:wrapSquare").and_then(|w| w.attr("wrapText")) == Some("right") {
+                    1
+                } else if anchor.child("wp:wrapSquare").and_then(|w| w.attr("wrapText")) == Some("left") {
+                    2
+                } else {
+                    1
+                };
+            }
+            images.push(im);
+        }
+        images
+    }
+
+    /// A text box / shape in a paragraph: its text (paragraphs joined) and shape kind.
+    pub(super) fn text_box_of(&self, p: &'a Node) -> Option<TextBox> {
+        fn find<'a>(n: &'a Node, rev: i32, container: Option<&'a Node>, depth: usize) -> Option<(&'a Node, i32, Option<&'a Node>)> {
+            if depth > 500 {
+                return None;
+            }
+            for c in &n.children {
+                let found = match c.name.as_str() {
+                    "mc:Fallback" | "w:pPr" => None,
+                    "w:txbxContent" => Some((c, rev, container)),
+                    "w:ins" | "w:moveTo" => find(c, 1, container, depth + 1),
+                    "w:del" | "w:moveFrom" => find(c, 2, container, depth + 1),
+                    "wp:inline" | "wp:anchor" => find(c, rev, Some(c), depth + 1),
+                    _ => find(c, rev, container, depth + 1),
+                };
+                if found.is_some() {
+                    return found;
+                }
+            }
+            None
+        }
+        let (tx, rev, container) = find(p, 0, None, 0)?;
+        if !self.rev_visible(rev) {
+            return None;
+        }
+        let text = tx
+            .all("w:p")
+            .iter()
+            .map(|q| q.all("w:t").iter().map(|t| t.text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = trim(&text).to_string();
+        let scope = container.unwrap_or(p);
+        let geom = scope.all("a:prstGeom").into_iter().next().and_then(|g| g.attr("prst")).unwrap_or("");
+        let shape = if geom.contains("ellipse") || geom.contains("oval") {
+            2
+        } else if geom.contains("round") {
+            1
+        } else if geom == "line" {
+            3
+        } else {
+            0
+        };
+        let fill = scope
+            .all("a:solidFill")
+            .into_iter()
+            .next()
+            .and_then(|f| f.child("a:srgbClr"))
+            .and_then(|c| c.attr("val"))
+            .map(hex_color)
+            .unwrap_or(0);
+        if text.is_empty() && shape != 3 {
+            None
+        } else {
+            Some(TextBox { text, shape, fill })
+        }
+    }
+
+    pub(super) fn table(&mut self, t: &'a Node) {
+        let start = self.out.len();
+        let keep_break = self.break_next;
+        self.table_depth += 1;
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut rich: Vec<((u32, u32), Vec<Para>)> = Vec::new();
+        let mut grid_ends: Vec<usize> = Vec::new();
+        for (r, tr) in t.kids("w:tr").enumerate() {
+            let mut row: Vec<String> = Vec::new();
+            let mut c = 0usize;
+            for tc in tr.kids("w:tc") {
+                let gs = tc
+                    .child("w:tcPr")
+                    .and_then(|x| x.child("w:gridSpan"))
+                    .and_then(|n| i32_of(n.attr("w:val")))
+                    .unwrap_or(1)
+                    .clamp(1, MAX_SPAN) as usize;
+                let n0 = self.out.len();
+                self.in_cell(tc, 0);
+                let ps: Vec<Para> = self.out.drain(n0..).collect();
+                if ps.iter().any(|p| p.image.is_none() && !p.text().is_empty()) {
+                    rich.push(((r as u32, c as u32), ps.clone()));
+                }
+                while row.len() <= c {
+                    row.push(String::new());
+                }
+                row[c] = rich_text(&ps);
+                c += gs;
+            }
+            grid_ends.push(c);
+            rows.push(row);
+        }
+        self.table_depth -= 1;
+        self.break_next = keep_break;
+        let cols = grid_ends.iter().copied().max().unwrap_or(0);
+        if rows.is_empty() || cols == 0 {
+            return;
+        }
+        for row in &mut rows {
+            row.resize(cols, String::new());
+        }
+        // Lines: the table's own borders (or a "Grid" table style), unless every cell turns all four
+        // of its sides off.
+        fn visible(side: Option<&Node>) -> bool {
+            side.is_some_and(|s| !matches!(s.attr("w:val"), Some("nil") | Some("none")) && s.attr("w:sz") != Some("0"))
+        }
+        let tbl_pr = t.child("w:tblPr");
+        let table_lines = match tbl_pr.and_then(|x| x.child("w:tblBorders")) {
+            Some(b) => b.children.iter().any(|s| visible(Some(s))),
+            None => tbl_pr
+                .and_then(|x| x.child("w:tblStyle"))
+                .and_then(|n| n.attr("w:val"))
+                .is_some_and(|v| v.to_lowercase().contains("grid")),
+        };
+        let tcs: Vec<&Node> = t.kids("w:tr").flat_map(|tr| tr.kids("w:tc")).collect();
+        let cells_off = !tcs.is_empty()
+            && tcs.iter().all(|tc| {
+                tc.child("w:tcPr").and_then(|x| x.child("w:tcBorders")).is_some_and(|b| {
+                    ["w:top", "w:left", "w:bottom", "w:right"].iter().all(|side| !visible(b.child(side)))
+                })
+            });
+        let widths: Option<Vec<f32>> = t
+            .child("w:tblGrid")
+            .map(|g| g.kids("w:gridCol").filter_map(|c| f32_of(c.attr("w:w"))).collect());
+        // Merges and cell properties: gridSpan / vMerge, shading, padding, border style, header row,
+        // text direction.
+        let mut spans: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+        let mut shading: Vec<((u32, u32), i32)> = Vec::new();
+        let mut text_dir: Vec<((u32, u32), i32)> = Vec::new();
+        let mut repeat_header = false;
+        let mut cell_pad: Option<f32> = None;
+        // The row of the merge or span that starts at each column, while it can still grow down.
+        let mut merge_top: HashMap<usize, usize> = HashMap::new();
+        for (r, tr) in t.kids("w:tr").enumerate() {
+            if on(tr.child("w:trPr").and_then(|x| x.child("w:tblHeader"))) {
+                repeat_header = true;
+            }
+            let mut c = 0usize;
+            for tc in tr.kids("w:tc") {
+                let tc_pr = tc.child("w:tcPr");
+                let gs = tc_pr
+                    .and_then(|x| x.child("w:gridSpan"))
+                    .and_then(|n| i32_of(n.attr("w:val")))
+                    .unwrap_or(1)
+                    .clamp(1, MAX_SPAN) as usize;
+                let vm = tc_pr.and_then(|x| x.child("w:vMerge"));
+                if vm.is_some_and(|v| v.attr("w:val") != Some("restart")) {
+                    // Covered by the merge above: grow its row span. The merge that is open in this column is kept by
+                    // column, so a long merge is not looked for again row by row (20,000 rows took 6 s).
+                    if let Some(&sr) = merge_top.get(&c) {
+                        if let Some(s) = spans.get_mut(&(sr as u32, c as u32)) {
+                            s.0 = (r - sr + 1) as u32;
+                        }
+                    }
+                } else {
+                    merge_top.remove(&c);
+                    if gs > 1 || vm.is_some() {
+                        spans.insert((r as u32, c as u32), (1, gs as u32));
+                        merge_top.insert(c, r);
+                    }
+                }
+                if let Some(fill) = tc_pr.and_then(|x| x.child("w:shd")).and_then(|n| n.attr("w:fill")) {
+                    let color = hex_color(fill);
+                    if color != 0 {
+                        shading.push(((r as u32, c as u32), color));
+                    }
+                }
+                if let Some(d) = tc_pr.and_then(|x| x.child("w:textDirection")).and_then(|n| n.attr("w:val")) {
+                    let dir = match d {
+                        "btLr" => 1,
+                        "tbRl" => 2,
+                        _ => 0,
+                    };
+                    if dir != 0 {
+                        text_dir.push(((r as u32, c as u32), dir));
+                    }
+                }
+                if let Some(w) = tc_pr
+                    .and_then(|x| x.child("w:tcMar"))
+                    .and_then(|x| x.child("w:left"))
+                    .and_then(|n| f32_of(n.attr("w:w")))
+                {
+                    cell_pad = Some(w / 20.0);
+                }
+                c += gs;
+            }
+        }
+        if let Some(w) = tbl_pr
+            .and_then(|x| x.child("w:tblCellMar"))
+            .and_then(|x| x.child("w:left"))
+            .and_then(|n| f32_of(n.attr("w:w")))
+        {
+            cell_pad = Some(w / 20.0);
+        }
+        let border_val = tbl_pr.and_then(|x| x.child("w:tblBorders")).and_then(|b| b.child("w:top")).and_then(|n| n.attr("w:val"));
+        // Each line as the file draws it (the Virek kit: a dark top rule, light lines inside, no outer sides).
+        let lines: Vec<Edge> = match tbl_pr.and_then(|x| x.child("w:tblBorders")) {
+            Some(b) if !cells_off => [("w:top", "w:top"), ("w:left", "w:start"), ("w:bottom", "w:bottom"), ("w:right", "w:end"), ("w:insideH", "w:insideH"), ("w:insideV", "w:insideV")]
+                .iter()
+                .map(|(a, alt)| {
+                    let side = b.child(a).or_else(|| b.child(alt));
+                    let Some(side) = side.filter(|_| visible(side)) else {
+                        return Edge::default();
+                    };
+                    let eighths = f32_of(side.attr("w:sz")).unwrap_or(4.0);
+                    Edge { width: (eighths / 8.0).clamp(0.25, 6.0), color: side.attr("w:color").map(hex_color).unwrap_or(0) }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut table = Table::new(rows, table_lines && !cells_off, widths);
+        table.lines = lines;
+        table.rich = rich;
+        table.spans = spans.into_iter().filter(|(_, s)| s.0 > 1 || s.1 > 1).collect();
+        table.spans.sort();
+        table.fit_spans();
+        table.shading = shading;
+        table.text_dir = text_dir;
+        table.repeat_header = repeat_header;
+        if let Some(pad) = cell_pad {
+            table.cell_pad = pad;
+        }
+        table.border_style = match border_val {
+            Some("double") => 1,
+            Some("dashed") | Some("dashSmallGap") => 2,
+            Some("dotted") => 3,
+            Some("single") => {
+                let sz = tbl_pr
+                    .and_then(|x| x.child("w:tblBorders"))
+                    .and_then(|b| b.child("w:top"))
+                    .and_then(|n| i32_of(n.attr("w:sz")))
+                    .unwrap_or(4);
+                if sz >= 12 {
+                    4
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        let mut para = Para::default();
+        para.table = Some(table);
+        let table_index = self.out.len();
+        self.out.push(para);
+        // Comments and bookmarks anchored inside the table belong to the table block.
+        for idx in self.para_of.values_mut() {
+            if *idx >= start && *idx != table_index {
+                *idx = table_index;
+            }
+        }
+    }
+
+    /// Paragraphs anywhere in a cell: directly, in content controls (w:sdt) or in a nested table.
+    pub(super) fn in_cell(&mut self, n: &'a Node, depth: usize) {
+        if depth > 500 {
+            return;
+        }
+        for k in &n.children {
+            match k.name.as_str() {
+                "w:p" => self.para(k),
+                "w:tcPr" | "w:tblPr" | "w:trPr" | "w:sdtPr" | "mc:Fallback" => {}
+                _ => self.in_cell(k, depth + 1),
+            }
+        }
+    }
+}
+
+/// Word's named highlight colours, and a cell-style shading behind the text.
+pub(super) fn highlight_of(rpr: Option<&Node>) -> i32 {
+    const HIGHLIGHTS: &[(&str, u32)] = &[
+        ("yellow", 0xFFFFFF00),
+        ("green", 0xFF00FF00),
+        ("cyan", 0xFF00FFFF),
+        ("magenta", 0xFFFF00FF),
+        ("blue", 0xFF0000FF),
+        ("red", 0xFFFF0000),
+        ("darkBlue", 0xFF000080),
+        ("darkCyan", 0xFF008080),
+        ("darkGreen", 0xFF008000),
+        ("darkMagenta", 0xFF800080),
+        ("darkRed", 0xFF800000),
+        ("darkYellow", 0xFF808000),
+        ("darkGray", 0xFF808080),
+        ("lightGray", 0xFFC0C0C0),
+        ("black", 0xFF000000),
+        ("white", 0xFFFFFFFF),
+    ];
+    if let Some(v) = rpr.and_then(|r| r.child("w:highlight")).and_then(|n| n.attr("w:val")) {
+        if let Some((_, c)) = HIGHLIGHTS.iter().find(|(name, _)| *name == v) {
+            return *c as i32;
+        }
+    }
+    rpr.and_then(|r| r.child("w:shd")).and_then(|n| n.attr("w:fill")).map(hex_color).unwrap_or(0)
+}
+
+/// The glyph of a checkbox content control (w14:checkbox in w:sdtPr), if this control is one.
+pub(super) fn checkbox_glyph(sdt: &Node) -> Option<char> {
+    let pr = sdt.child("w:sdtPr")?;
+    let cb = pr.children.iter().find(|c| c.name == "w14:checkbox" || c.name == "w:checkbox")?;
+    let checked = cb
+        .children
+        .iter()
+        .find(|c| c.name == "w14:checked" || c.name == "w:checked")
+        .and_then(|c| c.attr("w14:val").or_else(|| c.attr("w:val")))
+        .is_some_and(|v| v == "1" || v == "true" || v == "on");
+    Some(if checked { '☑' } else { '☐' })
+}
+
+/// A symbol-font character (w:sym) as the glyph it shows, for the common checkbox/bullet codes.
+pub(super) fn sym_glyph(n: &Node) -> Option<char> {
+    let code = n.attr("w:char")?;
+    let v = u32::from_str_radix(code, 16).ok()?;
+    match v {
+        0xF0FE | 0xFE => Some('☑'),
+        0xF0A8 | 0xA8 => Some('☐'),
+        0xF0FC | 0xFC => Some('✓'),
+        0xF0FB | 0xFB => Some('✗'),
+        0xF0A7 | 0xA7 => Some('▪'),
+        0xF0B7 | 0xB7 => Some('•'),
+        _ => char::from_u32(v & 0xFF).filter(|c| !c.is_control()),
+    }
+}
+
+/// Office Math as plain text: runs in order, fractions as a/b, scripts with ^ and _, roots with √,
+/// delimiters kept, matrix rows separated by "; ". Property elements (m:*Pr) contribute nothing.
+pub(super) fn omml_text(n: &Node) -> String {
+    fn kids(n: &Node, depth: usize) -> String {
+        n.children.iter().map(|c| node(c, depth + 1)).collect()
+    }
+    fn child(n: &Node, name: &str, depth: usize) -> String {
+        n.child(name).map(|c| kids(c, depth)).unwrap_or_default()
+    }
+    fn node(n: &Node, depth: usize) -> String {
+        if depth > 200 {
+            return String::new();
+        }
+        let local = n.name.rsplit(':').next().unwrap_or("");
+        if local.ends_with("Pr") {
+            return String::new();
+        }
+        match n.name.as_str() {
+            "m:t" | "w:t" => n.text.clone(),
+            "m:f" => {
+                let num = child(n, "m:num", depth);
+                let den = child(n, "m:den", depth);
+                let wrap = |s: &str| {
+                    if s.chars().count() > 1 && !s.starts_with('(') {
+                        format!("({s})")
+                    } else {
+                        s.to_string()
+                    }
+                };
+                format!("{}/{}", wrap(&num), wrap(&den))
+            }
+            "m:sSup" => format!("{}^{}", child(n, "m:e", depth), child(n, "m:sup", depth)),
+            "m:sSub" => format!("{}_{}", child(n, "m:e", depth), child(n, "m:sub", depth)),
+            "m:sSubSup" => format!("{}_{}^{}", child(n, "m:e", depth), child(n, "m:sub", depth), child(n, "m:sup", depth)),
+            "m:sPre" => format!("{}_{}^{}", child(n, "m:e", depth), child(n, "m:sub", depth), child(n, "m:sup", depth)),
+            "m:rad" => {
+                let deg = child(n, "m:deg", depth);
+                if deg.is_empty() {
+                    format!("√({})", child(n, "m:e", depth))
+                } else {
+                    format!("√[{deg}]({})", child(n, "m:e", depth))
+                }
+            }
+            "m:d" => {
+                let pr = n.child("m:dPr");
+                let beg = pr.and_then(|p| p.child("m:begChr")).and_then(|c| c.attr("m:val")).unwrap_or("(");
+                let end = pr.and_then(|p| p.child("m:endChr")).and_then(|c| c.attr("m:val")).unwrap_or(")");
+                let sep = pr.and_then(|p| p.child("m:sepChr")).and_then(|c| c.attr("m:val")).unwrap_or("|");
+                let parts: Vec<String> = n.kids("m:e").map(|e| kids(e, depth)).collect();
+                format!("{beg}{}{end}", parts.join(sep))
+            }
+            "m:nary" => {
+                let chr = n
+                    .child("m:naryPr")
+                    .and_then(|p| p.child("m:chr"))
+                    .and_then(|c| c.attr("m:val"))
+                    .unwrap_or("∫");
+                let sub = child(n, "m:sub", depth);
+                let sup = child(n, "m:sup", depth);
+                let mut s = chr.to_string();
+                if !sub.is_empty() {
+                    s.push_str(&format!("_{sub}"));
+                }
+                if !sup.is_empty() {
+                    s.push_str(&format!("^{sup}"));
+                }
+                s.push_str(&child(n, "m:e", depth));
+                s
+            }
+            "m:m" => n
+                .kids("m:mr")
+                .map(|row| row.kids("m:e").map(|e| kids(e, depth)).collect::<Vec<_>>().join(" "))
+                .collect::<Vec<_>>()
+                .join("; "),
+            "m:eqArr" => n.kids("m:e").map(|e| kids(e, depth)).collect::<Vec<_>>().join("; "),
+            "m:limLow" => format!("{}_{}", child(n, "m:e", depth), child(n, "m:lim", depth)),
+            "m:limUpp" => format!("{}^{}", child(n, "m:e", depth), child(n, "m:lim", depth)),
+            "m:func" => format!("{}{}", child(n, "m:fName", depth), child(n, "m:e", depth)),
+            "m:acc" => {
+                let chr = n
+                    .child("m:accPr")
+                    .and_then(|p| p.child("m:chr"))
+                    .and_then(|c| c.attr("m:val"))
+                    .unwrap_or("");
+                format!("{}{}", child(n, "m:e", depth), chr)
+            }
+            "m:bar" => child(n, "m:e", depth),
+            "m:groupChr" => child(n, "m:e", depth),
+            "m:borderBox" | "m:box" | "m:phant" => child(n, "m:e", depth),
+            _ => kids(n, depth),
+        }
+    }
+    kids(n, 0)
+}

@@ -1,0 +1,91 @@
+//! DOCX reader/writer: a port of the Kotlin `Docx` codec (`DocxPart2.kt`, read/write only) and `DocxLooks`
+//! (`DocLook.kt`), onto the Rust document model in `super`.
+//!
+//! Parity notes where the Rust model differs from the Kotlin one:
+//! - Pictures are kept as the file holds them. A picture whose header Rust cannot read (EMF, TIFF, damaged)
+//!   is kept with empty `ext` and zero size for the platform to re-encode; when it is the only content of
+//!   its paragraph a `stand_in` empty paragraph precedes it, which the caller keeps only when none of the
+//!   pictures after it can be shown (the outcome the Kotlin reader produced by dropping the picture and
+//!   keeping the empty paragraph). Several pictures in one paragraph each become a picture paragraph
+//!   (Kotlin kept only the first).
+//! - Table rows are grid-indexed: a cell covered by a merge holds "" at its grid position, so spans,
+//!   shading, text direction and rich cells all key by grid (row, column). (The Kotlin reader indexed
+//!   cells by their `w:tc` position while keying spans by grid column, which lost the text after a
+//!   horizontally merged cell on save.)
+//! - Custom styles round-trip: a `VofficeCustom_<id>` style in the file reads back as the model's
+//!   `VofficeCustom:<name>` (from the style's `w:name`), and a standard-prefixed own style the writer
+//!   made (`Heading1_P2`) reads back as `P2`, so write -> read is stable.
+//! - Equations (`m:oMath`) read as plain text (fractions as `a/b`, scripts with `^`/`_`, roots with `√`);
+//!   checkbox content controls read as ☐/☑. The Kotlin reader dropped equation text; checkbox glyphs it
+//!   kept only as the literal run text Word writes.
+
+use super::{lists, notes, rich_text, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox, Edge, HfArt, DocFont};
+use crate::xml::{self, esc, Node};
+use std::collections::{HashMap, HashSet};
+use std::io::{Cursor, Read, Write};
+
+const TEXT_WIDTH_EMU: f32 = 5_731_510.0; // A4 with 1" margins
+const CUSTOM_PREFIX: &str = "VofficeCustom:";
+const CAPTION_ID: &str = "Caption";
+
+fn on(n: Option<&Node>) -> bool {
+    match n {
+        None => false,
+        Some(n) => match n.attr("w:val") {
+            None => true,
+            Some(v) => v != "0" && v != "false" && v != "none",
+        },
+    }
+}
+
+fn on_opt(n: Option<&Node>) -> Option<bool> {
+    n.map(|n| match n.attr("w:val") {
+        None => true,
+        Some(v) => v != "0" && v != "false" && v != "none",
+    })
+}
+
+fn f32_of(s: Option<&str>) -> Option<f32> {
+    s.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite())
+}
+
+fn i32_of(s: Option<&str>) -> Option<i32> {
+    s.and_then(|v| v.parse::<i32>().ok())
+}
+
+/// A 6-digit hex colour as ARGB, or 0.
+fn hex_color(s: &str) -> i32 {
+    if s.len() == 6 && s != "auto" {
+        i64::from_str_radix(s, 16).map(|v| (0xFF00_0000i64 | v) as i32).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+fn hex(c: i32) -> String {
+    format!("{:06X}", c & 0xFF_FFFF)
+}
+
+/// Kotlin `String.trim()` (Unicode whitespace plus U+001C..U+001F).
+fn trim(s: &str) -> &str {
+    super::kt::trim(s)
+}
+
+fn round(v: f32) -> i32 {
+    super::kt::round(v)
+}
+
+mod fonts;
+mod looks;
+mod read;
+mod write;
+#[cfg(test)]
+mod tests;
+
+use fonts::*;
+use looks::*;
+use read::*;
+use write::*;
+
+pub use read::read;
+pub use write::write;
