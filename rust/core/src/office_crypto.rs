@@ -6,11 +6,13 @@
 //! (100,000 times by default), the hash makes a key that decrypts the file's own secret key, and the secret key decrypts
 //! the package in segments of 4096 bytes (AES in CBC mode).
 //!
-//! [`decrypt`] gives back the zip package, which the normal readers then open. The older "Standard Encryption" of Office
-//! 2007 and the RC4 encryption of the binary formats (.doc, .xls, .ppt) are not supported: they get a message that says so.
+//! [`decrypt`] gives back the zip package, which the normal readers then open. [`encrypt`] does the reverse for a save:
+//! it protects a package with a password as Office 2010 and later do (SHA-512, AES-256, 100,000 hashes, with the data
+//! integrity check). The older "Standard Encryption" of Office 2007 and the RC4 encryption of the binary formats (.doc,
+//! .xls, .ppt) are not supported: they get a message that says so.
 
 use crate::legacy::Cfb;
-use aes::cipher::{BlockModeDecrypt, KeyIvInit};
+use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
@@ -124,6 +126,30 @@ fn aes_cbc(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+/// `data` encrypted with AES-CBC; `data` is padded with zeros to whole blocks first.
+fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    if iv.len() < 16 {
+        return None;
+    }
+    let iv = &iv[..16];
+    let mut buf = data.to_vec();
+    buf.resize(data.len().div_ceil(16) * 16, 0);
+    let n = buf.len();
+    macro_rules! run {
+        ($t:ty) => {{
+            let e = cbc::Encryptor::<$t>::new_from_slices(key, iv).ok()?;
+            e.encrypt_padded::<aes::cipher::block_padding::NoPadding>(&mut buf, n).ok()?;
+        }};
+    }
+    match key.len() {
+        16 => run!(aes::Aes128),
+        24 => run!(aes::Aes192),
+        32 => run!(aes::Aes256),
+        _ => return None,
+    }
+    Some(buf)
+}
+
 /// `bytes` cut or padded (with 0x36) to `len`, as [MS-OFFCRYPTO] 2.3.4.11 asks.
 fn fit(mut bytes: Vec<u8>, len: usize, pad: u8) -> Vec<u8> {
     bytes.resize(len, pad);
@@ -211,6 +237,321 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+const BLOCK_INTEGRITY_KEY: [u8; 8] = [0x5f, 0xb2, 0xad, 0x01, 0x0c, 0xb9, 0xe1, 0xf6];
+const BLOCK_INTEGRITY_VALUE: [u8; 8] = [0xa0, 0x67, 0x7f, 0x02, 0xb2, 0x2c, 0x84, 0x33];
+/// The hash count that Office 2010 and later write.
+const SPIN: u32 = 100_000;
+
+fn random(n: usize) -> Result<Vec<u8>, String> {
+    use getrandom::rand_core::TryRng;
+    let mut b = vec![0u8; n];
+    getrandom::SysRng.try_fill_bytes(&mut b).map_err(|e| format!("No random numbers: {e}"))?;
+    Ok(b)
+}
+
+/// HMAC with SHA-512 (RFC 2104; the block of SHA-512 is 128 bytes).
+fn hmac_sha512(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut k = if key.len() > 128 { Sha512::digest(key).to_vec() } else { key.to_vec() };
+    k.resize(128, 0);
+    let inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    let outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    let h = Hash::Sha512.digest(&[&inner, data]);
+    Hash::Sha512.digest(&[&outer, &h])
+}
+
+/// `package` (a .docx, .xlsx or .pptx zip) protected with `password`, as Word, Excel and PowerPoint 2010 and later save
+/// it: an OLE2 compound file with the `EncryptionInfo` and `EncryptedPackage` streams and the `\u{6}DataSpaces` storage.
+/// Errors: [`PASSWORD_NEEDED`] for an empty password, or a message when the package is too large.
+pub fn encrypt(package: &[u8], password: &str) -> Result<Vec<u8>, String> {
+    if password.is_empty() {
+        return Err(PASSWORD_NEEDED.into());
+    }
+    if package.len() as u64 > MAX_PACKAGE {
+        return Err("The package is too large to protect".into());
+    }
+    let h = Hash::Sha512;
+    let fail = || "The file could not be protected".to_string();
+    let (key_salt, pw_salt, secret, verifier, hmac_key) = (random(16)?, random(16)?, random(32)?, random(16)?, random(64)?);
+
+    // The key from the password, as in decrypt.
+    let pw: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut ph = h.digest(&[&pw_salt, &pw]);
+    for i in 0..SPIN {
+        ph = h.digest(&[&i.to_le_bytes(), &ph]);
+    }
+    let key_for = |block: &[u8]| fit(h.digest(&[&ph, block]), 32, 0x36);
+    let verifier_input = aes_cbc_encrypt(&key_for(&BLOCK_VERIFIER_INPUT), &pw_salt, &verifier).ok_or_else(fail)?;
+    let verifier_hash = aes_cbc_encrypt(&key_for(&BLOCK_VERIFIER_HASH), &pw_salt, &h.digest(&[&verifier])).ok_or_else(fail)?;
+    let key_value = aes_cbc_encrypt(&key_for(&BLOCK_KEY), &pw_salt, &secret).ok_or_else(fail)?;
+
+    // The package: its size, then segments of 4096 bytes.
+    let mut pkg = Vec::with_capacity(package.len() + 24);
+    pkg.extend_from_slice(&(package.len() as u64).to_le_bytes());
+    for (i, seg) in package.chunks(4096).enumerate() {
+        let iv = fit(h.digest(&[&key_salt, &(i as u32).to_le_bytes()]), 16, 0x36);
+        pkg.extend(aes_cbc_encrypt(&secret, &iv, seg).ok_or_else(fail)?);
+    }
+
+    // The data integrity check: an HMAC of the whole EncryptedPackage stream, with a key of its own.
+    let iv_key = fit(h.digest(&[&key_salt, &BLOCK_INTEGRITY_KEY]), 16, 0x36);
+    let iv_value = fit(h.digest(&[&key_salt, &BLOCK_INTEGRITY_VALUE]), 16, 0x36);
+    let hmac_key_enc = aes_cbc_encrypt(&secret, &iv_key, &hmac_key).ok_or_else(fail)?;
+    let hmac_value_enc = aes_cbc_encrypt(&secret, &iv_value, &hmac_sha512(&hmac_key, &pkg)).ok_or_else(fail)?;
+
+    let b64 = crate::docs::html::base64_encode;
+    let alg = r#"saltSize="16" blockSize="16" keyBits="256" hashSize="64" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA512""#;
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<encryption xmlns=\"http://schemas.microsoft.com/office/2006/encryption\" xmlns:p=\"http://schemas.microsoft.com/office/2006/keyEncryptor/password\" xmlns:c=\"http://schemas.microsoft.com/office/2006/keyEncryptor/certificate\"><keyData {alg} saltValue=\"{}\"/><dataIntegrity encryptedHmacKey=\"{}\" encryptedHmacValue=\"{}\"/><keyEncryptors><keyEncryptor uri=\"http://schemas.microsoft.com/office/2006/keyEncryptor/password\"><p:encryptedKey spinCount=\"{SPIN}\" {alg} saltValue=\"{}\" encryptedVerifierHashInput=\"{}\" encryptedVerifierHashValue=\"{}\" encryptedKeyValue=\"{}\"/></keyEncryptor></keyEncryptors></encryption>",
+        b64(&key_salt),
+        b64(&hmac_key_enc),
+        b64(&hmac_value_enc),
+        b64(&pw_salt),
+        b64(&verifier_input),
+        b64(&verifier_hash),
+        b64(&key_value),
+    );
+    // Version 4.4, flags 0x40 (agile).
+    let mut info = vec![4, 0, 4, 0, 0x40, 0, 0, 0];
+    info.extend_from_slice(xml.as_bytes());
+
+    let ds = "\u{6}DataSpaces";
+    Ok(compound(&[
+        (format!("{ds}/Version"), data_space_version()),
+        (format!("{ds}/DataSpaceMap"), data_space_map()),
+        (format!("{ds}/DataSpaceInfo/StrongEncryptionDataSpace"), data_space_definition()),
+        (format!("{ds}/TransformInfo/StrongEncryptionTransform/\u{6}Primary"), transform_info()),
+        ("EncryptionInfo".into(), info),
+        ("EncryptedPackage".into(), pkg),
+    ]))
+}
+
+/// A UNICODE-LP-P4 string of [MS-OFFCRYPTO]: its length in bytes, the UTF-16 text, padded to 4 bytes.
+fn lp_p4(out: &mut Vec<u8>, s: &str) {
+    let text: Vec<u8> = s.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(&text);
+    out.resize(out.len().div_ceil(4) * 4, 0);
+}
+
+fn u32s(out: &mut Vec<u8>, v: &[u32]) {
+    for x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+}
+
+fn data_space_version() -> Vec<u8> {
+    let mut v = Vec::new();
+    lp_p4(&mut v, "Microsoft.Container.DataSpaces");
+    u32s(&mut v, &[1, 1, 1]);
+    v
+}
+
+fn data_space_map() -> Vec<u8> {
+    let mut entry = Vec::new();
+    u32s(&mut entry, &[1, 0]);
+    lp_p4(&mut entry, "EncryptedPackage");
+    lp_p4(&mut entry, "StrongEncryptionDataSpace");
+    let mut v = Vec::new();
+    u32s(&mut v, &[8, 1, entry.len() as u32 + 4]);
+    v.extend(entry);
+    v
+}
+
+fn data_space_definition() -> Vec<u8> {
+    let mut v = Vec::new();
+    u32s(&mut v, &[8, 1]);
+    lp_p4(&mut v, "StrongEncryptionTransform");
+    v
+}
+
+fn transform_info() -> Vec<u8> {
+    let mut id = Vec::new();
+    lp_p4(&mut id, "{FF9A3F03-56EF-4613-BDD5-5A41C1D07246}");
+    let mut v = Vec::new();
+    u32s(&mut v, &[8 + id.len() as u32, 1]);
+    v.extend(id);
+    lp_p4(&mut v, "Microsoft.Container.EncryptionTransform");
+    // Reader, updater and writer versions 1.0, then an empty encryption name, block size 0, cipher mode 0, reserved 4.
+    u32s(&mut v, &[1, 1, 1, 0, 0, 0, 4]);
+    v
+}
+
+const FREE: u32 = 0xFFFF_FFFF;
+const END: u32 = 0xFFFF_FFFE;
+const FAT_SECT: u32 = 0xFFFF_FFFD;
+const DIF_SECT: u32 = 0xFFFF_FFFC;
+const NONE: u32 = 0xFFFF_FFFF;
+
+/// One directory entry of the compound file being written.
+struct Dir {
+    name: String,
+    /// 1 storage, 2 stream, 5 root.
+    kind: u8,
+    children: Vec<usize>,
+    data: Vec<u8>,
+    start: u32,
+    left: u32,
+    right: u32,
+    child: u32,
+}
+
+/// The order of names in a storage ([MS-CFB] 2.6.4): shorter first, then by upper-case UTF-16.
+fn cfb_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let up = |s: &str| s.encode_utf16().map(|u| char::from_u32(u as u32).map_or(u, |c| c.to_uppercase().next().map_or(u, |c| c as u16))).collect::<Vec<u16>>();
+    let (ua, ub) = (up(a), up(b));
+    ua.len().cmp(&ub.len()).then(ua.cmp(&ub))
+}
+
+/// A version 3 compound file (512-byte sectors) with these streams; a path's parts are its storages. Streams below
+/// 4096 bytes go in the mini stream, as the format asks.
+fn compound(streams: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut dirs = vec![Dir { name: "Root Entry".into(), kind: 5, children: vec![], data: vec![], start: END, left: NONE, right: NONE, child: NONE }];
+    for (path, data) in streams {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut at = 0;
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            let found = dirs[at].children.iter().copied().find(|&c| dirs[c].name == *part);
+            at = match found {
+                Some(c) => c,
+                None => {
+                    let kind = if last { 2 } else { 1 };
+                    let data = if last { data.clone() } else { vec![] };
+                    dirs.push(Dir { name: (*part).into(), kind, children: vec![], data, start: END, left: NONE, right: NONE, child: NONE });
+                    let id = dirs.len() - 1;
+                    dirs[at].children.push(id);
+                    id
+                }
+            };
+        }
+    }
+    // Each storage's children as a balanced tree.
+    fn tree(dirs: &mut [Dir], ids: &[usize]) -> u32 {
+        if ids.is_empty() {
+            return NONE;
+        }
+        let mid = ids.len() / 2;
+        let (l, r) = (tree(dirs, &ids[..mid]), tree(dirs, &ids[mid + 1..]));
+        dirs[ids[mid]].left = l;
+        dirs[ids[mid]].right = r;
+        ids[mid] as u32
+    }
+    for i in 0..dirs.len() {
+        let mut kids = std::mem::take(&mut dirs[i].children);
+        kids.sort_by(|&a, &b| cfb_order(&dirs[a].name, &dirs[b].name));
+        dirs[i].child = tree(&mut dirs, &kids);
+        dirs[i].children = kids;
+    }
+
+    // The mini stream and its FAT.
+    let mut mini = Vec::new();
+    let mut mini_fat: Vec<u32> = Vec::new();
+    for d in dirs.iter_mut().filter(|d| d.kind == 2 && d.data.len() < 4096 && !d.data.is_empty()) {
+        let first = (mini.len() / 64) as u32;
+        let n = d.data.len().div_ceil(64);
+        mini.extend_from_slice(&d.data);
+        mini.resize(mini.len().div_ceil(64) * 64, 0);
+        for k in 0..n {
+            mini_fat.push(if k + 1 == n { END } else { first + k as u32 + 1 });
+        }
+        d.start = first;
+    }
+    let sectors = |len: usize| len.div_ceil(512);
+    let big: Vec<usize> = (0..dirs.len()).filter(|&i| dirs[i].kind == 2 && dirs[i].data.len() >= 4096).collect();
+    let mini_fat_bytes = mini_fat.len() * 4;
+    let dir_bytes = dirs.len() * 128;
+    let data_sectors = sectors(mini.len()) + big.iter().map(|&i| sectors(dirs[i].data.len())).sum::<usize>() + sectors(mini_fat_bytes) + sectors(dir_bytes);
+    // FAT and DIFAT sectors count themselves too.
+    let (mut fat_n, mut dif_n) = (1usize, 0usize);
+    loop {
+        let total = data_sectors + fat_n + dif_n;
+        let f = total.div_ceil(128);
+        let x = f.saturating_sub(109).div_ceil(127);
+        if f == fat_n && x == dif_n {
+            break;
+        }
+        (fat_n, dif_n) = (f, x);
+    }
+
+    let mut fat: Vec<u32> = Vec::new();
+    let mut body: Vec<u8> = Vec::new();
+    let put = |bytes: &[u8], fat: &mut Vec<u32>, body: &mut Vec<u8>| -> u32 {
+        if bytes.is_empty() {
+            return END;
+        }
+        let first = fat.len() as u32;
+        let n = sectors(bytes.len());
+        for k in 0..n {
+            fat.push(if k + 1 == n { END } else { first + k as u32 + 1 });
+        }
+        body.extend_from_slice(bytes);
+        body.resize(body.len().div_ceil(512) * 512, 0);
+        first
+    };
+    dirs[0].start = put(&mini, &mut fat, &mut body);
+    for &i in &big {
+        let data = std::mem::take(&mut dirs[i].data);
+        dirs[i].start = put(&data, &mut fat, &mut body);
+        dirs[i].data = data;
+    }
+    let mf: Vec<u8> = mini_fat.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mini_fat_start = put(&mf, &mut fat, &mut body);
+    let mut dir_bytes = Vec::with_capacity(dirs.len() * 128);
+    for (i, d) in dirs.iter().enumerate() {
+        let mut e = [0u8; 128];
+        let name: Vec<u16> = d.name.encode_utf16().take(31).collect();
+        for (k, u) in name.iter().enumerate() {
+            e[k * 2..k * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        e[64..66].copy_from_slice(&(((name.len() + 1) * 2) as u16).to_le_bytes());
+        e[66] = d.kind;
+        e[67] = 1; // black
+        e[68..72].copy_from_slice(&d.left.to_le_bytes());
+        e[72..76].copy_from_slice(&d.right.to_le_bytes());
+        e[76..80].copy_from_slice(&d.child.to_le_bytes());
+        let size = if i == 0 { mini.len() } else { d.data.len() } as u64;
+        let start = if d.kind == 1 { 0 } else { d.start };
+        e[116..120].copy_from_slice(&start.to_le_bytes());
+        e[120..128].copy_from_slice(&size.to_le_bytes());
+        dir_bytes.extend_from_slice(&e);
+    }
+    let dir_start = put(&dir_bytes, &mut fat, &mut body);
+    let fat_start = fat.len() as u32;
+    fat.extend(std::iter::repeat_n(FAT_SECT, fat_n));
+    let dif_start = fat.len() as u32;
+    fat.extend(std::iter::repeat_n(DIF_SECT, dif_n));
+    fat.resize(fat_n * 128, FREE);
+    let fat_ids: Vec<u32> = (0..fat_n as u32).map(|k| fat_start + k).collect();
+    for x in &fat {
+        body.extend_from_slice(&x.to_le_bytes());
+    }
+    // DIFAT sectors: 127 FAT sector numbers each, then the next DIFAT sector.
+    for k in 0..dif_n {
+        let mut s: Vec<u32> = fat_ids.iter().skip(109 + k * 127).take(127).copied().collect();
+        s.resize(127, FREE);
+        s.push(if k + 1 == dif_n { END } else { dif_start + k as u32 + 1 });
+        for x in s {
+            body.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+
+    let mut out = Vec::with_capacity(512 + body.len());
+    out.extend_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    out.extend_from_slice(&[0; 16]);
+    out.extend_from_slice(&[0x3E, 0, 3, 0, 0xFE, 0xFF, 9, 0, 6, 0]);
+    out.extend_from_slice(&[0; 6]);
+    let mini_fat_n = sectors(mini_fat_bytes) as u32;
+    let head = [0, fat_n as u32, dir_start, 0, 4096, if mini_fat_n == 0 { END } else { mini_fat_start }, mini_fat_n, if dif_n == 0 { END } else { dif_start }, dif_n as u32];
+    for x in head {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    for k in 0..109 {
+        out.extend_from_slice(&fat_ids.get(k).copied().unwrap_or(FREE).to_le_bytes());
+    }
+    out.extend_from_slice(&body);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +591,33 @@ mod tests {
         let mut f = fixture("agile-report.docx");
         f.truncate(f.len() / 2);
         assert!(decrypt(&f, PW).is_err());
+    }
+    #[test]
+    fn a_package_protected_here_opens_again_with_its_password() {
+        let plain = decrypt(&fixture("agile-sales.xlsx"), PW).expect("xlsx");
+        let protected = encrypt(&plain, PW).expect("encrypt");
+        assert!(is_encrypted_package(&protected));
+        assert_eq!(decrypt(&protected, PW).expect("decrypt"), plain);
+        assert_eq!(decrypt(&protected, "Voffice-password 1").unwrap_err(), WRONG_PASSWORD);
+        assert_eq!(encrypt(&plain, "").unwrap_err(), PASSWORD_NEEDED);
+        // The DataSpaces streams are byte for byte what Office writes (taken from a file that Office tools made).
+        let reference = Cfb::new(fixture("agile-report.docx")).expect("reference");
+        let ours = Cfb::new(protected.clone()).expect("ours");
+        for name in ["Version", "DataSpaceMap", "StrongEncryptionDataSpace", "\u{6}Primary"] {
+            assert_eq!(ours.open(name), reference.open(name), "{name}");
+        }
+        // Two saves with one password use new salts and keys.
+        assert_ne!(encrypt(&plain, PW).expect("again"), protected);
+    }
+
+    #[test]
+    fn large_packages_get_a_difat_and_tiny_ones_still_work() {
+        // Above 109 FAT sectors (about 7 MB) the compound file needs DIFAT sectors.
+        let big: Vec<u8> = (0..9_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        let protected = encrypt(&big, "x").expect("encrypt");
+        assert_eq!(u32::from_le_bytes(protected[72..76].try_into().unwrap()), 1, "one DIFAT sector");
+        assert_eq!(decrypt(&protected, "x").expect("decrypt"), big);
+        let tiny = encrypt(b"PK", "x").expect("tiny");
+        assert_eq!(decrypt(&tiny, "x").expect("decrypt tiny"), b"PK");
     }
 }

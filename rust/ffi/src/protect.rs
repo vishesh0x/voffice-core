@@ -18,6 +18,14 @@ pub fn office_decrypt(data: Vec<u8>, password: String) -> Result<Vec<u8>, CoreEr
     oc::decrypt(&data, &password).map_err(CoreError::new)
 }
 
+/// `package` (a .docx, .xlsx or .pptx zip) protected with `password`, as Office 2010 and later save it (AES-256,
+/// SHA-512). Word, Excel, PowerPoint and LibreOffice open it with the password. Error: `PasswordRequired` for an
+/// empty password.
+#[uniffi::export]
+pub fn office_encrypt(package: Vec<u8>, password: String) -> Result<Vec<u8>, CoreError> {
+    oc::encrypt(&package, &password).map_err(CoreError::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,8 +42,11 @@ mod tests {
         assert!(office_is_encrypted(file.clone()));
         let plain = office_decrypt(file.clone(), PASSWORD.into()).unwrap();
         assert!(plain.starts_with(b"PK"));
-        assert!(!office_is_encrypted(plain));
+        assert!(!office_is_encrypted(plain.clone()));
         assert!(matches!(office_decrypt(file.clone(), "wrong".into()), Err(CoreError::WrongPassword { .. })));
         assert!(matches!(office_decrypt(file, String::new()), Err(CoreError::PasswordRequired { .. })));
+        let again = office_encrypt(plain.clone(), "new one".into()).unwrap();
+        assert_eq!(office_decrypt(again, "new one".into()).unwrap(), plain);
+        assert!(matches!(office_encrypt(plain, String::new()), Err(CoreError::PasswordRequired { .. })));
     }
 }
