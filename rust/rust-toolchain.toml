@@ -1,3 +1,6 @@
+# Pinned, so a new Rust release cannot change a build or a lint without a commit. Move it on purpose: change the
+# version here, run `cargo clippy --workspace --all-targets` and the tests, and commit. CI reads this file.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 profile = "minimal"
+components = ["clippy", "rustfmt"]

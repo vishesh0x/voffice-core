@@ -23,7 +23,10 @@ jobs:
         target: [docx, odt, rtf, pptx, odp, xlsx, ods, ole2, text, pdf, epub]
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      # A dated nightly, so a nightly change cannot break the job without a commit. cargo-fuzz needs nightly.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-18
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust/fuzz
@@ -31,7 +34,7 @@ jobs:
         with:
           tool: cargo-fuzz
       - name: Restore the corpus
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: rust/fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
@@ -44,18 +47,18 @@ jobs:
           secs=60
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then secs=1200; fi
           mkdir -p artifacts/${{ matrix.target }}
-          cargo +nightly fuzz run -O --target x86_64-unknown-linux-gnu ${{ matrix.target }} corpus/${{ matrix.target }} -- \
+          cargo +nightly-2026-12-18 fuzz run -O --target x86_64-unknown-linux-gnu ${{ matrix.target }} corpus/${{ matrix.target }} -- \
             -max_total_time=$secs -rss_limit_mb=2048 -timeout=10 -max_len=262144 \
             -artifact_prefix=artifacts/${{ matrix.target }}/
       - name: Keep the grown corpus
         if: always() && github.event_name != 'pull_request'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: rust/fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
       - name: Upload the failing input
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: fuzz-${{ matrix.target }}-failure
           path: rust/fuzz/artifacts/${{ matrix.target }}

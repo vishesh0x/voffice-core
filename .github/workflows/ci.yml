@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "41 3 * * 1"   # weekly, for new security advisories
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -17,20 +19,64 @@ jobs:
           if [ -n "$large" ]; then echo "Files over 2 MB:"; echo "$large"; exit 1; fi
   rust:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust   # rustup reads rust/rust-toolchain.toml (the pinned version) from here
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - run: cargo test --workspace --manifest-path rust/Cargo.toml
+      - run: cargo test --workspace
+  clippy:
+    # Gate: correctness, suspicious and performance lints, and no unwrap() or expect() in library code (a hostile
+    # file must give an error, not a panic). The style lints are reported but do not fail the build.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Library code
+        run: cargo clippy --workspace --lib -- -D clippy::correctness -D clippy::suspicious -D clippy::perf -D clippy::unwrap_used -D clippy::expect_used
+      - name: Tests and examples
+        run: cargo clippy --workspace --all-targets -- -D clippy::correctness -D clippy::suspicious
+  audit:
+    # Known vulnerabilities in the dependency tree (RustSec). Also runs every week, because advisories come out
+    # between commits.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --file rust/Cargo.lock
+      - run: cargo audit --file rust/fuzz/Cargo.lock
+  speed:
+    # Fails when a reader or writer grows quadratically (core/tests/perf_gate.rs: the time at 4n against n).
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo test --release -p documents-core --test perf_gate -- --ignored --test-threads=1
   bindings:
     # The Kotlin and Swift UniFFI surfaces must both keep generating from the FFI library
     # (Android consumes Kotlin, macOS/iOS will consume Swift). No JDK/Android SDK needed.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - run: cd rust && (rustup show active-toolchain || rustup toolchain install)
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust

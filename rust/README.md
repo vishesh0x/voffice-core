@@ -16,7 +16,8 @@ Pure-Rust implementation of the parts of Documents that are pure logic, shared w
 cd rust
 cargo test --workspace          # unit + integration tests; tests/engine.rs mirrors the Kotlin SheetTest cases
 ```
-Needs a Rust toolchain of version 1.89 or newer (zip 9 requires it).
+Needs a Rust toolchain of version 1.89 or newer (zip 9 requires it). The build and CI use the version that
+`rust-toolchain.toml` pins (rustup installs it on first use); move the pin on purpose, with a commit.
 
 ## Build it into the app
 One-time setup (Linux example):
