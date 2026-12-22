@@ -1539,6 +1539,7 @@ impl<'a> Reader<'a> {
         let mut spans: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
         let mut shading: Vec<((u32, u32), i32)> = Vec::new();
         let mut text_dir: Vec<((u32, u32), i32)> = Vec::new();
+        let mut v_align: Vec<((u32, u32), i32)> = Vec::new();
         let mut repeat_header = false;
         let mut cell_pad: Option<f32> = None;
         // The row of the merge or span that starts at each column, while it can still grow down.
@@ -1587,6 +1588,14 @@ impl<'a> Reader<'a> {
                         text_dir.push(((r as u32, c as u32), dir));
                     }
                 }
+                let va = match tc_pr.and_then(|x| x.child("w:vAlign")).and_then(|n| n.attr("w:val")) {
+                    Some("center") => 1,
+                    Some("bottom") => 2,
+                    _ => 0,
+                };
+                if va != 0 {
+                    v_align.push(((r as u32, c as u32), va));
+                }
                 if let Some(w) = tc_pr
                     .and_then(|x| x.child("w:tcMar"))
                     .and_then(|x| x.child("w:left"))
@@ -1628,6 +1637,7 @@ impl<'a> Reader<'a> {
         table.fit_spans();
         table.shading = shading;
         table.text_dir = text_dir;
+        table.v_align = v_align;
         table.repeat_header = repeat_header;
         if let Some(pad) = cell_pad {
             table.cell_pad = pad;

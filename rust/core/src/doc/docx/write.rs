@@ -605,6 +605,11 @@ pub(super) fn table_xml(m: &Doc, t: &Table) -> String {
                 Some(2) => sb.push_str("<w:textDirection w:val=\"tbRl\"/>"),
                 _ => {}
             }
+            match t.v_align.iter().find(|(k, _)| *k == (r as u32, c as u32)).map(|(_, v)| *v) {
+                Some(1) => sb.push_str("<w:vAlign w:val=\"center\"/>"),
+                Some(2) => sb.push_str("<w:vAlign w:val=\"bottom\"/>"),
+                _ => {}
+            }
             sb.push_str("</w:tcPr>");
             if covered.is_none() {
                 match t.rich_at(r, c) {

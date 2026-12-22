@@ -1423,6 +1423,7 @@ impl<'a> Reader<'a> {
         let mut spans: Vec<((u32, u32), (u32, u32))> = Vec::new();
         let mut shading: Vec<((u32, u32), i32)> = Vec::new();
         let mut text_dir: Vec<((u32, u32), i32)> = Vec::new();
+        let mut v_align: Vec<((u32, u32), i32)> = Vec::new();
         let mut cell_pad: Option<f32> = None;
         let mut border_style: Option<i32> = None;
         let mut lines = false;
@@ -1466,6 +1467,11 @@ impl<'a> Reader<'a> {
                 match self.cell_attr(csn, "style:text-direction").as_deref() {
                     Some("bt-lr" | "lr-bt") => text_dir.push(((ri as u32, ci as u32), 1)),
                     Some("tb-rl" | "tb-lr") => text_dir.push(((ri as u32, ci as u32), 2)),
+                    _ => {}
+                }
+                match self.cell_attr(csn, "style:vertical-align").as_deref() {
+                    Some("middle") => v_align.push(((ri as u32, ci as u32), 1)),
+                    Some("bottom") => v_align.push(((ri as u32, ci as u32), 2)),
                     _ => {}
                 }
                 if cell_pad.is_none() {
@@ -1529,6 +1535,7 @@ impl<'a> Reader<'a> {
             td.fit_spans();
             td.shading = shading;
             td.text_dir = text_dir;
+            td.v_align = v_align;
             if let Some(pad) = cell_pad {
                 td.cell_pad = pad.clamp(0.0, 72.0);
             }
@@ -2053,7 +2060,7 @@ impl Writer {
         self.open = None;
     }
 
-    fn cell_name(&mut self, t: &Table, shade: Option<i32>, dir: Option<i32>) -> String {
+    fn cell_name(&mut self, t: &Table, shade: Option<i32>, dir: Option<i32>, va: Option<i32>) -> String {
         let border = if !t.borders {
             "none"
         } else {
@@ -2078,6 +2085,11 @@ impl Writer {
         match dir {
             Some(1) => sb.push_str(" style:text-direction=\"bt-lr\""),
             Some(2) => sb.push_str(" style:text-direction=\"tb-rl\""),
+            _ => {}
+        }
+        match va {
+            Some(1) => sb.push_str(" style:vertical-align=\"middle\""),
+            Some(2) => sb.push_str(" style:vertical-align=\"bottom\""),
             _ => {}
         }
         sb.push_str("/>");
@@ -2673,6 +2685,10 @@ fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
     for &(key, v) in &t.text_dir {
         dir_at.entry(key).or_insert(v);
     }
+    let mut va_at: HashMap<(u32, u32), i32> = HashMap::new();
+    for &(key, v) in &t.v_align {
+        va_at.entry(key).or_insert(v);
+    }
     let covered = |ri: usize, k: usize| covered_set.contains(&(ri, k));
     for (ri, row) in t.rows.iter().enumerate() {
         if ri == 0 && t.repeat_header {
@@ -2682,12 +2698,12 @@ fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
         for k in 0..n_cols {
             let at = (ri as u32, k as u32);
             if covered(ri, k) {
-                let cn = w.cell_name(t, shade_at.get(&at).copied(), dir_at.get(&at).copied());
+                let cn = w.cell_name(t, shade_at.get(&at).copied(), dir_at.get(&at).copied(), None);
                 w.body.push_str(&format!("<table:covered-table-cell table:style-name=\"{cn}\"><text:p text:style-name=\"CellP\"/></table:covered-table-cell>"));
                 continue;
             }
             let (rs, cs) = span_at.get(&at).copied().unwrap_or((1, 1));
-            let cn = w.cell_name(t, shade_at.get(&at).copied(), dir_at.get(&at).copied());
+            let cn = w.cell_name(t, shade_at.get(&at).copied(), dir_at.get(&at).copied(), va_at.get(&at).copied());
             w.body.push_str(&format!("<table:table-cell table:style-name=\"{cn}\" office:value-type=\"string\""));
             if rs > 1 {
                 w.body.push_str(&format!(" table:number-rows-spanned=\"{rs}\""));

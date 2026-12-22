@@ -84,6 +84,9 @@ pub struct DocTable {
     pub repeat_header: bool,
     /// The file's own lines: top, left, bottom, right, inside horizontal, inside vertical; empty = `borders` / `border_style`.
     pub lines: Vec<DocEdge>,
+    /// Where a cell's text sits from top to bottom: 1 centre, 2 bottom (cells not listed: top).
+    #[uniffi(default = [])]
+    pub v_align: Vec<DocCellValue>,
 }
 
 /// One table line: `width` in points (0 = no line), `color` ARGB (0 = the text colour).
@@ -322,6 +325,7 @@ fn table_out(t: d::Table) -> DocTable {
         border_style: t.border_style,
         repeat_header: t.repeat_header,
         lines: t.lines.into_iter().map(|e| DocEdge { width: e.width, color: e.color }).collect(),
+        v_align: t.v_align.into_iter().map(|((row, col), value)| DocCellValue { row, col, value }).collect(),
     }
 }
 
@@ -343,6 +347,7 @@ fn table_in(t: DocTable) -> d::Table {
         border_style: t.border_style,
         repeat_header: t.repeat_header,
         lines: t.lines.into_iter().map(|e| d::Edge { width: e.width, color: e.color }).collect(),
+        v_align: t.v_align.into_iter().map(|c| ((c.row, c.col), c.value)).collect(),
     }
 }
 

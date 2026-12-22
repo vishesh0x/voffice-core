@@ -1,7 +1,7 @@
 //! Double strikethrough and capitals on text, pagination of paragraphs (keep with next, keep lines together, widow and
 //! orphan control), the page colour, and the vertical alignment of table cells: in the model and through .docx, .odt
 //! and .rtf, the way Word and LibreOffice write them.
-use documents_core::doc::{docx, odt, rtf, Doc, Look, Looks, PStyle, Para, Run};
+use documents_core::doc::{docx, odt, rtf, Doc, Look, Looks, PStyle, Para, Run, Table};
 use std::io::{Cursor, Write};
 
 fn part(bytes: &[u8], name: &str) -> String {
@@ -225,6 +225,51 @@ fn docx_page_colour_shows_only_where_word_shows_it() {
     let hidden = with_parts(&x, &[("word/settings.xml", "<?xml version=\"1.0\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:zoom w:percent=\"100\"/></w:settings>".to_string())]);
     assert_eq!(docx::read(&hidden, false, false).unwrap().looks.page.color, 0);
     assert_eq!(docx::read(&x, false, false).unwrap().looks.page.color, 0xFF336699u32 as i32);
+}
+
+fn table_doc() -> Doc {
+    let mut t = Table::new(vec![vec!["top".into(), "middle".into(), "bottom".into()], vec!["a".into(), "b".into(), "c".into()]], true, None);
+    t.v_align = vec![((0, 1), 1), ((0, 2), 2), ((1, 0), 1)];
+    t.shading = vec![((0, 2), 0xFFDDEBF7u32 as i32)];
+    let mut p = Para::default();
+    p.table = Some(t);
+    Doc::new(vec![p], Looks::default_looks())
+}
+
+fn v_align(d: &Doc) -> Vec<((u32, u32), i32)> {
+    let mut v = d.paras.iter().find_map(|p| p.table.as_ref()).map(|t| t.v_align.clone()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn cell_vertical_alignment_keeps_through_docx_and_odt() {
+    let d = table_doc();
+    let x = docx::write(&d);
+    let doc_xml = part(&x, "word/document.xml");
+    assert!(doc_xml.contains("<w:vAlign w:val=\"center\"/>") && doc_xml.contains("<w:vAlign w:val=\"bottom\"/>"), "{doc_xml}");
+    assert_eq!(v_align(&docx::read(&x, false, false).unwrap()), v_align(&d));
+    let o = odt::write(&d);
+    let content = part(&o, "content.xml");
+    assert!(content.contains("style:vertical-align=\"middle\"") && content.contains("style:vertical-align=\"bottom\""), "{content}");
+    assert_eq!(v_align(&odt::read(&o, false).unwrap()), v_align(&d));
+    // A table with no alignment writes none.
+    let mut plain = table_doc();
+    plain.paras[0].table.as_mut().unwrap().v_align.clear();
+    assert!(!part(&docx::write(&plain), "word/document.xml").contains("w:vAlign"));
+    assert!(!part(&odt::write(&plain), "content.xml").contains("vertical-align"));
+}
+
+#[test]
+fn docx_reads_word_cell_alignment() {
+    let base = docx::write(&table_doc());
+    let doc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>\
+<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr>\
+<w:tc><w:tcPr><w:vAlign w:val=\"top\"/></w:tcPr><w:p><w:r><w:t>t</w:t></w:r></w:p></w:tc>\
+<w:tc><w:tcPr><w:vAlign w:val=\"bottom\"/></w:tcPr><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:body></w:document>"
+        .to_string();
+    let d = docx::read(&with_parts(&base, &[("word/document.xml", doc)]), false, false).unwrap();
+    assert_eq!(v_align(&d), vec![((0, 1), 2)]);
 }
 
 #[test]

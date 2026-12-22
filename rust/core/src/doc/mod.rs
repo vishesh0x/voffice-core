@@ -262,6 +262,8 @@ pub struct Table {
     /// The file's own lines, in the order top, left, bottom, right, inside horizontal, inside vertical. Empty: every line
     /// follows `borders` and `border_style`.
     pub lines: Vec<Edge>,
+    /// Where the text of a cell sits from top to bottom: 1 centre, 2 bottom (a cell that is not in the list: top).
+    pub v_align: Vec<((u32, u32), i32)>,
 }
 
 /// One table line: `width` in points (0 = no line) and `color` ARGB (0 = the text colour).
@@ -276,7 +278,7 @@ impl Table {
     pub fn new(rows: Vec<Vec<String>>, borders: bool, widths: Option<Vec<f32>>) -> Table {
         let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
         let widths = widths.filter(|l| l.len() == cols && l.iter().all(|&w| w > 0.0)).unwrap_or_default();
-        Table { rows, borders, widths, rich: Vec::new(), spans: Vec::new(), shading: Vec::new(), text_dir: Vec::new(), cell_pad: 5.0, border_style: 0, repeat_header: false, lines: Vec::new() }
+        Table { rows, borders, widths, rich: Vec::new(), spans: Vec::new(), shading: Vec::new(), text_dir: Vec::new(), cell_pad: 5.0, border_style: 0, repeat_header: false, lines: Vec::new(), v_align: Vec::new() }
     }
 
     /// Keeps each merge inside the table: a file can claim a span of 2,000,000,000 cells, or one that starts outside the
