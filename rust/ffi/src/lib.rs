@@ -1283,6 +1283,8 @@ pub struct FormFieldRec {
     pub height: f32,
     /// Acrobat date/time format (e.g. "dd/mm/yyyy"); empty = not a date field.
     pub date_format: String,
+    /// The field's name for people (/TU, the tooltip); empty when the file has none.
+    pub alt_name: String,
 }
 
 /// A picture of a field's value (straight RGBA), for text the standard PDF font cannot draw.
@@ -1317,6 +1319,7 @@ pub fn pdf_form_fields(input: String) -> Result<Vec<FormFieldRec>, CoreError> {
             width: f.width,
             height: f.height,
             date_format: f.date_format,
+            alt_name: f.alt_name,
         })
         .collect())
 }

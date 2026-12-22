@@ -31,6 +31,9 @@ pub struct FormField {
     pub height: f32,
     /// Acrobat date/time format (e.g. "dd/mm/yyyy") from the field's AFDate/AFTime format action; empty = not a date field.
     pub date_format: String,
+    /// The field's name for people (/TU, the tooltip), such as "Your first name"; empty when the file has none.
+    /// The full name is often a code like "topmostSubform[0].Page1[0].f1_01[0]".
+    pub alt_name: String,
 }
 
 /// A picture of a field's value (straight RGBA), used as its appearance when the text cannot be drawn with the standard font
@@ -321,7 +324,16 @@ pub fn read_fields(bytes: &[u8]) -> Result<Vec<FormField>, String> {
             js.extend(aa_js(&doc, w));
         }
         let date_format = if kind == FieldKind::Text { date_format_in(&js) } else { String::new() };
-        out.push(FormField { name: n.name.clone(), kind, value, options, multiline: n.inh.ff & (1 << 12) != 0 && kind == FieldKind::Text, read_only: n.inh.ff & 1 != 0, page, width, height, date_format });
+        let alt_name = [Some(n.id), n.widgets.first().copied()]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| doc.get_dictionary(id).ok())
+            .find_map(|d| match d.get(b"TU").map(|o| deref(&doc, o)) {
+                Ok(Object::String(s, _)) => Some(text_string(s).trim().to_string()).filter(|t| !t.is_empty()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        out.push(FormField { name: n.name.clone(), kind, value, options, multiline: n.inh.ff & (1 << 12) != 0 && kind == FieldKind::Text, read_only: n.inh.ff & 1 != 0, page, width, height, date_format, alt_name });
     }
     Ok(out)
 }

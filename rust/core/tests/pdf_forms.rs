@@ -145,3 +145,30 @@ fn date_fields_report_their_acrobat_format() {
     // Ordinary fields have no date format.
     assert!(read_fields(FORM).unwrap().iter().all(|x| x.date_format.is_empty()));
 }
+
+#[test]
+fn a_field_has_its_name_for_people_from_the_tooltip() {
+    // Real forms name fields with codes; /TU holds the words people read ("Your first name").
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f1_01[0]) /TU (Your first name) /Rect [50 700 250 724] /DA (/Helv 12 Tf 0 g) >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f1_02[0]) /TU (   ) /Rect [50 660 250 684] /DA (/Helv 12 Tf 0 g) >>",
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+    for o in &offsets {
+        pdf.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
+    let f = read_fields(&pdf).unwrap();
+    assert_eq!(field(&f, "f1_01[0]").alt_name, "Your first name");
+    assert_eq!(field(&f, "f1_02[0]").alt_name, "", "a blank tooltip is no name");
+}
