@@ -5,6 +5,7 @@
 
 pub mod docx;
 pub mod endnotes;
+pub mod hf;
 pub mod kt;
 pub mod odt;
 pub mod codepage;
@@ -738,6 +739,10 @@ pub struct Doc {
     pub damaged: bool,
     /// Endnote texts; endnote k is marked in the text as `endnotes::sup(k)` (superscript Roman numerals: ⁱ, ⁱⁱ, ⁱⁱⁱ...).
     pub endnotes: Vec<String>,
+    /// Different odd and even pages: even pages show `even_header` and `even_footer` (Word's w:evenAndOddHeaders).
+    pub even_odd: bool,
+    pub even_header: String,
+    pub even_footer: String,
 }
 
 /// A font that a file carries inside it (Word's "embed fonts"): plain TrueType or OpenType bytes,
@@ -796,6 +801,9 @@ impl Doc {
             fonts: Vec::new(),
             damaged: false,
             endnotes: Vec::new(),
+            even_odd: false,
+            even_header: String::new(),
+            even_footer: String::new(),
         }
     }
 

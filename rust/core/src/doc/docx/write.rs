@@ -902,6 +902,10 @@ pub fn write(m: &Doc) -> Vec<u8> {
         )
     };
     let first_refs = "<w:headerReference w:type=\"first\" r:id=\"rIdHdr1\"/><w:footerReference w:type=\"first\" r:id=\"rIdFtr1\"/>";
+    // Different odd and even pages: header3 / footer3 are the even pages' (in every section), and settings.xml turns them on.
+    let even = m.even_odd;
+    let even_refs = if even { "<w:headerReference w:type=\"even\" r:id=\"rIdHdrE\"/><w:footerReference w:type=\"even\" r:id=\"rIdFtrE\"/>" } else { "" };
+    let sec_refs = |i: usize| -> String { format!("{}{even_refs}", sec_refs(i)) };
 
     // [Content_Types].xml
     let mut content_types = String::from(
@@ -965,6 +969,13 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if !m.footnotes.is_empty() {
         content_types.push_str("<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>");
     }
+    if even {
+        content_types.push_str(
+            "<Override PartName=\"/word/header3.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\
+             <Override PartName=\"/word/footer3.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>\
+             <Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>",
+        );
+    }
     if !m.endnotes.is_empty() {
         content_types.push_str("<Override PartName=\"/word/endnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml\"/>");
     }
@@ -1019,6 +1030,13 @@ pub fn write(m: &Doc) -> Vec<u8> {
     }
     if !m.footnotes.is_empty() {
         rels.push_str("<Relationship Id=\"rIdNotes\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/>");
+    }
+    if even {
+        rels.push_str(
+            "<Relationship Id=\"rIdHdrE\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header3.xml\"/>\
+             <Relationship Id=\"rIdFtrE\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer3.xml\"/>\
+             <Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>",
+        );
     }
     if !m.endnotes.is_empty() {
         rels.push_str("<Relationship Id=\"rIdEndnotes\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes\" Target=\"endnotes.xml\"/>");
@@ -1339,6 +1357,14 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if first {
         put!("word/header2.xml", hf_xml("hdr", &m.first_header, &m.watermark, tw));
         put!("word/footer2.xml", hf_xml("ftr", &m.first_footer, "", tw));
+    }
+    if even {
+        put!("word/header3.xml", hf_xml("hdr", &m.even_header, &m.watermark, tw));
+        put!("word/footer3.xml", hf_xml("ftr", &m.even_footer, "", tw));
+        put!(
+            "word/settings.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:evenAndOddHeaders/></w:settings>".to_string()
+        );
     }
     if !m.footnotes.is_empty() {
         let mut f = String::from(

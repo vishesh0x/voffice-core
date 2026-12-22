@@ -1747,6 +1747,13 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         doc.first_header = hf_of(master, "style:header-first");
         doc.first_footer = hf_of(master, "style:footer-first");
     }
+    // Writer's left pages are the even ones (Word's "Different odd and even pages").
+    let left = |tag: &str| master.and_then(|m| m.child(tag)).filter(|h| h.attr("style:display") != Some("false"));
+    if left("style:header-left").is_some() || left("style:footer-left").is_some() {
+        doc.even_odd = true;
+        doc.even_header = hf_of(master, "style:header-left");
+        doc.even_footer = hf_of(master, "style:footer-left");
+    }
     doc.damaged = damaged;
     Ok(doc)
 }
@@ -2412,8 +2419,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             m.sections.get(s - 1).map(|x| x.footer.as_str()).unwrap_or(&m.footer)
         }
     };
-    let any_header = !kt::blank(&m.header) || (m.first_page && !kt::blank(&m.first_header)) || (1..section_count).any(|s| !kt::blank(header_of(s)));
-    let any_footer = !kt::blank(&m.footer) || (m.first_page && !kt::blank(&m.first_footer)) || (1..section_count).any(|s| !kt::blank(footer_of(s)));
+    let any_header = !kt::blank(&m.header) || (m.first_page && !kt::blank(&m.first_header)) || (m.even_odd && !kt::blank(&m.even_header)) || (1..section_count).any(|s| !kt::blank(header_of(s)));
+    let any_footer = !kt::blank(&m.footer) || (m.first_page && !kt::blank(&m.first_footer)) || (m.even_odd && !kt::blank(&m.even_footer)) || (1..section_count).any(|s| !kt::blank(footer_of(s)));
     let mut section_masters = String::new();
     for s in 1..section_count {
         section_masters.push_str(&format!(
@@ -2423,14 +2430,22 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             hf_xml("footer", footer_of(s), false)
         ));
     }
-    // The first-page part has to follow its plain one, so a blank header is still written when only the first page has one.
-    let hf_part = |tag: &str, text: &str, first: &str| -> String {
-        if !m.first_page {
+    // The first-page and left-page (even pages) parts have to follow their plain one, so a blank header is still written when
+    // only the first or the even pages have one.
+    let hf_part = |tag: &str, text: &str, first: &str, left: &str| -> String {
+        if !m.first_page && !m.even_odd {
             hf_xml(tag, text, false)
-        } else if kt::blank(text) && kt::blank(first) {
+        } else if kt::blank(text) && (!m.first_page || kt::blank(first)) && (!m.even_odd || kt::blank(left)) {
             String::new()
         } else {
-            hf_xml(tag, text, true) + &hf_xml(&format!("{tag}-first"), first, true)
+            let mut x = hf_xml(tag, text, true);
+            if m.even_odd {
+                x.push_str(&hf_xml(&format!("{tag}-left"), left, true));
+            }
+            if m.first_page {
+                x.push_str(&hf_xml(&format!("{tag}-first"), first, true));
+            }
+            x
         }
     };
     let styles_xml = format!(
@@ -2462,8 +2477,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         } else {
             ""
         },
-        hf_part("header", &m.header, &m.first_header),
-        hf_part("footer", &m.footer, &m.first_footer),
+        hf_part("header", &m.header, &m.first_header, &m.even_header),
+        hf_part("footer", &m.footer, &m.first_footer, &m.even_footer),
     );
     let xml = format!(
         "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}</office:text></office:body></office:document-content>",

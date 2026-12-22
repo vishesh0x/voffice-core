@@ -1282,6 +1282,10 @@ pub fn merge_doc_field_names(doc: &Doc) -> Vec<String> {
         texts.push(doc.first_header.clone());
         texts.push(doc.first_footer.clone());
     }
+    if doc.even_odd {
+        texts.push(doc.even_header.clone());
+        texts.push(doc.even_footer.clone());
+    }
     for para in &doc.paras {
         texts.push(para.text());
         if let Some(t) = &para.table {
@@ -1462,6 +1466,9 @@ pub fn merge_doc(doc: &Doc, records: &[Vec<(String, String)>]) -> Doc {
     out.watermark = doc.watermark.clone();
     out.first_header = fill_one(&doc.first_header);
     out.first_footer = fill_one(&doc.first_footer);
+    out.even_odd = doc.even_odd;
+    out.even_header = fill_one(&doc.even_header);
+    out.even_footer = fill_one(&doc.even_footer);
     if !doc.footnotes.is_empty() {
         for rec in records {
             let keys: Vec<String> = rec.iter().map(|(k, _)| k.clone()).collect();

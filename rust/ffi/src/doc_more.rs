@@ -1,4 +1,4 @@
-//! Document helpers the app's screens call: endnote marks.
+//! Document helpers the app's screens call: endnote marks, the header and footer of a page.
 
 use documents_core::doc as d;
 
@@ -21,4 +21,10 @@ pub fn endnote_remove_mark(text: String, count: i32, k: i32) -> String {
         return text;
     }
     d::endnotes::remove_mark(&text, count as usize, k as usize)
+}
+
+/// Which header and footer page `page` (1-based) shows: 0 the default (odd pages'), 1 the first page's, 2 the even pages'.
+#[uniffi::export]
+pub fn hf_kind_on_page(page: i32, first_page: bool, even_odd: bool) -> i32 {
+    d::hf::kind_on_page(page.max(1) as u32, first_page, even_odd)
 }

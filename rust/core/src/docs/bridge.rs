@@ -255,8 +255,8 @@ pub fn from_doc(doc: &d::Doc) -> Document {
     Document {
         blocks,
         page: page_in(&doc.looks.page),
-        header: HeaderFooter { default: doc.header.clone(), first: first(&doc.first_header), even: None },
-        footer: HeaderFooter { default: doc.footer.clone(), first: first(&doc.first_footer), even: None },
+        header: HeaderFooter { default: doc.header.clone(), first: first(&doc.first_header), even: doc.even_odd.then(|| doc.even_header.clone()) },
+        footer: HeaderFooter { default: doc.footer.clone(), first: first(&doc.first_footer), even: doc.even_odd.then(|| doc.even_footer.clone()) },
         footnotes: doc.footnotes.clone(),
         endnotes: doc.endnotes.clone(),
         comments: doc
@@ -322,6 +322,9 @@ pub fn to_doc(doc: &Document, base: Option<&d::Doc>) -> d::Doc {
     out.first_page = doc.header.first.is_some() || doc.footer.first.is_some();
     out.first_header = doc.header.first.clone().unwrap_or_default();
     out.first_footer = doc.footer.first.clone().unwrap_or_default();
+    out.even_odd = doc.header.even.is_some() || doc.footer.even.is_some();
+    out.even_header = doc.header.even.clone().unwrap_or_default();
+    out.even_footer = doc.footer.even.clone().unwrap_or_default();
     out.watermark = doc.watermark.clone();
     out.footnotes = doc.footnotes.clone();
     out.endnotes = doc.endnotes.clone();

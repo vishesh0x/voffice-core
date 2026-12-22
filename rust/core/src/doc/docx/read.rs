@@ -427,6 +427,16 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         doc.first_header = part_of("w:headerReference", "first").unwrap_or_default();
         doc.first_footer = part_of("w:footerReference", "first").unwrap_or_default();
     }
+    // Different odd and even pages: settings.xml turns it on, and the even pages' parts are the w:type="even" ones.
+    doc.even_odd = z
+        .get("word/settings.xml")
+        .and_then(|b| parse_part(b).ok())
+        .and_then(|st| st.child("w:evenAndOddHeaders").map(|e| !matches!(e.attr("w:val"), Some("0") | Some("false") | Some("off"))))
+        .unwrap_or(false);
+    if doc.even_odd {
+        doc.even_header = part_of("w:headerReference", "even").unwrap_or_default();
+        doc.even_footer = part_of("w:footerReference", "even").unwrap_or_default();
+    }
     // A watermark is a WordArt shape in a header: its text is the textpath's string.
     doc.watermark = sect
         .map(|s| s.kids("w:headerReference").collect::<Vec<_>>())

@@ -204,6 +204,10 @@ pub struct DocData {
     pub damaged: bool,
     /// Endnote texts; endnote k is marked in the text with superscript Roman numerals (ⁱ, ⁱⁱ...).
     pub endnotes: Vec<String>,
+    /// Different odd and even pages: even pages show `even_header` and `even_footer`.
+    pub even_odd: bool,
+    pub even_header: String,
+    pub even_footer: String,
 }
 
 /// A font that a document carries inside it.
@@ -424,6 +428,9 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         fonts: m.fonts.into_iter().map(|f| DocFontData { family: f.family, bold: f.bold, italic: f.italic, data: f.data }).collect(),
         damaged: m.damaged,
         endnotes: m.endnotes,
+        even_odd: m.even_odd,
+        even_header: m.even_header,
+        even_footer: m.even_footer,
     }
 }
 
@@ -457,6 +464,9 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     doc.fonts = m.fonts.into_iter().map(|f| d::DocFont { family: f.family, bold: f.bold, italic: f.italic, data: f.data }).collect();
     doc.damaged = m.damaged;
     doc.endnotes = m.endnotes;
+    doc.even_odd = m.even_odd;
+    doc.even_header = m.even_header;
+    doc.even_footer = m.even_footer;
     doc
 }
 
