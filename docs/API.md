@@ -35,3 +35,7 @@ Format detection from bytes: `detect_format_bytes(name, data)` runs every conten
 flat ODF, HTML, binary) in the core and gives the same answer as `detect_format` with the probes that Android's
 `Formats.detect` gathers. The macOS app uses it, because Swift has no zip or OLE2 reader of its own.
 `flat_odf_zip(bytes)` turns a flat OpenDocument file (.fodt/.fods/.fodp) into the zipped package the ODF readers take.
+
+Text and Markdown files as whole documents: `text_file_to_doc(bytes, markdown)` reads a .txt or .md file (any encoding the
+core detects) into `DocData` with the default looks, and `doc_to_text_file(doc, markdown, form)` writes it back in the
+text form that `text_form` gave for the opened file (0 for a new file).

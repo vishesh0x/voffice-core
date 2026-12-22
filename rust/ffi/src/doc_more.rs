@@ -52,3 +52,17 @@ pub fn comment_delete(parents: Vec<Option<u32>>, k: u32) -> Vec<u32> {
     let parents: Vec<Option<usize>> = parents.into_iter().map(|p| p.map(|i| i as usize)).collect();
     d::threads::delete(&parents, k as usize).into_iter().map(|i| i as u32).collect()
 }
+
+/// A .txt or .md file (any encoding the core detects) as a whole document with the default looks: the mapping that
+/// Android's DocxPart2.readText does over `read_text_doc`, for apps that keep the document as `DocData` (macOS).
+#[uniffi::export]
+pub fn text_file_to_doc(bytes: Vec<u8>, markdown: bool) -> crate::DocData {
+    crate::doc::doc_out(documents_core::text_doc::text_file_to_doc(&bytes, markdown))
+}
+
+/// The document as the bytes of a .md (`markdown`) or .txt file in text form `form` (see `text_form`; 0 for a new file).
+/// Tracked changes are accepted.
+#[uniffi::export]
+pub fn doc_to_text_file(doc: crate::DocData, markdown: bool, form: i32) -> Vec<u8> {
+    documents_core::text_doc::doc_to_text_file(&crate::doc::doc_in(doc), markdown, form)
+}
