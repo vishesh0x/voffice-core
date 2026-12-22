@@ -1758,6 +1758,11 @@ fn escape_md_lead(x: &str) -> String {
 /// `Docx.toPlain`: table rows become tab-separated lines, images are left out, joined pieces
 /// of a cut long line join the line before them again.
 pub fn doc_to_plain(paras: &[TextPara], footnotes: &[String]) -> String {
+    doc_to_plain_notes(paras, footnotes, &[])
+}
+
+/// `doc_to_plain` with endnotes: their texts come at the end, after the footnotes, each after its mark (ⁱ, ⁱⁱ...).
+pub fn doc_to_plain_notes(paras: &[TextPara], footnotes: &[String], endnotes: &[String]) -> String {
     let mut flat: Vec<(String, bool)> = Vec::new(); // (text, joined)
     for p in paras {
         if !p.table.is_empty() {
@@ -1789,6 +1794,10 @@ pub fn doc_to_plain(paras: &[TextPara], footnotes: &[String]) -> String {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+    }
+    if !endnotes.is_empty() {
+        sb.push_str("\n\n");
+        sb.push_str(&endnotes.iter().enumerate().map(|(i, t)| format!("{} {t}", endnotes::sup(i + 1))).collect::<Vec<_>>().join("\n"));
     }
     sb
 }

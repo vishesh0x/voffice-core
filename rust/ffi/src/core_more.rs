@@ -377,10 +377,11 @@ pub fn doc_to_markdown(paras: Vec<TextParaRec>, footnotes: Vec<String>, endnotes
     let paras: Vec<cm::TextPara> = paras.iter().map(para_of).collect();
     cm::doc_to_markdown_notes(&paras, &footnotes, &endnotes)
 }
-#[uniffi::export]
-pub fn doc_to_plain(paras: Vec<TextParaRec>, footnotes: Vec<String>) -> String {
+/// The document as plain text; the endnotes come at the end, after the footnotes, each after its mark (ⁱ, ⁱⁱ...).
+#[uniffi::export(default(endnotes = []))]
+pub fn doc_to_plain(paras: Vec<TextParaRec>, footnotes: Vec<String>, endnotes: Vec<String>) -> String {
     let paras: Vec<cm::TextPara> = paras.iter().map(para_of).collect();
-    cm::doc_to_plain(&paras, &footnotes)
+    cm::doc_to_plain_notes(&paras, &footnotes, &endnotes)
 }
 
 // ---------------------------------------------------------------- Sheet refs / names / formats

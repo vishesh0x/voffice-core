@@ -199,9 +199,9 @@ fn rtf_keeps_endnotes_whose_mark_is_gone() {
     assert_eq!(back.paras.last().unwrap().text(), endnotes::sup(2));
 }
 
-// ---------------------------------------------------------------- Markdown
+// ---------------------------------------------------------------- Markdown and plain text
 
-use documents_core::core_more::{doc_to_markdown, doc_to_markdown_notes, read_text_doc, read_text_doc_notes, TextPara};
+use documents_core::core_more::{doc_to_markdown, doc_to_markdown_notes, doc_to_plain, doc_to_plain_notes, read_text_doc, read_text_doc_notes, TextPara};
 
 /// A heading, a footnote and endnotes in a paragraph (one in bold, and text that looks like a reference), in a list item,
 /// a table cell and a code block.
@@ -270,4 +270,14 @@ fn markdown_endnote_labels_need_a_definition() {
     assert_eq!(paras.len(), 1);
     // A plain text file has no endnotes.
     assert!(read_text_doc_notes("x[^e1]\n[^e1]: y", false).2.is_empty());
+}
+
+#[test]
+fn plain_text_lists_endnotes_after_footnotes() {
+    let f = vec!["A footnote.".to_string()];
+    let before = "Title\nFoot¹ and endⁱ, boldⁱⁱ literal [^e1] text.\nitem ⁱⁱⁱ\ncellⁱᵛ\tb\ncodeⁱ\n\n¹ A footnote.";
+    assert_eq!(doc_to_plain(&md_paras(), &f), before);
+    assert_eq!(doc_to_plain_notes(&md_paras(), &f, &[]), before);
+    assert_eq!(doc_to_plain_notes(&md_paras(), &f, &four()), format!("{before}\n\nⁱ One\nⁱⁱ Two\nⁱⁱⁱ Three\nⁱᵛ Four"));
+    assert_eq!(doc_to_plain_notes(&md_paras(), &[], &four()[..1]), "Title\nFoot¹ and endⁱ, boldⁱⁱ literal [^e1] text.\nitem ⁱⁱⁱ\ncellⁱᵛ\tb\ncodeⁱ\n\nⁱ One");
 }
