@@ -30,3 +30,8 @@ open. Office 2007 Standard Encryption opens too. A wrong password gives `CoreErr
 the old binary files (.doc, .xls, .ppt) gives `CoreError.Unsupported`. To save with a password, write the package as usual and call
 `office_encrypt(package, password)`: Word, Excel, PowerPoint and LibreOffice open the result with that password.
 
+
+Format detection from bytes: `detect_format_bytes(name, data)` runs every content probe (zip entries, OLE2 streams,
+flat ODF, HTML, binary) in the core and gives the same answer as `detect_format` with the probes that Android's
+`Formats.detect` gathers. The macOS app uses it, because Swift has no zip or OLE2 reader of its own.
+`flat_odf_zip(bytes)` turns a flat OpenDocument file (.fodt/.fods/.fodp) into the zipped package the ODF readers take.

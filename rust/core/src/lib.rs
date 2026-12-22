@@ -12,6 +12,7 @@
 pub mod book;
 mod stack;
 pub mod core_more;
+pub mod detect;
 pub mod csv;
 pub mod doc;
 pub mod epub;

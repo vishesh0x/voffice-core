@@ -3,6 +3,7 @@
 //! The Kotlin classes keep their exact API and delegate here.
 
 use documents_core::{office_logic as office, platform_logic as platform};
+use crate::CoreError;
 
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct PictureSizeRec {
@@ -206,4 +207,18 @@ pub fn font_extension(head: Vec<u8>, name: String) -> String {
 #[uniffi::export]
 pub fn font_family_name(bytes: Vec<u8>) -> Option<String> {
     platform::font_family_name(&bytes)
+}
+
+/// The real format of a file from all of its bytes, with the name only as a hint: the zip, OLE2, flat ODF, HTML and
+/// binary probes run in the core, so a platform without a zip or OLE2 reader (macOS) needs one call. Same answer as
+/// `detect_format` with the probes that Formats.kt gathers.
+#[uniffi::export]
+pub fn detect_format_bytes(name: String, data: Vec<u8>) -> String {
+    documents_core::detect::detect_format_bytes(&name, &data)
+}
+
+/// A flat OpenDocument file (one XML file) as the zipped package that `read_ods`, `read_odt` and `odp_read` take.
+#[uniffi::export]
+pub fn flat_odf_zip(bytes: Vec<u8>) -> Result<Vec<u8>, CoreError> {
+    documents_core::detect::flat_odf_zip(&bytes).map_err(CoreError::new)
 }
