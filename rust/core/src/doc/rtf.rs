@@ -2,11 +2,14 @@
 //! strike, underline kinds, character spacing, small caps, super/subscript, links), alignment, lists, tables, PNG / JPEG
 //! pictures and unicode escapes. There is no stylesheet mapping: heading styles are not read from or written to one.
 //!
+//! Endnotes are written where their mark is, as Word writes them (`{\super\chftn}{\footnote\ftnalt ...}`), and a
+//! `\footnote` group with `\ftnalt` is read as an endnote, its mark put where the group was.
+//!
 //! The file is read as Latin-1 text (one char per byte), as the Kotlin reader did.
 
 use super::codepage;
 use super::kt;
-use super::{lists, runs, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, Table};
+use super::{endnotes, lists, runs, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, Table};
 use std::collections::HashMap;
 
 const SKIP_DEST: [&str; 21] = [
@@ -42,11 +45,13 @@ struct St {
     inst: bool,
     /// Inside a header/footer/footnote destination: 1 header, 2 footer, 3 first-page header, 4 first-page footer, 5 footnote.
     dest: u8,
+    /// A `\footnote` destination with `\ftnalt`: an endnote.
+    alt: bool,
 }
 
 impl Default for St {
     fn default() -> Self {
-        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, dstrike: false, caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, pict: false, hl: 0, va: 0, link: None, inst: false, dest: 0 }
+        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, dstrike: false, caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, pict: false, hl: 0, va: 0, link: None, inst: false, dest: 0, alt: false }
     }
 }
 
@@ -371,6 +376,8 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         first_footer: String::new(),
         footnote: String::new(),
         footnotes: Vec::new(),
+        endnotes: Vec::new(),
+        note_para: None,
     };
     let mut stack: Vec<St> = Vec::new();
     let mut pict_hex = String::new();
@@ -408,9 +415,16 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                     pict_scale = 100.0;
                     pict_depth = -1;
                 }
+                // An endnote (`\ftnalt`) keeps its place in the text: its mark goes where the note was, once the group is
+                // closed. A footnote's mark is not put in the text (as before endnotes were read).
+                let mut endnote = None;
                 if r.cur.dest == 5 && stack.last().map_or(true, |s| s.dest != 5) {
                     let note = kt::trim(&std::mem::take(&mut r.footnote)).to_string();
-                    if !note.is_empty() {
+                    if r.cur.alt {
+                        if !r.cur.skip && !r.cur.list_text && !r.cur.inst {
+                            endnote = Some(note);
+                        }
+                    } else if !note.is_empty() {
                         r.footnotes.push(note);
                     }
                 }
@@ -426,6 +440,15 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                 }
                 if let Some(s) = stack.pop() {
                     r.cur = s;
+                }
+                if r.cur.alt {
+                    // Still inside an endnote: its paragraph settings stay its own.
+                } else if let Some(saved) = r.note_para.take() {
+                    r.restore_para(saved);
+                }
+                if let Some(note) = endnote {
+                    r.endnotes.push(note);
+                    r.put(&endnotes::sup(r.endnotes.len()));
                 }
                 k += 1;
             }
@@ -487,6 +510,16 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                         "headerf" => r.cur.dest = 3,
                         "footerf" => r.cur.dest = 4,
                         "footnote" => r.cur.dest = 5,
+                        "ftnalt" => {
+                            // An endnote: the paragraph settings in it (\pard, \sa, \li...) are kept for the endnote and
+                            // given back to the paragraph around it when the endnote ends.
+                            if r.cur.dest == 5 && !r.cur.alt {
+                                r.cur.alt = true;
+                                if r.note_para.is_none() {
+                                    r.note_para = Some(r.save_para());
+                                }
+                            }
+                        }
                         "pard" => {
                             // No emit_table here: Word puts \pard before every table row's cells, so emitting
                             // would split one table into a table per row. end_para emits before real text.
@@ -853,6 +886,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
     doc.first_footer = kt::trim(&r.first_footer).to_string();
     doc.first_page = !doc.first_header.is_empty() || !doc.first_footer.is_empty();
     doc.footnotes = r.footnotes;
+    doc.endnotes = r.endnotes;
     Ok(doc)
 }
 
@@ -901,9 +935,54 @@ struct Reader {
     first_footer: String,
     footnote: String,
     footnotes: Vec<String>,
+    endnotes: Vec<String>,
+    /// The paragraph settings from before the endnote being read, given back when it ends.
+    note_para: Option<ParaState>,
+}
+
+/// The paragraph settings of `Reader` that the text of an endnote can change.
+struct ParaState {
+    align: i32,
+    sb0: Option<f32>,
+    sa0: Option<f32>,
+    sl0: Option<f32>,
+    li0: f32,
+    fi0: f32,
+    keeps: (Option<bool>, Option<bool>, Option<bool>),
+    page_next: bool,
+    in_tbl: bool,
+    list_kind: Option<PStyle>,
 }
 
 impl Reader {
+    fn save_para(&self) -> ParaState {
+        ParaState {
+            align: self.align,
+            sb0: self.sb0,
+            sa0: self.sa0,
+            sl0: self.sl0,
+            li0: self.li0,
+            fi0: self.fi0,
+            keeps: self.keeps,
+            page_next: self.page_next,
+            in_tbl: self.in_tbl,
+            list_kind: self.list_kind,
+        }
+    }
+
+    fn restore_para(&mut self, s: ParaState) {
+        self.align = s.align;
+        self.sb0 = s.sb0;
+        self.sa0 = s.sa0;
+        self.sl0 = s.sl0;
+        self.li0 = s.li0;
+        self.fi0 = s.fi0;
+        self.keeps = s.keeps;
+        self.page_next = s.page_next;
+        self.in_tbl = s.in_tbl;
+        self.list_kind = s.list_kind;
+    }
+
     fn color(&self, i: i32) -> i32 {
         if i < 0 {
             0
@@ -1138,6 +1217,12 @@ pub fn write(m0: &Doc) -> Vec<u8> {
         sb.push_str(&format!("\\red{}\\green{}\\blue{};", (c >> 16) & 255, (c >> 8) & 255, c & 255));
     }
     sb.push_str("}\\viewkind4\\uc1\n");
+    // Endnotes as Word writes them: at the end of the document, numbered i, ii, iii (\fet: 1 endnotes only, 2 both kinds).
+    // A document without endnotes is written as before.
+    if !m.endnotes.is_empty() {
+        sb.push_str(&format!("\\fet{}\\aenddoc\\aftnnrlc\n", if m.footnotes.is_empty() { 1 } else { 2 }));
+    }
+    let mut used = vec![false; m.endnotes.len()];
     fn esc(t: &str) -> String {
         let mut o = String::new();
         for ch in t.chars() {
@@ -1159,6 +1244,27 @@ pub fn write(m0: &Doc) -> Vec<u8> {
             }
         }
         o
+    }
+    /// The text with each endnote mark written as Word writes an endnote where it is: the mark (`\chftn`) and the
+    /// endnote's text (`\footnote\ftnalt`). `par` writes line breaks as paragraph ends (table cells).
+    fn esc_notes(t: &str, notes: &[String], used: &mut [bool], par: bool) -> String {
+        let plain = |x: &str| if par { esc(x).replace("\\line ", "\\par ") } else { esc(x) };
+        if notes.is_empty() || !t.chars().any(endnotes::is_mark_char) {
+            return plain(t);
+        }
+        let mut o = String::new();
+        for (piece, n) in endnotes::split(t, notes.len()) {
+            if n == 0 {
+                o.push_str(&plain(&piece));
+            } else {
+                used[n - 1] = true;
+                o.push_str(&note_group(&notes[n - 1]));
+            }
+        }
+        o
+    }
+    fn note_group(note: &str) -> String {
+        format!("{{\\super\\chftn}}{{\\footnote\\ftnalt\\pard\\plain {{\\super\\chftn}} {}\\par}}", esc(note))
     }
     // Headers/footers as destinations; a first-page pair needs \titlepg.
     if !m.first_header.is_empty() || !m.first_footer.is_empty() {
@@ -1223,7 +1329,7 @@ pub fn write(m0: &Doc) -> Vec<u8> {
                     // Line ends at the end stay as they were (the \cell ends the last paragraph).
                     let cell = row.get(c).map_or("", |s| s.as_str());
                     let body = cell.trim_end_matches('\n');
-                    sb.push_str(&esc(body).replace("\\line ", "\\par "));
+                    sb.push_str(&esc_notes(body, &m.endnotes, &mut used, true));
                     sb.push_str(&cell[body.len()..]);
                     sb.push_str("\\cell\n");
                 }
@@ -1332,7 +1438,7 @@ pub fn write(m0: &Doc) -> Vec<u8> {
             if g.len() > 1 {
                 g.push(' ');
             }
-            g.push_str(&esc(&r.text));
+            g.push_str(&esc_notes(&r.text, &m.endnotes, &mut used, false));
             g.push('}');
             match &r.link {
                 None => sb.push_str(&g),
@@ -1352,6 +1458,16 @@ pub fn write(m0: &Doc) -> Vec<u8> {
             }
         }
         sb.push_str("\\b0\\i0\\par\n");
+    }
+    // Endnotes whose mark is not in the text: their marks go in a paragraph at the end, so their text is kept.
+    if used.iter().any(|u| !u) {
+        sb.push_str("\\pard\\ql\\sa120\\fs22 ");
+        for (k, note) in m.endnotes.iter().enumerate() {
+            if !used[k] {
+                sb.push_str(&note_group(note));
+            }
+        }
+        sb.push_str("\\par\n");
     }
     for note in &m.footnotes {
         sb.push_str(&format!("{{\\footnote\\pard {} \\par}}", esc(note)));

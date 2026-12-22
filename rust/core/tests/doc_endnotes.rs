@@ -97,3 +97,104 @@ fn mail_merge_gives_each_copy_its_own_endnotes() {
     assert_eq!(out.endnotes, ["For A", "For B"]);
     assert_eq!(out.paras[1].text(), format!("Hi B{}", endnotes::sup(2)));
 }
+
+// ---------------------------------------------------------------- RTF
+
+use documents_core::doc::rtf;
+
+/// The document of `doc()` with a line break in the table cell, as the RTF writer before endnotes wrote it.
+fn rtf_doc() -> Doc {
+    let mut d = doc();
+    if let Some(t) = d.paras[2].table.as_mut() {
+        t.rows[0][0] = format!("cell{}\nline", endnotes::sup(4));
+    }
+    d
+}
+
+#[test]
+fn rtf_keeps_endnotes_apart_from_footnotes() {
+    let d = rtf_doc();
+    let bytes = rtf::write(&d);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    assert_eq!(text.matches("\\footnote\\ftnalt").count(), 4, "{text}");
+    assert_eq!(text.matches("\\chftn").count(), 8, "a mark in the text and in the note: {text}");
+    assert!(text.contains("\\fet2\\aenddoc\\aftnnrlc"), "{text}");
+    let back = rtf::read(&bytes).unwrap();
+    assert_eq!(back.footnotes, d.footnotes);
+    assert_eq!(back.endnotes, d.endnotes);
+    assert_eq!(texts(&back)[0], texts(&d)[0]);
+    assert_eq!(back.paras[1].text(), d.paras[1].text());
+    assert_eq!(back.paras[1].runs.iter().find(|r| r.text.starts_with("site")).and_then(|r| r.link.clone()).as_deref(), Some("https://example.org/"));
+    assert_eq!(back.paras[2].table.as_ref().unwrap().rows, vec![vec![format!("cell{}\nline", endnotes::sup(4)), "plain".to_string()]]);
+    assert_eq!(back.paras.len(), d.paras.len());
+    assert_eq!(back.paras[3].text(), "The end.");
+    // Read and written again, the file stays the same (the first read adds the font and size to the runs).
+    let again = rtf::write(&back);
+    assert_eq!(rtf::write(&rtf::read(&again).unwrap()), again);
+}
+
+#[test]
+fn rtf_without_endnotes_is_written_as_before() {
+    let mut d = rtf_doc();
+    d.endnotes.clear();
+    let want = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rtf-without-endnotes.rtf")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&rtf::write(&d)), String::from_utf8_lossy(&want));
+    // With no endnotes a superscript i is only text, read back as text.
+    let back = rtf::read(&want).unwrap();
+    assert!(back.endnotes.is_empty());
+    assert_eq!(back.footnotes, d.footnotes);
+    assert!(back.paras[0].text().contains(&endnotes::sup(1)));
+}
+
+#[test]
+fn rtf_reads_word_endnotes_and_keeps_footnotes() {
+    // As Word writes them: the mark, then the note with its own paragraph settings, which must not change the paragraph
+    // round it.
+    let src = concat!(
+        r"{\rtf1\ansi\fet2\aenddoc\aftnnrlc{\*\aftnsep \pard\plain {\chftnsep \par}}",
+        r"\pard\qc\sa200\fs24 One{\cs16\super \chftn }{\footnote \ftnalt \pard\plain \s2\ql\li0\sa0\fs20 {\cs16\super \chftn } Endnote ",
+        r"\u233?t\u233?.\par Second line.}{\b two} three{\cs16\super\chftn}{\footnote\ftnalt\pard\plain{\cs16\super\chftn} Last.}\par",
+        r"\pard after{\cs16\super \chftn }{\footnote \pard\plain {\cs16\super \chftn } A footnote.}\par}"
+    );
+    let d = rtf::read(src.as_bytes()).unwrap();
+    assert_eq!(d.endnotes, ["Endnote été.\nSecond line.", "Last."]);
+    assert_eq!(d.footnotes, ["A footnote."]);
+    assert_eq!(d.paras.len(), 2);
+    assert_eq!(d.paras[0].text(), format!("One{}two three{}", endnotes::sup(1), endnotes::sup(2)));
+    assert_eq!(d.paras[0].align, 1, "the endnote's \\ql stays in the endnote");
+    assert_eq!(d.paras[0].after, Some(10.0));
+    assert!(d.paras[0].runs.iter().any(|r| r.b && r.text == "two"));
+    assert_eq!(d.paras[1].text(), "after", "no mark is put for a footnote");
+}
+
+#[test]
+fn rtf_footnotes_read_as_before() {
+    // A \footnote group without \ftnalt stays a footnote, and nothing is put in the text for it.
+    let d = rtf::read(br"{\rtf1\ansi\pard a{\super\chftn}{\footnote\pard\plain {\super\chftn} note\par} b\par}").unwrap();
+    assert_eq!(d.footnotes, ["note"]);
+    assert!(d.endnotes.is_empty());
+    assert_eq!(d.paras[0].text(), "a b");
+}
+
+#[test]
+fn rtf_endnotes_in_a_table_cell_keep_the_table() {
+    let src = concat!(
+        r"{\rtf1\ansi\trowd\cellx2000\cellx4000\pard\intbl A{\super\chftn}{\footnote\ftnalt\pard\plain\fs20 {\super\chftn} In A.\par}\cell ",
+        r"B\cell\row\pard after\par}"
+    );
+    let d = rtf::read(src.as_bytes()).unwrap();
+    assert_eq!(d.endnotes, ["In A."]);
+    assert_eq!(d.paras[0].table.as_ref().unwrap().rows, vec![vec![format!("A{}", endnotes::sup(1)), "B".to_string()]]);
+    assert_eq!(d.paras[1].text(), "after");
+}
+
+#[test]
+fn rtf_keeps_endnotes_whose_mark_is_gone() {
+    let mut d = Doc::new(vec![Para::text_para(PStyle::Body, &format!("Only{}", endnotes::sup(2)))], Looks::default_looks());
+    d.endnotes = vec!["No mark.".into(), "Marked.".into()];
+    let back = rtf::read(&rtf::write(&d)).unwrap();
+    // The marked one keeps its place and comes first; the other is kept in a last paragraph with its mark.
+    assert_eq!(back.endnotes, ["Marked.", "No mark."]);
+    assert_eq!(back.paras[0].text(), format!("Only{}", endnotes::sup(1)));
+    assert_eq!(back.paras.last().unwrap().text(), endnotes::sup(2));
+}
