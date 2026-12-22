@@ -1109,7 +1109,8 @@ impl<'a> Reader<'a> {
                     size: ch.size.unwrap_or(0.0),
                     color: ch.color.unwrap_or(0),
                     font: ch.font,
-                    strike: on(rpr.and_then(|r| r.child("w:strike"))) || on(rpr.and_then(|r| r.child("w:dstrike"))),
+                    // Word draws one of the two: double strikethrough wins when a file sets both.
+                    strike: on(rpr.and_then(|r| r.child("w:strike"))) && !on(rpr.and_then(|r| r.child("w:dstrike"))),
                     hl: highlight_of(rpr),
                     va: match rpr.and_then(|r| r.child("w:vertAlign")).and_then(|n| n.attr("w:val")) {
                         Some("superscript") => 1,
@@ -1127,6 +1128,8 @@ impl<'a> Reader<'a> {
                     },
                     spacing: f32_of(rpr.and_then(|r| r.child("w:spacing")).and_then(|n| n.attr("w:val"))).unwrap_or(0.0) / 20.0,
                     small_caps: on(rpr.and_then(|r| r.child("w:smallCaps"))),
+                    double_strike: on(rpr.and_then(|r| r.child("w:dstrike"))),
+                    caps: on(rpr.and_then(|r| r.child("w:caps"))),
                 });
             }
         }

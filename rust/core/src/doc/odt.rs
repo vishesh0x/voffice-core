@@ -725,6 +725,8 @@ struct F {
     u_style: i32,
     spacing: f32,
     small_caps: bool,
+    ds: bool,
+    caps: bool,
 }
 
 impl F {
@@ -745,6 +747,8 @@ impl F {
             u_style: self.u_style,
             spacing: self.spacing,
             small_caps: self.small_caps,
+            double_strike: self.ds,
+            caps: self.caps,
         }
     }
 
@@ -764,6 +768,8 @@ impl F {
             u_style: if o.u { o.u_style } else { self.u_style },
             spacing: if o.spacing != 0.0 { o.spacing } else { self.spacing },
             small_caps: self.small_caps || o.small_caps,
+            ds: self.ds || o.ds,
+            caps: self.caps || o.caps,
         }
     }
 }
@@ -1612,7 +1618,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
                     size: tp.attr("fo:font-size").filter(|v| !v.ends_with('%')).and_then(|v| pt(Some(v))).unwrap_or(0.0),
                     color: hex_color(tp.attr("fo:color")),
                     font: tp.attr("style:font-name").map(|v| v.to_string()),
-                    s: tp.attr("style:text-line-through-style").unwrap_or("none") != "none",
+                    s: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") != Some("double"),
                     hl: hex_color(tp.attr("fo:background-color")),
                     va: position(tp.attr("style:text-position")),
                     link: None,
@@ -1629,6 +1635,8 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
                     },
                     spacing: tp.attr("fo:letter-spacing").filter(|v| *v != "normal").and_then(|v| pt(Some(v))).unwrap_or(0.0),
                     small_caps: tp.attr("fo:font-variant") == Some("small-caps") || tp.attr("style:font-variant") == Some("small-caps"),
+                    ds: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") == Some("double"),
+                    caps: tp.attr("fo:text-transform") == Some("uppercase"),
                 },
             );
         }
@@ -1928,7 +1936,7 @@ impl Writer {
     }
 
     fn t_name(&mut self, r: &Run) -> Option<String> {
-        if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps) {
+        if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps || r.double_strike || r.caps) {
             return None;
         }
         let props = self.text_props(
@@ -1938,13 +1946,22 @@ impl Writer {
             if r.b { Some(true) } else { None },
             if r.i { Some(true) } else { None },
             r.u,
-            r.strike,
+            r.strike && !r.double_strike,
             r.hl,
             r.va,
             r.u_style,
             r.spacing,
             r.small_caps,
         );
+        // Double strikethrough and capitals, after the other properties.
+        let mut more = String::new();
+        if r.double_strike {
+            more.push_str(" style:text-line-through-style=\"solid\" style:text-line-through-type=\"double\"");
+        }
+        if r.caps {
+            more.push_str(" fo:text-transform=\"uppercase\"");
+        }
+        let props = if more.is_empty() { props } else { format!("{}{more}/>", props.strip_suffix("/>").unwrap_or(&props)) };
         Some(intern(&mut self.t_styles, &mut self.t_index, props, 'T'))
     }
 

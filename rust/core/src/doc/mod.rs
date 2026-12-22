@@ -66,6 +66,7 @@ impl PStyle {
 /// A run of text with one format. `size` in points (0 = the style's), colours ARGB (0 = the style's / none), `va` 0 normal,
 /// 1 superscript, 2 subscript, `rev` a tracked change (1 inserted, 2 deleted), `u_style` the underline kind when `u`
 /// (0 single, 1 double, 2 dotted, 3 wavy, 4 dashed), `spacing` extra character spacing in points (negative condenses).
+/// `double_strike`: two lines through the text (Word's double strikethrough); `caps`: shown in capitals (the text stays as typed).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Run {
     pub text: String,
@@ -83,6 +84,8 @@ pub struct Run {
     pub u_style: i32,
     pub spacing: f32,
     pub small_caps: bool,
+    pub double_strike: bool,
+    pub caps: bool,
 }
 
 impl Run {
@@ -105,6 +108,8 @@ impl Run {
             && self.u_style == o.u_style
             && self.spacing == o.spacing
             && self.small_caps == o.small_caps
+            && self.double_strike == o.double_strike
+            && self.caps == o.caps
     }
 }
 

@@ -104,7 +104,8 @@ fn features_doc_cannot_hold_map_to_the_nearest() {
     let d = to_doc(&m, None);
     assert_eq!(d.paras.len(), 2);
     assert_eq!(d.paras[0].style, d::PStyle::H6);
-    assert!(d.paras[0].runs[0].u && d.paras[0].runs[0].strike);
+    // Doc holds a double strikethrough of its own now.
+    assert!(d.paras[0].runs[0].u && d.paras[0].runs[0].double_strike && !d.paras[0].runs[0].strike);
     assert_eq!(d.paras[0].runs[0].u_style, 3, "wavy underline keeps its kind");
     assert!(d.paras[1].page_break, "a later section starts on a new page");
     assert_eq!(d.paras[1].style, d::PStyle::Code);

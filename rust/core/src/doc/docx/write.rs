@@ -193,8 +193,14 @@ pub(super) fn run_xml(r: &Run) -> String {
     if r.i {
         pr.push_str("<w:i/>");
     }
-    if r.strike {
+    if r.caps {
+        pr.push_str("<w:caps/>");
+    }
+    if r.strike && !r.double_strike {
         pr.push_str("<w:strike/>");
+    }
+    if r.double_strike {
+        pr.push_str("<w:dstrike/>");
     }
     if r.color != 0 {
         pr.push_str(&format!("<w:color w:val=\"{}\"/>", hex(r.color)));

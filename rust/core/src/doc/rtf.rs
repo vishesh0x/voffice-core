@@ -25,6 +25,9 @@ struct St {
     /// Character spacing in points (`\expndtw` twentieths of a point, `\expnd` quarter points).
     spacing: f32,
     small_caps: bool,
+    /// `\striked1` (double strikethrough) and `\caps` (shown in capitals).
+    dstrike: bool,
+    caps: bool,
     skip: bool,
     uc: i32,
     fs: i32,
@@ -43,7 +46,7 @@ struct St {
 
 impl Default for St {
     fn default() -> Self {
-        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, pict: false, hl: 0, va: 0, link: None, inst: false, dest: 0 }
+        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, dstrike: false, caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, pict: false, hl: 0, va: 0, link: None, inst: false, dest: 0 }
     }
 }
 
@@ -703,6 +706,14 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                             r.flush();
                             r.cur.small_caps = num != Some(0);
                         }
+                        "striked" => {
+                            r.flush();
+                            r.cur.dstrike = num != Some(0);
+                        }
+                        "caps" => {
+                            r.flush();
+                            r.cur.caps = num != Some(0);
+                        }
                         "plain" => {
                             r.flush();
                             let c = &mut r.cur;
@@ -712,6 +723,8 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                             c.u_style = 0;
                             c.spacing = 0.0;
                             c.small_caps = false;
+                            c.dstrike = false;
+                            c.caps = false;
                             c.f = r.deff;
                             c.fs = 24;
                             c.cf = 0;
@@ -900,6 +913,8 @@ impl Reader {
                 u_style: c.u_style,
                 spacing: c.spacing,
                 small_caps: c.small_caps,
+                double_strike: c.dstrike,
+                caps: c.caps,
             };
             self.runs.push(run);
         }
@@ -1255,8 +1270,14 @@ pub fn write(m0: &Doc) -> Vec<u8> {
             if r.small_caps {
                 g.push_str("\\scaps");
             }
-            if r.strike {
+            if r.strike && !r.double_strike {
                 g.push_str("\\strike");
+            }
+            if r.double_strike {
+                g.push_str("\\striked1");
+            }
+            if r.caps {
+                g.push_str("\\caps");
             }
             if let Some(f) = &r.font {
                 g.push_str(&format!("\\f{}", font_list.iter().position(|x| x == f).map_or(-1, |i| i as i32)));

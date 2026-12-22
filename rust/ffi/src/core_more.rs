@@ -23,6 +23,8 @@ fn run_of(r: &DocRun) -> Run {
         u_style: r.u_style,
         spacing: r.spacing,
         small_caps: r.small_caps,
+        double_strike: r.double_strike,
+        caps: r.caps,
     }
 }
 fn doc_run(r: &Run) -> DocRun {
@@ -42,6 +44,8 @@ fn doc_run(r: &Run) -> DocRun {
         u_style: r.u_style,
         spacing: r.spacing,
         small_caps: r.small_caps,
+        double_strike: r.double_strike,
+        caps: r.caps,
     }
 }
 fn runs_of(rs: &[DocRun]) -> Vec<Run> {

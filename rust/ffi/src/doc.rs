@@ -22,6 +22,11 @@ pub struct DocRun {
     pub u_style: i32,
     pub spacing: f32,
     pub small_caps: bool,
+    /// Two lines through the text, and the text shown in capitals (it stays as typed).
+    #[uniffi(default = false)]
+    pub double_strike: bool,
+    #[uniffi(default = false)]
+    pub caps: bool,
 }
 
 /// A picture as the file holds it; `ext` is "png", "jpeg", "gif", "bmp" or "webp".
@@ -235,6 +240,7 @@ fn run_out(r: d::Run) -> DocRun {
     DocRun {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
+        double_strike: r.double_strike, caps: r.caps,
     }
 }
 
@@ -242,6 +248,7 @@ fn run_in(r: DocRun) -> d::Run {
     d::Run {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
+        double_strike: r.double_strike, caps: r.caps,
     }
 }
 

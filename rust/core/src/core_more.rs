@@ -1586,7 +1586,7 @@ pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
             x
         };
         let marks = |r: &Run| -> Vec<&'static str> {
-            [(r.strike, "~~"), (r.b, "**"), (r.i, "*")].iter().filter(|(on, _)| *on).map(|(_, m)| *m).collect()
+            [(r.strike || r.double_strike, "~~"), (r.b, "**"), (r.i, "*")].iter().filter(|(on, _)| *on).map(|(_, m)| *m).collect()
         };
         for r in &runs {
             let x = body(r);

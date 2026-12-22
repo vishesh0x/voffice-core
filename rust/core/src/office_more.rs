@@ -633,6 +633,9 @@ fn html_runs(rs: &[Run], note_count: usize) -> String {
         if r.small_caps {
             st.push_str("font-variant:small-caps;");
         }
+        if r.caps {
+            st.push_str("text-transform:uppercase;");
+        }
         if r.u && r.u_style != 0 {
             st.push_str(&format!("text-decoration:underline;text-decoration-style:{};", ["solid", "double", "dotted", "wavy", "dashed"][r.u_style.clamp(0, 4) as usize]));
         }
@@ -651,8 +654,11 @@ fn html_runs(rs: &[Run], note_count: usize) -> String {
         if r.u {
             x = format!("<u>{x}</u>");
         }
-        if r.strike {
+        if r.strike && !r.double_strike {
             x = format!("<s>{x}</s>");
+        }
+        if r.double_strike {
+            x = format!("<s style=\"text-decoration-style:double\">{x}</s>");
         }
         if r.va == 1 {
             x = format!("<sup>{x}</sup>");

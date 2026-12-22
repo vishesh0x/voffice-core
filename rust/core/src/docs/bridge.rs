@@ -74,6 +74,8 @@ fn run_in(r: &d::Run) -> Run {
         vert: r.va.clamp(0, 2) as u8,
         spacing: r.spacing,
         small_caps: r.small_caps,
+        double_strike: r.double_strike,
+        all_caps: r.caps,
         link: r.link.clone(),
         rev: r.rev.clamp(0, 2) as u8,
         ..Default::default()
@@ -97,13 +99,15 @@ fn run_out(r: &Run) -> d::Run {
         size: r.size,
         color: r.color as i32,
         font: r.font.clone(),
-        strike: r.strike || r.double_strike,
+        strike: r.strike && !r.double_strike,
         hl: r.highlight as i32,
         va: r.vert as i32,
         link: r.link.clone(),
         rev: r.rev as i32,
         spacing: r.spacing,
         small_caps: r.small_caps,
+        double_strike: r.double_strike,
+        caps: r.all_caps,
     }
 }
 
