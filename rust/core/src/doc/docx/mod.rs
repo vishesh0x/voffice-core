@@ -19,7 +19,7 @@
 //!   checkbox content controls read as ☐/☑. The Kotlin reader dropped equation text; checkbox glyphs it
 //!   kept only as the literal run text Word writes.
 
-use super::{endnotes, endnotes::NoteRef, lists, notes, rich_text, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox, Edge, HfArt, DocFont};
+use super::{endnotes, endnotes::NoteRef, lists, notes, rich_text, threads, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox, Edge, HfArt, DocFont};
 use crate::xml::{self, esc, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};

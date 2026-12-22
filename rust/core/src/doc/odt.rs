@@ -19,7 +19,7 @@
 //! with an unreadable header leaves the same empty paragraph the Kotlin reader leaves when the codec fails,
 //! marked as a stand-in.
 
-use super::{endnotes, endnotes::NoteRef, kt, lists, notes, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
+use super::{endnotes, endnotes::NoteRef, kt, lists, notes, runs, threads, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
 use crate::xml::{esc, Item, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -860,6 +860,25 @@ struct Pending {
     date: String,
     text: String,
     name: Option<String>,
+    /// Writer's reply: the name of the annotation it answers (loext:parent-name), and loext:resolved.
+    parent: Option<String>,
+    done: bool,
+}
+
+impl Pending {
+    /// A comment as the annotation holds it. Kept out of `Reader::inline`, which calls itself once for each level of nested
+    /// spans, so that its stack frame stays small.
+    #[inline(never)]
+    fn of(c: &Node) -> Pending {
+        Pending {
+            author: c.child("dc:creator").map(ptext).unwrap_or_default(),
+            date: c.child("dc:date").map(ptext).unwrap_or_default(),
+            text: kt::trim(&c.kids("text:p").map(ptext).collect::<Vec<_>>().join("\n")).to_string(),
+            name: c.attr("office:name").map(|v| v.to_string()),
+            parent: c.attr("loext:parent-name").map(|v| v.to_string()),
+            done: c.attr("loext:resolved") == Some("true"),
+        }
+    }
 }
 
 /// What a paragraph's picture frame holds: nothing, a picture, or bytes whose header Rust cannot read.
@@ -896,6 +915,8 @@ struct Reader<'a> {
     /// The text:start-value of the list item being read: its first numbered paragraph takes it.
     item_start: Option<i32>,
     endnotes: Vec<String>,
+    /// Each comment's own name and the name of the comment it answers, in the order of `comments`.
+    comment_names: Vec<(Option<String>, Option<String>)>,
 }
 
 impl<'a> Reader<'a> {
@@ -971,12 +992,7 @@ impl<'a> Reader<'a> {
                 Item::Child(i) => {
                     let c = &n.children[*i];
                     match c.name.as_str() {
-                        "office:annotation" => self.pending.push(Pending {
-                            author: c.child("dc:creator").map(ptext).unwrap_or_default(),
-                            date: c.child("dc:date").map(ptext).unwrap_or_default(),
-                            text: kt::trim(&c.kids("text:p").map(ptext).collect::<Vec<_>>().join("\n")).to_string(),
-                            name: c.attr("office:name").map(|v| v.to_string()),
-                        }),
+                        "office:annotation" => self.pending.push(Pending::of(c)),
                         "text:note" => self.note(c, f, out),
                         "text:span" => {
                             let sf = c.attr("text:style-name").and_then(|sn| self.fmt.get(sn));
@@ -1369,7 +1385,8 @@ impl<'a> Reader<'a> {
         for pc in here {
             let quote = pc.name.as_deref().map(|name| quote_of(c, name)).unwrap_or_default();
             let para = if self.paras.is_empty() { None } else { Some(self.paras.len() - 1) };
-            self.comments.push(Comment { author: pc.author, date: pc.date, text: pc.text, para, quote });
+            self.comment_names.push((pc.name.clone(), pc.parent.clone()));
+            self.comments.push(Comment { author: pc.author, date: pc.date, text: pc.text, para, quote, done: pc.done, ..Default::default() });
         }
     }
 
@@ -1567,6 +1584,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         list_depth: 0,
         item_start: None,
         endnotes: Vec::new(),
+        comment_names: Vec::new(),
     };
     // Content styles first, then styles.xml: the latter win where both define a name (as in Kotlin).
     let mut style_nodes: Vec<&Node> = root.all("style:style");
@@ -1728,6 +1746,14 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     doc.footnotes = reader.notes;
     doc.endnotes = reader.endnotes;
     doc.comments = reader.comments;
+    // Replies name the annotation they answer.
+    let names = &reader.comment_names;
+    for k in 0..doc.comments.len().min(names.len()) {
+        if let Some(parent) = &names[k].1 {
+            doc.comments[k].parent = names.iter().position(|(n, _)| n.as_deref() == Some(parent.as_str()));
+        }
+    }
+    threads::fit(&mut doc.comments);
     doc.bookmarks = reader.bookmarks;
     doc.sections = section_props;
     // syncSections, before the header/footer are set (as in Kotlin, so padded sections stay blank).
@@ -2079,6 +2105,9 @@ fn collapse_spaces(t: &str) -> String {
     out
 }
 
+/// LibreOffice's namespace for its additions to ODF (comment replies and resolved comments).
+const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
+
 fn hf_xml(tag: &str, text: &str, force: bool) -> String {
     if kt::blank(text) && !force {
         return String::new();
@@ -2143,6 +2172,7 @@ fn without_stand_ins(doc: &Doc) -> Doc {
 pub fn write(doc: &Doc) -> Vec<u8> {
     let accepted = doc.accepted();
     let m = without_stand_ins(&accepted);
+    let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let mut w = Writer { depth: -1, ..Writer::default() };
     // Custom styles are named styles too: the display name is the user's name, the style name carries a marker
@@ -2279,8 +2309,23 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             let level = p.style.outline();
             let tag = if level > 0 { "text:h" } else { "text:p" };
             let mut anns = String::new();
-            for c in m.comments.iter().filter(|c| c.para == Some(pi)) {
-                anns.push_str(&format!("<office:annotation><dc:creator>{}</dc:creator>", esc(&c.author)));
+            let mut ann_ends = String::new();
+            for (k, c) in m.comments.iter().enumerate().filter(|(_, c)| c.para == Some(pi)) {
+                // A comment in a thread (a reply, one that has replies, or a resolved one) is named, so that a reply can name
+                // it as Writer does (loext:parent-name), and covers its paragraph; other comments are written as before.
+                if threaded[k] {
+                    anns.push_str(&format!("<office:annotation office:name=\"__Annotation__{k}\" xmlns:loext=\"{LOEXT}\""));
+                    if let Some(p) = c.parent {
+                        anns.push_str(&format!(" loext:parent-name=\"__Annotation__{p}\""));
+                    }
+                    if c.done {
+                        anns.push_str(" loext:resolved=\"true\"");
+                    }
+                    anns.push_str(&format!("><dc:creator>{}</dc:creator>", esc(&c.author)));
+                    ann_ends.push_str(&format!("<office:annotation-end office:name=\"__Annotation__{k}\"/>"));
+                } else {
+                    anns.push_str(&format!("<office:annotation><dc:creator>{}</dc:creator>", esc(&c.author)));
+                }
                 if !kt::blank(&c.date) {
                     anns.push_str(&format!("<dc:date>{}</dc:date>", esc(&c.date)));
                 }
@@ -2293,7 +2338,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             let bookmarks = w.bookmarks_xml(&m, pi);
             let runs = w.runs_xml(&m, &p);
             let outline = if level > 0 { format!(" text:outline-level=\"{level}\"") } else { String::new() };
-            let x = format!("<{tag} text:style-name=\"{style_name}\"{outline}>{bookmarks}{anns}{runs}</{tag}>");
+            let x = format!("<{tag} text:style-name=\"{style_name}\"{outline}>{bookmarks}{anns}{runs}{ann_ends}</{tag}>");
             if w.open.is_some() {
                 let start = if p.style == PStyle::Number && p.start > 0 { format!(" text:start-value=\"{}\"", p.start) } else { String::new() };
                 w.body.push_str(&format!("<text:list-item{start}>{x}"));
@@ -3098,6 +3143,7 @@ mod tests {
             text: "Looks good\nbut shorten it".into(),
             para: Some(2),
             quote: String::new(),
+            ..Default::default()
         }];
         let back = read(&write(&doc), false).unwrap();
         assert_eq!(shape(&doc).len(), shape(&back).len(), "same paragraph count\n{:?}\n{:?}", texts(&doc), texts(&back));

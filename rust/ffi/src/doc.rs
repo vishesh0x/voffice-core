@@ -172,6 +172,10 @@ pub struct DocComment {
     /// Index of the paragraph it is on.
     pub para: Option<u32>,
     pub quote: String,
+    /// The comment this one answers (index into the document's comments), or none.
+    pub parent: Option<u32>,
+    /// The comment is resolved.
+    pub done: bool,
 }
 
 /// A whole document.
@@ -415,7 +419,7 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         comments: m
             .comments
             .into_iter()
-            .map(|c| DocComment { author: c.author, date: c.date, text: c.text, para: c.para.map(|i| i as u32), quote: c.quote })
+            .map(|c| DocComment { author: c.author, date: c.date, text: c.text, para: c.para.map(|i| i as u32), quote: c.quote, parent: c.parent.map(|i| i as u32), done: c.done })
             .collect(),
         tracked_changes: m.tracked_changes,
         rev_author: m.rev_author,
@@ -452,7 +456,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     doc.comments = m
         .comments
         .into_iter()
-        .map(|c| d::Comment { author: c.author, date: c.date, text: c.text, para: c.para.map(|i| i as usize), quote: c.quote })
+        .map(|c| d::Comment { author: c.author, date: c.date, text: c.text, para: c.para.map(|i| i as usize), quote: c.quote, parent: c.parent.map(|i| i as usize), done: c.done })
         .collect();
     doc.tracked_changes = m.tracked_changes;
     doc.rev_author = m.rev_author;

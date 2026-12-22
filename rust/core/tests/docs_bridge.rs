@@ -52,8 +52,8 @@ fn sample() -> d::Doc {
     doc.watermark = "DRAFT".into();
     doc.footnotes = vec!["A note.".into()];
     doc.comments = vec![
-        d::Comment { author: "Ana".into(), date: "2026-12-17".into(), text: "Check".into(), para: Some(1), quote: "bold".into() },
-        d::Comment { author: "Ben".into(), date: String::new(), text: "General".into(), para: None, quote: String::new() },
+        d::Comment { author: "Ana".into(), date: "2026-12-17".into(), text: "Check".into(), para: Some(1), quote: "bold".into(), ..Default::default() },
+        d::Comment { author: "Ben".into(), date: String::new(), text: "General".into(), para: None, quote: String::new(), ..Default::default() },
     ];
     doc.tracked_changes = 1;
     doc.rev_author = "Ana".into();
@@ -99,7 +99,8 @@ fn features_doc_cannot_hold_map_to_the_nearest() {
     }));
     m.blocks.push(Block::Section(PageSetup { width: 842.0, height: 595.0, ..Default::default() }));
     m.blocks.push(Block::Equation("x^2".into()));
-    m.comments.push(Comment { text: "reply".into(), anchor: 0, parent: Some(0), ..Default::default() });
+    m.comments.push(Comment { text: "first".into(), anchor: 0, ..Default::default() });
+    m.comments.push(Comment { text: "reply".into(), anchor: 0, parent: Some(0), resolved: true, ..Default::default() });
     let d = to_doc(&m, None);
     assert_eq!(d.paras.len(), 2);
     assert_eq!(d.paras[0].style, d::PStyle::H6);
@@ -107,7 +108,9 @@ fn features_doc_cannot_hold_map_to_the_nearest() {
     assert_eq!(d.paras[0].runs[0].u_style, 3, "wavy underline keeps its kind");
     assert!(d.paras[1].page_break, "a later section starts on a new page");
     assert_eq!(d.paras[1].style, d::PStyle::Code);
-    assert!(d.comments.is_empty(), "replies have no place in Doc");
+    assert_eq!(d.comments.len(), 2, "replies are kept");
+    assert_eq!((d.comments[1].parent, d.comments[1].done), (Some(0), true));
+    assert_eq!(from_doc(&d).comments[1].parent, Some(0));
     // A comment anchored past the end has no paragraph.
     m.comments = vec![Comment { text: "far".into(), anchor: 99, ..Default::default() }];
     assert_eq!(to_doc(&m, None).comments[0].para, None);

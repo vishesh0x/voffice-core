@@ -268,7 +268,8 @@ pub fn from_doc(doc: &d::Doc) -> Document {
                 text: c.text.clone(),
                 anchor: c.para.map_or(NO_ANCHOR, |i| i as u32),
                 quote: c.quote.clone(),
-                ..Default::default()
+                parent: c.parent.map(|p| p as u32),
+                resolved: c.done,
             })
             .collect(),
         watermark: doc.watermark.clone(),
@@ -332,15 +333,17 @@ pub fn to_doc(doc: &Document, base: Option<&d::Doc>) -> d::Doc {
     out.comments = doc
         .comments
         .iter()
-        .filter(|c| c.parent.is_none())
         .map(|c| d::Comment {
             author: c.author.clone(),
             date: c.date.clone(),
             text: c.text.clone(),
             para: (c.anchor != NO_ANCHOR && (c.anchor as usize) < n).then_some(c.anchor as usize),
             quote: c.quote.clone(),
+            parent: c.parent.map(|p| p as usize),
+            done: c.resolved,
         })
         .collect();
+    d::threads::fit(&mut out.comments);
     if let Some(b) = base {
         out.tracked_changes = b.tracked_changes;
         out.rev_author = b.rev_author.clone();

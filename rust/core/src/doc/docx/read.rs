@@ -151,6 +151,8 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         author: String,
         date: String,
         text: String,
+        /// The w14:paraId of the comment's last paragraph, which commentsExtended.xml names it by.
+        para_id: Option<String>,
     }
     let comment_src: Vec<(String, Src)> = z
         .get("word/comments.xml")
@@ -171,6 +173,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                             author: c.attr("w:author").unwrap_or("").to_string(),
                             date: c.attr("w:date").unwrap_or("").to_string(),
                             text: trim(&text).to_string(),
+                            para_id: c.all("w:p").last().and_then(|p| p.attr("w14:paraId")).map(|v| v.to_ascii_uppercase()),
                         },
                     )
                 })
@@ -365,7 +368,21 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
             text: c.text.clone(),
             para,
             quote: quote_of.get(id).map(|q| trim(q).to_string()).unwrap_or_default(),
+            ..Default::default()
         });
+    }
+    // Threads (Word 2013 and later): commentsExtended.xml gives each comment, by the paraId of its last paragraph, the comment
+    // it answers and whether it is resolved.
+    if let Some(ext) = z.get("word/commentsExtended.xml").and_then(|b| parse_part(b).ok()) {
+        let first = doc.comments.len() - comment_src.len();
+        let index_of: HashMap<&str, usize> =
+            comment_src.iter().enumerate().filter_map(|(k, (_, c))| Some((c.para_id.as_deref()?, first + k))).collect();
+        for e in ext.all_local("commentEx") {
+            let Some(&k) = e.attr_local("paraId").and_then(|p| index_of.get(p.to_ascii_uppercase().as_str())) else { continue };
+            doc.comments[k].done = matches!(e.attr_local("done"), Some("1") | Some("true") | Some("on"));
+            doc.comments[k].parent = e.attr_local("paraIdParent").and_then(|p| index_of.get(p.to_ascii_uppercase().as_str())).copied();
+        }
+        threads::fit(&mut doc.comments);
     }
     for (name, node) in &bookmark_src {
         if let Some(&para) = para_of.get(node) {
@@ -533,7 +550,7 @@ pub(super) fn normalize_package(z: HashMap<String, Vec<u8>>) -> HashMap<String, 
         } else if rest.eq_ignore_ascii_case(&format!("_rels/{file}.rels")) {
             "_rels/document.xml.rels".to_string()
         } else {
-            const KNOWN: [&str; 9] = ["styles.xml", "numbering.xml", "footnotes.xml", "endnotes.xml", "comments.xml", "fontTable.xml", "settings.xml", "theme/theme1.xml", "_rels/fontTable.xml.rels"];
+            const KNOWN: [&str; 10] = ["styles.xml", "numbering.xml", "footnotes.xml", "endnotes.xml", "comments.xml", "fontTable.xml", "settings.xml", "theme/theme1.xml", "_rels/fontTable.xml.rels", "commentsExtended.xml"];
             KNOWN.iter().find(|n| n.eq_ignore_ascii_case(&rest)).map(|n| n.to_string()).unwrap_or(rest)
         };
         out.insert(format!("word/{rest}"), v);

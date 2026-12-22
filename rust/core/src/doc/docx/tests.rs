@@ -653,8 +653,9 @@ fn synthetic_full_round_trip() {
             text: "A comment".into(),
             para: Some(rich_index),
             quote: String::new(),
+            ..Default::default()
         },
-        Comment { author: "Bob".into(), date: String::new(), text: "On the picture".into(), para: Some(image_index), quote: String::new() },
+        Comment { author: "Bob".into(), date: String::new(), text: "On the picture".into(), para: Some(image_index), quote: String::new(), ..Default::default() },
     ];
 
     let bytes = write(&doc);

@@ -1,4 +1,4 @@
-//! Document helpers the app's screens call: endnote marks, the header and footer of a page.
+//! Document helpers the app's screens call: endnote marks, the header and footer of a page, comment threads.
 
 use documents_core::doc as d;
 
@@ -27,4 +27,28 @@ pub fn endnote_remove_mark(text: String, count: i32, k: i32) -> String {
 #[uniffi::export]
 pub fn hf_kind_on_page(page: i32, first_page: bool, even_odd: bool) -> i32 {
     d::hf::kind_on_page(page.max(1) as u32, first_page, even_odd)
+}
+
+/// A row of the comments list: the comment (index into the document's comments) and its depth (0 a thread's first comment,
+/// 1 a reply).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct CommentRow {
+    pub index: u32,
+    pub depth: u32,
+}
+
+/// The order of the comments list: each thread's first comment by its paragraph, its replies under it. `paras` and `parents`
+/// are each comment's paragraph and the comment it answers (an index into the same lists).
+#[uniffi::export]
+pub fn comment_thread_order(paras: Vec<Option<u32>>, parents: Vec<Option<u32>>) -> Vec<CommentRow> {
+    let paras: Vec<Option<usize>> = paras.into_iter().map(|p| p.map(|i| i as usize)).collect();
+    let parents: Vec<Option<usize>> = parents.into_iter().map(|p| p.map(|i| i as usize)).collect();
+    d::threads::order(&paras, &parents).into_iter().map(|(index, depth)| CommentRow { index: index as u32, depth }).collect()
+}
+
+/// The comments left when comment `k` is deleted with its replies: their indexes, in order.
+#[uniffi::export]
+pub fn comment_delete(parents: Vec<Option<u32>>, k: u32) -> Vec<u32> {
+    let parents: Vec<Option<usize>> = parents.into_iter().map(|p| p.map(|i| i as usize)).collect();
+    d::threads::delete(&parents, k as usize).into_iter().map(|i| i as u32).collect()
 }

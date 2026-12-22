@@ -8,6 +8,7 @@ pub mod endnotes;
 pub mod hf;
 pub mod kt;
 pub mod odt;
+pub mod threads;
 pub mod codepage;
 pub mod rtf;
 
@@ -709,6 +710,10 @@ pub struct Comment {
     pub text: String,
     pub para: Option<usize>,
     pub quote: String,
+    /// The comment this one answers (by index into `Doc::comments`); a reply sits on the paragraph of its thread.
+    pub parent: Option<usize>,
+    /// The comment is resolved (Word's "Resolve", Writer's "Resolved").
+    pub done: bool,
 }
 
 /// A whole document.

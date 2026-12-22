@@ -877,6 +877,11 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let has_footer = sec_heads.iter().any(|h| !trim(h.1).is_empty()) || art_used(&m.footer_art);
     let first = m.first_page;
     let comments: Vec<&Comment> = m.comments.iter().filter(|c| c.para.is_some_and(|i| i < m.paras.len())).collect();
+    // Threads (replies, resolved comments) go in commentsExtended.xml, as Word 2013 and later write them; each comment is named
+    // there by the w14:paraId of its last paragraph. Without threads the comments are written as before.
+    let threaded = !comments.is_empty() && threads::any(&m.comments);
+    let comment_at: Vec<usize> = (0..m.comments.len()).filter(|&i| m.comments[i].para.is_some_and(|p| p < m.paras.len())).collect();
+    let para_id = |k: usize| format!("{:08X}", 0x1000_0000 + k + 1);
     let ln_num = if m.looks.page.line_numbers { "<w:lnNumType w:countBy=\"1\" w:restart=\"newPage\"/>" } else { "" };
     let sec_refs = |i: usize| -> String {
         if !multi_sec {
@@ -976,6 +981,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
              <Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>",
         );
     }
+    if threaded {
+        content_types.push_str("<Override PartName=\"/word/commentsExtended.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml\"/>");
+    }
     if !m.endnotes.is_empty() {
         content_types.push_str("<Override PartName=\"/word/endnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml\"/>");
     }
@@ -1037,6 +1045,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
              <Relationship Id=\"rIdFtrE\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer3.xml\"/>\
              <Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>",
         );
+    }
+    if threaded {
+        rels.push_str("<Relationship Id=\"rIdCommentsEx\" Type=\"http://schemas.microsoft.com/office/2011/relationships/commentsExtended\" Target=\"commentsExtended.xml\"/>");
     }
     if !m.endnotes.is_empty() {
         rels.push_str("<Relationship Id=\"rIdEndnotes\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes\" Target=\"endnotes.xml\"/>");
@@ -1304,9 +1315,12 @@ pub fn write(m: &Doc) -> Vec<u8> {
         entries.extend(parts);
     }
     if !comments.is_empty() {
-        let mut c = String::from(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
-        );
+        let mut c = String::from(if threaded {
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+             xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"w14\">"
+        } else {
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+        });
         for (k, comment) in comments.iter().enumerate() {
             let initials: String = comment.author.split(' ').filter(|s| !s.is_empty()).filter_map(|s| s.chars().next()).take(3).collect();
             c.push_str(&format!(
@@ -1315,13 +1329,32 @@ pub fn write(m: &Doc) -> Vec<u8> {
                 if trim(&comment.date).is_empty() { String::new() } else { format!(" w:date=\"{}\"", esc(&comment.date)) },
                 esc(&initials)
             ));
-            for line in comment.text.split('\n') {
-                c.push_str(&format!("<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", esc(line)));
+            let lines: Vec<&str> = comment.text.split('\n').collect();
+            for (li, line) in lines.iter().enumerate() {
+                let id = if threaded && li + 1 == lines.len() { format!(" w14:paraId=\"{}\"", para_id(k)) } else { String::new() };
+                c.push_str(&format!("<w:p{id}><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", esc(line)));
             }
             c.push_str("</w:comment>");
         }
         c.push_str("</w:comments>");
         put!("word/comments.xml", c);
+        if threaded {
+            let mut x = String::from(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w15:commentsEx xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
+                 xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" mc:Ignorable=\"w15\">",
+            );
+            for (k, comment) in comments.iter().enumerate() {
+                let parent = comment.parent.and_then(|p| comment_at.iter().position(|&i| i == p)).filter(|&pk| pk != k);
+                x.push_str(&format!(
+                    "<w15:commentEx w15:paraId=\"{}\"{} w15:done=\"{}\"/>",
+                    para_id(k),
+                    parent.map(|pk| format!(" w15:paraIdParent=\"{}\"", para_id(pk))).unwrap_or_default(),
+                    if comment.done { 1 } else { 0 }
+                ));
+            }
+            x.push_str("</w15:commentsEx>");
+            put!("word/commentsExtended.xml", x);
+        }
     }
     let tw = (m.looks.page.text_width() * 20.0).round() as i32;
     if !multi_sec && has_header {
