@@ -780,8 +780,9 @@ fn omml_checkbox_sdt_and_notes_merge() {
     assert!(t.contains("☑ done"), "checked box: {t}");
     assert!(t.contains("☐ todo"), "unchecked box: {t}");
     assert!(t.contains("controlled"));
-    assert_eq!(d.footnotes, vec!["Foot text".to_string(), "End text".to_string()]);
-    assert!(t.contains('¹') && t.contains('²'), "note marks: {t}");
+    assert_eq!(d.footnotes, vec!["Foot text".to_string()]);
+    assert_eq!(d.endnotes, vec!["End text".to_string()]);
+    assert!(t.contains('¹') && t.contains('ⁱ'), "note marks: {t}");
     // Glyphs and equation text survive a save as ordinary text.
     let back = read(&write(&d), false, false).unwrap();
     let bt = text_of(&back);

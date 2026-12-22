@@ -885,7 +885,8 @@ pub fn to_html(doc: &Document, xhtml: bool) -> String {
         body.push_str("</ol>\n</div>\n");
     }
     if !doc.endnotes.is_empty() {
-        body.push_str("<div class=\"endnotes\">\n<ol>\n");
+        // Numbered i, ii, iii, as the marks in the text.
+        body.push_str("<div class=\"endnotes\">\n<ol type=\"i\">\n");
         for (k, t) in doc.endnotes.iter().enumerate() {
             let id = format!("en{}", k + 1);
             let id_attr = if r.claim_id(&id) { format!(" id=\"{id}\"") } else { String::new() };

@@ -1416,6 +1416,7 @@ fn merge_fill_runs(rs: &[Run], rec: &[(String, String)]) -> Vec<Run> {
 /// Comments, bookmarks and sections do not carry over (as in the Kotlin version, which built a fresh model).
 pub fn merge_doc(doc: &Doc, records: &[Vec<(String, String)>]) -> Doc {
     let n = doc.footnotes.len();
+    let ne = doc.endnotes.len();
     let mut paras: Vec<Para> = Vec::new();
     for (i, rec) in records.iter().enumerate() {
         for (k, s) in doc.paras.iter().enumerate() {
@@ -1430,6 +1431,10 @@ pub fn merge_doc(doc: &Doc, records: &[Vec<(String, String)>]) -> Doc {
                     Run { text, ..r.clone() }
                 }).collect();
                 para.runs = merge_fill_runs(&renumbered, rec);
+            }
+            if ne > 0 && i > 0 {
+                // Each copy's endnote marks point at that copy's endnotes.
+                para.runs = para.runs.iter().map(|r| Run { text: crate::doc::endnotes::shift_marks(&r.text, ne, i * ne), ..r.clone() }).collect();
             }
             if let Some(t) = &mut para.table {
                 let keys: Vec<String> = rec.iter().map(|(k, _)| k.clone()).collect();
@@ -1464,6 +1469,11 @@ pub fn merge_doc(doc: &Doc, records: &[Vec<(String, String)>]) -> Doc {
             out.footnotes.extend(doc.footnotes.iter().map(|f| merge_fill(f, &keys, &values)));
         }
     }
+    for rec in records.iter().filter(|_| ne > 0) {
+        let keys: Vec<String> = rec.iter().map(|(k, _)| k.clone()).collect();
+        let values: Vec<String> = rec.iter().map(|(_, v)| v.clone()).collect();
+        out.endnotes.extend(doc.endnotes.iter().map(|f| merge_fill(f, &keys, &values)));
+    }
     out
 }
 
@@ -1490,7 +1500,7 @@ pub fn plain_text_doc(doc: &Doc) -> String {
             }
         }
     }
-    for f in &doc.footnotes {
+    for f in doc.footnotes.iter().chain(&doc.endnotes) {
         out.push_str(f);
         out.push('\n');
     }

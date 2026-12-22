@@ -202,6 +202,8 @@ pub struct DocData {
     pub fonts: Vec<DocFontData>,
     /// The file was damaged: this is what could be read. The app opens it as a copy and says so.
     pub damaged: bool,
+    /// Endnote texts; endnote k is marked in the text with superscript Roman numerals (ⁱ, ⁱⁱ...).
+    pub endnotes: Vec<String>,
 }
 
 /// A font that a document carries inside it.
@@ -421,6 +423,7 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         footer_art: art_out(m.footer_art),
         fonts: m.fonts.into_iter().map(|f| DocFontData { family: f.family, bold: f.bold, italic: f.italic, data: f.data }).collect(),
         damaged: m.damaged,
+        endnotes: m.endnotes,
     }
 }
 
@@ -453,6 +456,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     doc.footer_art = art_in(m.footer_art);
     doc.fonts = m.fonts.into_iter().map(|f| d::DocFont { family: f.family, bold: f.bold, italic: f.italic, data: f.data }).collect();
     doc.damaged = m.damaged;
+    doc.endnotes = m.endnotes;
     doc
 }
 

@@ -258,6 +258,7 @@ pub fn from_doc(doc: &d::Doc) -> Document {
         header: HeaderFooter { default: doc.header.clone(), first: first(&doc.first_header), even: None },
         footer: HeaderFooter { default: doc.footer.clone(), first: first(&doc.first_footer), even: None },
         footnotes: doc.footnotes.clone(),
+        endnotes: doc.endnotes.clone(),
         comments: doc
             .comments
             .iter()
@@ -323,6 +324,7 @@ pub fn to_doc(doc: &Document, base: Option<&d::Doc>) -> d::Doc {
     out.first_footer = doc.footer.first.clone().unwrap_or_default();
     out.watermark = doc.watermark.clone();
     out.footnotes = doc.footnotes.clone();
+    out.endnotes = doc.endnotes.clone();
     let n = out.paras.len();
     out.comments = doc
         .comments

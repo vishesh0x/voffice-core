@@ -123,7 +123,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         })
         .unwrap_or_default();
     let looks = DocxLooks::new(&z, &document);
-    // Notes: footnotes and endnotes become footnotes numbered in the order they are referenced.
+    // Notes: footnotes and endnotes, each kind numbered in the order they are referenced.
     let note_texts = |part: &str, tag: &str| -> HashMap<String, String> {
         z.get(part)
             .and_then(|b| parse_part(b).ok())
@@ -340,17 +340,19 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         bullet_uses: HashMap::new(),
         num_start: &num_start,
         word_counts: HashMap::new(),
+        endnotes: Vec::new(),
     };
     for child in &body.children {
         reader.walk(child, 0);
     }
-    let Reader { notes, mut out, para_of, bookmark_src, section_src, bullet_uses, .. } = reader;
+    let Reader { notes, mut out, para_of, bookmark_src, section_src, bullet_uses, endnotes, .. } = reader;
     // Each numbered item holds Word's number for now: keep it only where counting on would give another number.
     lists::drop_needless_starts(&mut out);
 
     let mut doc = Doc::new(out, looks.looks());
     doc.looks.bullets = file_bullets(&bullet_uses, &abstract_fmt, &abstract_text);
     doc.footnotes = notes;
+    doc.endnotes = endnotes;
     doc.tracked_changes = tracked;
     if let Some(a) = author {
         doc.rev_author = a;
@@ -832,6 +834,8 @@ pub(super) struct Reader<'a> {
     pub(super) num_start: &'a HashMap<(String, i32), i32>,
     /// Word's count of each list (numId) so far, by level (0: not started).
     pub(super) word_counts: HashMap<String, [i32; lists::MAX as usize + 1]>,
+    /// Endnote texts in the order they are referenced.
+    pub(super) endnotes: Vec<String>,
 }
 
 /// One piece of a paragraph's inline content, with the hyperlink it sits in and its tracked-change mark.
@@ -1053,10 +1057,13 @@ impl<'a> Reader<'a> {
                         }
                     }
                     "w:cr" => sb.push('\n'),
-                    "w:footnoteReference" | "w:endnoteReference" => {
-                        let src = if c.name == "w:footnoteReference" { self.foot_src } else { self.end_src };
-                        self.notes.push(c.attr("w:id").and_then(|id| src.get(id)).cloned().unwrap_or_default());
+                    "w:footnoteReference" => {
+                        self.notes.push(c.attr("w:id").and_then(|id| self.foot_src.get(id)).cloned().unwrap_or_default());
                         sb.push_str(&notes::sup(self.notes.len()));
+                    }
+                    "w:endnoteReference" => {
+                        self.endnotes.push(c.attr("w:id").and_then(|id| self.end_src.get(id)).cloned().unwrap_or_default());
+                        sb.push_str(&endnotes::sup(self.endnotes.len()));
                     }
                     "w:sym" => {
                         if let Some(g) = sym_glyph(c) {

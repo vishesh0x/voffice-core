@@ -4,6 +4,7 @@
 //! copies it into its editable Compose model. Pictures are kept as the file holds them: the app re-encodes ones it cannot show.
 
 pub mod docx;
+pub mod endnotes;
 pub mod kt;
 pub mod odt;
 pub mod codepage;
@@ -735,6 +736,8 @@ pub struct Doc {
     /// The file was damaged: what is here is what could be read, and some of the document may be missing. The app opens such a
     /// file as a copy, so that a save does not write the part that was read over the whole file.
     pub damaged: bool,
+    /// Endnote texts; endnote k is marked in the text as `endnotes::sup(k)` (superscript Roman numerals: ⁱ, ⁱⁱ, ⁱⁱⁱ...).
+    pub endnotes: Vec<String>,
 }
 
 /// A font that a file carries inside it (Word's "embed fonts"): plain TrueType or OpenType bytes,
@@ -792,6 +795,7 @@ impl Doc {
             footer_art: HfArt::default(),
             fonts: Vec::new(),
             damaged: false,
+            endnotes: Vec::new(),
         }
     }
 

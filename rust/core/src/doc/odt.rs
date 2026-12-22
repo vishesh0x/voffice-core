@@ -19,7 +19,7 @@
 //! with an unreadable header leaves the same empty paragraph the Kotlin reader leaves when the codec fails,
 //! marked as a stand-in.
 
-use super::{kt, lists, notes, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
+use super::{endnotes, endnotes::NoteRef, kt, lists, notes, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
 use crate::xml::{esc, Item, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -895,6 +895,7 @@ struct Reader<'a> {
     list_depth: i32,
     /// The text:start-value of the list item being read: its first numbered paragraph takes it.
     item_start: Option<i32>,
+    endnotes: Vec<String>,
 }
 
 impl<'a> Reader<'a> {
@@ -942,6 +943,23 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// A footnote or endnote: its mark in the text, its body in the notes. Kept out of `inline`, which calls itself once for each
+    /// level of nested spans, so that its stack frame stays small.
+    #[inline(never)]
+    fn note(&mut self, c: &Node, f: &F, out: &mut Vec<Run>) {
+        let body = c
+            .child("text:note-body")
+            .map(|b| kt::trim(&b.all("text:p").iter().map(|p| ptext(p)).collect::<Vec<_>>().join("\n")).to_string())
+            .unwrap_or_default();
+        if c.attr("text:note-class") == Some("endnote") {
+            self.endnotes.push(body);
+            out.push(f.run(endnotes::sup(self.endnotes.len())));
+        } else {
+            self.notes.push(body);
+            out.push(f.run(notes::sup(self.notes.len())));
+        }
+    }
+
     fn inline(&mut self, n: &Node, f: &F, out: &mut Vec<Run>) {
         for item in &n.order {
             match item {
@@ -959,15 +977,7 @@ impl<'a> Reader<'a> {
                             text: kt::trim(&c.kids("text:p").map(ptext).collect::<Vec<_>>().join("\n")).to_string(),
                             name: c.attr("office:name").map(|v| v.to_string()),
                         }),
-                        "text:note" => {
-                            // footnote or endnote: its mark in the text, its body in the notes
-                            let body = c
-                                .child("text:note-body")
-                                .map(|b| kt::trim(&b.all("text:p").iter().map(|p| ptext(p)).collect::<Vec<_>>().join("\n")).to_string())
-                                .unwrap_or_default();
-                            self.notes.push(body);
-                            out.push(f.run(notes::sup(self.notes.len())));
-                        }
+                        "text:note" => self.note(c, f, out),
                         "text:span" => {
                             let sf = c.attr("text:style-name").and_then(|sn| self.fmt.get(sn));
                             let merged = sf.map(|sf| f.with(sf));
@@ -1556,6 +1566,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         section_ends: Vec::new(),
         list_depth: 0,
         item_start: None,
+        endnotes: Vec::new(),
     };
     // Content styles first, then styles.xml: the latter win where both define a name (as in Kotlin).
     let mut style_nodes: Vec<&Node> = root.all("style:style");
@@ -1715,6 +1726,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     lists::drop_needless_starts(&mut paras);
     let mut doc = Doc::new(paras, looks);
     doc.footnotes = reader.notes;
+    doc.endnotes = reader.endnotes;
     doc.comments = reader.comments;
     doc.bookmarks = reader.bookmarks;
     doc.sections = section_props;
@@ -1914,7 +1926,17 @@ impl Writer {
     fn runs_xml(&mut self, doc: &Doc, p: &Para) -> String {
         let mut sb = String::new();
         for r in &p.runs {
-            for (piece, note) in notes::split(&r.text, doc.footnotes.len()) {
+            for (piece, note) in endnotes::split_all(&r.text, doc.footnotes.len(), doc.endnotes.len()) {
+                if let NoteRef::End(e) = note {
+                    // an endnote mark: the endnote itself, numbered i, ii, iii as Writer numbers endnotes
+                    sb.push_str(&format!("<text:note text:id=\"edn{e}\" text:note-class=\"endnote\"><text:note-citation>{}</text:note-citation><text:note-body>", lists::roman(e as i32)));
+                    for line in doc.endnotes[e - 1].split('\n') {
+                        sb.push_str(&format!("<text:p text:style-name=\"Endnote\">{}</text:p>", esc(line)));
+                    }
+                    sb.push_str("</text:note-body></text:note>");
+                    continue;
+                }
+                let note = if let NoteRef::Foot(n) = note { n } else { 0 };
                 if note > 0 {
                     // a footnote mark: the note itself, with its text
                     sb.push_str(&format!("<text:note text:id=\"ftn{note}\" text:note-class=\"footnote\"><text:note-citation>{note}</text:note-citation><text:note-body>"));
@@ -2366,6 +2388,11 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         .map(|f| format!("<style:font-face style:name=\"{}\" svg:font-family=\"{}\"/>", esc(f), esc(f)))
         .collect();
     let pg = &lk.page;
+    let endnote_style = if m.endnotes.is_empty() {
+        ""
+    } else {
+        "<style:style style:name=\"Endnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>"
+    };
     let line_nums = if pg.line_numbers {
         "<text:linenumbering-configuration text:increment=\"1\" style:num-format=\"1\" text:number-position=\"left\" text:offset=\"0.2in\"><text:linenumbering-separator/></text:linenumbering-configuration>"
     } else {
@@ -2410,7 +2437,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         "{HDR}<office:document-styles {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:styles>\
 <style:default-style style:family=\"paragraph\">{}</style:default-style>{named}\
 <style:style style:name=\"HeaderFooter\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"center\"/><style:text-properties fo:font-size=\"9pt\"/></style:style>\
-<style:style style:name=\"Footnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>{line_nums}</office:styles>\
+<style:style style:name=\"Footnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>{endnote_style}{line_nums}</office:styles>\
 <office:automatic-styles><style:page-layout style:name=\"pm1\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\">{}</style:page-layout-properties>{}{}</style:page-layout></office:automatic-styles>\
 <office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"pm1\">{}{}</style:master-page>{section_masters}</office:master-styles></office:document-styles>",
         w.text_props(Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
@@ -3120,8 +3147,9 @@ mod tests {
         assert_eq!(doc.comments[0].author, "Ann");
         assert_eq!(doc.comments[0].text, "Note text");
         assert_eq!(doc.comments[0].quote, "quoted words");
-        assert_eq!(doc.footnotes, vec!["The endnote.".to_string()]);
-        assert!(texts(&doc).contains(&"An endnote¹ here.".to_string()), "{:?}", texts(&doc));
+        assert_eq!(doc.endnotes, vec!["The endnote.".to_string()]);
+        assert!(doc.footnotes.is_empty());
+        assert!(texts(&doc).contains(&"An endnoteⁱ here.".to_string()), "{:?}", texts(&doc));
         assert_eq!(doc.bookmarks.len(), 1);
         assert_eq!(doc.bookmarks[0].name, "mark");
         let numbered: Vec<(String, i32)> = doc.paras.iter().filter(|p| p.style == PStyle::Number).map(|p| (p.text(), p.level)).collect();

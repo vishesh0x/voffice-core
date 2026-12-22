@@ -235,20 +235,23 @@ pub(super) fn run_xml(r: &Run) -> String {
     format!("<w:r><w:rPr>{pr}</w:rPr>{body}</w:r>")
 }
 
-/// A run whose footnote marks (¹, ²...) of notes 1..`notes` become footnote references.
-pub(super) fn marked_runs_xml(r: &Run, notes_count: usize) -> String {
-    notes::split(&r.text, notes_count)
+/// A run whose footnote marks (¹, ²...) of notes 1..`notes` become footnote references, and its endnote marks (ⁱ, ⁱⁱ...) of
+/// endnotes 1..`end_count` endnote references.
+pub(super) fn marked_runs_xml(r: &Run, notes_count: usize, end_count: usize) -> String {
+    endnotes::split_all(&r.text, notes_count, end_count)
         .iter()
-        .map(|(t, n)| {
-            if *n != 0 {
-                format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{n}\"/></w:r>")
-            } else if t.is_empty() {
-                String::new()
-            } else {
-                run_xml(&Run { text: t.clone(), ..r.clone() })
-            }
+        .map(|(t, n)| match n {
+            NoteRef::Foot(n) => format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{n}\"/></w:r>"),
+            NoteRef::End(n) => end_ref_xml(*n),
+            NoteRef::Text if t.is_empty() => String::new(),
+            NoteRef::Text => run_xml(&Run { text: t.clone(), ..r.clone() }),
         })
         .collect()
+}
+
+/// The reference to endnote `n` in the text.
+fn end_ref_xml(n: usize) -> String {
+    format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:endnoteReference w:id=\"{n}\"/></w:r>")
 }
 
 /// A run whose «Field» placeholders are written as MERGEFIELD fields (showing «Field», as Word does).
@@ -347,7 +350,7 @@ pub(super) fn cell_para_xml(m: &Doc, p: &Para) -> String {
     sb.push_str("</w:pPr>");
     for r in &p.runs {
         if !r.text.is_empty() {
-            sb.push_str(&marked_runs_xml(&Run { link: None, rev: 0, ..r.clone() }, m.footnotes.len()));
+            sb.push_str(&marked_runs_xml(&Run { link: None, rev: 0, ..r.clone() }, m.footnotes.len(), m.endnotes.len()));
         }
     }
     sb.push_str("</w:p>");
@@ -564,7 +567,7 @@ pub(super) fn table_xml(m: &Doc, t: &Table) -> String {
                         for ln in text.split('\n') {
                             sb.push_str(&format!(
                                 "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>{}</w:p>",
-                                marked_runs_xml(&Run::plain(ln), m.footnotes.len())
+                                marked_runs_xml(&Run::plain(ln), m.footnotes.len(), m.endnotes.len())
                             ));
                         }
                     }
@@ -962,6 +965,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if !m.footnotes.is_empty() {
         content_types.push_str("<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>");
     }
+    if !m.endnotes.is_empty() {
+        content_types.push_str("<Override PartName=\"/word/endnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml\"/>");
+    }
     if !comments.is_empty() {
         content_types.push_str("<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>");
     }
@@ -1013,6 +1019,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
     }
     if !m.footnotes.is_empty() {
         rels.push_str("<Relationship Id=\"rIdNotes\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/>");
+    }
+    if !m.endnotes.is_empty() {
+        rels.push_str("<Relationship Id=\"rIdEndnotes\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes\" Target=\"endnotes.xml\"/>");
     }
     if !comments.is_empty() {
         rels.push_str("<Relationship Id=\"rIdComments\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/>");
@@ -1174,7 +1183,16 @@ pub fn write(m: &Doc) -> Vec<u8> {
             if r.text.is_empty() {
                 continue;
             }
-            for (t, n) in notes::split(&r.text, m.footnotes.len()) {
+            for (t, note) in endnotes::split_all(&r.text, m.footnotes.len(), m.endnotes.len()) {
+                if let NoteRef::End(e) = note {
+                    if open_link.is_some() {
+                        sb.push_str("</w:hyperlink>");
+                        open_link = None;
+                    }
+                    sb.push_str(&end_ref_xml(e));
+                    continue;
+                }
+                let n = if let NoteRef::Foot(f) = note { f } else { 0 };
                 let want_link = if n == 0 { r.link.clone() } else { None };
                 if want_link != open_link {
                     if open_link.is_some() {
@@ -1337,6 +1355,22 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         f.push_str("</w:footnotes>");
         put!("word/footnotes.xml", f);
+    }
+    if !m.endnotes.is_empty() {
+        let mut e = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:endnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             <w:endnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>\
+             <w:endnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:endnote>",
+        );
+        for (k, t) in m.endnotes.iter().enumerate() {
+            e.push_str(&format!(
+                "<w:endnote w:id=\"{}\"><w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:endnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> {}</w:t></w:r></w:p></w:endnote>",
+                k + 1,
+                esc(t)
+            ));
+        }
+        e.push_str("</w:endnotes>");
+        put!("word/endnotes.xml", e);
     }
     put!("word/styles.xml", styles_xml(m));
     put!("word/numbering.xml", numbering_xml(&m.looks, &list_extra));
