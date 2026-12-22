@@ -265,18 +265,95 @@ pub fn security(bytes: &[u8]) -> Result<(bool, String, Allowed), String> {
     Ok((true, method.into(), allowed))
 }
 
-/// /V, /R and /P of the last /Encrypt dictionary, read from the raw bytes (works without the password).
+/// /V, /R and /P of the last /Encrypt dictionary, read from the raw bytes (works without the password). The dictionary is
+/// read token by token: its /O, /U, /OE, /UE and /Perms strings hold random bytes, and a "/P" inside one of them is not
+/// the /P key (about 1 file in 1,500 had one, and its limits then read as "everything allowed").
 fn encrypt_numbers(bytes: &[u8]) -> (i64, i64, u32) {
-    let num = |key: &[u8], from: usize| -> Option<i64> {
-        let end = (from + 2000).min(bytes.len());
-        let at = from + bytes[from..end].windows(key.len()).position(|w| w == key)? + key.len();
-        let s: String = bytes[at..end].iter().map(|&b| b as char).skip_while(|c| c.is_whitespace()).take_while(|c| *c == '-' || c.is_ascii_digit()).collect();
-        s.parse().ok()
-    };
-    // The /Encrypt dictionary has /Filter /Standard; find it and read the numbers that follow it.
+    // The /Encrypt dictionary has /Filter /Standard: its object starts after the last "obj" before that name.
     let Some(f) = bytes.windows(9).rposition(|w| w == b"/Standard") else { return (0, 0, u32::MAX) };
-    let start = bytes[..f].iter().rposition(|&b| b == b'<').unwrap_or(f).saturating_sub(1);
-    (num(b"/V", start).unwrap_or(0), num(b"/R", start).unwrap_or(0), num(b"/P", start).map(|p| p as i32 as u32).unwrap_or(u32::MAX))
+    let obj = bytes[..f].windows(3).rposition(|w| w == b"obj").map_or(0, |o| o + 3);
+    let Some(rel) = bytes[obj..f].windows(2).position(|w| w == b"<<") else { return (0, 0, u32::MAX) };
+    let (v, r, p) = dict_numbers(bytes, obj + rel);
+    (v.unwrap_or(0), r.unwrap_or(0), p.map(|p| p as i32 as u32).unwrap_or(u32::MAX))
+}
+
+/// The integer values of the keys /V, /R and /P of the dictionary that starts at `start` ("<<"), at its own level only.
+/// Strings (literal and hex) and nested dictionaries are skipped, so their bytes are never read as keys.
+fn dict_numbers(bytes: &[u8], start: usize) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let (mut v, mut r, mut p) = (None, None, None);
+    let end = bytes.len().min(start + 100_000);
+    let delimiter = |b: u8| b.is_ascii_whitespace() || b"()<>[]{}/%".contains(&b);
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < end {
+        match bytes[i] {
+            b'<' if bytes.get(i + 1) == Some(&b'<') => {
+                depth += 1;
+                i += 2;
+            }
+            b'>' if bytes.get(i + 1) == Some(&b'>') => {
+                depth = depth.saturating_sub(1);
+                i += 2;
+                if depth == 0 {
+                    break;
+                }
+            }
+            b'<' => {
+                // A hex string: up to its '>'.
+                i += 1;
+                while i < end && bytes[i] != b'>' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'(' => {
+                // A literal string: balanced parentheses, with backslash escapes.
+                let mut level = 1usize;
+                i += 1;
+                while i < end && level > 0 {
+                    match bytes[i] {
+                        b'\\' => i += 1,
+                        b'(' => level += 1,
+                        b')' => level -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            b'/' => {
+                let name_start = i + 1;
+                i += 1;
+                while i < end && !delimiter(bytes[i]) {
+                    i += 1;
+                }
+                if depth != 1 {
+                    continue;
+                }
+                let slot = match &bytes[name_start..i] {
+                    b"V" => &mut v,
+                    b"R" => &mut r,
+                    b"P" => &mut p,
+                    _ => continue,
+                };
+                let mut j = i;
+                while j < end && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let digits_start = j;
+                if j < end && (bytes[j] == b'-' || bytes[j] == b'+') {
+                    j += 1;
+                }
+                while j < end && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if let Ok(n) = std::str::from_utf8(&bytes[digits_start..j]).unwrap_or("").parse::<i64>() {
+                    *slot = Some(n);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    (v, r, p)
 }
 
 /// Number of pages.

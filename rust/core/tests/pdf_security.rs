@@ -50,3 +50,24 @@ fn aes128_and_limits_without_an_open_password() {
     assert!(!security(&sample()).unwrap().0);
     assert!(protect_with(b"not a pdf", "a", "b", Allowed::ALL, true).is_err());
 }
+
+/// The /O string of this AES-256 file happens to hold the bytes "/P": the limits must still come from the real /P key.
+#[test]
+fn a_slash_p_inside_a_string_is_not_the_p_key() {
+    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pdf-security/slash-p-in-o-string.pdf")).unwrap();
+    let (enc, method, allowed) = security(&bytes).unwrap();
+    assert!(enc);
+    assert_eq!(method, "AES-256");
+    assert!(allowed.print && allowed.annotate && !allowed.copy && !allowed.edit && !allowed.assemble);
+}
+
+/// Many files in a row: the limits read back the same every time (random strings never fake or hide a key).
+#[test]
+fn limits_read_back_for_many_random_keys() {
+    let limits = Allowed { print: true, print_high: true, copy: false, edit: false, annotate: true, fill_forms: true, assemble: false };
+    let src = sample();
+    for _ in 0..60 {
+        let out = protect_with(&src, "open", "owner", limits, true).unwrap();
+        assert_eq!(security(&out).unwrap().2, limits);
+    }
+}
