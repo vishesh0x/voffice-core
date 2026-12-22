@@ -118,11 +118,11 @@ pub fn doc_font_is_light(name: Option<String>) -> bool {
 }
 
 fn page_in(p: DocPage) -> PageSetup {
-    PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers }
+    PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color }
 }
 
 fn page_out(p: PageSetup) -> DocPage {
-    DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers }
+    DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color }
 }
 
 #[uniffi::export]

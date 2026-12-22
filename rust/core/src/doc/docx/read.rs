@@ -437,6 +437,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     if sect.and_then(|s| s.child("w:lnNumType")).is_some() {
         doc.looks.page.line_numbers = true;
     }
+    doc.looks.page.color = page_color(&z, &document);
     doc.first_page = body.all("w:sectPr").iter().any(|s| {
         s.child("w:titlePg").is_some_and(|t| matches!(t.attr("w:val"), None | Some("1") | Some("true") | Some("on")))
     });
@@ -1825,4 +1826,17 @@ pub(super) fn omml_text(n: &Node) -> String {
         }
     }
     kids(n, 0)
+}
+
+/// The page colour (`w:background`), ARGB, or 0. Word shows it only when the settings say to show background shapes, and
+/// so does LibreOffice; a file without settings shows it.
+pub(super) fn page_color(z: &HashMap<String, Vec<u8>>, document: &Node) -> i32 {
+    let Some(c) = document.child("w:background").and_then(|b| b.attr("w:color")).filter(|c| c.len() == 6 && c.chars().all(|x| x.is_ascii_hexdigit())) else {
+        return 0;
+    };
+    let shown = match z.get("word/settings.xml").and_then(|b| parse_part(b).ok()) {
+        Some(st) => on(st.child("w:displayBackgroundShape")),
+        None => true,
+    };
+    if shown { hex_color(c) } else { 0 }
 }

@@ -181,6 +181,9 @@ pub struct DocPage {
     pub cols: i32,
     pub col_gap: f32,
     pub line_numbers: bool,
+    /// The colour of the pages, ARGB (0: white paper).
+    #[uniffi(default = 0)]
+    pub color: i32,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -442,7 +445,7 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         paras: m.paras.into_iter().map(para_out).collect(),
         by_style: m.looks.by_style.into_iter().map(|(s, l)| DocStyleLook { style: s.index(), look: look_out(l) }).collect(),
         by_id: m.looks.by_id.into_iter().map(|(id, l)| DocIdLook { id, look: look_out(l) }).collect(),
-        page: DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers },
+        page: DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color },
         header: m.header,
         footer: m.footer,
         first_page: m.first_page,
@@ -476,7 +479,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     let looks = d::Looks {
         by_style: m.by_style.into_iter().map(|s| (d::PStyle::from_index(s.style), look_in(s.look))).collect(),
         by_id: m.by_id.into_iter().map(|s| (s.id, look_in(s.look))).collect(),
-        page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers },
+        page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color },
         bullets: m.bullets,
     };
     let mut doc = d::Doc::new(m.paras.into_iter().map(para_in).collect(), looks);

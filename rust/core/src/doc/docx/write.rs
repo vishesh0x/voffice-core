@@ -1028,8 +1028,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if even {
         content_types.push_str(
             "<Override PartName=\"/word/header3.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\
-             <Override PartName=\"/word/footer3.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>\
-             <Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>",
+             <Override PartName=\"/word/footer3.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>",
         );
     }
     if threaded {
@@ -1055,6 +1054,11 @@ pub fn write(m: &Doc) -> Vec<u8> {
                 ));
             }
         }
+    }
+    let page_color = m.looks.page.color;
+    // One settings part for the page colour and for odd and even headers.
+    if page_color != 0 || even {
+        content_types.push_str("<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
     }
     content_types.push_str("</Types>");
 
@@ -1093,8 +1097,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if even {
         rels.push_str(
             "<Relationship Id=\"rIdHdrE\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header3.xml\"/>\
-             <Relationship Id=\"rIdFtrE\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer3.xml\"/>\
-             <Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>",
+             <Relationship Id=\"rIdFtrE\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer3.xml\"/>",
         );
     }
     if threaded {
@@ -1128,13 +1131,21 @@ pub fn write(m: &Doc) -> Vec<u8> {
             }
         }
     }
+    if page_color != 0 || even {
+        rels.push_str("<Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>");
+    }
     rels.push_str("</Relationships>");
 
     // word/document.xml
     let mut sb = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
-         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>",
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
     );
+    // The page colour comes before the body; Word shows it with displayBackgroundShape in the settings.
+    if page_color != 0 {
+        sb.push_str(&format!("<w:background w:color=\"{}\"/>", hex(page_color)));
+    }
+    sb.push_str("<w:body>");
     let rev_date = now_iso();
     let mut rev_id = 0usize;
     let mut image_no = 0usize;
@@ -1448,10 +1459,6 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if even {
         put!("word/header3.xml", hf_xml("hdr", &m.even_header, &m.watermark, tw));
         put!("word/footer3.xml", hf_xml("ftr", &m.even_footer, "", tw));
-        put!(
-            "word/settings.xml",
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:evenAndOddHeaders/></w:settings>".to_string()
-        );
     }
     if !m.footnotes.is_empty() {
         let mut f = String::from(
@@ -1484,6 +1491,17 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         e.push_str("</w:endnotes>");
         put!("word/endnotes.xml", e);
+    }
+    if page_color != 0 || even {
+        // CT_Settings order: displayBackgroundShape comes before evenAndOddHeaders.
+        put!(
+            "word/settings.xml",
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{}{}</w:settings>",
+                if page_color != 0 { "<w:displayBackgroundShape/>" } else { "" },
+                if even { "<w:evenAndOddHeaders/>" } else { "" }
+            )
+        );
     }
     put!("word/styles.xml", styles_xml(m));
     put!("word/numbering.xml", numbering_xml(&m.looks, &list_extra));

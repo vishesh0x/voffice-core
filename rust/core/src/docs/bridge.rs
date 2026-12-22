@@ -233,6 +233,7 @@ fn page_out(p: &PageSetup) -> d::PageSetup {
         cols: p.columns.max(1) as i32,
         col_gap: p.column_gap,
         line_numbers: false,
+        color: 0,
     }
 }
 

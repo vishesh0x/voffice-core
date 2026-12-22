@@ -580,7 +580,7 @@ pub fn page_sane(page: &PageSetup) -> PageSetup {
     }
     let c = page.cols.clamp(1, 4);
     let gap = ok(page.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols: c, col_gap: gap, line_numbers: page.line_numbers }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols: c, col_gap: gap, line_numbers: page.line_numbers, color: page.color }
 }
 
 // ------------------------------------------------------------------ Html (Html.kt)
@@ -2226,7 +2226,7 @@ mod tests {
         assert!(!font_is_light(None));
         let sane = page_sane(&PageSetup::default());
         assert_eq!(sane, PageSetup::default());
-        let wild = page_sane(&PageSetup { w: 0.0, h: f32::NAN, left: 500.0, right: 500.0, top: -5.0, bottom: 99999.0, cols: 9, col_gap: 9999.0, line_numbers: true });
+        let wild = page_sane(&PageSetup { w: 0.0, h: f32::NAN, left: 500.0, right: 500.0, top: -5.0, bottom: 99999.0, cols: 9, col_gap: 9999.0, line_numbers: true, color: 0 });
         assert_eq!(wild.w, 72.0);
         assert_eq!(wild.h, 841.9);
         assert!(wild.w - wild.left - wild.right >= 71.9);

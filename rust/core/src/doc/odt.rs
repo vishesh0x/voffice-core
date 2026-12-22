@@ -485,7 +485,7 @@ fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, color: p.color }
 }
 
 /// Reads the looks of an OpenDocument text: the default paragraph style, named and automatic paragraph styles
@@ -554,6 +554,7 @@ impl OdtLooks {
                 cols: cols_node.and_then(|c| c.attr("fo:column-count")).and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(1, 4)).unwrap_or(1),
                 col_gap: pt(cols_node.and_then(|c| c.attr("fo:column-gap"))).unwrap_or(d.col_gap),
                 line_numbers: false,
+                color: Self::color(props.and_then(|p| p.attr("fo:background-color"))).unwrap_or(0),
             })
         };
         looks
@@ -2582,7 +2583,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
 <style:default-style style:family=\"paragraph\">{}</style:default-style>{named}\
 <style:style style:name=\"HeaderFooter\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"center\"/><style:text-properties fo:font-size=\"9pt\"/></style:style>\
 <style:style style:name=\"Footnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>{endnote_style}{line_nums}</office:styles>\
-<office:automatic-styles><style:page-layout style:name=\"pm1\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\">{}</style:page-layout-properties>{}{}</style:page-layout></office:automatic-styles>\
+<office:automatic-styles><style:page-layout style:name=\"pm1\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\"{}>{}</style:page-layout-properties>{}{}</style:page-layout></office:automatic-styles>\
 <office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"pm1\">{}{}</style:master-page>{section_masters}</office:master-styles></office:document-styles>",
         w.text_props(Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
         n_pt(pg.w),
@@ -2591,6 +2592,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         n_pt(pg.bottom),
         n_pt(pg.left),
         n_pt(pg.right),
+        if pg.color != 0 { format!(" fo:background-color=\"{}\"", c_hex(pg.color)) } else { String::new() },
         if pg.cols > 1 {
             format!("<style:columns fo:column-count=\"{}\" fo:column-gap=\"{}\"/>", pg.cols, n_pt(pg.col_gap))
         } else {
@@ -3100,7 +3102,7 @@ mod tests {
             "VofficeCustom:My Style".into(),
             Look { font: "Georgia".into(), size_pt: 14.0, color: 0xFF123456u32 as i32, bold: true, before: 4.0, after: 4.0, line: 1.2, align: 1, ..Look::default() },
         ));
-        looks.page = PageSetup { w: 612.0, h: 792.0, left: 54.0, right: 54.0, top: 60.0, bottom: 60.0, cols: 2, col_gap: 18.0, line_numbers: true };
+        looks.page = PageSetup { w: 612.0, h: 792.0, left: 54.0, right: 54.0, top: 60.0, bottom: 60.0, cols: 2, col_gap: 18.0, line_numbers: true, color: 0 };
         let run = |text: &str, f: &dyn Fn(&mut Run)| {
             let mut r = Run::plain(text);
             f(&mut r);

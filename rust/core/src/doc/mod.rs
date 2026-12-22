@@ -652,11 +652,13 @@ pub struct PageSetup {
     pub cols: i32,
     pub col_gap: f32,
     pub line_numbers: bool,
+    /// The colour of the pages, ARGB (0: none, white paper).
+    pub color: i32,
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false }
+        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, color: 0 }
     }
 }
 

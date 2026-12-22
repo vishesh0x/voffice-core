@@ -546,7 +546,7 @@ fn synthetic_full_round_trip() {
     looks.by_id.push(("VofficeCustom:My Style".into(), custom_look.clone()));
     let own_look = Look { font: "Verdana".into(), size_pt: 18.0, color: 0xFF445566u32 as i32, ..Look::default() };
     looks.by_id.push(("P2".into(), own_look.clone()));
-    looks.page = PageSetup { w: 841.9, h: 595.3, left: 54.0, right: 54.0, top: 54.0, bottom: 54.0, cols: 2, col_gap: 24.0, line_numbers: true };
+    looks.page = PageSetup { w: 841.9, h: 595.3, left: 54.0, right: 54.0, top: 54.0, bottom: 54.0, cols: 2, col_gap: 24.0, line_numbers: true, color: 0 };
 
     let mut paras: Vec<Para> = Vec::new();
     paras.push(Para::text_para(PStyle::Title, "My Title"));

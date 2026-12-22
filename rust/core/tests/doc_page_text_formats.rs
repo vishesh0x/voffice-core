@@ -194,6 +194,39 @@ fn rtf_keeps_pagination() {
     assert_eq!(effective(&back)[2], (false, false, false));
 }
 
+fn colored(color: i32) -> Doc {
+    let mut d = Doc::new(vec![Para::text_para(PStyle::Body, "x")], Looks::default_looks());
+    d.looks.page.color = color;
+    d
+}
+
+#[test]
+fn page_colour_keeps_through_docx_and_odt() {
+    let c = 0xFFFDF2D0u32 as i32;
+    let x = docx::write(&colored(c));
+    assert!(part(&x, "word/document.xml").contains("<w:background w:color=\"FDF2D0\"/><w:body>"));
+    assert!(part(&x, "word/settings.xml").contains("<w:displayBackgroundShape/>"));
+    assert!(part(&x, "[Content_Types].xml").contains("/word/settings.xml") && part(&x, "word/_rels/document.xml.rels").contains("settings.xml"));
+    assert_eq!(docx::read(&x, false, false).unwrap().looks.page.color, c);
+    let o = odt::write(&colored(c));
+    assert!(part(&o, "styles.xml").contains("fo:background-color=\"#fdf2d0\"") || part(&o, "styles.xml").contains("fo:background-color=\"#FDF2D0\""));
+    assert_eq!(odt::read(&o, false).unwrap().looks.page.color, c);
+    // No colour: no background, no settings part, as before.
+    let plain = docx::write(&colored(0));
+    assert!(!part(&plain, "word/document.xml").contains("w:background") && part(&plain, "word/settings.xml").is_empty());
+    assert_eq!(docx::read(&plain, false, false).unwrap().looks.page.color, 0);
+    assert_eq!(odt::read(&odt::write(&colored(0)), false).unwrap().looks.page.color, 0);
+}
+
+#[test]
+fn docx_page_colour_shows_only_where_word_shows_it() {
+    let x = docx::write(&colored(0xFF336699u32 as i32));
+    // Settings without displayBackgroundShape: Word (and LibreOffice) draw white pages.
+    let hidden = with_parts(&x, &[("word/settings.xml", "<?xml version=\"1.0\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:zoom w:percent=\"100\"/></w:settings>".to_string())]);
+    assert_eq!(docx::read(&hidden, false, false).unwrap().looks.page.color, 0);
+    assert_eq!(docx::read(&x, false, false).unwrap().looks.page.color, 0xFF336699u32 as i32);
+}
+
 #[test]
 fn a_style_that_turns_off_what_body_text_turns_on_keeps_it_off() {
     let mut looks = Looks::default_looks();

@@ -357,6 +357,7 @@ pub(super) fn page_of(document: &Node) -> PageSetup {
         cols: cols.and_then(|c| i32_of(c.attr("w:num"))).map(|n| n.clamp(1, 4)).unwrap_or(1),
         col_gap: tw(cols, "w:space").unwrap_or(d.col_gap),
         line_numbers: false,
+        color: 0,
     })
 }
 
@@ -384,5 +385,5 @@ pub(super) fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, color: p.color }
 }
