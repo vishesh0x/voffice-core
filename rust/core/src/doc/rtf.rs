@@ -349,6 +349,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         sl0: None,
         li0: 0.0,
         fi0: 0.0,
+        keeps: (None, None, None),
         page_next: false,
         cur: St::default(),
         align: 0,
@@ -495,6 +496,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                             r.sl0 = None;
                             r.li0 = 0.0;
                             r.fi0 = 0.0;
+                            r.keeps = (None, None, None);
                             if !lt {
                                 r.in_tbl = false;
                             }
@@ -714,6 +716,21 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                             r.flush();
                             r.cur.caps = num != Some(0);
                         }
+                        "keepn" => {
+                            if !lt {
+                                r.keeps.0 = Some(num != Some(0));
+                            }
+                        }
+                        "keep" => {
+                            if !lt {
+                                r.keeps.1 = Some(num != Some(0));
+                            }
+                        }
+                        "widctlpar" | "nowidctlpar" => {
+                            if !lt {
+                                r.keeps.2 = Some(word == "widctlpar");
+                            }
+                        }
                         "plain" => {
                             r.flush();
                             let c = &mut r.cur;
@@ -860,6 +877,8 @@ struct Reader {
     sl0: Option<f32>,
     li0: f32,
     fi0: f32,
+    /// `\keepn`, `\keep` and `\widctlpar` / `\nowidctlpar` of the paragraph being read.
+    keeps: (Option<bool>, Option<bool>, Option<bool>),
     page_next: bool,
     cur: St,
     align: i32,
@@ -992,6 +1011,7 @@ impl Reader {
             p.line = self.sl0;
             p.indent = self.li0;
             p.first_line = self.fi0;
+            (p.keep_next, p.keep_lines, p.widow) = self.keeps;
             if self.page_next {
                 p.page_break = true;
                 self.page_next = false;
@@ -1230,6 +1250,19 @@ pub fn write(m0: &Doc) -> Vec<u8> {
             3 => "\\qj",
             _ => "\\ql",
         });
+        // Pagination the paragraph sets itself (what its style says is not written: the file has no styles, and files
+        // without these settings save as before).
+        if p.keep_next == Some(true) {
+            sb.push_str("\\keepn");
+        }
+        if p.keep_lines == Some(true) {
+            sb.push_str("\\keep");
+        }
+        match p.widow {
+            Some(true) => sb.push_str("\\widctlpar"),
+            Some(false) => sb.push_str("\\nowidctlpar"),
+            None => {}
+        }
         sb.push_str(&format!("\\sa120\\fs{fs} "));
         let li = 720 + 360 * p.level.clamp(0, lists::MAX);
         if p.style == PStyle::Bullet {

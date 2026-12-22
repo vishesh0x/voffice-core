@@ -1234,6 +1234,9 @@ impl<'a> Reader<'a> {
             if ppr.and_then(|x| x.child("w:framePr")).and_then(|n| n.attr("w:dropCap")).is_some_and(|v| v != "none") {
                 para.drop_cap = true;
             }
+            para.keep_next = on_opt(ppr.and_then(|x| x.child("w:keepNext")));
+            para.keep_lines = on_opt(ppr.and_then(|x| x.child("w:keepLines")));
+            para.widow = on_opt(ppr.and_then(|x| x.child("w:widowControl")));
             first_index = Some(self.out.len());
             last_index = first_index;
             self.out.push(para);

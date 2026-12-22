@@ -450,6 +450,16 @@ fn split_flat(xml: &str, prefix: &str, out: &mut HashMap<String, Vec<u8>>) -> Re
 
 // ------------------------------------------------------------------ looks (OdtLooks)
 
+/// Widow and orphan control of paragraph properties: on when fo:widows or fo:orphans keeps 2 or more lines, off when
+/// both say 0 or 1; None when neither is set.
+fn widows_of(p: &Node) -> Option<bool> {
+    let n = |a: &str| p.attr(a).and_then(|v| v.trim().parse::<i32>().ok());
+    match (n("fo:widows"), n("fo:orphans")) {
+        (None, None) => None,
+        (w, o) => Some(w.unwrap_or(0) >= 2 || o.unwrap_or(0) >= 2),
+    }
+}
+
 /// The same page with values a renderer can use (`PageSetup.sane`).
 fn sane_page(p: PageSetup) -> PageSetup {
     fn ok(v: f32, d: f32, lo: f32, hi: f32) -> f32 {
@@ -614,6 +624,15 @@ impl OdtLooks {
             }
             if let Some(c) = p.attr("style:contextual-spacing") {
                 l.contextual = c == "true";
+            }
+            if let Some(v) = p.attr("fo:keep-with-next") {
+                l.keep_next = v == "always";
+            }
+            if let Some(v) = p.attr("fo:keep-together") {
+                l.keep_lines = v == "always";
+            }
+            if let Some(v) = widows_of(p) {
+                l.widow = v;
             }
         }
         l
@@ -1825,6 +1844,9 @@ struct Writer {
     open: Option<PStyle>,
     depth: i32,
     item_open: [bool; (lists::MAX + 1) as usize],
+    /// Which of keep with next, keep together and widow control some style of the document turns on: a style that has
+    /// one of those off then writes it off, so it does not take it from its parent.
+    keeps_used: [bool; 3],
 }
 
 impl Writer {
@@ -1917,7 +1939,7 @@ impl Writer {
 
     fn p_name(&mut self, doc: &Doc, p: &Para, para_index: Option<usize>) -> String {
         let l = doc.looks.of(p);
-        let props = self.para_props(&l, p.align, p.before.unwrap_or(l.before), p.after.unwrap_or(l.after), p.line.unwrap_or(l.line), p.indent, p.first_line, p.page_break, p.drop_cap)
+        let props = with_keeps(self.para_props(&l, p.align, p.before.unwrap_or(l.before), p.after.unwrap_or(l.after), p.line.unwrap_or(l.line), p.indent, p.first_line, p.page_break, p.drop_cap), para_keeps(p, &l, self.keeps_used))
             + &self.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false);
         let parent = p
             .style_id
@@ -2062,6 +2084,48 @@ impl Writer {
     }
 }
 
+/// The pagination an automatic paragraph style writes: what is on, and what is off where a parent style could turn it on
+/// (`used`) or the paragraph turns it off itself.
+fn para_keeps(p: &Para, l: &Look, used: [bool; 3]) -> [Option<bool>; 3] {
+    let (next, lines, widow) = p.keeps(l);
+    let say = |on: bool, own: Option<bool>, used: bool| if on { Some(true) } else if used || own == Some(false) { Some(false) } else { None };
+    [say(next, p.keep_next, used[0]), say(lines, p.keep_lines, used[1]), say(widow, p.widow, used[2])]
+}
+
+/// Paragraph properties with keep with next, keep together and widows / orphans added (None: not written).
+fn with_keeps(props: String, k: [Option<bool>; 3]) -> String {
+    let mut more = String::new();
+    match k[0] {
+        Some(true) => more.push_str(" fo:keep-with-next=\"always\""),
+        Some(false) => more.push_str(" fo:keep-with-next=\"auto\""),
+        None => {}
+    }
+    match k[1] {
+        Some(true) => more.push_str(" fo:keep-together=\"always\""),
+        Some(false) => more.push_str(" fo:keep-together=\"auto\""),
+        None => {}
+    }
+    match k[2] {
+        Some(true) => more.push_str(" fo:widows=\"2\" fo:orphans=\"2\""),
+        Some(false) => more.push_str(" fo:widows=\"0\" fo:orphans=\"0\""),
+        None => {}
+    }
+    if more.is_empty() {
+        return props;
+    }
+    const TAG: &str = "<style:paragraph-properties";
+    match props.strip_prefix(TAG) {
+        Some(rest) => format!("{TAG}{more}{rest}"),
+        None => props,
+    }
+}
+
+/// The pagination a named style writes: what it turns on, and what it has off where another style turns it on (`used`).
+fn look_keeps(l: &Look, used: [bool; 3]) -> [Option<bool>; 3] {
+    let say = |on: bool, used: bool| if on { Some(true) } else if used { Some(false) } else { None };
+    [say(l.keep_next, used[0]), say(l.keep_lines, used[1]), say(l.widow, used[2])]
+}
+
 fn std_name(s: PStyle) -> &'static str {
     match s {
         PStyle::Body => "Standard",
@@ -2192,6 +2256,9 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let mut w = Writer { depth: -1, ..Writer::default() };
+    for l in lk.by_style.iter().map(|(_, l)| l).chain(lk.by_id.iter().map(|(_, l)| l)) {
+        w.keeps_used = [w.keeps_used[0] || l.keep_next, w.keeps_used[1] || l.keep_lines, w.keeps_used[2] || l.widow];
+    }
     // Custom styles are named styles too: the display name is the user's name, the style name carries a marker
     // so reading the file back knows it is one of ours (a plain named style from another app stays a plain style).
     let mut custom_ids: Vec<String> = Vec::new();
@@ -2242,7 +2309,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         let l = lk.style(st).cloned().unwrap_or_else(|| lk.body());
         if name == "Standard" {
             named.push_str("<style:style style:name=\"Standard\" style:display-name=\"Standard\" style:family=\"paragraph\">");
-            named.push_str(&w.para_props(&l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false));
+            named.push_str(&with_keeps(w.para_props(&l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false), look_keeps(&l, w.keeps_used)));
             named.push_str(&w.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false));
             named.push_str("</style:style>");
         } else {
@@ -2554,7 +2621,7 @@ fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &L
         "<style:style style:name=\"{name}\" style:display-name=\"{}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\">",
         esc(disp)
     ));
-    named.push_str(&w.para_props(l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false));
+    named.push_str(&with_keeps(w.para_props(l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false), look_keeps(l, w.keeps_used)));
     named.push_str(&w.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false));
     named.push_str("</style:style>");
 }

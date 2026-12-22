@@ -139,6 +139,15 @@ impl DocxLooks {
         if p.child("w:contextualSpacing").is_some() {
             l.contextual = on_opt(p.child("w:contextualSpacing")) == Some(true);
         }
+        if let Some(v) = on_opt(p.child("w:keepNext")) {
+            l.keep_next = v;
+        }
+        if let Some(v) = on_opt(p.child("w:keepLines")) {
+            l.keep_lines = v;
+        }
+        if let Some(v) = on_opt(p.child("w:widowControl")) {
+            l.widow = v;
+        }
         l
     }
 

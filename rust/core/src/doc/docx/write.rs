@@ -82,8 +82,19 @@ pub(super) fn style_xml(id: &str, name: &str, l: &Look, default: bool) -> String
     if !default {
         sb.push_str("<w:basedOn w:val=\"Normal\"/>");
     }
+    sb.push_str("<w:qFormat/><w:pPr>");
+    // Pagination first, in the order of the schema; widow control off is left out, as before (Word then uses its default).
+    if l.keep_next {
+        sb.push_str("<w:keepNext/>");
+    }
+    if l.keep_lines {
+        sb.push_str("<w:keepLines/>");
+    }
+    if l.widow {
+        sb.push_str("<w:widowControl/>");
+    }
     sb.push_str(&format!(
-        "<w:qFormat/><w:pPr><w:spacing w:before=\"{}\" w:after=\"{}\" w:line=\"{}\" w:lineRule=\"auto\"/>",
+        "<w:spacing w:before=\"{}\" w:after=\"{}\" w:line=\"{}\" w:lineRule=\"auto\"/>",
         round(l.before * 20.0),
         round(l.after * 20.0),
         round(l.line * 240.0)
@@ -113,6 +124,26 @@ pub(super) fn style_xml(id: &str, name: &str, l: &Look, default: bool) -> String
         round(l.size_pt * 2.0)
     ));
     sb
+}
+
+/// A style based on Normal (`base`), with the pagination that Normal turns on and this style turns off written as off.
+pub(super) fn style_xml_over(base: &Look, id: &str, name: &str, l: &Look) -> String {
+    let sb = style_xml(id, name, l, false);
+    let tags = [("keepNext", l.keep_next, base.keep_next), ("keepLines", l.keep_lines, base.keep_lines), ("widowControl", l.widow, base.widow)];
+    if !tags.iter().any(|(_, on, base_on)| *base_on && !*on) {
+        return sb;
+    }
+    let mut on = String::new();
+    let mut all = String::new();
+    for (tag, own, base_on) in tags {
+        if own {
+            on.push_str(&format!("<w:{tag}/>"));
+            all.push_str(&format!("<w:{tag}/>"));
+        } else if base_on {
+            all.push_str(&format!("<w:{tag} w:val=\"0\"/>"));
+        }
+    }
+    sb.replacen(&format!("<w:qFormat/><w:pPr>{on}"), &format!("<w:qFormat/><w:pPr>{all}"), 1)
 }
 
 pub(super) fn styles_xml(m: &Doc) -> String {
@@ -146,13 +177,13 @@ pub(super) fn styles_xml(m: &Doc) -> String {
         let id = std_id(s);
         if written.insert(id.to_string()) {
             let look = lk.style(s).cloned().unwrap_or_else(|| body.clone());
-            sb.push_str(&style_xml(id, std_name(id), &look, id == "Normal"));
+            sb.push_str(&if id == "Normal" { style_xml(id, std_name(id), &look, true) } else { style_xml_over(&body, id, std_name(id), &look) });
         }
     }
     // Custom styles and the caption style, with their looks.
     for (id, l) in &lk.by_id {
         if id.starts_with(CUSTOM_PREFIX) && written.insert(custom_id(id)) {
-            sb.push_str(&style_xml(&custom_id(id), id.strip_prefix(CUSTOM_PREFIX).unwrap_or(id), l, false));
+            sb.push_str(&style_xml_over(&body, &custom_id(id), id.strip_prefix(CUSTOM_PREFIX).unwrap_or(id), l));
         }
     }
     let all_paras: Vec<&Para> = m
@@ -162,7 +193,7 @@ pub(super) fn styles_xml(m: &Doc) -> String {
         .collect();
     if all_paras.iter().any(|p| p.style_id.as_deref() == Some(CAPTION_ID)) && written.insert("Caption".to_string()) {
         let look = lk.id(CAPTION_ID).cloned().unwrap_or(Look { size_pt: 10.0, italic: true, align: 1, ..body.clone() });
-        sb.push_str(&style_xml("Caption", "Caption", &look, false));
+        sb.push_str(&style_xml_over(&body, "Caption", "Caption", &look));
     }
     // The file's own styles that paragraphs still use (Subtitle, Intense Quote...), with their looks.
     for p in all_paras {
@@ -175,7 +206,7 @@ pub(super) fn styles_xml(m: &Doc) -> String {
             } else {
                 format!("{} ({})", std_name(std_id(p.style)), own)
             };
-            sb.push_str(&style_xml(&id, &name, l, false));
+            sb.push_str(&style_xml_over(&body, &id, &name, l));
         }
     }
     sb.push_str("</w:styles>");
@@ -323,6 +354,17 @@ pub(super) fn field_runs_xml(r: &Run) -> String {
     sb
 }
 
+/// The paragraph's own pagination: keep with next and keep lines together (they come before w:pageBreakBefore), and widow
+/// control (after it). A setting that turns off what the style turns on is written as w:val="0".
+pub(super) fn keeps_xml(p: &Para) -> (String, String) {
+    let tag = |name: &str, v: Option<bool>| match v {
+        Some(true) => format!("<w:{name}/>"),
+        Some(false) => format!("<w:{name} w:val=\"0\"/>"),
+        None => String::new(),
+    };
+    (format!("{}{}", tag("keepNext", p.keep_next), tag("keepLines", p.keep_lines)), tag("widowControl", p.widow))
+}
+
 /// A formatted paragraph inside a table cell: its style, alignment, spacing and runs.
 pub(super) fn cell_para_xml(m: &Doc, p: &Para) -> String {
     let mut sb = format!("<w:p><w:pPr><w:pStyle w:val=\"{}\"/>", esc(&style_id_for(m, p)));
@@ -331,6 +373,9 @@ pub(super) fn cell_para_xml(m: &Doc, p: &Para) -> String {
         PStyle::Number => sb.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"2\"/></w:numPr>", p.level.clamp(0, lists::MAX))),
         _ => {}
     }
+    let (keep_lines, widow) = keeps_xml(p);
+    sb.push_str(&keep_lines);
+    sb.push_str(&widow);
     if p.before.is_some() || p.after.is_some() || p.line.is_some() {
         sb.push_str("<w:spacing");
         if let Some(v) = p.before {
@@ -1168,9 +1213,12 @@ pub fn write(m: &Doc) -> Vec<u8> {
             )),
             _ => {}
         }
+        let (keep_lines, widow) = keeps_xml(p);
+        sb.push_str(&keep_lines);
         if p.page_break {
             sb.push_str("<w:pageBreakBefore/>");
         }
+        sb.push_str(&widow);
         if p.before.is_some() || p.after.is_some() || p.line.is_some() {
             sb.push_str("<w:spacing");
             if let Some(v) = p.before {

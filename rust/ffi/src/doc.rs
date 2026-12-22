@@ -127,6 +127,13 @@ pub struct DocPara {
     /// The number of a numbered item that does not count on from the item before (0: it counts on).
     #[uniffi(default = 0)]
     pub start: i32,
+    /// Pagination set on the paragraph (None: as its style): keep with next, keep lines together, widow control.
+    #[uniffi(default = None)]
+    pub keep_next: Option<bool>,
+    #[uniffi(default = None)]
+    pub keep_lines: Option<bool>,
+    #[uniffi(default = None)]
+    pub widow: Option<bool>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -142,6 +149,13 @@ pub struct DocLook {
     pub align: i32,
     pub rule_below: i32,
     pub contextual: bool,
+    /// Pagination of the style: keep with next, keep lines together, widow and orphan control.
+    #[uniffi(default = false)]
+    pub keep_next: bool,
+    #[uniffi(default = false)]
+    pub keep_lines: bool,
+    #[uniffi(default = false)]
+    pub widow: bool,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -351,6 +365,9 @@ fn para_out(p: d::Para) -> DocPara {
         text_box: p.text_box.map(|t| DocTextBox { text: t.text, shape: t.shape, fill: t.fill }),
         mark: p.mark.map(image_out),
         start: p.start,
+        keep_next: p.keep_next,
+        keep_lines: p.keep_lines,
+        widow: p.widow,
     }
 }
 
@@ -374,6 +391,9 @@ fn para_in(p: DocPara) -> d::Para {
     q.text_box = p.text_box.map(|t| d::TextBox { text: t.text, shape: t.shape, fill: t.fill });
     q.mark = p.mark.map(image_in);
     q.start = p.start;
+    q.keep_next = p.keep_next;
+    q.keep_lines = p.keep_lines;
+    q.widow = p.widow;
     q
 }
 
@@ -390,6 +410,9 @@ fn look_out(l: d::Look) -> DocLook {
         align: l.align,
         rule_below: l.rule_below,
         contextual: l.contextual,
+        keep_next: l.keep_next,
+        keep_lines: l.keep_lines,
+        widow: l.widow,
     }
 }
 
@@ -406,6 +429,9 @@ fn look_in(l: DocLook) -> d::Look {
         align: l.align,
         rule_below: l.rule_below,
         contextual: l.contextual,
+        keep_next: l.keep_next,
+        keep_lines: l.keep_lines,
+        widow: l.widow,
     }
 }
 
@@ -519,4 +545,25 @@ pub fn read_odt(data: Vec<u8>, reject_changes: bool) -> Result<DocData, CoreErro
 #[uniffi::export]
 pub fn write_odt(doc: DocData) -> Vec<u8> {
     d::odt::write(&doc_in(doc))
+}
+
+// ---------------------------------------------------------------- pagination (`documents_core::doc::paging`)
+
+/// How many lines of a paragraph go into each column or page, in order (a first 0: the paragraph starts on the next one).
+/// `heights`: the line heights; `room`: what is left of the current frame; `frame`: the height of an empty one.
+#[uniffi::export]
+pub fn doc_split_lines(heights: Vec<f32>, room: f32, frame: f32, at_top: bool, keep_together: bool, widow_control: bool) -> Vec<u32> {
+    d::paging::split_lines(&heights, room, frame, at_top, keep_together, widow_control)
+}
+
+/// The height of the lines of a paragraph that must stay with a paragraph before it that keeps with next.
+#[uniffi::export]
+pub fn doc_kept_height(heights: Vec<f32>, keep_together: bool, widow_control: bool) -> f32 {
+    d::paging::kept_height(&heights, keep_together, widow_control)
+}
+
+/// Whether paragraphs that keep with next (`need` high with what stays with them) start on the next column or page.
+#[uniffi::export]
+pub fn doc_keep_break_before(need: f32, room: f32, frame: f32, at_top: bool) -> bool {
+    d::paging::break_before(need, room, frame, at_top)
 }

@@ -1,7 +1,7 @@
 //! Double strikethrough and capitals on text, pagination of paragraphs (keep with next, keep lines together, widow and
 //! orphan control), the page colour, and the vertical alignment of table cells: in the model and through .docx, .odt
 //! and .rtf, the way Word and LibreOffice write them.
-use documents_core::doc::{docx, odt, rtf, Doc, Looks, PStyle, Para, Run};
+use documents_core::doc::{docx, odt, rtf, Doc, Look, Looks, PStyle, Para, Run};
 use std::io::{Cursor, Write};
 
 fn part(bytes: &[u8], name: &str) -> String {
@@ -89,3 +89,127 @@ fn odt_reads_libreoffice_double_strike_and_caps() {
     assert!(back.paras[0].runs.iter().any(|r| r.double_strike && r.caps && r.b));
 }
 
+fn keep_doc() -> Doc {
+    let mut h = Para::text_para(PStyle::H1, "Heading");
+    h.keep_next = None; // the style's
+    let mut a = Para::text_para(PStyle::Body, "kept with next");
+    a.keep_next = Some(true);
+    a.keep_lines = Some(true);
+    a.widow = Some(true);
+    let mut b = Para::text_para(PStyle::Body, "widow off");
+    b.widow = Some(false);
+    let mut c = Para::text_para(PStyle::H2, "heading that does not keep");
+    c.keep_next = Some(false);
+    Doc::new(vec![h, a, b, c, Para::text_para(PStyle::Body, "plain")], Looks::default_looks())
+}
+
+fn effective(d: &Doc) -> Vec<(bool, bool, bool)> {
+    d.paras.iter().map(|p| p.keeps(&d.looks.of(p))).collect()
+}
+
+#[test]
+fn headings_keep_with_next_only_as_word_heading_styles_do() {
+    let l = Looks::default_looks();
+    for s in [PStyle::H1, PStyle::H2, PStyle::H3, PStyle::H4, PStyle::H5, PStyle::H6] {
+        let look = l.style(s).unwrap();
+        assert!(look.keep_next && look.keep_lines, "{s:?}");
+    }
+    for s in [PStyle::Body, PStyle::Title, PStyle::Subtitle, PStyle::Quote, PStyle::Bullet, PStyle::Number, PStyle::Code] {
+        let look = l.style(s).unwrap();
+        assert!(!look.keep_next && !look.keep_lines && !look.widow, "{s:?}");
+    }
+    // A paragraph's own setting wins over its style's.
+    let mut p = Para::text_para(PStyle::H1, "x");
+    assert_eq!(p.keeps(l.style(PStyle::H1).unwrap()), (true, true, false));
+    p.keep_next = Some(false);
+    assert_eq!(p.keeps(l.style(PStyle::H1).unwrap()), (false, true, false));
+    assert_eq!(Para::default().keeps(&Look::default()), (false, false, false));
+}
+
+#[test]
+fn docx_keeps_pagination_of_paragraphs_and_styles() {
+    let d = keep_doc();
+    let x = docx::write(&d);
+    let doc_xml = part(&x, "word/document.xml");
+    assert!(doc_xml.contains("<w:keepNext/><w:keepLines/>"), "{doc_xml}");
+    assert!(doc_xml.contains("<w:widowControl w:val=\"0\"/>") && doc_xml.contains("<w:keepNext w:val=\"0\"/>"));
+    let styles = part(&x, "word/styles.xml");
+    assert!(styles.contains("w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/>"), "{styles}");
+    // Normal turns nothing on: Word's own default for widow control stays as it was for files the app saved before.
+    assert!(!styles.contains("<w:widowControl"));
+    let back = docx::read(&x, false, false).unwrap();
+    assert_eq!(effective(&back), effective(&d));
+    assert_eq!(effective(&d), vec![(true, true, false), (true, true, true), (false, false, false), (false, true, false), (false, false, false)]);
+    let own: Vec<_> = back.paras.iter().map(|p| (p.keep_next, p.keep_lines, p.widow)).collect();
+    assert_eq!(own, d.paras.iter().map(|p| (p.keep_next, p.keep_lines, p.widow)).collect::<Vec<_>>());
+}
+
+#[test]
+fn docx_reads_pagination_from_word_styles_and_doc_defaults() {
+    let base = docx::write(&Doc::new(vec![Para::text_para(PStyle::Body, "x")], Looks::default_looks()));
+    let styles = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+<w:docDefaults><w:pPrDefault><w:pPr><w:widowControl/></w:pPr></w:pPrDefault></w:docDefaults>\
+<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:keepNext/><w:keepLines/></w:pPr></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Loose\"><w:name w:val=\"Loose\"/><w:basedOn w:val=\"Heading1\"/><w:pPr><w:keepNext w:val=\"false\"/><w:widowControl w:val=\"0\"/></w:pPr></w:style>\
+</w:styles>"
+        .to_string();
+    let doc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>\
+<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Head</w:t></w:r></w:p>\
+<w:p><w:r><w:t>Body</w:t></w:r></w:p>\
+<w:p><w:pPr><w:pStyle w:val=\"Loose\"/></w:pPr><w:r><w:t>Loose</w:t></w:r></w:p>\
+<w:p><w:pPr><w:keepLines/><w:widowControl w:val=\"0\"/></w:pPr><w:r><w:t>Own</w:t></w:r></w:p>\
+</w:body></w:document>"
+        .to_string();
+    let d = docx::read(&with_parts(&base, &[("word/styles.xml", styles), ("word/document.xml", doc)]), false, false).unwrap();
+    assert_eq!(effective(&d), vec![(true, true, true), (false, false, true), (false, true, false), (false, true, false)]);
+    assert_eq!((d.paras[3].keep_lines, d.paras[3].widow, d.paras[3].keep_next), (Some(true), Some(false), None));
+    // Saved and read again, each paragraph paginates the same.
+    assert_eq!(effective(&docx::read(&docx::write(&d), false, false).unwrap()), effective(&d));
+}
+
+#[test]
+fn odt_keeps_pagination() {
+    let d = keep_doc();
+    let o = odt::write(&d);
+    let content = part(&o, "content.xml");
+    assert!(content.contains("fo:keep-with-next=\"always\" fo:keep-together=\"always\" fo:widows=\"2\" fo:orphans=\"2\""), "{content}");
+    assert!(content.contains("fo:widows=\"0\" fo:orphans=\"0\"") && content.contains("fo:keep-with-next=\"auto\""));
+    let styles = part(&o, "styles.xml");
+    assert!(styles.contains("style:name=\"Heading_20_1\"") && styles.contains("fo:keep-with-next=\"always\""), "{styles}");
+    let back = odt::read(&o, false).unwrap();
+    assert_eq!(effective(&back), effective(&d));
+}
+
+#[test]
+fn rtf_keeps_pagination() {
+    let d = keep_doc();
+    let r = rtf::write(&d);
+    let s = String::from_utf8_lossy(&r);
+    assert!(s.contains("\\keepn\\keep\\widctlpar") && s.contains("\\nowidctlpar"), "{s}");
+    // Only what a paragraph sets itself is written: the heading keeps with next by its style, and RTF has no styles here.
+    assert_eq!(s.matches("\\keepn").count(), 1, "{s}");
+    let back = rtf::read(&r).unwrap();
+    assert_eq!(effective(&back)[1], (true, true, true));
+    assert_eq!(effective(&back)[2], (false, false, false));
+}
+
+#[test]
+fn a_style_that_turns_off_what_body_text_turns_on_keeps_it_off() {
+    let mut looks = Looks::default_looks();
+    for (s, l) in looks.by_style.iter_mut() {
+        if *s == PStyle::Body {
+            l.widow = true;
+        }
+    }
+    looks.by_id.push(("Loose".into(), Look { widow: false, keep_next: true, ..Look::default() }));
+    let mut loose = Para::text_para(PStyle::Body, "loose");
+    loose.style_id = Some("Loose".into());
+    let d = Doc::new(vec![Para::text_para(PStyle::Body, "body"), loose, Para::text_para(PStyle::H1, "head")], looks);
+    let want = vec![(false, false, true), (true, false, false), (true, true, false)];
+    assert_eq!(effective(&d), want);
+    assert_eq!(effective(&odt::read(&odt::write(&d), false).unwrap()), want);
+    let x = docx::write(&d);
+    assert!(part(&x, "word/styles.xml").contains("<w:widowControl w:val=\"0\"/>"));
+    assert_eq!(effective(&docx::read(&x, false, false).unwrap()), want);
+}

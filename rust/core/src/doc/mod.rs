@@ -11,6 +11,7 @@ pub mod odt;
 pub mod threads;
 pub mod codepage;
 pub mod rtf;
+pub mod paging;
 
 /// A paragraph style of the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -375,6 +376,11 @@ pub struct Para {
     /// The number of a numbered item that does not count on from the item before (0: it counts on). A list that starts
     /// again at 1 after another list, a list that starts at 5, or a list that goes on after a paragraph between.
     pub start: i32,
+    /// Pagination set on the paragraph itself (None: as its style says, see [`Look`]): on the same page as the next
+    /// paragraph, all lines on one page, and no single first or last line alone on a page (widow and orphan control).
+    pub keep_next: Option<bool>,
+    pub keep_lines: Option<bool>,
+    pub widow: Option<bool>,
 }
 
 impl Default for Para {
@@ -406,6 +412,9 @@ impl Para {
             text_box: None,
             mark: None,
             start: 0,
+            keep_next: None,
+            keep_lines: None,
+            widow: None,
         }
     }
 
@@ -420,6 +429,12 @@ impl Para {
 
     pub fn is_block(&self) -> bool {
         self.image.is_some() || self.table.is_some() || self.text_box.is_some()
+    }
+
+    /// The pagination that applies to the paragraph: its own setting, else its style's (keep with next, keep lines
+    /// together, widow and orphan control).
+    pub fn keeps(&self, look: &Look) -> (bool, bool, bool) {
+        (self.keep_next.unwrap_or(look.keep_next), self.keep_lines.unwrap_or(look.keep_lines), self.widow.unwrap_or(look.widow))
     }
 }
 
@@ -598,6 +613,10 @@ pub struct Look {
     pub align: i32,
     pub rule_below: i32,
     pub contextual: bool,
+    /// Pagination of the style: keep with the next paragraph, keep the lines together, widow and orphan control.
+    pub keep_next: bool,
+    pub keep_lines: bool,
+    pub widow: bool,
 }
 
 impl Default for Look {
@@ -614,6 +633,9 @@ impl Default for Look {
             align: -1,
             rule_below: 0,
             contextual: false,
+            keep_next: false,
+            keep_lines: false,
+            widow: false,
         }
     }
 }
@@ -675,21 +697,23 @@ impl Looks {
     pub fn default_looks() -> Looks {
         let l = Look::default;
         let light = |size: f32| Look { font: "Calibri Light".into(), size_pt: size, ..l() };
+        // Word's heading styles keep with the next paragraph and keep their lines together.
+        let head = || Look { keep_next: true, keep_lines: true, ..l() };
         Looks {
             by_style: vec![
                 (PStyle::Body, l()),
                 (PStyle::Title, Look { after: 0.0, line: 1.0, ..light(28.0) }),
-                (PStyle::H1, Look { color: 0xFF2F5496u32 as i32, before: 12.0, after: 0.0, ..light(16.0) }),
-                (PStyle::H2, Look { color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, ..light(13.0) }),
-                (PStyle::H3, Look { color: 0xFF1F3763u32 as i32, before: 2.0, after: 0.0, ..light(12.0) }),
+                (PStyle::H1, Look { color: 0xFF2F5496u32 as i32, before: 12.0, after: 0.0, keep_next: true, keep_lines: true, ..light(16.0) }),
+                (PStyle::H2, Look { color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, keep_next: true, keep_lines: true, ..light(13.0) }),
+                (PStyle::H3, Look { color: 0xFF1F3763u32 as i32, before: 2.0, after: 0.0, keep_next: true, keep_lines: true, ..light(12.0) }),
                 (PStyle::Subtitle, Look { size_pt: 11.0, color: 0xFF5A5A5Au32 as i32, after: 8.0, ..l() }),
-                (PStyle::H4, Look { font: "Calibri Light".into(), italic: true, color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, ..l() }),
+                (PStyle::H4, Look { font: "Calibri Light".into(), italic: true, color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, ..head() }),
                 (PStyle::Code, Look { font: "Consolas".into(), size_pt: 10.0, after: 0.0, line: 1.0, ..l() }),
                 (PStyle::Quote, Look { italic: true, color: 0xFF404040u32 as i32, before: 10.0, after: 8.0, ..l() }),
                 (PStyle::Bullet, Look { after: 0.0, ..l() }),
                 (PStyle::Number, Look { after: 0.0, ..l() }),
-                (PStyle::H5, Look { font: "Calibri Light".into(), italic: true, color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, ..l() }),
-                (PStyle::H6, Look { font: "Calibri Light".into(), color: 0xFF595959u32 as i32, before: 2.0, after: 0.0, ..l() }),
+                (PStyle::H5, Look { font: "Calibri Light".into(), italic: true, color: 0xFF2F5496u32 as i32, before: 2.0, after: 0.0, ..head() }),
+                (PStyle::H6, Look { font: "Calibri Light".into(), color: 0xFF595959u32 as i32, before: 2.0, after: 0.0, ..head() }),
             ],
             by_id: Vec::new(),
             page: PageSetup::default(),
