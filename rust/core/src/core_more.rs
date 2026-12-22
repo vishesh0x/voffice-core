@@ -14,7 +14,7 @@
 //! (Kotlin `RegexOption.IGNORE_CASE`) does; `String.contains(ignoreCase)` folds per character
 //! with the simple Unicode case mappings, as Kotlin does.
 
-use crate::doc::{lists, notes, PStyle, Run};
+use crate::doc::{endnotes, lists, notes, PStyle, Run};
 use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------- Java/Kotlin text helpers
@@ -926,6 +926,12 @@ fn md_level(line: &str) -> i32 {
 /// `Docx.mdInline`: **bold** / __bold__, *italic* / _italic_, ~~strike~~, `code`, [links](url)
 /// and footnote references become formatted runs.
 pub fn md_inline(s: &str) -> Vec<Run> {
+    md_inline_notes(s, 0)
+}
+
+/// `md_inline`, where an endnote reference `[^e3]` of endnotes 1..=[endnotes] becomes the endnote's mark (ⁱⁱⁱ).
+/// Other `[^e...]` references stay text.
+fn md_inline_notes(s: &str, endnotes: i32) -> Vec<Run> {
     let chars: Vec<char> = s.chars().collect();
     let mut out: Vec<Run> = Vec::new();
     let mut sb = String::new();
@@ -1021,6 +1027,9 @@ pub fn md_inline(s: &str) -> Vec<Run> {
                     k += 1;
                 }
             }
+        } else if let Some((n, len)) = if c == '[' { endnote_ref(&chars, k).filter(|&(n, _)| n >= 1 && n <= endnotes) } else { None } {
+            sb.push_str(&endnotes::sup(n as usize));
+            k += len;
         } else if let Some((n, len)) = if c == '[' { footnote_ref(&chars, k) } else { None } {
             sb.push_str(&notes_sup(n));
             k += len;
@@ -1034,7 +1043,7 @@ pub fn md_inline(s: &str) -> Vec<Run> {
                     let url: String = chars[cl + 2..en].iter().collect();
                     let url = trim_java(&url).to_string();
                     let inner: String = chars[k + 1..cl].iter().collect();
-                    for mut r in md_inline(&inner) {
+                    for mut r in md_inline_notes(&inner, endnotes) {
                         r.link = if url.is_empty() { None } else { Some(url.clone()) };
                         out.push(r);
                     }
@@ -1052,6 +1061,22 @@ pub fn md_inline(s: &str) -> Vec<Run> {
     }
     flush!();
     runs_norm(out)
+}
+
+/// `[^e12]` at [k] (an endnote, as `doc_to_markdown_notes` writes it): the endnote number and its length in characters.
+fn endnote_ref(chars: &[char], k: usize) -> Option<(i32, usize)> {
+    if chars.get(k) != Some(&'[') || chars.get(k + 1) != Some(&'^') || chars.get(k + 2) != Some(&'e') {
+        return None;
+    }
+    let mut j = k + 3;
+    while j < chars.len() && chars[j].is_ascii_digit() {
+        j += 1;
+    }
+    if j == k + 3 || chars.get(j) != Some(&']') {
+        return None;
+    }
+    let n: String = chars[k + 3..j].iter().collect();
+    n.parse::<i32>().ok().map(|n| (n, j + 1 - k))
 }
 
 /// `[^12]` at [k]: the note number and its length in characters.
@@ -1101,7 +1126,30 @@ pub fn text_lines(text: &str) -> Vec<&str> {
 /// `Docx.readText` after decoding: plain text lines (long ones cut, marked joined) or Markdown.
 /// Returns the paragraphs and the footnote texts.
 pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>) {
+    let (paras, footnotes, _) = read_text_doc_notes(text, markdown);
+    (paras, footnotes)
+}
+
+/// `read_text_doc` with the endnotes too: in Markdown an endnote is a footnote with an `e` label (`[^e1]` in the text,
+/// `[^e1]: text` below), as `doc_to_markdown_notes` writes it. A plain text file has no endnotes.
+pub fn read_text_doc_notes(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>, Vec<String>) {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    if !markdown {
+        let (paras, footnotes, _) = read_text_lines(text, false, 0);
+        return (paras, footnotes, Vec::new());
+    }
+    // The references become marks only for endnotes that are defined. Which lines are definitions does not depend on the
+    // references, so a first guess from the lines is checked against the definitions found, and read again if it differs
+    // (an endnote definition inside a code block).
+    let guess = text_lines(text).iter().filter_map(|l| endnote_def(trim_java(l))).map(|(n, _)| n).max().unwrap_or(0);
+    let (paras, footnotes, endnotes) = read_text_lines(text, true, guess);
+    if endnotes.len() as i32 == guess {
+        return (paras, footnotes, endnotes);
+    }
+    read_text_lines(text, true, endnotes.len() as i32)
+}
+
+fn read_text_lines(text: &str, markdown: bool, end_count: i32) -> (Vec<TextPara>, Vec<String>, Vec<String>) {
     let lines = text_lines(text);
     if !markdown {
         let paras = lines
@@ -1116,10 +1164,11 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
                 p
             })
             .collect();
-        return (paras, Vec::new());
+        return (paras, Vec::new(), Vec::new());
     }
     let mut out: Vec<TextPara> = Vec::new();
     let mut defs: HashMap<i32, String> = HashMap::new();
+    let mut end_defs: HashMap<i32, String> = HashMap::new();
     let mut k = 0usize;
     while k < lines.len() {
         let l = lines[k];
@@ -1167,6 +1216,11 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
             k += 1;
             continue;
         }
+        if let Some((n, def)) = endnote_def(trim_java(l)) {
+            end_defs.insert(n, def);
+            k += 1;
+            continue;
+        }
         let t = trimmed_start;
         // Pipe table: a header row, a --- separator row, then body rows.
         if t.starts_with('|') && k + 1 < lines.len() && is_table_separator(lines[k + 1]) {
@@ -1211,7 +1265,7 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
             out.push(TextPara::of(PStyle::Body, vec![Run::plain(trim_java(t))]));
             continue;
         }
-        let para = |style: PStyle, s: &str| TextPara::of(style, md_inline(s));
+        let para = |style: PStyle, s: &str| TextPara::of(style, md_inline_notes(s, end_count));
         let heading = |hashes: usize| -> Option<&str> {
             let pat = "#".repeat(hashes) + " ";
             t.strip_prefix(&pat)
@@ -1288,7 +1342,9 @@ pub fn read_text_doc(text: &str, markdown: bool) -> (Vec<TextPara>, Vec<String>)
         let max = defs.keys().max().copied().unwrap_or(0);
         (1..=max).map(|n| defs.get(&n).cloned().unwrap_or_default()).collect()
     };
-    (out, footnotes)
+    let max = end_defs.keys().max().copied().unwrap_or(0);
+    let endnotes = (1..=max).map(|n| end_defs.get(&n).cloned().unwrap_or_default()).collect();
+    (out, footnotes, endnotes)
 }
 
 /// Adds a Markdown paragraph; a body or code paragraph longer than [TEXT_LINE_CUT] is cut into joined pieces,
@@ -1403,6 +1459,7 @@ fn starts_md_block(l: &str) -> bool {
         || t.starts_with('|')
         || is_numbered_item(t)
         || footnote_def(trim_java(l)).is_some()
+        || endnote_def(trim_java(l)).is_some()
         || is_thematic_break(t)
         || is_link_definition(t)
 }
@@ -1430,6 +1487,11 @@ fn footnote_def(l: &str) -> Option<(i32, String)> {
     // Kotlin toIntOrNull: an overflowing number is not a definition. Notes are kept as a list from 1 to the
     // largest number, so a huge number ([^2000000000]) made that many empty notes and filled the memory.
     num.parse::<i32>().ok().filter(|&n| n <= MAX_MD_NOTE).map(|n| (n, rest.to_string()))
+}
+
+/// `^\[\^e(\d+)]:\s?(.*)$` on an already-trimmed line: an endnote's definition.
+fn endnote_def(l: &str) -> Option<(i32, String)> {
+    footnote_def(&format!("[^{}", l.strip_prefix("[^e")?))
 }
 
 /// A table's separator row: cells of `---`, `:--`, `:-:` or `--:` (one dash is enough, as in GitHub's tables).
@@ -1476,6 +1538,12 @@ fn accepted_runs(runs: &[Run]) -> Vec<Run> {
 
 /// `Docx.toMarkdown` (the model with tracked changes accepted, as the Kotlin code did first).
 pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
+    doc_to_markdown_notes(paras, footnotes, &[])
+}
+
+/// `doc_to_markdown` with endnotes: an endnote mark (ⁱⁱ) is written as a footnote reference with an `e` label (`[^e2]`),
+/// and the endnotes' definitions (`[^e2]: text`) come after the footnotes'. With no endnotes the text is as before.
+pub fn doc_to_markdown_notes(paras: &[TextPara], footnotes: &[String], endnotes: &[String]) -> String {
     let joined = join_cut(paras);
     let paras = joined.as_slice();
     let kept: Vec<usize> = (0..paras.len()).filter(|&i| !paras[i].has_image).collect();
@@ -1615,6 +1683,11 @@ pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
             .into_iter()
             .map(|(t, note)| if note == 0 { t } else { format!("[^{note}]") })
             .collect();
+        let txt: String = if endnotes.is_empty() {
+            txt
+        } else {
+            endnotes::split(&txt, endnotes.len()).into_iter().map(|(t, n)| if n == 0 { t } else { format!("[^e{n}]") }).collect()
+        };
         let style = PStyle::from_index(p.style.clamp(0, 12) as u8);
         // A line break inside a paragraph: each later line is escaped like a first line (so it does not start a
         // heading, a list or a setext underline) and, in a quote, gets its "> " again.
@@ -1656,6 +1729,10 @@ pub fn doc_to_markdown(paras: &[TextPara], footnotes: &[String]) -> String {
     for (i, t) in footnotes.iter().enumerate() {
         sb.push_str(if i == 0 { "\n\n" } else { "\n" });
         sb.push_str(&format!("[^{}]: {t}", i + 1));
+    }
+    for (i, t) in endnotes.iter().enumerate() {
+        sb.push_str(if i == 0 { "\n\n" } else { "\n" });
+        sb.push_str(&format!("[^e{}]: {t}", i + 1));
     }
     sb.push('\n');
     sb

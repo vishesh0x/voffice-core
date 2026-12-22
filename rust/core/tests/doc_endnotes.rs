@@ -198,3 +198,76 @@ fn rtf_keeps_endnotes_whose_mark_is_gone() {
     assert_eq!(back.paras[0].text(), format!("Only{}", endnotes::sup(1)));
     assert_eq!(back.paras.last().unwrap().text(), endnotes::sup(2));
 }
+
+// ---------------------------------------------------------------- Markdown
+
+use documents_core::core_more::{doc_to_markdown, doc_to_markdown_notes, read_text_doc, read_text_doc_notes, TextPara};
+
+/// A heading, a footnote and endnotes in a paragraph (one in bold, and text that looks like a reference), in a list item,
+/// a table cell and a code block.
+fn md_paras() -> Vec<TextPara> {
+    let p = |style: PStyle, runs: Vec<Run>| TextPara { style: style.index() as i32, runs, ..Default::default() };
+    let bold = Run { b: true, ..Run::plain(format!("bold{}", endnotes::sup(2))) };
+    vec![
+        p(PStyle::H1, vec![Run::plain("Title")]),
+        p(PStyle::Body, vec![Run::plain(format!("Foot{} and end{}, ", notes::sup(1), endnotes::sup(1))), bold, Run::plain(" literal [^e1] text.")]),
+        p(PStyle::Bullet, vec![Run::plain(format!("item {}", endnotes::sup(3)))]),
+        TextPara { table: vec![vec![format!("cell{}", endnotes::sup(4)), "b".into()]], ..Default::default() },
+        p(PStyle::Code, vec![Run::plain(format!("code{}", endnotes::sup(1)))]),
+    ]
+}
+
+fn md_text(p: &TextPara) -> String {
+    if !p.table.is_empty() {
+        return p.table[0][0].clone();
+    }
+    p.runs.iter().map(|r| r.text.as_str()).collect()
+}
+
+fn four() -> Vec<String> {
+    vec!["One".into(), "Two".into(), "Three".into(), "Four".into()]
+}
+
+#[test]
+fn markdown_keeps_endnotes_apart_from_footnotes() {
+    let f = vec!["A footnote.".to_string()];
+    let md = doc_to_markdown_notes(&md_paras(), &f, &four());
+    assert!(md.contains("Foot[^1] and end[^e1], **bold[^e2]** literal \\[^e1] text."), "{md}");
+    assert!(md.contains("- item [^e3]"), "{md}");
+    assert!(md.ends_with("[^1]: A footnote.\n\n[^e1]: One\n[^e2]: Two\n[^e3]: Three\n[^e4]: Four\n"), "{md}");
+    let (paras, footnotes, endnotes) = read_text_doc_notes(&md, true);
+    assert_eq!(footnotes, f);
+    assert_eq!(endnotes, four());
+    let want: Vec<String> = md_paras().iter().map(md_text).collect();
+    assert_eq!(paras.iter().map(md_text).collect::<Vec<_>>(), want);
+    assert!(paras[1].runs.iter().any(|r| r.b && r.text == format!("bold{}", endnotes::sup(2))));
+    assert_eq!(doc_to_markdown_notes(&paras, &footnotes, &endnotes), md);
+    // The two-value reader still gives the paragraphs and footnotes.
+    assert_eq!(read_text_doc(&md, true).1, f);
+}
+
+#[test]
+fn markdown_without_endnotes_is_written_as_before() {
+    let f = vec!["A footnote.".to_string()];
+    let want = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/md-without-endnotes.md")).unwrap();
+    assert_eq!(doc_to_markdown_notes(&md_paras(), &f, &[]), want);
+    assert_eq!(doc_to_markdown(&md_paras(), &f), want);
+    let (paras, _, endnotes) = read_text_doc_notes(&want, true);
+    assert!(endnotes.is_empty());
+    assert_eq!(paras[1].runs.iter().map(|r| r.text.as_str()).collect::<String>(), format!("Foot{} and end{}, bold{} literal [^e1] text.", notes::sup(1), endnotes::sup(1), endnotes::sup(2)));
+}
+
+#[test]
+fn markdown_endnote_labels_need_a_definition() {
+    // A reference with no definition stays text; a definition in a code block is code, not an endnote.
+    let (paras, _, endnotes) = read_text_doc_notes("A[^e1] B[^e2] C[^e9]\n\n```\n[^e9]: code\n```\n\n[^e2]: Two\n", true);
+    assert_eq!(endnotes, ["", "Two"]);
+    assert_eq!(md_text(&paras[0]), format!("A{} B{} C[^e9]", endnotes::sup(1), endnotes::sup(2)));
+    assert_eq!(md_text(&paras[1]), "[^e9]: code");
+    // A definition ends the paragraph before it, as a footnote's does.
+    let (paras, _, endnotes) = read_text_doc_notes("Text[^e1]\n[^e1]: Note\n", true);
+    assert_eq!(endnotes, ["Note"]);
+    assert_eq!(paras.len(), 1);
+    // A plain text file has no endnotes.
+    assert!(read_text_doc_notes("x[^e1]\n[^e1]: y", false).2.is_empty());
+}

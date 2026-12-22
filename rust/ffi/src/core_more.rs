@@ -361,17 +361,21 @@ fn para_rec(p: &cm::TextPara) -> TextParaRec {
 pub struct TextDocResult {
     pub paras: Vec<TextParaRec>,
     pub footnotes: Vec<String>,
+    /// Endnote texts (Markdown `[^e1]` references and `[^e1]: text` definitions); none for plain text.
+    #[uniffi(default = [])]
+    pub endnotes: Vec<String>,
 }
 
 #[uniffi::export]
 pub fn read_text_doc(text: String, markdown: bool) -> TextDocResult {
-    let (paras, footnotes) = cm::read_text_doc(&text, markdown);
-    TextDocResult { paras: paras.iter().map(para_rec).collect(), footnotes }
+    let (paras, footnotes, endnotes) = cm::read_text_doc_notes(&text, markdown);
+    TextDocResult { paras: paras.iter().map(para_rec).collect(), footnotes, endnotes }
 }
-#[uniffi::export]
-pub fn doc_to_markdown(paras: Vec<TextParaRec>, footnotes: Vec<String>) -> String {
+/// The document as Markdown; endnote marks (ⁱ, ⁱⁱ...) are written as `[^e1]`, `[^e2]` references.
+#[uniffi::export(default(endnotes = []))]
+pub fn doc_to_markdown(paras: Vec<TextParaRec>, footnotes: Vec<String>, endnotes: Vec<String>) -> String {
     let paras: Vec<cm::TextPara> = paras.iter().map(para_of).collect();
-    cm::doc_to_markdown(&paras, &footnotes)
+    cm::doc_to_markdown_notes(&paras, &footnotes, &endnotes)
 }
 #[uniffi::export]
 pub fn doc_to_plain(paras: Vec<TextParaRec>, footnotes: Vec<String>) -> String {
