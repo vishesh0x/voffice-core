@@ -505,6 +505,10 @@ impl Sheet {
         if r as u64 + g.rows as u64 > 1_048_576 || c as u64 + g.cols as u64 > 16_384 {
             return Val::Err("#SPILL!".into());
         }
+        // Each covered cell is looked at and noted: that is work of the size of the array too.
+        if !crate::parser::work_charge(g.rows as u64 * g.cols as u64) {
+            return Val::Err("#CALC!".into());
+        }
         {
             let spills = self.spills.borrow();
             for i in 0..g.rows as u32 {
@@ -577,7 +581,10 @@ impl Sheet {
             }
             self.evaluating.borrow_mut().insert((r, c));
             DEPTH.with(|x| x.set(d + 1));
+            let refused = crate::parser::work_refused();
             let out = crate::stack::guarded(|| Parser::at(f, self, book, r, c).run());
+            // A range or array this formula needed was past the recalculation's limit: its value is not known.
+            let out = if crate::parser::work_refused() != refused { Err("#CALC!".to_string()) } else { out };
             DEPTH.with(|x| x.set(d));
             self.evaluating.borrow_mut().remove(&(r, c));
             let v = match out {
@@ -587,7 +594,7 @@ impl Sheet {
                 Err(code) => Val::Err(code),
             };
             let v = match (&v, self.saved_values.get(&(r, c))) {
-                (Val::Err(code), Some(saved)) if matches!(code.as_str(), "#NAME?" | "#ERR!" | "#REF!") => Val::from_value(saved.clone()),
+                (Val::Err(code), Some(saved)) if matches!(code.as_str(), "#NAME?" | "#ERR!" | "#REF!" | "#CALC!") => Val::from_value(saved.clone()),
                 _ => v,
             };
             self.memo.borrow_mut().insert((r, c), v.clone());
@@ -619,6 +626,8 @@ impl Sheet {
     /// evaluated once more with the arrays known (at most three rounds).
     fn warm_up(&self, book: Option<&[Sheet]>) {
         self.warm.set(true);
+        // One limit for the whole recalculation (see parser::WORK_BUDGET), so the time it takes has a bound.
+        let _work = crate::parser::work_begin();
         let mut keys: Vec<(u32, u32)> = self.cells.iter().filter(|(_, v)| v.starts_with('=')).map(|(&k, _)| k).collect();
         keys.sort_unstable();
         for round in 0..3 {

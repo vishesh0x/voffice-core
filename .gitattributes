@@ -14,3 +14,4 @@
 *.doc binary
 *.ppt binary
 *.xls binary
+fuzz-*.csv binary

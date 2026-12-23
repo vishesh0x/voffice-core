@@ -758,3 +758,81 @@ fn r1c1_formulas() {
     assert_eq!(r1c1_to_a1("=\"RC\"&ROUND(R2C3,0)", 0, 0).unwrap(), "=\"RC\"&ROUND($C$2,0)");
     assert_eq!(r1c1_to_a1("=R[-5]C", 0, 0), None);
 }
+
+/// The text fuzz target timed out on this 4 KB file (CI, December 2026): read as CSV, its lines such as `=n:inl="white")`
+/// are formulas over whole columns N to INL, 1.6 million cells each, and saving it as CSV took 2 s (more than 10 s in the
+/// fuzz build). Now each compared cell costs no copies, and one recalculation has a limit on the cells it uses.
+#[test]
+fn fuzz_text_timeout_file_saves_quickly() {
+    let data = include_bytes!("fixtures/fuzz-text-timeout-d632ed7b.csv");
+    let text = String::from_utf8_lossy(data);
+    let t = std::time::Instant::now();
+    let sh = csv::read(&text);
+    let out = csv::write(&sh);
+    let took = t.elapsed();
+    // A debug build is about 10 times slower than the release build, where this takes well under 1 s.
+    assert!(took < std::time::Duration::from_secs(20), "the CSV save took {took:?}");
+    assert!(!out.is_empty());
+    assert_eq!(sh.display(3, 0), "#REF!"); // =n:inou0$48...: not a reference
+    assert_eq!(sh.display(38, 0), "#ERR!"); // =n:inl="white"): the ")" has no "("
+    assert_eq!(sh.display(0, 0), "import io");
+}
+
+/// One recalculation may use 10 million cells of big ranges and arrays (65,536 cells or more each). A formula that needs a
+/// big range past it is #CALC!, the formulas before it keep their values, formulas with no range or a small range still
+/// calculate, and a change starts again with the full limit.
+#[test]
+fn recalculation_has_a_cell_limit() {
+    let mut s = Sheet::new();
+    s.set(0, 1, "x");
+    // B1:CW20000 is 100 x 20,000 = 2 million cells: five of them use the whole limit.
+    for r in 1..=7u32 {
+        s.set(r, 0, "=COUNTA(B1:CW20000)");
+    }
+    s.set(8, 0, "=1+1");
+    s.set(9, 0, "=COUNTA(B1:B60000)");
+    let t = std::time::Instant::now();
+    for r in 1..=5u32 {
+        assert_eq!(s.value(r, 0), Value::Number(1.0), "row {r}");
+    }
+    assert_eq!(s.value(6, 0), Value::Error("#CALC!".into()));
+    assert_eq!(s.value(7, 0), Value::Error("#CALC!".into()));
+    assert_eq!(s.value(8, 0), Value::Number(2.0));
+    assert_eq!(s.value(9, 0), Value::Number(1.0));
+    assert!(t.elapsed() < std::time::Duration::from_secs(30), "took {:?}", t.elapsed());
+    // A change starts a new recalculation with the full limit.
+    s.set(7, 0, "=COUNTA(B1:CW20000)");
+    assert_eq!(s.value(1, 0), Value::Number(1.0));
+    assert_eq!(s.value(6, 0), Value::Error("#CALC!".into()));
+    // A formula that refers to one that was past the limit is not known either.
+    let mut s = Sheet::new();
+    for r in 0..6u32 {
+        s.set(r, 0, "=COUNTA(B1:CW20000)");
+    }
+    s.set(6, 0, "=A6+1");
+    assert_eq!(s.value(5, 0), Value::Error("#CALC!".into()));
+    assert_eq!(s.value(6, 0), Value::Error("#CALC!".into()));
+}
+
+/// A range compared with a value, element by element: an empty cell is "" next to text and 0 next to a number; text
+/// compares without case, in ASCII and in other letters.
+#[test]
+fn range_compared_with_a_value() {
+    let mut s = Sheet::new();
+    s.set(0, 0, "ABC");
+    s.set(2, 0, "Äb");
+    s.set(3, 0, "5");
+    s.set(0, 1, "=A1:A4=\"abc\"");
+    s.set(0, 2, "=A1:A4=\"\"");
+    s.set(0, 3, "=A1:A4=\"äB\"");
+    s.set(0, 4, "=A1:A4<\"b\"");
+    s.set(0, 5, "=A1:A4=0");
+    let col = |c: u32| (0..4u32).map(|r| s.value(r, c)).collect::<Vec<_>>();
+    let b = Value::Bool;
+    assert_eq!(col(1), vec![b(true), b(false), b(false), b(false)]);
+    assert_eq!(col(2), vec![b(false), b(true), b(false), b(false)]);
+    assert_eq!(col(3), vec![b(false), b(false), b(true), b(false)]);
+    // "ABC" < "b"; "" < "b"; "äb" > "b"; a number sorts before text.
+    assert_eq!(col(4), vec![b(true), b(true), b(false), b(true)]);
+    assert_eq!(col(5), vec![b(false), b(true), b(false), b(false)]);
+}

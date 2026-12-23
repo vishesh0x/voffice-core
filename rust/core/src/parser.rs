@@ -4,7 +4,71 @@ use crate::numfmt;
 use crate::refs::parse_ref;
 use crate::sheet::Sheet;
 use crate::value::{parse_number, Value};
+use std::cell::Cell;
 use std::cmp::Ordering;
+
+/// How many cells one recalculation of a sheet may read from big ranges, make in big arrays and spill. Each range or array
+/// costs its size, also where it is empty, so a few short formulas such as `=N:INL="x"` (1.6 million cells each) could keep
+/// the app busy for seconds, and a file of many such lines for minutes. Past the limit, a formula that needs another big
+/// range or array is `#CALC!`, as Excel shows when a calculation is past its limits; the other formulas keep their values.
+pub(crate) const WORK_BUDGET: u64 = 10_000_000;
+
+/// Ranges and arrays smaller than this do not count against [WORK_BUDGET]: a sheet of ordinary formulas (running totals,
+/// SUMIF over the data's columns) uses many of them, and they cost little each.
+pub(crate) const WORK_FREE: u64 = 65_536;
+
+thread_local! {
+    /// Cells that this recalculation can still use; u64::MAX outside a recalculation (no limit).
+    static WORK_LEFT: Cell<u64> = const { Cell::new(u64::MAX) };
+    /// How many times a range or an array was refused because the limit was used up.
+    static WORK_REFUSED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Uses `n` cells of the recalculation's limit (nothing when `n` is below [WORK_FREE]); false when that is more than is left.
+pub(crate) fn work_charge(n: u64) -> bool {
+    if n < WORK_FREE {
+        return true;
+    }
+    WORK_LEFT.with(|w| {
+        let left = w.get();
+        if left == u64::MAX || n <= left {
+            if left != u64::MAX {
+                w.set(left - n);
+            }
+            true
+        } else {
+            w.set(0);
+            WORK_REFUSED.with(|x| x.set(x.get() + 1));
+            false
+        }
+    })
+}
+
+/// The count of refusals so far: when it changes while a formula runs, that formula did not get all it needed.
+pub(crate) fn work_refused() -> u64 {
+    WORK_REFUSED.with(Cell::get)
+}
+
+/// Starts a recalculation with the full limit, or keeps the limit of the recalculation that is already running. The old
+/// limit comes back when the guard is dropped, also when the recalculation panics (the FFI edge catches panics, and the
+/// thread must not keep a used-up limit).
+pub(crate) fn work_begin() -> WorkGuard {
+    WorkGuard(WORK_LEFT.with(|w| {
+        let old = w.get();
+        if old == u64::MAX {
+            w.set(WORK_BUDGET);
+        }
+        old
+    }))
+}
+
+pub(crate) struct WorkGuard(u64);
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        WORK_LEFT.with(|w| w.set(self.0));
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum Val {
@@ -62,7 +126,11 @@ impl Grid {
         self.rows == 1 || self.cols == 1
     }
     /// A grid of `rows` x `cols` filled by `f(r, c)`.
+    /// Past the recalculation's limit ([work_charge]) it is one `#CALC!` and `f` does not run.
     pub(crate) fn build(rows: usize, cols: usize, mut f: impl FnMut(usize, usize) -> Val) -> Grid {
+        if !work_charge(rows as u64 * cols as u64) {
+            return Grid { rows: 1, cols: 1, cells: vec![Some(Val::Err("#CALC!".into()))] };
+        }
         let mut cells = Vec::with_capacity(rows * cols);
         for r in 0..rows {
             for c in 0..cols {
@@ -107,10 +175,31 @@ pub(crate) fn spread_size(vals: &[&Val]) -> Option<(usize, usize)> {
 pub(crate) fn lift2(a: &Val, b: &Val, f: &dyn Fn(&Val, &Val) -> R<Val>) -> R<Val> {
     match spread_size(&[a, b]) {
         None => f(a, b),
-        Some((rows, cols)) => Ok(Val::Grid(Grid::build(rows, cols, |r, c| {
-            let (x, y) = (spread(a, r, c), spread(b, r, c));
-            f(&x, &y).unwrap_or_else(Val::Err)
-        }))),
+        Some((rows, cols)) => {
+            // The elements are borrowed, not cloned: a range compared with one text ("=A:Z=\"x\"") would otherwise copy that
+            // text once per cell, which made a 1.6 million cell comparison take 0.4 s.
+            let (blank, na) = (Val::Blank, Val::Err("#N/A".into()));
+            Ok(Val::Grid(Grid::build(rows, cols, |r, c| {
+                let (x, y) = (spread_ref(a, r, c, &blank, &na), spread_ref(b, r, c, &blank, &na));
+                f(x, y).unwrap_or_else(Val::Err)
+            })))
+        }
+    }
+}
+
+/// [spread] without a copy: `blank` stands for an empty cell and `na` for a place outside a bigger grid.
+fn spread_ref<'v>(v: &'v Val, r: usize, c: usize, blank: &'v Val, na: &'v Val) -> &'v Val {
+    match v {
+        Val::Grid(g) => {
+            let rr = if g.rows == 1 { 0 } else { r };
+            let cc = if g.cols == 1 { 0 } else { c };
+            if rr >= g.rows || cc >= g.cols {
+                na
+            } else {
+                g.at(rr, cc).as_ref().unwrap_or(blank)
+            }
+        }
+        x => x,
     }
 }
 
@@ -277,6 +366,9 @@ impl<'a> Parser<'a> {
         if rows as u64 * cols as u64 > MAX_RANGE {
             return err("#REF!");
         }
+        if !work_charge(rows as u64 * cols as u64) {
+            return err("#CALC!");
+        }
         let mut cells = Vec::with_capacity(rows * cols);
         for r in a.r1..=a.r2 {
             for c in a.c1..=a.c2 {
@@ -343,15 +435,18 @@ impl<'a> Parser<'a> {
     /// a = b, a < b... as formulas compare: an empty cell is 0 next to a number, FALSE next to TRUE / FALSE and "" next to text;
     /// numbers sort before text and text before TRUE / FALSE; text without case. Same as Kotlin.
     pub(crate) fn compare(l: &Val, r: &Val, op: &str) -> R<Val> {
-        let side = |v: &Val, o: &Val| -> Val {
+        // Borrowed, not cloned: this runs once per cell when a range is compared.
+        fn side<'v>(v: &'v Val, o: &Val) -> std::borrow::Cow<'v, Val> {
+            use std::borrow::Cow;
             match (v, o) {
-                (Val::Blank, Val::Num(_)) => Val::Num(0.0),
-                (Val::Blank, Val::Bool(_)) => Val::Bool(false),
-                (Val::Blank, _) => Val::Text(String::new()),
-                _ => v.clone(),
+                (Val::Blank, Val::Num(_)) => Cow::Owned(Val::Num(0.0)),
+                (Val::Blank, Val::Bool(_)) => Cow::Owned(Val::Bool(false)),
+                (Val::Blank, _) => Cow::Owned(Val::Text(String::new())),
+                _ => Cow::Borrowed(v),
             }
-        };
+        }
         let (a, b) = (side(l, r), side(r, l));
+        let (a, b) = (a.as_ref(), b.as_ref());
         let rank = |v: &Val| -> R<u8> {
             match v {
                 Val::Num(_) => Ok(0),
@@ -361,12 +456,16 @@ impl<'a> Parser<'a> {
                 _ => Ok(1),
             }
         };
-        let (ra, rb) = (rank(&a)?, rank(&b)?);
-        let c = match (&a, &b) {
+        let (ra, rb) = (rank(a)?, rank(b)?);
+        let c = match (a, b) {
             _ if ra != rb => ra.cmp(&rb),
             (Val::Num(x), Val::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
             (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
-            _ => Self::text(&a)?.to_lowercase().cmp(&Self::text(&b)?.to_lowercase()),
+            // ASCII text needs no lower-case copies (the same order as to_lowercase gives).
+            (Val::Text(x), Val::Text(y)) if x.is_ascii() && y.is_ascii() => {
+                x.bytes().map(|b| b.to_ascii_lowercase()).cmp(y.bytes().map(|b| b.to_ascii_lowercase()))
+            }
+            _ => Self::text(a)?.to_lowercase().cmp(&Self::text(b)?.to_lowercase()),
         };
         Ok(Val::Bool(match op {
             "=" => c == Ordering::Equal,
