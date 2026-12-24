@@ -1,6 +1,6 @@
 //! AcroForm fields: reading, filling (with drawn appearances) and flattening.
 
-use crate::pdf::{deref, f2, literal, load, overlay_doc, save, text_string, Overlay};
+use crate::pdf::{PageView, deref, f2, literal, load, overlay_doc, save, text_string, Overlay};
 use crate::pdf_text::{CP1252_HIGH, HELVETICA};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use std::collections::{BTreeMap, BTreeSet};
@@ -261,6 +261,36 @@ fn widget_pages(doc: &Document) -> BTreeMap<ObjectId, usize> {
         }
     }
     map
+}
+
+/// A box of a form field on a page. A field with radio buttons has one for each button.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Widget {
+    /// The name of its field, as in [`FormField::name`].
+    pub field: String,
+    pub page: usize,
+    /// On the page as shown: left, top, right, bottom (0..1, origin top left).
+    pub rect: (f32, f32, f32, f32),
+    /// The value that a check box or a radio button gives when it is on.
+    pub on: String,
+}
+
+/// Where the fields are on the pages, in the order of the fields.
+pub fn widgets(bytes: &[u8]) -> Result<Vec<Widget>, String> {
+    let doc = load(bytes)?;
+    let pages = widget_pages(&doc);
+    let views: Vec<PageView> = doc.get_pages().values().map(|id| crate::pdf::flat_page(&doc, *id).map(|p| PageView::of(&doc, &p)).unwrap_or(PageView { x0: 0.0, y0: 0.0, w: 595.0, h: 842.0, rot: 0 })).collect();
+    let mut out = Vec::new();
+    for n in nodes(&doc).iter().filter(|n| kind_of(n).is_some() && !n.name.is_empty()) {
+        for w in &n.widgets {
+            let (Some(page), Ok(d)) = (pages.get(w).copied(), doc.get_dictionary(*w)) else { continue };
+            let (Some(r), Some(view)) = (rect_of(&doc, d), views.get(page)) else { continue };
+            let (a, b) = (view.shown(r.0, r.1), view.shown(r.2, r.3));
+            let on = on_states(&doc, *w).into_iter().next().unwrap_or_default();
+            out.push(Widget { field: n.name.clone(), page, rect: (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)), on });
+        }
+    }
+    Ok(out)
 }
 
 /// The fillable fields of a document (text, check boxes, radio buttons, choices).

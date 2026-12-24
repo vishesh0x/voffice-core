@@ -56,6 +56,11 @@ impl DeckFile {
         Ok(f)
     }
 
+    /// The same presentation again, for a save while the first one stays open for edits.
+    pub fn copy(&self) -> DeckFile {
+        DeckFile { editor: self.editor.copy(), package: self.package }
+    }
+
     pub fn editor(&mut self) -> &mut dyn DeckEditor {
         self.editor.as_mut()
     }

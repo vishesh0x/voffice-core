@@ -2,6 +2,7 @@
 //! step can be tested, and all apps edit in the same way.
 
 pub mod deck;
+pub mod pdf;
 pub mod place;
 pub mod sheet;
 pub mod text;

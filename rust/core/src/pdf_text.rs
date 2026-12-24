@@ -97,7 +97,8 @@ impl PageText {
         rows
     }
 
-    fn line_boxes(&self, from: usize, to: usize) -> Vec<Rect> {
+    /// The boxes of the characters `from..to`, one for each line.
+    pub fn line_boxes(&self, from: usize, to: usize) -> Vec<Rect> {
         let mut out: Vec<Rect> = Vec::new();
         let mut cur: Option<Rect> = None;
         for (c, b) in &self.chars[from..to] {
