@@ -5,10 +5,17 @@ use super::*;
 
 impl OdpDoc {
     pub(super) fn deck_impl(&mut self) -> Deck {
+        self.read_slides(None)
+    }
+
+    /// All slides, or a deck with only slide `one`.
+    pub(super) fn read_slides(&mut self, one: Option<usize>) -> Deck {
         let pages: Vec<(Option<Vec<usize>>, Node)> = self
             .page_slots()
             .into_iter()
-            .map(|slot| {
+            .enumerate()
+            .filter(|x| one.is_none_or(|k| k == x.0))
+            .map(|(_, slot)| {
                 let mut p = self.holder_path.clone();
                 p.push(slot);
                 let node = node_at(&self.root, &p).cloned().unwrap_or_else(|| Node::new("draw:page", &[]));
@@ -16,9 +23,16 @@ impl OdpDoc {
             })
             .collect();
         let page_refs: Vec<(Option<Vec<usize>>, &Node)> = pages.iter().map(|(p, n)| (p.clone(), n)).collect();
-        let (mut deck, refs) = odp_deck(&self.entries, &self.root, &page_refs);
+        let (mut deck, refs) = odp_deck(&self.entries, &self.root, &page_refs, self.exact);
         // Register the paragraph paths under fresh ref_ids for this reading.
-        let offset = self.refs.len() as i64;
+        // The oldest ones go when an editor reads its slides again and again: the ones in use are the newest.
+        const KEEP: usize = 200_000;
+        if self.refs.len() > 2 * KEEP {
+            let gone = self.refs.len() - KEEP;
+            self.refs.drain(..gone);
+            self.refs_from += gone as i64;
+        }
+        let offset = self.refs_from + self.refs.len() as i64;
         self.refs.extend(refs);
         if offset > 0 {
             for slide in &mut deck.slides {
@@ -161,6 +175,63 @@ impl OdpDoc {
         true
     }
 
+    /// A new text style: the one named `base` with the changes. Gives its name.
+    pub(super) fn letter_style(&mut self, base: Option<&str>, f: &LineFmt) -> String {
+        let mut a: Vec<(String, String)> = base
+            .and_then(|name| self.style_node(Some(name)))
+            .and_then(|st| st.child("style:text-properties"))
+            .map(|tp| tp.attrs.clone())
+            .unwrap_or_default();
+        let set = |a: &mut Vec<(String, String)>, k: &str, v: &str| {
+            if let Some(slot) = a.iter_mut().find(|(n, _)| n == k) {
+                slot.1 = v.to_string();
+            } else {
+                a.push((k.to_string(), v.to_string()));
+            }
+        };
+        if let Some(v) = f.bold {
+            for k in ["fo:font-weight", "style:font-weight-asian", "style:font-weight-complex"] {
+                set(&mut a, k, if v { "bold" } else { "normal" });
+            }
+        }
+        if let Some(v) = f.italic {
+            for k in ["fo:font-style", "style:font-style-asian", "style:font-style-complex"] {
+                set(&mut a, k, if v { "italic" } else { "normal" });
+            }
+        }
+        if let Some(v) = f.underline {
+            set(&mut a, "style:text-underline-style", if v { "solid" } else { "none" });
+            if v {
+                set(&mut a, "style:text-underline-width", "auto");
+                set(&mut a, "style:text-underline-color", "font-color");
+            }
+        }
+        if let Some(v) = f.size_pt {
+            set(&mut a, "fo:font-size", &format!("{v:.1}pt"));
+        }
+        if let Some(v) = f.color {
+            set(&mut a, "fo:color", &hex(v));
+        }
+        if let Some(v) = &f.font {
+            // a named font face (style:font-name) would win over fo:font-family, so it goes
+            a.retain(|(k, _)| !matches!(k.as_str(), "style:font-name" | "style:font-name-asian" | "style:font-name-complex"));
+            let fam = if v.contains(' ') { format!("'{v}'") } else { v.clone() };
+            set(&mut a, "fo:font-family", &fam);
+            set(&mut a, "style:font-family-complex", &fam);
+        }
+        let name = self.fresh_style("VofT");
+        let mut st = Node::new("style:style", &[("style:name", &name), ("style:family", "text")]);
+        let mut tp = Node::new("style:text-properties", &[]);
+        tp.attrs = a;
+        st.add(tp);
+        if let Some(path) = self.styles_path() {
+            if let Some(styles) = node_at_mut(&mut self.root, &path) {
+                styles.add(st);
+            }
+        }
+        name
+    }
+
     pub(super) fn format_line_impl(&mut self, ref_id: i64, f: &LineFmt) {
         let Some(path) = self.ref_path(ref_id) else { return };
         let Some(node) = node_at(&self.root, &path).cloned() else { return };
@@ -206,59 +277,7 @@ impl OdpDoc {
                 }
             };
             let span_style = node_at(&self.root, &span_path).and_then(|s| s.attr("text:style-name")).map(|s| s.to_string());
-            let mut a: Vec<(String, String)> = span_style
-                .as_deref()
-                .and_then(|name| self.style_node(Some(name)))
-                .and_then(|st| st.child("style:text-properties"))
-                .map(|tp| tp.attrs.clone())
-                .unwrap_or_default();
-            let set = |a: &mut Vec<(String, String)>, k: &str, v: &str| {
-                if let Some(slot) = a.iter_mut().find(|(n, _)| n == k) {
-                    slot.1 = v.to_string();
-                } else {
-                    a.push((k.to_string(), v.to_string()));
-                }
-            };
-            if let Some(v) = f.bold {
-                for k in ["fo:font-weight", "style:font-weight-asian", "style:font-weight-complex"] {
-                    set(&mut a, k, if v { "bold" } else { "normal" });
-                }
-            }
-            if let Some(v) = f.italic {
-                for k in ["fo:font-style", "style:font-style-asian", "style:font-style-complex"] {
-                    set(&mut a, k, if v { "italic" } else { "normal" });
-                }
-            }
-            if let Some(v) = f.underline {
-                set(&mut a, "style:text-underline-style", if v { "solid" } else { "none" });
-                if v {
-                    set(&mut a, "style:text-underline-width", "auto");
-                    set(&mut a, "style:text-underline-color", "font-color");
-                }
-            }
-            if let Some(v) = f.size_pt {
-                set(&mut a, "fo:font-size", &format!("{v:.1}pt"));
-            }
-            if let Some(v) = f.color {
-                set(&mut a, "fo:color", &hex(v));
-            }
-            if let Some(v) = &f.font {
-                // a named font face (style:font-name) would win over fo:font-family, so it goes
-                a.retain(|(k, _)| !matches!(k.as_str(), "style:font-name" | "style:font-name-asian" | "style:font-name-complex"));
-                let fam = if v.contains(' ') { format!("'{v}'") } else { v.clone() };
-                set(&mut a, "fo:font-family", &fam);
-                set(&mut a, "style:font-family-complex", &fam);
-            }
-            let name = self.fresh_style("VofT");
-            let mut st = Node::new("style:style", &[("style:name", &name), ("style:family", "text")]);
-            let mut tp = Node::new("style:text-properties", &[]);
-            tp.attrs = a;
-            st.add(tp);
-            if let Some(path) = self.styles_path() {
-                if let Some(styles) = node_at_mut(&mut self.root, &path) {
-                    styles.add(st);
-                }
-            }
+            let name = self.letter_style(span_style.as_deref(), f);
             if let Some(span) = node_at_mut(&mut self.root, &span_path) {
                 span.set_attr("text:style-name", Some(&name));
             }

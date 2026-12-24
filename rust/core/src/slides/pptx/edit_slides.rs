@@ -1,15 +1,197 @@
 //! In-place edits of whole slides: text, order, notes, transitions and animations, backgrounds, theme, size and layout.
 
+use super::super::retext::{cut, retext, Piece};
 use super::*;
 
+/// Whether a change is about letters, and not only about the paragraph.
+fn has_letters(f: &LineFmt) -> bool {
+    f.bold.is_some() || f.italic.is_some() || f.underline.is_some() || f.size_pt.is_some() || f.color.is_some() || f.font.is_some()
+}
+
+fn format_run(r: &mut Node, f: &LineFmt) {
+    if !has_letters(f) {
+        return;
+    }
+    format_props(r.child_or_insert(0, "a:rPr"), f);
+}
+
+/// Changes the letters in an a:rPr or a:endParaRPr.
+fn format_props(rpr: &mut Node, f: &LineFmt) {
+    if rpr.attrs.is_empty() {
+        rpr.set_attr("lang", Some("en-US"));
+    }
+    if let Some(b) = f.bold {
+        rpr.set_attr("b", Some(if b { "1" } else { "0" }));
+    }
+    if let Some(i) = f.italic {
+        rpr.set_attr("i", Some(if i { "1" } else { "0" }));
+    }
+    if let Some(u) = f.underline {
+        rpr.set_attr("u", Some(if u { "sng" } else { "none" }));
+    }
+    if let Some(sz) = f.size_pt {
+        rpr.set_attr("sz", Some(&((sz * 100.0) as i32).to_string()));
+    }
+    if let Some(color) = f.color {
+        rpr.retain_children(|c| !["a:solidFill", "a:noFill", "a:gradFill", "a:pattFill", "a:grpFill"].contains(&c.name.as_str()));
+        let at = if rpr.children.first().is_some_and(|c| c.name == "a:ln") { 1 } else { 0 };
+        let mut fill = Node::new("a:solidFill", &[]);
+        fill.add(Node::new("a:srgbClr", &[("val", &hex(color))]));
+        rpr.insert(at, fill);
+    }
+    if let Some(font) = &f.font {
+        rpr.retain_children(|c| c.name != "a:latin" && c.name != "a:cs");
+        // a:latin comes after the fills and effects, before ea / cs / sym / links
+        let at = rpr
+            .children
+            .iter()
+            .position(|c| ["a:ea", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"].contains(&c.name.as_str()))
+            .unwrap_or(rpr.children.len());
+        rpr.insert(at, Node::new("a:latin", &[("typeface", font)]));
+        rpr.insert(at + 1, Node::new("a:cs", &[("typeface", font)]));
+    }
+}
+
+/// The words of a paragraph as pieces. The properties at its start and end are not pieces.
+fn pieces_of(p: &Node) -> Vec<Piece<Node>> {
+    p.children
+        .iter()
+        .filter(|c| c.name != "a:pPr" && c.name != "a:endParaRPr")
+        .map(|c| match c.name.as_str() {
+            "a:br" => Piece { text: "\n".into(), atom: true, data: c.clone() },
+            "a:r" | "a:fld" => Piece { text: c.child("a:t").map(|t| t.text.clone()).unwrap_or_default(), atom: c.name == "a:fld", data: c.clone() },
+            _ => Piece { text: String::new(), atom: true, data: c.clone() },
+        })
+        .collect()
+}
+
+/// Puts pieces back between the properties of the paragraph.
+fn put_pieces(p: &mut Node, pieces: Vec<Piece<Node>>) {
+    let first = p.child("a:pPr").cloned();
+    let last = p.child("a:endParaRPr").cloned();
+    p.children.clear();
+    p.order.clear();
+    p.text.clear();
+    if let Some(n) = first {
+        p.add(n);
+    }
+    for q in pieces {
+        let mut n = q.data;
+        if !q.atom {
+            set_node_text(n.child_or_add("a:t"), &q.text);
+        }
+        p.add(n);
+    }
+    if let Some(n) = last {
+        p.add(n);
+    }
+}
+
+/// The same properties under another name: a:rPr and a:endParaRPr hold the same things.
+fn renamed(n: &Node, name: &str) -> Node {
+    Node { name: name.into(), ..n.clone() }
+}
+
+fn set_words(p: &mut Node, text: &str) {
+    let old = pieces_of(p);
+    let mut fresh = Node::new("a:r", &[]);
+    fresh.add(p.child("a:endParaRPr").map_or_else(|| Node::new("a:rPr", &[("lang", "en-US")]), |e| renamed(e, "a:rPr")));
+    let look = old.iter().rev().find(|q| !q.atom).and_then(|q| q.data.child("a:rPr")).map(|r| renamed(r, "a:endParaRPr"));
+    let new = retext(old, text, fresh, |r| {
+        let mut br = Node::new("a:br", &[]);
+        if let Some(rpr) = r.child("a:rPr") {
+            br.add(rpr.clone());
+        }
+        br
+    });
+    // An empty paragraph remembers how its words looked.
+    let empty = !new.iter().any(|q| !q.atom);
+    put_pieces(p, new);
+    if let (true, Some(look)) = (empty, look) {
+        p.retain_children(|c| c.name != "a:endParaRPr");
+        p.add(look);
+    }
+}
 
 impl PptxDoc {
+    pub(super) fn set_paras_impl(&mut self, ref_id: i64, paras: &[ParaEdit]) -> bool {
+        let done = self.with_body(ref_id, |body, _| {
+            let old: Vec<Node> = body.kids("a:p").cloned().collect();
+            let Some(last) = old.last().cloned() else { return false };
+            body.retain_children(|c| c.name != "a:p");
+            for e in paras {
+                let mut p = old.get(e.from).unwrap_or(&last).clone();
+                set_words(&mut p, &e.text);
+                body.add(p);
+            }
+            if paras.is_empty() {
+                let mut p = last;
+                set_words(&mut p, "");
+                body.add(p);
+            }
+            true
+        });
+        match done {
+            Some((slide, true)) => {
+                self.touch(Some(slide));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn format_text_impl(&mut self, ref_id: i64, from: usize, to: usize, f: &LineFmt) {
+        let done = self.with_para(ref_id, |p| {
+            let parts = cut(pieces_of(p), from, to);
+            let all = parts.iter().all(|(q, inside)| *inside || q.text.is_empty());
+            let new = parts
+                .into_iter()
+                .map(|(mut q, inside)| {
+                    if inside && !q.atom {
+                        format_run(&mut q.data, f);
+                    }
+                    q
+                })
+                .collect();
+            put_pieces(p, new);
+            if let (true, Some(end)) = (all, p.child_mut("a:endParaRPr")) {
+                format_props(end, f);
+            }
+        });
+        if let Some((slide, _)) = done {
+            self.touch(Some(slide));
+        }
+    }
+
+    pub(super) fn ensure_text_impl(&mut self, slide: i32, id: i32) -> bool {
+        let slide = slide as usize;
+        let Some(n) = self.node_of_mut(slide, id).filter(|n| n.name == "p:sp") else { return false };
+        if n.child("p:txBody").is_none() {
+            // Text in a drawn shape is in its middle, as PowerPoint does it.
+            let body = parse_frag("<p:txBody><a:bodyPr rtlCol=\"0\" anchor=\"ctr\"/><a:lstStyle/></p:txBody>");
+            let at = n.children.iter().position(|c| c.name == "p:extLst").unwrap_or(n.children.len());
+            n.insert(at, body);
+        }
+        if let Some(b) = n.child_mut("p:txBody").filter(|b| b.child("a:p").is_none()) {
+            b.add(parse_frag("<a:p><a:pPr algn=\"ctr\"/><a:endParaRPr lang=\"en-US\"/></a:p>"));
+            self.touch(Some(slide));
+        }
+        true
+    }
+
     pub(super) fn deck_impl(&mut self) -> Deck {
-        let Self { entries, imgs, refs, slides, w_e, h_e, .. } = self;
+        self.read_slides(None)
+    }
+
+    /// All slides, or a deck with only slide `one`.
+    pub(super) fn read_slides(&mut self, one: Option<usize>) -> Deck {
+        let Self { entries, imgs, refs, slides, w_e, h_e, exact, .. } = self;
+        refs.trim();
         let (w_e, h_e) = (*w_e, *h_e);
         let mut reader = Reader::new(entries, w_e, h_e, imgs, Some(refs));
+        reader.exact = *exact;
         let mut out = Vec::new();
-        for s in slides.iter() {
+        for (_, s) in slides.iter().enumerate().filter(|x| one.is_none_or(|k| k == x.0)) {
             reader.cur_slide = s.key.clone();
             reader.set_ptr_map(&s.root);
             let mut m = reader.slide(&s.key, &s.root);
@@ -270,47 +452,14 @@ impl PptxDoc {
             // The line's current level / bullet state (the Kotlin SLine fields).
             let cur_level = p.child("a:pPr").and_then(|n| attr_i(n, "lvl")).unwrap_or(0);
             let cur_bullet = p.child("a:pPr").is_some_and(|n| n.child("a:buChar").is_some() || n.child("a:buAutoNum").is_some());
-            for r in p.children.iter_mut().filter(|c| c.name == "a:r") {
-                if r.child("a:rPr").is_none() {
-                    r.insert(0, Node::new("a:rPr", &[("lang", "en-US")]));
-                }
-                let Some(rpr) = r.child_mut("a:rPr") else { continue };
-                if let Some(b) = f.bold {
-                    rpr.set_attr("b", Some(if b { "1" } else { "0" }));
-                }
-                if let Some(i) = f.italic {
-                    rpr.set_attr("i", Some(if i { "1" } else { "0" }));
-                }
-                if let Some(u) = f.underline {
-                    rpr.set_attr("u", Some(if u { "sng" } else { "none" }));
-                }
-                if let Some(sz) = f.size_pt {
-                    rpr.set_attr("sz", Some(&((sz * 100.0) as i32).to_string()));
-                }
-                if let Some(color) = f.color {
-                    rpr.retain_children(|c| !["a:solidFill", "a:noFill", "a:gradFill", "a:pattFill", "a:grpFill"].contains(&c.name.as_str()));
-                    let at = if rpr.children.first().is_some_and(|c| c.name == "a:ln") { 1 } else { 0 };
-                    let mut fill = Node::new("a:solidFill", &[]);
-                    fill.add(Node::new("a:srgbClr", &[("val", &hex(color))]));
-                    rpr.insert(at, fill);
-                }
-            }
-            if let Some(font) = &f.font {
-                for r in p.children.iter_mut().filter(|c| c.name == "a:r") {
-                    if r.child("a:rPr").is_none() {
-                        r.insert(0, Node::new("a:rPr", &[("lang", "en-US")]));
-                    }
-                    let Some(rpr) = r.child_mut("a:rPr") else { continue };
-                    rpr.retain_children(|c| c.name != "a:latin" && c.name != "a:cs");
-                    // a:latin comes after the fills and effects, before ea / cs / sym / links
-                    let at = rpr
-                        .children
-                        .iter()
-                        .position(|c| ["a:ea", "a:sym", "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst"].contains(&c.name.as_str()))
-                        .unwrap_or(rpr.children.len());
-                    rpr.insert(at, Node::new("a:latin", &[("typeface", font)]));
-                    rpr.insert(at + 1, Node::new("a:cs", &[("typeface", font)]));
-                }
+            p.children.iter_mut().filter(|c| c.name == "a:r").for_each(|r| format_run(r, &f));
+            // What is typed after the end, or into an empty paragraph, looks the same.
+            if let Some(end) = p.child_mut("a:endParaRPr") {
+                format_props(end, &f);
+            } else if !p.children.iter().any(|c| c.name == "a:r") && has_letters(&f) {
+                let mut end = Node::new("a:endParaRPr", &[("lang", "en-US")]);
+                format_props(&mut end, &f);
+                p.add(end);
             }
             if f.align.is_some() || f.level.is_some() || f.list.is_some() || f.spacing.is_some() {
                 let ppr = p.child_or_insert(0, "a:pPr");

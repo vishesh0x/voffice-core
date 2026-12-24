@@ -619,20 +619,28 @@ pub(super) fn shape_xml(
             sb.push_str(&format!("<a:endParaRPr lang=\"en-US\" sz=\"{}\"/></a:p>", (l.size_pt * 100.0) as i32));
             continue;
         }
-        sb.push_str(&format!(
-            "<a:r><a:rPr lang=\"en-US\" sz=\"{}\"{}{}{} dirty=\"0\">",
-            (l.size_pt * 100.0) as i32,
-            if l.bold { " b=\"1\"" } else { "" },
-            if l.italic { " i=\"1\"" } else { "" },
-            if l.underline { " u=\"sng\"" } else { "" }
-        ));
-        if let Some(color) = l.color {
-            sb.push_str(&format!("<a:solidFill><a:srgbClr val=\"{}\"/></a:solidFill>", hex(color)));
+        for (words, r) in l.parts() {
+            let mut look = format!(
+                "<a:rPr lang=\"en-US\" sz=\"{}\"{}{}{} dirty=\"0\">",
+                (r.size_pt * 100.0) as i32,
+                if r.bold { " b=\"1\"" } else { "" },
+                if r.italic { " i=\"1\"" } else { "" },
+                if r.underline { " u=\"sng\"" } else { "" }
+            );
+            if let Some(color) = r.color {
+                look.push_str(&format!("<a:solidFill><a:srgbClr val=\"{}\"/></a:solidFill>", hex(color)));
+            }
+            if let Some(font) = &r.font {
+                look.push_str(&format!("<a:latin typeface=\"{}\"/><a:cs typeface=\"{}\"/>", esc(font), esc(font)));
+            }
+            look.push_str("</a:rPr>");
+            if words == "\n" {
+                sb.push_str(&format!("<a:br>{look}</a:br>"));
+            } else {
+                sb.push_str(&format!("<a:r>{look}<a:t>{}</a:t></a:r>", esc(words)));
+            }
         }
-        if let Some(font) = &l.font {
-            sb.push_str(&format!("<a:latin typeface=\"{}\"/><a:cs typeface=\"{}\"/>", esc(font), esc(font)));
-        }
-        sb.push_str(&format!("</a:rPr><a:t>{}</a:t></a:r></a:p>", esc(l.words())));
+        sb.push_str("</a:p>");
     }
     sb.push_str("</p:txBody></p:sp>");
     sb

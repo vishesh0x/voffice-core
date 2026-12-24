@@ -16,6 +16,8 @@ pub(super) struct Reader<'a> {
     pub(super) refs: RefCell<Vec<Vec<usize>>>,
     /// Groups inside groups being read now (see MAX_GROUP_DEPTH).
     pub(super) group_depth: std::cell::Cell<usize>,
+    /// A paragraph is one line, also an empty one (see `DeckEditor::set_exact`).
+    pub(super) exact: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -23,6 +25,7 @@ impl<'a> Reader<'a> {
         let styles = entry(entries, "styles.xml").and_then(|b| parse_xml(b).ok());
         let mut r = Reader {
             group_depth: std::cell::Cell::new(0),
+            exact: false,
             entries,
             by_name: HashMap::new(),
             page_layouts: HashMap::new(),
@@ -573,25 +576,65 @@ impl<'a> Reader<'a> {
                 }
                 String::new()
             };
-            for seg in segments(&para.node, &para.path) {
-                let text = seg.text.trim_end().to_string();
-                if text.trim().is_empty() {
+            // The master's artwork has no path: it is drawn and not edited.
+            let exact = self.exact && para.path.is_some();
+            let words = if exact { edit_text::pieces_of(&para.node) } else { Vec::new() };
+            let list = if exact {
+                let style = words.iter().find(|q| !q.atom).and_then(|q| q.span_style());
+                vec![Seg { text: words.iter().map(|q| q.text.as_str()).collect(), span_style: style, ref_path: para.path.clone() }]
+            } else {
+                segments(&para.node, &para.path)
+            };
+            for seg in list {
+                let text = if exact { seg.text.clone() } else { seg.text.trim_end().to_string() };
+                let blank = text.trim().is_empty();
+                if blank && !exact {
                     continue;
                 }
+                // An empty paragraph shows no bullet or number.
+                let prefix = if blank { String::new() } else { prefix.clone() };
                 let span = seg.span_style.as_deref();
                 let p_style = para.node.attr("text:style-name");
-                let t = |attr: &str| {
+                let t_of = |span: Option<&str>, attr: &str| {
                     self.prop(span, Some("text"), "style:text-properties", attr)
                         .or_else(|| self.prop(p_style, Some("paragraph"), "style:text-properties", attr))
                         .or_else(|| self.prop(n.attr("draw:text-style-name"), Some("paragraph"), "style:text-properties", attr))
                         .or_else(|| self.prop(g_name, Some(g_family), "style:text-properties", attr))
                 };
-                let size = pt(t("fo:font-size").as_deref()).unwrap_or(match cls {
+                let usual = match cls {
                     Some("title") => 44.0,
                     Some("subtitle") => 32.0,
                     Some("outline") => 28.0,
                     _ => 18.0,
-                });
+                };
+                let look = |span: Option<&str>, end: usize| {
+                    let t = |attr: &str| t_of(span, attr);
+                    let weight = t("fo:font-weight");
+                    SRun {
+                        end,
+                        size_pt: pt(t("fo:font-size").as_deref()).unwrap_or(usual),
+                        bold: weight.as_deref() == Some("bold") || weight.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) >= 600,
+                        italic: t("fo:font-style").as_deref() == Some("italic"),
+                        underline: t("style:text-underline-style").map(|v| v != "none").unwrap_or(false),
+                        color: color(t("fo:color").as_deref()),
+                        font: t("fo:font-family").or_else(|| t("style:font-name")).map(|f| f.trim_matches(|c| c == '\'' || c == '"').to_string()),
+                    }
+                };
+                let first = look(span, 0);
+                let mut parts: Vec<SRun> = Vec::new();
+                let mut end = 0;
+                for q in &words {
+                    end += q.text.len();
+                    let l = look(q.span_style().as_deref(), end);
+                    match parts.last_mut() {
+                        Some(last) if q.atom || (SRun { end, ..last.clone() }) == l => last.end = end,
+                        _ if !q.text.is_empty() => parts.push(l),
+                        _ => {}
+                    }
+                }
+                if parts.len() < 2 {
+                    parts.clear();
+                }
                 let align = self
                     .prop(p_style, Some("paragraph"), "style:paragraph-properties", "fo:text-align")
                     .or_else(|| self.prop(g_name, Some(g_family), "style:paragraph-properties", "fo:text-align"));
@@ -602,15 +645,15 @@ impl<'a> Reader<'a> {
                     .and_then(|v| v.trim_end_matches('%').parse::<f32>().ok())
                     .map(|v| v / 100.0)
                     .unwrap_or(1.0);
-                let weight = t("fo:font-weight");
                 lines.push(SLine {
+                    runs: parts,
                     text: format!("{prefix}{text}"),
-                    size_pt: size,
-                    bold: weight.as_deref() == Some("bold") || weight.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) >= 600,
-                    bullet: para.in_list && cls != Some("title") && prefix.is_empty(),
-                    color: color(t("fo:color").as_deref()),
+                    size_pt: first.size_pt,
+                    bold: first.bold,
+                    bullet: para.in_list && cls != Some("title") && prefix.is_empty() && !blank,
+                    color: first.color,
                     ref_id: self.register(&seg.ref_path),
-                    italic: t("fo:font-style").as_deref() == Some("italic"),
+                    italic: first.italic,
                     align: match align.as_deref() {
                         Some("center") => 1,
                         Some("end" | "right") => 2,
@@ -619,16 +662,16 @@ impl<'a> Reader<'a> {
                     },
                     level: para.level,
                     bullet_char: if para.level == 0 { "•".into() } else { "–".into() },
-                    underline: t("style:text-underline-style").map(|v| v != "none").unwrap_or(false),
+                    underline: first.underline,
                     prefix: prefix.clone(),
-                    font: t("fo:font-family").or_else(|| t("style:font-name")).map(|f| f.trim_matches(|c| c == '\'' || c == '"').to_string()),
+                    font: first.font.clone(),
                     spacing: lh.clamp(0.5, 3.0),
                     space_before: -1.0,
                     space_after: -1.0,
                 });
             }
         }
-        if lines.is_empty() && fill.is_none() && stroke.is_none() {
+        if lines.is_empty() && fill.is_none() && stroke.is_none() && !(self.exact && path.is_some()) {
             return;
         }
         let open = line_flip.is_some();

@@ -23,7 +23,7 @@ use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::layout::{self, LayoutBox, Role};
 use super::model::{sanitize, sanitize_objects, MAX_GROUP_DEPTH, 
     connectors, effects, media, read_entries, set_entry, write_entries, Caps, Deck, DeckEditor,
-    Entries, ImageInput, LineFmt, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SShape, SlideM,
+    Entries, ImageInput, LineFmt, ParaEdit, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SRun, SShape, SlideM,
 };
 use super::size::{self, Fit};
 use super::style::{self, Fill, Line as StyleLine, ShapeStyle};
@@ -300,7 +300,7 @@ struct RefLoc {
     para: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RefRegistry {
     next: i64,
     map: HashMap<i64, RefLoc>,
@@ -311,6 +311,15 @@ impl RefRegistry {
         self.next += 1;
         self.map.insert(self.next, loc);
         self.next
+    }
+
+    /// Forgets the oldest references when an editor reads its slides again and again: the ones in use are the newest.
+    fn trim(&mut self) {
+        const KEEP: i64 = 200_000;
+        if self.map.len() as i64 > 2 * KEEP {
+            let from = self.next - KEEP;
+            self.map.retain(|k, _| *k > from);
+        }
     }
 }
 
@@ -711,6 +720,7 @@ fn find_ph(tree: Option<&Node>, ph: &Ph, by_idx: bool) -> Option<Node> {
 
 // ------------------------------------------------------------------ the in-place editor
 
+#[derive(Clone)]
 struct Src {
     key: String,
     root: Node,
@@ -730,6 +740,7 @@ pub struct PptxDoc {
     rels_dirty: bool,
     version: i32,
     refs: RefRegistry,
+    exact: bool,
 }
 
 impl PptxDoc {
@@ -749,6 +760,7 @@ impl PptxDoc {
             rels_dirty: false,
             version: 0,
             refs: RefRegistry::default(),
+            exact: false,
         })
     }
 
@@ -842,6 +854,7 @@ impl PptxDoc {
             rels_dirty,
             version: 0,
             refs: RefRegistry::default(),
+            exact: false,
         };
         if rels_dirty {
             doc.sync_sld_id_lst();
@@ -976,6 +989,12 @@ impl PptxDoc {
 
     /// Resolves a paragraph reference to (slide index, shape occurrence path) and runs `f` on the `a:p`.
     fn with_para<R>(&mut self, ref_id: i64, f: impl FnOnce(&mut Node) -> R) -> Option<(usize, R)> {
+        let (slide, r) = self.with_body(ref_id, |body, para| body.children.iter_mut().filter(|c| c.name == "a:p").nth(para).map(f))?;
+        Some((slide, r?))
+    }
+
+    /// The same for the text of the whole shape (p:txBody) and the number of the paragraph.
+    fn with_body<R>(&mut self, ref_id: i64, f: impl FnOnce(&mut Node, usize) -> R) -> Option<(usize, R)> {
         let loc = self.refs.map.get(&ref_id)?.clone();
         let slide = self.slides.iter().position(|s| s.key == loc.slide_key)?;
         // Find the shape (p:sp / p:cxnSp with that id, the occ-th) as a child-index path from the root.
@@ -1007,8 +1026,7 @@ impl PptxDoc {
             node = &mut node.children[i];
         }
         let body = node.child_mut("p:txBody")?;
-        let para = body.children.iter_mut().filter(|c| c.name == "a:p").nth(loc.para)?;
-        Some((slide, f(para)))
+        Some((slide, f(body, loc.para)))
     }
 }
 
@@ -1243,6 +1261,44 @@ impl DeckEditor for PptxDoc {
 
     fn set_text(&mut self, ref_id: i64, text: &str) {
         self.set_text_impl(ref_id, text)
+    }
+
+    fn set_exact(&mut self, on: bool) {
+        self.exact = on;
+    }
+
+    fn slide(&mut self, i: i32) -> Option<SlideM> {
+        self.read_slides(Some(usize::try_from(i).ok()?)).slides.into_iter().next()
+    }
+
+    fn set_paras(&mut self, ref_id: i64, paras: &[ParaEdit]) -> bool {
+        self.set_paras_impl(ref_id, paras)
+    }
+
+    fn format_text(&mut self, ref_id: i64, from: usize, to: usize, f: &LineFmt) {
+        self.format_text_impl(ref_id, from, to, f)
+    }
+
+    fn ensure_text(&mut self, slide: i32, id: i32) -> bool {
+        self.ensure_text_impl(slide, id)
+    }
+
+    fn parts(&mut self) -> &mut Entries {
+        &mut self.entries
+    }
+
+    fn copy(&self) -> Box<dyn DeckEditor + Send> {
+        Box::new(PptxDoc {
+            entries: self.entries.clone(),
+            pres: self.pres.clone(),
+            pres_rels: self.pres_rels.clone(),
+            slides: self.slides.clone(),
+            dirty: self.dirty.clone(),
+            // Read again when they are needed.
+            imgs: HashMap::new(),
+            refs: self.refs.clone(),
+            ..*self
+        })
     }
 
     fn move_slide(&mut self, i: i32, to: i32) {

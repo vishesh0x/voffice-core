@@ -17,7 +17,7 @@ use super::geom;
 use super::layout::{self, LayoutBox, Role};
 use super::model::{sanitize, sanitize_objects, MAX_GROUP_DEPTH, 
     connectors, effects, entry_map, fill_color, media, read_entries, set_entry, write_entries, Caps, Deck,
-    DeckEditor, Entries, ImageInput, LineFmt, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SShape,
+    DeckEditor, Entries, ImageInput, LineFmt, ParaEdit, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SRun, SShape,
     SlideM,
 };
 use super::shapes;
@@ -360,12 +360,13 @@ pub fn read(data: &[u8]) -> Result<Deck, String> {
     let root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an OpenDocument file")?)?;
     let pages: Vec<(Option<Vec<usize>>, &Node)> =
         all_paths(&root, "draw:page").into_iter().filter_map(|p| node_at(&root, &p).map(|n| (Some(p), n))).collect();
-    Ok(odp_deck(&entries, &root, &pages).0)
+    Ok(odp_deck(&entries, &root, &pages, false).0)
 }
 
 /// The deck plus the paragraph paths its lines' `ref_id`s name (1-based, in registration order).
-fn odp_deck(entries: &Entries, root: &Node, pages: &[(Option<Vec<usize>>, &Node)]) -> (Deck, Vec<Vec<usize>>) {
-    let reader = Reader::new(entries, root);
+fn odp_deck(entries: &Entries, root: &Node, pages: &[(Option<Vec<usize>>, &Node)], exact: bool) -> (Deck, Vec<Vec<usize>>) {
+    let mut reader = Reader::new(entries, root);
+    reader.exact = exact;
     let deck = reader.deck(pages);
     let refs = reader.refs.borrow().clone();
     // The simple fallback stands in when the full reader finds no slide at all in a file that has pages
@@ -478,6 +479,7 @@ fn simple_deck(entries: &Entries, root: &Node, pages: &[(Option<Vec<usize>>, &No
 
 /// An opened .odp edited **in place**: text, slide order, duplicate and delete are applied to content.xml, so
 /// images, master pages, styles and transitions of the source file are kept untouched.
+#[derive(Clone)]
 pub struct OdpDoc {
     entries: Entries,
     root: Node,
@@ -488,6 +490,9 @@ pub struct OdpDoc {
     page_h: f32,
     /// Paragraph paths issued as line `ref_id`s (1-based index into this list).
     refs: Vec<Vec<usize>>,
+    /// How many older ones were forgotten.
+    refs_from: i64,
+    exact: bool,
     styles_root: Option<Node>,
     /// False when the entries were not a presentation at all: the deck is one empty slide and saving writes
     /// the original entries back unchanged (the Kotlin constructor throws; `from_bytes` reports the error).
@@ -510,6 +515,8 @@ impl OdpDoc {
                 page_w: 794.0,
                 page_h: 446.0,
                 refs: Vec::new(),
+            refs_from: 0,
+            exact: false,
                 styles_root: None,
                 valid: false,
             },
@@ -544,6 +551,8 @@ impl OdpDoc {
             page_w,
             page_h,
             refs: Vec::new(),
+            refs_from: 0,
+            exact: false,
             styles_root: None,
             valid: true,
         })
@@ -594,7 +603,7 @@ impl OdpDoc {
     }
 
     fn ref_path(&self, ref_id: i64) -> Option<Vec<usize>> {
-        self.refs.get(usize::try_from(ref_id - 1).ok()?).cloned()
+        self.refs.get(usize::try_from(ref_id - 1 - self.refs_from).ok()?).cloned()
     }
 
     // -------------------------------------------------------------- styles in content.xml
@@ -1050,6 +1059,41 @@ impl DeckEditor for OdpDoc {
         self.set_text_impl(ref_id, text)
     }
 
+    fn set_exact(&mut self, on: bool) {
+        self.exact = on;
+    }
+
+    fn key_of(&mut self, slide: i32, id: i32) -> Option<i32> {
+        self.node_at_id(slide, id).map(|(i, _)| i as i32)
+    }
+
+    fn slide(&mut self, i: i32) -> Option<SlideM> {
+        if usize::try_from(i).ok()? >= self.page_count() {
+            return None;
+        }
+        self.read_slides(Some(usize::try_from(i).ok()?)).slides.into_iter().next()
+    }
+
+    fn set_paras(&mut self, ref_id: i64, paras: &[ParaEdit]) -> bool {
+        self.set_paras_impl(ref_id, paras)
+    }
+
+    fn format_text(&mut self, ref_id: i64, from: usize, to: usize, f: &LineFmt) {
+        self.format_text_impl(ref_id, from, to, f)
+    }
+
+    fn ensure_text(&mut self, slide: i32, id: i32) -> bool {
+        self.ensure_text_impl(slide, id)
+    }
+
+    fn parts(&mut self) -> &mut Entries {
+        &mut self.entries
+    }
+
+    fn copy(&self) -> Box<dyn DeckEditor + Send> {
+        Box::new(self.clone())
+    }
+
     fn move_slide(&mut self, i: i32, to: i32) {
         self.move_slide_impl(i, to)
     }
@@ -1310,6 +1354,7 @@ impl DeckEditor for OdpDoc {
 
 mod edit_objects;
 mod edit_slides;
+mod edit_text;
 mod edit_tables;
 mod edit_util;
 mod flat;

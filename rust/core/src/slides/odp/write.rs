@@ -130,8 +130,30 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
                                 "<style:style style:name=\"{name}\" style:family=\"paragraph\"><style:paragraph-properties fo:text-align=\"{}\"/></style:style>",
                                 match align { 1 => "center", 2 => "end", _ => "start" }
                             ));
-                            let ts = text_style!(l);
-                            format!("<text:p text:style-name=\"{ps}\"><text:span text:style-name=\"{ts}\">{}</text:span></text:p>", esc(l.words()))
+                            let mut words = String::new();
+                            for (t, r) in l.parts() {
+                                let ts = text_style!(&r);
+                                words.push_str(&if t == "\n" { "<text:line-break/>".into() } else { format!("<text:span text:style-name=\"{ts}\">{}</text:span>", esc(t)) });
+                            }
+                            if words.is_empty() {
+                                words = format!("<text:span text:style-name=\"{}\"/>", text_style!(l));
+                            }
+                            let p = format!("<text:p text:style-name=\"{ps}\">{words}</text:p>");
+                            if !l.bullet && !l.numbered() {
+                                return p;
+                            }
+                            let kind = if l.numbered() { 2 } else { 1 };
+                            let list = own_list_name(kind);
+                            if !style_cache.contains_key(list) {
+                                styles.push(own_list_xml(kind));
+                                style_cache.insert(list.into(), list.into());
+                            }
+                            let deep = l.level.clamp(0, 8) as usize + 1;
+                            format!(
+                                "<text:list text:style-name=\"{list}\"><text:list-item>{}{p}{}</text:list-item></text:list>",
+                                "<text:list><text:list-item>".repeat(deep - 1),
+                                "</text:list-item></text:list>".repeat(deep - 1)
+                            )
                         })
                         .collect::<String>()
                 }};

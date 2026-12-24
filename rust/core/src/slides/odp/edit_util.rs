@@ -107,6 +107,36 @@ pub(super) const BG_KEYS: [&str; 8] = [
     "presentation:background-visible", "draw:background-size",
 ];
 
+/// The list styles that Voffice writes: numbers (kind 2) or bullets.
+pub(super) fn own_list_name(kind: i32) -> &'static str {
+    if kind == 2 { "VofNum" } else { "VofBul" }
+}
+
+/// Numbers 1. / a. / i. by level, or bullets • / –.
+pub(super) fn own_list_xml(kind: i32) -> String {
+    let name = own_list_name(kind);
+    let levels: String = (1..=9)
+        .map(|lv| {
+            let props = format!(
+                "<style:list-level-properties text:space-before=\"{:.2}cm\" text:min-label-width=\"0.9cm\"/><style:text-properties fo:font-size=\"100%\"/>",
+                (lv - 1) as f32 * 0.9
+            );
+            if kind == 2 {
+                format!(
+                    "<text:list-level-style-number text:level=\"{lv}\" style:num-format=\"{}\" style:num-suffix=\".\">{props}</text:list-level-style-number>",
+                    ["1", "a", "i"][(lv - 1) % 3]
+                )
+            } else {
+                format!(
+                    "<text:list-level-style-bullet text:level=\"{lv}\" text:bullet-char=\"{}\">{props}</text:list-level-style-bullet>",
+                    if lv % 2 == 1 { "•" } else { "–" }
+                )
+            }
+        })
+        .collect();
+    format!("<text:list-style style:name=\"{name}\">{levels}</text:list-style>")
+}
+
 impl OdpDoc {
     // -------------------------------------------------------------- lists
 
@@ -132,28 +162,9 @@ impl OdpDoc {
 
     /// A list style of this file's own for `kind`, made once: numbers 1. / a. / i. by level, or bullets • / –.
     pub(super) fn own_list_style(&mut self, kind: i32) -> String {
-        let name = if kind == 2 { "VofNum" } else { "VofBul" };
+        let name = own_list_name(kind);
         if self.list_style_node(Some(name)).is_none() {
-            let levels: String = (1..=9)
-                .map(|lv| {
-                    let props = format!(
-                        "<style:list-level-properties text:space-before=\"{:.2}cm\" text:min-label-width=\"0.9cm\"/><style:text-properties fo:font-size=\"100%\"/>",
-                        (lv - 1) as f32 * 0.9
-                    );
-                    if kind == 2 {
-                        format!(
-                            "<text:list-level-style-number text:level=\"{lv}\" style:num-format=\"{}\" style:num-suffix=\".\">{props}</text:list-level-style-number>",
-                            ["1", "a", "i"][(lv - 1) % 3]
-                        )
-                    } else {
-                        format!(
-                            "<text:list-level-style-bullet text:level=\"{lv}\" text:bullet-char=\"{}\">{props}</text:list-level-style-bullet>",
-                            if lv % 2 == 1 { "•" } else { "–" }
-                        )
-                    }
-                })
-                .collect();
-            self.add_style(&format!("<text:list-style style:name=\"{name}\">{levels}</text:list-style>"));
+            self.add_style(&own_list_xml(kind));
         }
         name.to_string()
     }

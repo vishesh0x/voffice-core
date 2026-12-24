@@ -47,6 +47,28 @@ pub struct ImageInput {
     pub h_px: i32,
 }
 
+/// A part of a line with its own look, when a line has more than one.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SRun {
+    /// Where the part ends: a byte of [`SLine::words`]. It starts where the part before it ends.
+    pub end: usize,
+    pub size_pt: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub color: Option<i32>,
+    pub font: Option<String>,
+}
+
+/// A paragraph for [`DeckEditor::set_paras`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ParaEdit {
+    /// The paragraph of the text as it was that gives the look (list, alignment, letters).
+    pub from: usize,
+    /// The words, without a list number; "\n" is a line break inside the paragraph.
+    pub text: String,
+}
+
 /// One paragraph of slide text (the Kotlin `SLine`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SLine {
@@ -70,6 +92,8 @@ pub struct SLine {
     /// Space before and after the paragraph in points (a:spcBef / a:spcAft); -1: the file does not say.
     pub space_before: f32,
     pub space_after: f32,
+    /// The parts of the line when it has more than one look; empty: all of it looks like the fields above.
+    pub runs: Vec<SRun>,
 }
 
 impl Default for SLine {
@@ -91,6 +115,7 @@ impl Default for SLine {
             spacing: 1.0,
             space_before: -1.0,
             space_after: -1.0,
+            runs: Vec::new(),
         }
     }
 }
@@ -102,6 +127,24 @@ impl SLine {
     /// The words themselves, without a list number.
     pub fn words(&self) -> &str {
         self.text.strip_prefix(&self.prefix).unwrap_or(&self.text)
+    }
+    /// The words cut where the look changes, for a writer. A line break is a part of its own ("\n").
+    pub fn parts(&self) -> Vec<(&str, SRun)> {
+        let words = self.words();
+        let whole = [SRun { end: words.len(), size_pt: self.size_pt, bold: self.bold, italic: self.italic, underline: self.underline, color: self.color, font: self.font.clone() }];
+        let mut out = Vec::new();
+        let mut at = 0;
+        for r in if self.runs.is_empty() { &whole[..] } else { &self.runs[..] } {
+            let Some(mut t) = words.get(at..r.end.min(words.len())) else { continue };
+            at = r.end;
+            while let Some(k) = t.find('\n') {
+                out.extend((k > 0).then(|| (&t[..k], r.clone())));
+                out.push((&t[k..=k], r.clone()));
+                t = &t[k + 1..];
+            }
+            out.extend((!t.is_empty()).then(|| (t, r.clone())));
+        }
+        out
     }
     pub fn numbered(&self) -> bool {
         !self.prefix.is_empty()
@@ -500,6 +543,34 @@ pub trait DeckEditor {
     fn set_table_style(&mut self, _slide: i32, _id: i32, _style: &str) -> bool {
         false
     }
+
+    // For an app that edits text on the slide itself.
+
+    /// The `SShape::key` of the object with this id: which drawn shape it is.
+    fn key_of(&mut self, _slide: i32, id: i32) -> Option<i32> {
+        Some(id)
+    }
+    /// From now on `deck` gives every paragraph of a shape, also empty ones and with the spaces at its ends, so that a
+    /// line of a shape is a paragraph of the file. Without this, empty paragraphs are left out.
+    fn set_exact(&mut self, _on: bool) {}
+    /// One slide of `deck`, without the work of reading the others.
+    fn slide(&mut self, i: i32) -> Option<SlideM> {
+        self.deck().slides.into_iter().nth(usize::try_from(i).ok()?)
+    }
+    /// Gives a shape these paragraphs. `ref_id` is that of any line of the shape. Words that stay keep their look.
+    fn set_paras(&mut self, _ref_id: i64, _paras: &[ParaEdit]) -> bool {
+        false
+    }
+    /// The look of a part of a paragraph (bytes of its words).
+    fn format_text(&mut self, _ref_id: i64, _from: usize, _to: usize, _f: &LineFmt) {}
+    /// Makes a place for text in a shape that has none, so that `set_paras` works on it.
+    fn ensure_text(&mut self, _slide: i32, _id: i32) -> bool {
+        false
+    }
+    /// The parts of the package, for a history that shares the parts that did not change.
+    fn parts(&mut self) -> &mut Entries;
+    /// A copy of the editor. Undo keeps copies whose parts were taken out.
+    fn copy(&self) -> Box<dyn DeckEditor + Send>;
 }
 
 /// The colour that stands for a fill where only one can be shown (the Kotlin `SlideLook.colorOf`).
@@ -828,6 +899,9 @@ fn sanitize_shape(sh: &mut SShape) {
         l.size_pt = if !l.size_pt.is_finite() || l.size_pt <= 0.0 { 18.0 } else { l.size_pt.clamp(1.0, 4000.0) };
         l.spacing = if !l.spacing.is_finite() || l.spacing <= 0.0 { 1.0 } else { l.spacing.clamp(0.1, 10.0) };
         l.level = l.level.clamp(0, 8);
+        for r in &mut l.runs {
+            r.size_pt = if !r.size_pt.is_finite() || r.size_pt <= 0.0 { l.size_pt } else { r.size_pt.clamp(1.0, 4000.0) };
+        }
     }
     if let Some(t) = &mut sh.table {
         if t.is_empty() || t.iter().all(|r| r.is_empty()) {

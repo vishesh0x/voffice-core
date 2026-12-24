@@ -26,6 +26,8 @@ pub(super) struct Reader<'a> {
     pub(super) rel_cache: HashMap<String, Vec<Rel>>,
     pub(super) refs: Option<&'a mut RefRegistry>,
     pub(super) cur_slide: String,
+    /// Every paragraph is a line, also an empty one (see `DeckEditor::set_exact`).
+    pub(super) exact: bool,
     /// Shape node address -> (cNvPr id, occurrence among shapes with that id) on the current slide.
     pub(super) ptr_map: HashMap<usize, (Option<i32>, usize)>,
     /// Groups inside groups being read now (see MAX_GROUP_DEPTH).
@@ -51,6 +53,7 @@ impl<'a> Reader<'a> {
             rel_cache: HashMap::new(),
             refs,
             cur_slide: String::new(),
+            exact: false,
             ptr_map: HashMap::new(),
             group_depth: 0,
             pic_fill: None,
@@ -685,7 +688,8 @@ impl<'a> Reader<'a> {
             }
             let p_pr = p.child("a:pPr");
             let lvl = p_pr.and_then(|n| attr_i(n, "lvl")).unwrap_or(0).clamp(0, 8);
-            if text.trim().is_empty() {
+            let blank = text.trim().is_empty();
+            if blank && (!self.exact || c.artwork) {
                 for x in &mut counters[(lvl as usize + 1)..] {
                     *x = 0;
                 }
@@ -706,16 +710,17 @@ impl<'a> Reader<'a> {
             if let Some(n) = c.tx_style.as_ref().and_then(|t| t.child(&lp)) {
                 p_chain.push(n);
             }
-            let r_pr = runs.first().and_then(|r| r.child("a:rPr"));
+            let r_pr = runs.first().map_or_else(|| p.child("a:endParaRPr"), |r| r.child("a:rPr"));
             let defs: Vec<&Node> = p_chain.iter().filter_map(|n| n.child("a:defRPr")).collect();
-            let r_attr = |a: &str| -> Option<&str> {
-                r_pr.and_then(|r| r.attr(a)).or_else(|| defs.iter().find_map(|d| d.attr(a)))
+            let attr_of = |r_pr: Option<&Node>, a: &str| -> Option<String> {
+                r_pr.and_then(|r| r.attr(a)).or_else(|| defs.iter().find_map(|d| d.attr(a))).map(Into::into)
             };
-            let size = (r_attr("sz").and_then(|v| v.parse::<f32>().ok()).map_or(if c.is_title { 44.0 } else { 18.0 }, |v| v / 100.0)) * font_scale;
+            let size_of = |r_pr: Option<&Node>| (attr_of(r_pr, "sz").and_then(|v| v.parse::<f32>().ok()).map_or(if c.is_title { 44.0 } else { 18.0 }, |v| v / 100.0)) * font_scale;
+            let size = size_of(r_pr);
             // Precedence: the run, the shape's own list styles, the shape style's font colour, then the
             // master text styles.
             let shape_defs: Vec<&Node> = p_chain[..shape_chain_len].iter().filter_map(|n| n.child("a:defRPr")).collect();
-            let color = r_pr
+            let color_of = |r_pr: Option<&Node>| r_pr
                 .and_then(|r| fill_color_of(Some(r), &c.th))
                 .or_else(|| shape_defs.iter().find_map(|d| fill_color_of(Some(d), &c.th)))
                 .or(font_ref_color)
@@ -735,7 +740,7 @@ impl<'a> Reader<'a> {
                 });
             let algn = p_chain.iter().find_map(|n| n.attr("algn"));
             // Bullets: the nearest level that says anything decides (buNone switches them off).
-            let bu = p_chain.iter().find(|n| {
+            let bu = p_chain.iter().filter(|_| !blank).find(|n| {
                 n.child("a:buNone").is_some() || n.child("a:buChar").is_some() || n.child("a:buAutoNum").is_some()
             });
             let mut bullet = false;
@@ -756,7 +761,7 @@ impl<'a> Reader<'a> {
                     *x = 0;
                 }
             }
-            let font = r_pr
+            let font_of = |r_pr: Option<&Node>| r_pr
                 .and_then(|r| r.child("a:latin"))
                 .or_else(|| defs.iter().find_map(|d| d.child("a:latin")))
                 .and_then(|l| l.attr("typeface"))
@@ -794,14 +799,51 @@ impl<'a> Reader<'a> {
             } else {
                 None
             };
+            let look = |r_pr: Option<&Node>, end: usize| SRun {
+                end,
+                size_pt: size_of(r_pr),
+                bold: attr_of(r_pr, "b").as_deref() == Some("1"),
+                italic: attr_of(r_pr, "i").as_deref() == Some("1"),
+                underline: attr_of(r_pr, "u").is_some_and(|u| u != "none"),
+                color: color_of(r_pr),
+                font: font_of(r_pr),
+            };
+            let first = look(r_pr, 0);
+            let mut parts: Vec<SRun> = Vec::new();
+            let mut end = 0;
+            for r in &p.children {
+                match r.name.as_str() {
+                    "a:r" | "a:fld" => {
+                        let n = r.child("a:t").map_or(0, |t| t.text.len());
+                        end += n;
+                        let l = look(r.child("a:rPr"), end);
+                        match parts.last_mut() {
+                            Some(last) if (SRun { end, ..last.clone() }) == l => last.end = end,
+                            _ if n > 0 => parts.push(l),
+                            _ => {}
+                        }
+                    }
+                    "a:br" => {
+                        end += 1;
+                        if let Some(l) = parts.last_mut() {
+                            l.end = end;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if parts.len() < 2 {
+                parts.clear();
+            }
             lines.push(SLine {
+                runs: parts,
                 text: format!("{prefix}{text}"),
                 size_pt: size,
-                bold: r_attr("b") == Some("1"),
+                bold: first.bold,
                 bullet,
-                color,
+                color: first.color,
                 ref_id,
-                italic: r_attr("i") == Some("1"),
+                italic: first.italic,
                 align: match algn {
                     Some("ctr") => 1,
                     Some("r") => 2,
@@ -810,9 +852,9 @@ impl<'a> Reader<'a> {
                 },
                 level: lvl,
                 bullet_char: ch,
-                underline: r_attr("u").is_some_and(|u| u != "none"),
+                underline: first.underline,
                 prefix,
-                font,
+                font: first.font,
                 spacing: spacing.clamp(0.5, 3.0),
                 space_before: para_space("a:spcBef"),
                 space_after: para_space("a:spcAft"),
