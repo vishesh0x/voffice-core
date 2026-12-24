@@ -850,3 +850,24 @@ fn equations_stay_equations() {
     d.paras[0].runs[1].text = "a/c".into();
     assert_eq!(xml(&d).matches("<m:oMath ").count(), 1);
 }
+
+#[test]
+fn each_section_keeps_its_page() {
+    let page = |w: f32, h: f32, left: f32| PageSetup { w, h, left, ..PageSetup::default() };
+    let mut end = Para::new(PStyle::Body, vec![Run::plain("tall")]);
+    end.section_break = true;
+    end.section_page = Some(std::sync::Arc::new(page(612.0, 792.0, 90.0)));
+    let mut pic = Para { image: Image::from_raw(tiny_png(), 0.5), ..Default::default() };
+    pic.section_break = true;
+    pic.section_page = Some(std::sync::Arc::new(PageSetup { cols: 2, col_gap: 20.0, line_numbers: true, ..page(792.0, 612.0, 50.0) }));
+    let mut d = Doc::new(vec![end, pic, Para::new(PStyle::Body, vec![Run::plain("last")])], Looks::default_looks());
+    d.looks.page = page(595.0, 842.0, 60.0);
+    let pages = d.section_pages();
+    assert_eq!(pages.len(), 3);
+    for _ in 0..3 {
+        d = read(&write(&d), false, true).unwrap();
+        assert_eq!(d.section_pages(), pages);
+        let f = d.paras.iter().find_map(|p| p.image.as_ref()).unwrap().frac;
+        assert!((f - 0.5).abs() < 0.001, "{f}");
+    }
+}

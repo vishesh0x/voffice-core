@@ -341,7 +341,10 @@ pub(super) fn jc(v: &str) -> i32 {
 
 /// The page from the last section properties, made sane for a renderer (`PageSetup.sane` in Kotlin).
 pub(super) fn page_of(document: &Node) -> PageSetup {
-    let sect = document.all("w:sectPr").into_iter().last();
+    page_of_section(document.all("w:sectPr").into_iter().last())
+}
+
+pub(super) fn page_of_section(sect: Option<&Node>) -> PageSetup {
     let tw = |n: Option<&Node>, a: &str| n.and_then(|n| f32_of(n.attr(a))).map(|v| v / 20.0);
     let sz = sect.and_then(|s| s.child("w:pgSz"));
     let mar = sect.and_then(|s| s.child("w:pgMar"));
@@ -356,7 +359,7 @@ pub(super) fn page_of(document: &Node) -> PageSetup {
         bottom: tw(mar, "w:bottom").unwrap_or(d.bottom),
         cols: cols.and_then(|c| i32_of(c.attr("w:num"))).map(|n| n.clamp(1, 4)).unwrap_or(1),
         col_gap: tw(cols, "w:space").unwrap_or(d.col_gap),
-        line_numbers: false,
+        line_numbers: sect.is_some_and(|s| s.child("w:lnNumType").is_some()),
         color: 0,
     })
 }

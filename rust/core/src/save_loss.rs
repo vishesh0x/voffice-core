@@ -282,6 +282,14 @@ fn keep_ooxml_package_parts(kind: PkgKind, original: &Entries, saved: &mut Entri
         add_default(saved, "rels", "application/vnd.openxmlformats-package.relationships+xml");
         kept.push("custom_xml");
     }
+    // Title, author, subject, keywords and the date of the first save. Only the date of the last change is new.
+    if let Some(b) = get(original, "docProps/core.xml").filter(|_| !has(saved, "docProps/core.xml")) {
+        let core = core_with_date(b, &crate::doc::docx::now_iso());
+        saved.push(("docProps/core.xml".into(), core));
+        add_override(saved, "docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
+        add_rel(saved, "_rels/.rels", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", "docProps/core.xml");
+        kept.push("core_properties");
+    }
     // Custom document properties (docProps/custom.xml): names and values that other programs and document
     // management systems set.
     if let Some(b) = get(original, "docProps/custom.xml") {
@@ -291,6 +299,20 @@ fn keep_ooxml_package_parts(kind: PkgKind, original: &Entries, saved: &mut Entri
             add_rel(saved, "_rels/.rels", &format!("{REL_NS}/custom-properties"), "docProps/custom.xml");
             kept.push("custom_properties");
         }
+    }
+}
+
+/// `docProps/core.xml` with another date for the last change (`dcterms:modified`), when it has one.
+fn core_with_date(core: &[u8], now: &str) -> Vec<u8> {
+    let Ok(t) = std::str::from_utf8(core) else { return core.to_vec() };
+    let place = t.find("<dcterms:modified").and_then(|a| {
+        let from = a + t.get(a..)?.find('>')? + 1;
+        let to = from + t.get(from..)?.find("</dcterms:modified>")?;
+        Some((from, to))
+    });
+    match place {
+        Some((a, b)) => format!("{}{now}{}", &t[..a], &t[b..]).into_bytes(),
+        None => core.to_vec(),
     }
 }
 
@@ -507,6 +529,7 @@ mod tests {
             ("customXml/itemProps1.xml", "<ds:datastoreItem/>"),
             ("customXml/_rels/item1.xml.rels", "<Relationships/>"),
             ("docProps/custom.xml", "<Properties/>"),
+            ("docProps/core.xml", "<cp:coreProperties><dc:title>T</dc:title><dcterms:modified xsi:type=\"x\">2001-01-01T00:00:00Z</dcterms:modified></cp:coreProperties>"),
         ]);
         let saved = zip(&[
             ("[Content_Types].xml", "<Types><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"),
@@ -515,9 +538,11 @@ mod tests {
             ("word/_rels/document.xml.rels", "<Relationships></Relationships>"),
         ]);
         let r = report(PkgKind::Docx, &orig, saved);
-        assert_eq!(r.kept, vec!["custom_xml", "custom_properties"]);
+        assert_eq!(r.kept, vec!["custom_xml", "core_properties", "custom_properties"]);
         assert!(r.losses.is_empty(), "{:?}", r.losses);
         let out = zip_read(&r.bytes).unwrap_or_default();
+        let core = text(get(&out, "docProps/core.xml").map(|b| b.as_slice()).unwrap_or_default()).into_owned();
+        assert!(core.contains("<dc:title>T</dc:title>") && !core.contains("2001-01-01") && core.contains("</dcterms:modified>"), "{core}");
         let ct = text(get(&out, "[Content_Types].xml").map(|b| b.as_slice()).unwrap_or_default()).into_owned();
         assert!(ct.contains("/customXml/itemProps1.xml") && ct.contains("/docProps/custom.xml"), "{ct}");
         let rels = text(get(&out, "word/_rels/document.xml.rels").map(|b| b.as_slice()).unwrap_or_default()).into_owned();

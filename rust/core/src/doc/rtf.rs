@@ -373,6 +373,8 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         header: String::new(),
         footer: String::new(),
         first_header: String::new(),
+        section_parts: Vec::new(),
+        same_section: false,
         first_footer: String::new(),
         footnote: String::new(),
         footnotes: Vec::new(),
@@ -387,7 +389,9 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
     let mut pict_depth: i64 = -1;
     let mut row_edges: Vec<i32> = Vec::new();
     let mut cell_border = false;
-    let text_width = page.text_width();
+    // The page of the section that is being read, and where the sections before it end.
+    let mut sec = page.clone();
+    let mut ends: Vec<(usize, PageSetup)> = Vec::new();
 
     let mut k = 0usize;
     while k < n {
@@ -404,7 +408,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                         let bytes: Vec<u8> = (0..hb.len() / 2)
                             .map(|j| (((hex(hb[2 * j]) << 4) | hex(hb[2 * j + 1])) & 0xFF) as u8)
                             .collect();
-                        let frac = if pict_w > 0.0 { (pict_w * pict_scale / 100.0 / text_width).clamp(0.1, 1.0) } else { 0.6 };
+                        let frac = if pict_w > 0.0 { (pict_w * pict_scale / 100.0 / sec.text_width()).clamp(0.1, 1.0) } else { 0.6 };
                         if let Some(im) = Image::from_raw(bytes, frac) {
                             r.pending_pics.push(im);
                         }
@@ -498,6 +502,36 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                     k = e;
                     let lt = r.cur.list_text;
                     match word.as_str() {
+                        "sect" if r.cur.dest == 0 && !r.cur.skip => {
+                            r.in_tbl = false;
+                            // Word needs a paragraph between a table and the end of its section; it is not a paragraph of the text.
+                            if !r.runs.is_empty() || !r.sb.is_empty() || !r.pending_pics.is_empty() || r.table_rows.is_empty() {
+                                r.end_para();
+                            } else {
+                                r.emit_table();
+                            }
+                            r.end_section();
+                            ends.push((r.paras.len(), sec.clone()));
+                        }
+                        // The new section goes on on the same page: the two are one here.
+                        "sbknone" if !r.cur.skip && ends.last().is_some_and(|e| e.0 == r.paras.len()) => {
+                            ends.pop();
+                            r.same_section = true;
+                        }
+                        "sectd" if !r.cur.skip => sec = page.clone(),
+                        "pgwsxn" | "pghsxn" | "marglsxn" | "margrsxn" | "margtsxn" | "margbsxn" | "colsx" if !r.cur.skip => {
+                            let v = num.unwrap_or(0) as f32 / 20.0;
+                            match word.as_str() {
+                                "pgwsxn" => sec.w = v,
+                                "pghsxn" => sec.h = v,
+                                "marglsxn" => sec.left = v,
+                                "margrsxn" => sec.right = v,
+                                "margtsxn" => sec.top = v,
+                                "margbsxn" => sec.bottom = v,
+                                _ => sec.col_gap = v,
+                            }
+                        }
+                        "cols" if !r.cur.skip => sec.cols = num.unwrap_or(1).clamp(1, 4),
                         "par" | "sect" => {
                             if r.cur.dest != 0 && !r.cur.skip {
                                 r.dest_text().push('\n');
@@ -858,9 +892,20 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         r.end_para();
     }
     r.emit_table();
-    let mut paras = r.paras;
+    r.end_section();
+    let mut paras = std::mem::take(&mut r.paras);
     while paras.len() > 1 && paras.last().map_or(false, |p| p.text().is_empty() && !p.is_block()) {
         paras.pop();
+    }
+    // A section that ends where the text ends has no section after it.
+    let page = match ends.iter().find(|e| e.0 >= paras.len()) {
+        Some(e) => e.1.clone(),
+        None => sec,
+    };
+    ends.retain(|e| e.0 > 0 && e.0 < paras.len());
+    for (i, own) in &ends {
+        paras[i - 1].section_break = true;
+        paras[i - 1].section_page = (*own != page).then(|| std::sync::Arc::new(own.clone()));
     }
     let body = Look { font: r.fonts.get(&r.deff).cloned().unwrap_or_else(|| "Times New Roman".into()), size_pt: 12.0, after: 0.0, line: 1.0, ..Look::default() };
     let heading = Look { bold: true, before: 6.0, after: 3.0, ..body.clone() };
@@ -880,8 +925,10 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         (PStyle::Number, body),
     ];
     let mut doc = Doc::new(paras, Looks { by_style, by_id: Vec::new(), page, bullets: Vec::new() });
-    doc.header = kt::trim(&r.header).to_string();
-    doc.footer = kt::trim(&r.footer).to_string();
+    let mut parts = std::mem::take(&mut r.section_parts).into_iter().map(|(h, f)| crate::doc::SectionProps { header: kt::trim(&h).to_string(), footer: kt::trim(&f).to_string() });
+    let first = parts.next().unwrap_or_default();
+    (doc.header, doc.footer) = (first.header, first.footer);
+    doc.sections = parts.take(ends.len()).collect();
     doc.first_header = kt::trim(&r.first_header).to_string();
     doc.first_footer = kt::trim(&r.first_footer).to_string();
     doc.first_page = !doc.first_header.is_empty() || !doc.first_footer.is_empty();
@@ -932,6 +979,10 @@ struct Reader {
     header: String,
     footer: String,
     first_header: String,
+    /// The header and the footer of each section that ended.
+    section_parts: Vec<(String, String)>,
+    /// The section being read goes on on the page of the one before.
+    same_section: bool,
     first_footer: String,
     footnote: String,
     footnotes: Vec<String>,
@@ -1051,6 +1102,13 @@ impl Reader {
         self.cell.push_str(kt::trim(&runs::plain(&self.runs)));
         self.runs.clear();
         self.max_fs = 0;
+    }
+
+    fn end_section(&mut self) {
+        let parts = (std::mem::take(&mut self.header), std::mem::take(&mut self.footer));
+        if !std::mem::take(&mut self.same_section) || self.section_parts.is_empty() {
+            self.section_parts.push(parts);
+        }
     }
 
     fn end_para(&mut self) {
@@ -1224,6 +1282,18 @@ pub fn write(m0: &Doc) -> Vec<u8> {
     if !m.endnotes.is_empty() {
         sb.push_str(&format!("\\fet{}\\aenddoc\\aftnnrlc\n", if m.footnotes.is_empty() { 1 } else { 2 }));
     }
+    // The page: without it, the text of a landscape or a letter page flows on an A4 page after a save.
+    let pages = m.section_pages();
+    let pg = &pages[0];
+    let tw = |v: f32| kt::round(v * 20.0);
+    sb.push_str(&format!("\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}", tw(pg.w), tw(pg.h), tw(pg.left), tw(pg.right), tw(pg.top), tw(pg.bottom)));
+    if pg.w > pg.h {
+        sb.push_str("\\landscape");
+    }
+    if pg.cols > 1 {
+        sb.push_str(&format!("\\cols{}\\colsx{}", pg.cols, tw(pg.col_gap)));
+    }
+    sb.push('\n');
     let mut used = vec![false; m.endnotes.len()];
     fn esc(t: &str) -> String {
         let mut o = String::new();
@@ -1278,8 +1348,36 @@ pub fn write(m0: &Doc) -> Vec<u8> {
         }
     }
     let rtf_nums = lists::numbers(&m.paras);
-    let text_width = m.looks.page.text_width();
+    let mut text_width = pg.text_width();
+    let mut sect = 0;
+    let mut ended = false;
     for (pi, p) in m.paras.iter().enumerate() {
+        if std::mem::take(&mut ended) {
+            // The paragraph before ends its section: \sect stands in place of its \par.
+            if m.paras[pi - 1].table.is_none() && sb.ends_with("\\par\n") {
+                sb.truncate(sb.len() - 5);
+            }
+            sect += 1;
+            let pg = pages.get(sect).unwrap_or(&m.looks.page);
+            text_width = pg.text_width();
+            sb.push_str("\\sect\\sectd\\sbkpage");
+            sb.push_str(&format!("\\pgwsxn{}\\pghsxn{}\\marglsxn{}\\margrsxn{}\\margtsxn{}\\margbsxn{}", tw(pg.w), tw(pg.h), tw(pg.left), tw(pg.right), tw(pg.top), tw(pg.bottom)));
+            if pg.w > pg.h {
+                sb.push_str("\\lndscpsxn");
+            }
+            if pg.cols > 1 {
+                sb.push_str(&format!("\\cols{}\\colsx{}", pg.cols, tw(pg.col_gap)));
+            }
+            sb.push('\n');
+            if let Some(own) = m.sections.get(sect - 1) {
+                for (word, text) in [("header", &own.header), ("footer", &own.footer)] {
+                    if !text.is_empty() {
+                        sb.push_str(&format!("{{\\{word}\\pard {} \\par}}", esc(text)));
+                    }
+                }
+            }
+        }
+        ended = p.section_break;
         if let Some(im) = &p.image {
             let w_tw = kt::round(text_width * im.frac * 20.0);
             let h_tw = if im.w > 0 { kt::round(w_tw as f32 * im.h as f32 / im.w as f32) } else { w_tw };
@@ -1371,7 +1469,25 @@ pub fn write(m0: &Doc) -> Vec<u8> {
             Some(false) => sb.push_str("\\nowidctlpar"),
             None => {}
         }
-        sb.push_str(&format!("\\sa120\\fs{fs} "));
+        // The spaces and indents that the paragraph sets itself.
+        if p.page_break {
+            sb.push_str("\\pagebb");
+        }
+        if let Some(v) = p.before {
+            sb.push_str(&format!("\\sb{}", tw(v)));
+        }
+        if let Some(v) = p.line {
+            sb.push_str(&format!("\\sl{}\\slmult1", kt::round(v * 240.0)));
+        }
+        if p.style != PStyle::Bullet && p.style != PStyle::Number {
+            if p.indent != 0.0 {
+                sb.push_str(&format!("\\li{}", tw(p.indent)));
+            }
+            if p.first_line != 0.0 {
+                sb.push_str(&format!("\\fi{}", tw(p.first_line)));
+            }
+        }
+        sb.push_str(&format!("\\sa{}\\fs{fs} ", p.after.map_or(120, tw)));
         let li = 720 + 360 * p.level.clamp(0, lists::MAX);
         if p.style == PStyle::Bullet {
             let ch = m.looks.bullet(p.level).encode_utf16().next().unwrap_or(0x2022) as i32;
@@ -1486,6 +1602,46 @@ mod tests {
         read(rtf.as_bytes()).unwrap().paras.into_iter().flat_map(|p| p.runs).collect()
     }
 
+
+    #[test]
+    fn the_page_setup_is_kept() {
+        let mut d = read(br"{\rtf1\paperw15840\paperh12240\margl1800\margr1440\margt720\margb700\cols2\colsx400 x\par}").unwrap();
+        assert_eq!((d.looks.page.w, d.looks.page.left, d.looks.page.cols, d.looks.page.col_gap), (792.0, 90.0, 2, 20.0));
+        let first = d.looks.page.clone();
+        for _ in 0..2 {
+            d = read(&write(&d)).unwrap();
+            assert_eq!(d.looks.page, first);
+        }
+    }
+
+    #[test]
+    fn sections_and_spaces_are_kept() {
+        let page = |w: f32, h: f32, left: f32| PageSetup { w, h, left, ..PageSetup::default() };
+        let mut end = Para { before: Some(12.0), after: Some(0.0), line: Some(1.5), indent: 36.0, first_line: -18.0, ..Para::new(PStyle::Body, vec![Run::plain("tall")]) };
+        end.section_break = true;
+        end.section_page = Some(std::sync::Arc::new(page(612.0, 792.0, 90.0)));
+        let mut table = Para { table: Some(Table::new(vec![vec!["a".into(), "b".into()]], true, None)), ..Default::default() };
+        table.section_break = true;
+        table.section_page = Some(std::sync::Arc::new(PageSetup { cols: 2, col_gap: 20.0, ..page(792.0, 612.0, 50.0) }));
+        let last = Para { page_break: true, ..Para::new(PStyle::Body, vec![Run::plain("last")]) };
+        let mut d = Doc::new(vec![end, table, last], Looks::default_looks());
+        d.looks.page = page(595.0, 842.0, 60.0);
+        d.header = "top".into();
+        d.sections = vec![crate::doc::SectionProps { header: "two".into(), footer: "low".into() }, Default::default()];
+        let (pages, parts) = (d.section_pages(), d.sections.clone());
+        for _ in 0..3 {
+            d = read(&write(&d)).unwrap();
+            assert_eq!(d.paras.len(), 3);
+            assert_eq!(d.section_pages(), pages);
+            assert_eq!((d.header.as_str(), &d.sections), ("top", &parts));
+            let p = &d.paras[0];
+            assert_eq!((p.before, p.after, p.line, p.indent, p.first_line), (Some(12.0), Some(0.0), Some(1.5), 36.0, -18.0));
+            assert!(d.paras[2].page_break && d.paras[2].text() == "last");
+        }
+        // A section that goes on on the same page is not another section here.
+        let d = read(br"{\rtf1 one\par\sect\sectd\sbknone two\par}").unwrap();
+        assert!(d.paras.iter().all(|p| !p.section_break));
+    }
 
     #[test]
     fn adjacent_tables_merge_like_word_rows() {

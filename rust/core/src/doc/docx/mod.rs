@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
 const TEXT_WIDTH_EMU: f32 = 5_731_510.0; // A4 with 1" margins
+const EMU_PER_PT: f32 = 12_700.0;
 const CUSTOM_PREFIX: &str = "VofficeCustom:";
 const CAPTION_ID: &str = "Caption";
 

@@ -396,6 +396,9 @@ pub struct Para {
     pub stand_in: bool,
     pub drop_cap: bool,
     pub section_break: bool,
+    /// The page of the section that this paragraph ends. None: the page of the document (`Looks::page`), which is that of
+    /// the last section.
+    pub section_page: Option<std::sync::Arc<PageSetup>>,
     pub text_box: Option<TextBox>,
     /// A small picture in front of the paragraph's text, on the same line (a mark before a label). Its size is `frac`
     /// of the text width, as for a block picture.
@@ -436,6 +439,7 @@ impl Para {
             stand_in: false,
             drop_cap: false,
             section_break: false,
+            section_page: None,
             text_box: None,
             mark: None,
             start: 0,
@@ -868,6 +872,13 @@ impl Doc {
             even_header: String::new(),
             even_footer: String::new(),
         }
+    }
+
+    /// The page of each section, in order. The last one is the page of the document.
+    pub fn section_pages(&self) -> Vec<PageSetup> {
+        let mut out: Vec<PageSetup> = self.paras.iter().filter(|p| p.section_break).map(|p| p.section_page.as_deref().unwrap_or(&self.looks.page).clone()).collect();
+        out.push(self.looks.page.clone());
+        out
     }
 
     pub fn has_revisions(&self) -> bool {

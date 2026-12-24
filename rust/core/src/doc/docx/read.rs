@@ -339,6 +339,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         para_of: HashMap::new(),
         bookmark_src: Vec::new(),
         section_src: Vec::new(),
+        section_widths: body.all("w:sectPr").iter().map(|s| page_of_section(Some(s)).text_width() * EMU_PER_PT).collect(),
         break_next: false,
         table_depth: 0,
         bullet_uses: HashMap::new(),
@@ -392,6 +393,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     }
     // Header and footer of the (last) section: the default ones, else the first given.
     let sect = body.all("w:sectPr").into_iter().last();
+    let text_emu = doc.looks.page.text_width() * EMU_PER_PT;
     let part = |tag: &str| -> String {
         let Some(sect) = sect else { return String::new() };
         let refs: Vec<&Node> = sect.kids(tag).collect();
@@ -411,7 +413,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         let Some(sect) = sect else { return HfArt::default() };
         let refs: Vec<&Node> = sect.kids(tag).collect();
         match refs.iter().find(|r| r.attr("w:type") == Some("default")).or_else(|| refs.iter().find(|r| r.attr("w:type") != Some("first"))) {
-            Some(r) => hf_art(&z, &rels, r, header),
+            Some(r) => hf_art(&z, &rels, r, header, text_emu),
             None => HfArt::default(),
         }
     };
@@ -631,7 +633,7 @@ pub(super) fn hf_text(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Strin
 
 /// The picture and the line of a header or footer part: the first picture with its tab place, and the line under the
 /// header's last paragraph (or over the footer's first paragraph).
-pub(super) fn hf_art(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Node, header: bool) -> HfArt {
+pub(super) fn hf_art(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, r: &Node, header: bool, text_emu: f32) -> HfArt {
     let mut art = HfArt::default();
     let Some(target) = r.attr("r:id").and_then(|id| rels.get(id)) else { return art };
     let Some(root) = part_bytes(z, target).and_then(|b| parse_part(b).ok()) else { return art };
@@ -692,7 +694,7 @@ pub(super) fn hf_art(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String
             if let Some(abs) = t.strip_prefix('/') { z.get(abs) } else { z.get(&format!("word/{dir}{t}")) }
         }) else { continue };
         let cx = container.child("wp:extent").and_then(|e| e.attr("cx")).and_then(|v| v.parse::<f32>().ok());
-        let frac = cx.map(|cx| (cx / TEXT_WIDTH_EMU).clamp(0.01, 1.0)).unwrap_or(0.2);
+        let frac = cx.map(|cx| (cx / text_emu).clamp(0.01, 1.0)).unwrap_or(0.2);
         let Some(im) = Image::from_raw(bytes.clone(), frac) else { continue };
         art.pic = Some(im);
         art.slot = match tabs {
@@ -857,6 +859,8 @@ pub(super) struct Reader<'a> {
     pub(super) para_of: HashMap<usize, usize>,
     pub(super) bookmark_src: Vec<(String, usize)>,
     pub(super) section_src: Vec<&'a Node>,
+    /// The width of the text in each section, in EMU: pictures are a share of it.
+    pub(super) section_widths: Vec<f32>,
     pub(super) break_next: bool,
     pub(super) table_depth: usize,
     /// How many bullet paragraphs use each abstract list, to find the file's main bullet marks.
@@ -902,6 +906,11 @@ impl<'a> Reader<'a> {
     pub(super) fn rev_by(&self, rev: i32) -> Option<std::sync::Arc<RevBy>> {
         let k = usize::try_from(rev >> 2).ok()?.checked_sub(1)?;
         self.changes.borrow().get(k).filter(|_| self.eff_mode() == Mode::Keep).cloned()
+    }
+
+    fn text_emu(&self) -> f32 {
+        let w = &self.section_widths;
+        w.get(self.section_src.len()).or(w.last()).copied().unwrap_or(TEXT_WIDTH_EMU)
     }
 
     pub(super) fn rev_visible(&self, rev: i32) -> bool {
@@ -1292,7 +1301,7 @@ impl<'a> Reader<'a> {
         if images.len() == 1 && text_emitted && !has_text_box && picture_first(p) {
             if let Some(t) = first_index {
                 let im = &images[0];
-                let cx = im.frac * TEXT_WIDTH_EMU;
+                let cx = im.frac * self.text_emu();
                 let cy = cx / image_aspect(im).max(0.05);
                 if im.wrap == 0 && im.ready() && cx <= MARK_MAX_EMU && cy <= MARK_MAX_EMU && self.out[t].image.is_none() {
                     self.out[t].mark = images.pop();
@@ -1339,6 +1348,7 @@ impl<'a> Reader<'a> {
         if sect_pr.is_some() && self.table_depth == 0 {
             if let Some(i) = last_index.or_else(|| self.out.len().checked_sub(1)) {
                 self.out[i].section_break = true;
+                self.out[i].section_page = sect_pr.map(|s| std::sync::Arc::new(page_of_section(Some(s))));
             }
         }
         if let Some(i) = first_index {
@@ -1397,7 +1407,7 @@ impl<'a> Reader<'a> {
                 .and_then(|e| e.attr("cx"))
                 .and_then(|v| v.parse::<f32>().ok());
             // A small mark or icon keeps its own size: only a picture wider than the text is made smaller.
-            let frac = cx.map(|cx| (cx / TEXT_WIDTH_EMU).clamp(0.01, 1.0)).unwrap_or(0.6);
+            let frac = cx.map(|cx| (cx / self.text_emu()).clamp(0.01, 1.0)).unwrap_or(0.6);
             let mut im = match Image::from_raw(bytes.to_vec(), frac) {
                 Some(im) => im,
                 None => Image {

@@ -303,3 +303,35 @@ fn text_steps_agree_with_a_plain_string() {
         assert!(e.doc.paras.iter().flat_map(|p| &p.runs).all(|r: &Run| !r.text.is_empty()));
     }
 }
+
+#[test]
+fn sections_have_their_own_page() {
+    let mut e = doc(&["one", "two", "three"]);
+    let old = e.doc.looks.page.clone();
+    let wide = documents_core::doc::PageSetup { w: old.h, h: old.w, ..old.clone() };
+    e.select(at(0, 1), at(0, 1));
+    e.end_section();
+    e.select(at(1, 1), at(1, 1));
+    e.end_section();
+    assert_eq!(e.section_of(2), 2);
+    // Only the section in the middle turns.
+    e.select(at(1, 0), at(1, 0));
+    e.set_page(wide.clone(), false);
+    assert_eq!(e.doc.section_pages(), [old.clone(), wide.clone(), old.clone()]);
+    assert_eq!(e.page_here(), wide);
+    // The last section turns, and the others keep their page.
+    e.select(at(2, 0), at(2, 0));
+    e.set_page(wide.clone(), false);
+    assert_eq!(e.doc.section_pages(), [old.clone(), wide.clone(), wide.clone()]);
+    e.set_page(old.clone(), true);
+    assert_eq!(e.doc.section_pages(), [old.clone(), old.clone(), old.clone()]);
+    e.undo();
+    assert_eq!(e.doc.section_pages(), [old.clone(), wide.clone(), wide]);
+    while e.undo() {}
+    assert_eq!(e.doc.section_pages(), [old]);
+    assert!(e.doc.sections.is_empty());
+    // At the end of the document the new section gets an empty paragraph.
+    e.select(at(2, 5), at(2, 5));
+    e.end_section();
+    assert_eq!((e.doc.paras.len(), e.doc.section_pages().len(), e.head.at.para), (4, 2, 3));
+}

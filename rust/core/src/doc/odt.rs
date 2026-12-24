@@ -498,6 +498,8 @@ struct OdtLooks {
     order: Vec<String>,
     base: Look,
     page: PageSetup,
+    /// The page of each master page, by its name.
+    masters: HashMap<String, PageSetup>,
     cache: std::cell::RefCell<HashMap<String, Look>>,
 }
 
@@ -527,37 +529,39 @@ impl OdtLooks {
                 }
             }
         }
-        let mut looks = OdtLooks { faces, by_name, order, base: Look::default(), page: PageSetup::default(), cache: Default::default() };
+        let mut looks = OdtLooks { faces, by_name, order, base: Look::default(), page: PageSetup::default(), masters: HashMap::new(), cache: Default::default() };
         let default_style = roots.iter().find_map(|r| r.all("style:default-style").into_iter().find(|s| s.attr("style:family") == Some("paragraph")));
         looks.base = looks.apply(Look { font: "Liberation Serif".into(), size_pt: 12.0, after: 0.0, line: 1.0, ..Look::default() }, default_style);
-        looks.page = {
-            let masters: Vec<&Node> = roots.iter().flat_map(|r| r.all("style:master-page")).collect();
-            let layout_name = masters
-                .iter()
-                .find(|m| m.attr("style:name") == Some("Standard"))
-                .or_else(|| masters.first())
-                .and_then(|m| m.attr("style:page-layout-name"));
-            let props = roots
-                .iter()
-                .flat_map(|r| r.all("style:page-layout"))
-                .find(|l| l.attr("style:name") == layout_name)
-                .and_then(|l| l.child("style:page-layout-properties"));
-            let d = PageSetup::default();
-            let cols_node = props.and_then(|p| p.child("style:columns"));
-            sane_page(PageSetup {
-                w: pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(d.w),
-                h: pt(props.and_then(|p| p.attr("fo:page-height"))).unwrap_or(d.h),
-                left: pt(props.and_then(|p| p.attr("fo:margin-left"))).unwrap_or(d.left),
-                right: pt(props.and_then(|p| p.attr("fo:margin-right"))).unwrap_or(d.right),
-                top: pt(props.and_then(|p| p.attr("fo:margin-top"))).unwrap_or(d.top),
-                bottom: pt(props.and_then(|p| p.attr("fo:margin-bottom"))).unwrap_or(d.bottom),
-                cols: cols_node.and_then(|c| c.attr("fo:column-count")).and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(1, 4)).unwrap_or(1),
-                col_gap: pt(cols_node.and_then(|c| c.attr("fo:column-gap"))).unwrap_or(d.col_gap),
-                line_numbers: false,
-                color: Self::color(props.and_then(|p| p.attr("fo:background-color"))).unwrap_or(0),
-            })
-        };
+        let masters: Vec<&Node> = roots.iter().flat_map(|r| r.all("style:master-page")).collect();
+        let layouts: Vec<&Node> = roots.iter().flat_map(|r| r.all("style:page-layout")).collect();
+        let of = |master: Option<&&Node>| Self::page_layout(&layouts, master.and_then(|m| m.attr("style:page-layout-name")));
+        looks.page = of(masters.iter().find(|m| m.attr("style:name") == Some("Standard")).or_else(|| masters.first()));
+        for m in &masters {
+            // A master for one page only (a title page) gives the page to the next one.
+            let next = m.attr("style:next-style-name").and_then(|n| masters.iter().find(|k| k.attr("style:name") == Some(n)));
+            if let Some(n) = m.attr("style:name") {
+                looks.masters.insert(n.to_string(), of(next.or(Some(m))));
+            }
+        }
         looks
+    }
+
+    fn page_layout(layouts: &[&Node], name: Option<&str>) -> PageSetup {
+        let props = layouts.iter().find(|l| l.attr("style:name") == name).and_then(|l| l.child("style:page-layout-properties"));
+        let d = PageSetup::default();
+        let cols_node = props.and_then(|p| p.child("style:columns"));
+        sane_page(PageSetup {
+            w: pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(d.w),
+            h: pt(props.and_then(|p| p.attr("fo:page-height"))).unwrap_or(d.h),
+            left: pt(props.and_then(|p| p.attr("fo:margin-left"))).unwrap_or(d.left),
+            right: pt(props.and_then(|p| p.attr("fo:margin-right"))).unwrap_or(d.right),
+            top: pt(props.and_then(|p| p.attr("fo:margin-top"))).unwrap_or(d.top),
+            bottom: pt(props.and_then(|p| p.attr("fo:margin-bottom"))).unwrap_or(d.bottom),
+            cols: cols_node.and_then(|c| c.attr("fo:column-count")).and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(1, 4)).unwrap_or(1),
+            col_gap: pt(cols_node.and_then(|c| c.attr("fo:column-gap"))).unwrap_or(d.col_gap),
+            line_numbers: false,
+            color: Self::color(props.and_then(|p| p.attr("fo:background-color"))).unwrap_or(0),
+        })
     }
 
     fn color(v: Option<&str>) -> Option<i32> {
@@ -938,6 +942,8 @@ struct Reader<'a> {
     pending_bookmarks: Vec<String>, // bookmarks met in the paragraph being read
     orphan_bookmarks: Vec<String>,  // bookmarks between blocks: they belong to the next block
     para_master: HashMap<usize, String>, // master page named by a paragraph's style, if any
+    /// The page of the last master page that was named.
+    page_now: Option<PageSetup>,
     section_ends: Vec<usize>,       // paras.len() at the end of each top-level text:section
     list_depth: i32,
     /// The text:start-value of the list item being read: its first numbered paragraph takes it.
@@ -1054,7 +1060,7 @@ impl<'a> Reader<'a> {
         let Some(bytes) = self.z.get(href.strip_prefix("./").unwrap_or(href)) else { return Img::None };
         let frame_w = pt(fr.attr("svg:width"));
         let frame_h = pt(fr.attr("svg:height"));
-        let frac = frame_w.map(|w| (w / 481.9).clamp(0.1, 1.0)).unwrap_or(0.6); // 17 cm text width
+        let frac = frame_w.map(|w| (w / self.page_now.as_ref().unwrap_or(&self.looks.page).text_width().max(1.0)).clamp(0.1, 1.0)).unwrap_or(0.6);
         let Some(mut img) = Image::from_raw(bytes.clone(), frac) else { return Img::Unreadable };
         let gs = fr.attr("draw:style-name");
         // Crop: fo:clip="rect(top right bottom left)", in percent of the picture or as lengths cropped off each side.
@@ -1263,6 +1269,11 @@ impl<'a> Reader<'a> {
 
     fn paragraph(&mut self, c: &Node, list: Option<&str>) {
         let sn = c.attr("text:style-name").unwrap_or("");
+        // A paragraph that names a master page starts a page of that kind.
+        let master = self.lineage(sn).iter().find_map(|n| self.style_master.get(n).cloned());
+        if let Some(p) = master.as_ref().and_then(|m| self.looks.masters.get(m)) {
+            self.page_now = Some(p.clone());
+        }
         let names: Vec<String> = self.lineage(sn).iter().map(|n| n.replace("_20_", " ").to_lowercase()).collect();
         let any = |pred: &dyn Fn(&str) -> bool| names.iter().any(|n| pred(n));
         let style = if c.name == "text:h" {
@@ -1397,7 +1408,6 @@ impl<'a> Reader<'a> {
             p.text_box = Some(tb);
             created.push(p);
         }
-        let master = self.lineage(sn).iter().find_map(|n| self.style_master.get(n).cloned());
         let first = self.paras.len();
         // Bookmarks belong to the paragraph itself, not to a stand-in the caller may drop.
         let first_real = created.iter().position(|p| !p.stand_in).map(|k| first + k).or(if created.is_empty() { None } else { Some(first) });
@@ -1615,6 +1625,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         pending_bookmarks: Vec::new(),
         orphan_bookmarks: Vec::new(),
         para_master: HashMap::new(),
+        page_now: None,
         section_ends: Vec::new(),
         list_depth: 0,
         item_start: None,
@@ -1742,8 +1753,29 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
             breaks.push(*b);
         }
     }
-    for b in &breaks {
-        reader.paras[b - 1].section_break = true;
+    // Another master page with another paper or other margins starts a section too. (Other apps write no text:section for it.)
+    let mut now = reader.para_master.get(&0).and_then(|m| reader.looks.masters.get(m)).unwrap_or(&reader.looks.page).clone();
+    let mut own: HashMap<usize, String> = HashMap::new();
+    let mut ends: Vec<(usize, PageSetup)> = Vec::new();
+    for i in 1..reader.paras.len() {
+        let next = reader.para_master.get(&i).and_then(|m| reader.looks.masters.get(m));
+        let other = next.is_some_and(|n| *n != now);
+        if other && !breaks.contains(&i) {
+            breaks.push(i);
+            own.insert(i, reader.para_master[&i].clone());
+        }
+        if breaks.contains(&i) {
+            ends.push((i - 1, now.clone()));
+        }
+        if let Some(n) = next {
+            now = n.clone();
+        }
+    }
+    breaks.sort_unstable();
+    let last_page = now;
+    for (i, page) in ends {
+        reader.paras[i].section_break = true;
+        reader.paras[i].section_page = (page != last_page).then(|| std::sync::Arc::new(page));
     }
     let section_props: Vec<SectionProps> = breaks
         .iter()
@@ -1751,7 +1783,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
             let mp = reader
                 .para_master
                 .get(b)
-                .filter(|name| name.starts_with("VofficeSection"))
+                .filter(|name| name.starts_with("VofficeSection") || own.contains_key(b))
                 .and_then(|name| masters.iter().find(|m| m.attr("style:name") == Some(name.as_str())).copied());
             SectionProps { header: hf_of(mp, "style:header"), footer: hf_of(mp, "style:footer") }
         })
@@ -1772,9 +1804,12 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         }
     }
     let line_numbers = style_roots.iter().any(|r| !r.all("text:linenumbering-configuration").is_empty());
-    let mut page = base_looks.page;
+    let mut page = last_page;
     if line_numbers {
         page.line_numbers = true;
+        for p in reader.paras.iter_mut().filter_map(|p| p.section_page.as_mut()) {
+            std::sync::Arc::make_mut(p).line_numbers = true;
+        }
     }
     let looks = Looks { by_style: base_looks.by_style, by_id, page, bullets: Vec::new() };
     let mut paras = reader.paras;
@@ -1835,6 +1870,8 @@ fn n_pt(v: f32) -> String {
 /// and table-cell appearance, numbered in first-use order as in Kotlin.
 #[derive(Default)]
 struct Writer {
+    /// The page of the section that is being written.
+    page: PageSetup,
     fonts: Vec<String>,
     p_styles: Vec<((String, String, String), String)>, // (parent, master, props) -> name
     t_styles: Vec<(String, String)>,
@@ -1848,6 +1885,8 @@ struct Writer {
     pictures: Vec<(String, Vec<u8>)>,
     tables: Vec<(usize, Vec<f32>)>, // column count and fractions, for the automatic table styles
     table_masters: Vec<String>,
+    /// The width of the text at each table.
+    table_pages: Vec<f32>,
     custom_name: Vec<(String, String)>, // model style id -> ODF style name
     section_start: HashMap<usize, usize>,
     body: String,
@@ -2270,7 +2309,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     let m = without_stand_ins(&accepted);
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
-    let mut w = Writer { depth: -1, ..Writer::default() };
+    let pages = m.section_pages();
+    let mut w = Writer { depth: -1, page: pages[0].clone(), ..Writer::default() };
     for l in lk.by_style.iter().map(|(_, l)| l).chain(lk.by_id.iter().map(|(_, l)| l)) {
         w.keeps_used = [w.keeps_used[0] || l.keep_next, w.keeps_used[1] || l.keep_lines, w.keeps_used[2] || l.widow];
     }
@@ -2450,6 +2490,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             w.close_list();
             w.body.push_str("</text:section>");
             if pi < m.paras.len() - 1 {
+                w.page = pages.get(sect_no).unwrap_or(&lk.page).clone();
                 sect_no += 1;
                 w.body.push_str(&format!("<text:section text:name=\"Section{sect_no}\" text:style-name=\"Sect{sect_no}\">"));
             }
@@ -2493,12 +2534,12 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         }
         auto.push_str(&format!(
             "><style:table-properties style:width=\"{}\" table:align=\"margins\"/></style:style>",
-            n_pt(lk.page.text_width())
+            n_pt(w.table_pages[i])
         ));
         for (k, f) in fractions.iter().enumerate() {
             auto.push_str(&format!(
                 "<style:style style:name=\"{tn}.{k}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{}\" style:rel-column-width=\"{}*\"/></style:style>",
-                n_pt(lk.page.text_width() * f),
+                n_pt(w.table_pages[i] * f),
                 kt::round(f * 65535.0)
             ));
         }
@@ -2538,13 +2579,12 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         .iter()
         .map(|f| format!("<style:font-face style:name=\"{}\" svg:font-family=\"{}\"/>", esc(f), esc(f)))
         .collect();
-    let pg = &lk.page;
     let endnote_style = if m.endnotes.is_empty() {
         ""
     } else {
         "<style:style style:name=\"Endnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>"
     };
-    let line_nums = if pg.line_numbers {
+    let line_nums = if pages.iter().any(|p| p.line_numbers) {
         "<text:linenumbering-configuration text:increment=\"1\" style:num-format=\"1\" text:number-position=\"left\" text:offset=\"0.2in\"><text:linenumbering-separator/></text:linenumbering-configuration>"
     } else {
         ""
@@ -2565,11 +2605,20 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     };
     let any_header = !kt::blank(&m.header) || (m.first_page && !kt::blank(&m.first_header)) || (m.even_odd && !kt::blank(&m.even_header)) || (1..section_count).any(|s| !kt::blank(header_of(s)));
     let any_footer = !kt::blank(&m.footer) || (m.first_page && !kt::blank(&m.first_footer)) || (m.even_odd && !kt::blank(&m.even_footer)) || (1..section_count).any(|s| !kt::blank(footer_of(s)));
+    // Each kind of page has one layout; sections with the same page use it together.
+    let mut kinds: Vec<&PageSetup> = Vec::new();
+    for p in &pages {
+        if !kinds.contains(&p) {
+            kinds.push(p);
+        }
+    }
+    let layout_of = |s: usize| format!("pm{}", pages.get(s).and_then(|p| kinds.iter().position(|k| *k == p)).unwrap_or(0) + 1);
     let mut section_masters = String::new();
     for s in 1..section_count {
         section_masters.push_str(&format!(
-            "<style:master-page style:name=\"VofficeSection{}\" style:page-layout-name=\"pm1\">{}{}</style:master-page>",
+            "<style:master-page style:name=\"VofficeSection{}\" style:page-layout-name=\"{}\">{}{}</style:master-page>",
             s + 1,
+            layout_of(s),
             hf_xml("header", header_of(s), false),
             hf_xml("footer", footer_of(s), false)
         ));
@@ -2592,36 +2641,44 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             x
         }
     };
+    let layouts: String = (1..)
+        .zip(&kinds)
+        .map(|(n, pg)| {
+            format!(
+                "<style:page-layout style:name=\"pm{n}\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\"{}>{}</style:page-layout-properties>{}{}</style:page-layout>",
+                n_pt(pg.w),
+                n_pt(pg.h),
+                n_pt(pg.top),
+                n_pt(pg.bottom),
+                n_pt(pg.left),
+                n_pt(pg.right),
+                if pg.color != 0 { format!(" fo:background-color=\"{}\"", c_hex(pg.color)) } else { String::new() },
+                if pg.cols > 1 {
+                    format!("<style:columns fo:column-count=\"{}\" fo:column-gap=\"{}\"/>", pg.cols, n_pt(pg.col_gap))
+                } else {
+                    String::new()
+                },
+                if any_header {
+                    "<style:header-style><style:header-footer-properties fo:min-height=\"0pt\" fo:margin-bottom=\"6pt\"/></style:header-style>"
+                } else {
+                    ""
+                },
+                if any_footer {
+                    "<style:footer-style><style:header-footer-properties fo:min-height=\"0pt\" fo:margin-top=\"6pt\"/></style:footer-style>"
+                } else {
+                    ""
+                },
+            )
+        })
+        .collect();
     let styles_xml = format!(
         "{HDR}<office:document-styles {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:styles>\
 <style:default-style style:family=\"paragraph\">{}</style:default-style>{named}\
 <style:style style:name=\"HeaderFooter\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"center\"/><style:text-properties fo:font-size=\"9pt\"/></style:style>\
 <style:style style:name=\"Footnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>{endnote_style}{line_nums}</office:styles>\
-<office:automatic-styles><style:page-layout style:name=\"pm1\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\"{}>{}</style:page-layout-properties>{}{}</style:page-layout></office:automatic-styles>\
+<office:automatic-styles>{layouts}</office:automatic-styles>\
 <office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"pm1\">{}{}</style:master-page>{section_masters}</office:master-styles></office:document-styles>",
         w.text_props(Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
-        n_pt(pg.w),
-        n_pt(pg.h),
-        n_pt(pg.top),
-        n_pt(pg.bottom),
-        n_pt(pg.left),
-        n_pt(pg.right),
-        if pg.color != 0 { format!(" fo:background-color=\"{}\"", c_hex(pg.color)) } else { String::new() },
-        if pg.cols > 1 {
-            format!("<style:columns fo:column-count=\"{}\" fo:column-gap=\"{}\"/>", pg.cols, n_pt(pg.col_gap))
-        } else {
-            String::new()
-        },
-        if any_header {
-            "<style:header-style><style:header-footer-properties fo:min-height=\"0pt\" fo:margin-bottom=\"6pt\"/></style:header-style>"
-        } else {
-            ""
-        },
-        if any_footer {
-            "<style:footer-style><style:header-footer-properties fo:min-height=\"0pt\" fo:margin-top=\"6pt\"/></style:footer-style>"
-        } else {
-            ""
-        },
         hf_part("header", &m.header, &m.first_header, &m.even_header),
         hf_part("footer", &m.footer, &m.first_footer, &m.even_footer),
     );
@@ -2656,6 +2713,7 @@ fn intern<K: Clone + Eq + std::hash::Hash>(list: &mut Vec<(K, String)>, index: &
 fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
     let tn = format!("Table{}", w.tables.len() + 1);
     w.tables.push((t.col_count(), t.fractions()));
+    w.table_pages.push(w.page.text_width());
     w.table_masters.push(w.section_start.get(&pi).map(|s| format!("VofficeSection{}", s + 1)).unwrap_or_default());
     let bookmarks = w.bookmarks_xml(m, pi);
     w.body.push_str(&bookmarks); // between blocks: it belongs to the table that follows
@@ -2745,7 +2803,7 @@ fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
 fn write_image(w: &mut Writer, m: &Doc, pi: usize, p: &Para, im: &Image) {
     let path = format!("Pictures/image{}.{}", w.pictures.len() + 1, im.ext);
     w.pictures.push((path.clone(), im.bytes.clone()));
-    let text_width = m.looks.page.text_width();
+    let text_width = w.page.text_width();
     let width = text_width * im.frac;
     let rotation = ((im.rotation % 360) + 360) % 360;
     // Displayed aspect (width/height) after cropping; a quarter turn swaps it.
@@ -2803,7 +2861,7 @@ fn write_image(w: &mut Writer, m: &Doc, pi: usize, p: &Para, im: &Image) {
 }
 
 fn write_text_box(w: &mut Writer, m: &Doc, pi: usize, p: &Para, tb: &TextBox) {
-    let width = m.looks.page.text_width() * 0.6;
+    let width = w.page.text_width() * 0.6;
     let lines: Vec<&str> = tb.text.split('\n').collect();
     let height = (lines.len() as f32 * 18.0 + 12.0).max(if tb.shape == 2 { 72.0 } else { 36.0 });
     let mut gp = String::from("<style:graphic-properties");
@@ -3002,6 +3060,27 @@ mod tests {
     }
 
     #[test]
+    fn each_section_keeps_its_page() {
+        let png = png_bytes(40, 20);
+        let page = |w: f32, h: f32, left: f32| PageSetup { w, h, left, ..PageSetup::default() };
+        let mut end = Para::new(PStyle::Body, vec![Run::plain("tall")]);
+        end.section_break = true;
+        end.section_page = Some(std::sync::Arc::new(page(612.0, 792.0, 90.0)));
+        let mut pic = Para { image: Image::from_raw(png, 0.5), ..Default::default() };
+        pic.section_break = true;
+        pic.section_page = Some(std::sync::Arc::new(PageSetup { cols: 2, col_gap: 20.0, ..page(792.0, 612.0, 50.0) }));
+        let mut d = Doc::new(vec![end, pic, Para::new(PStyle::Body, vec![Run::plain("last")])], Looks::default_looks());
+        d.looks.page = page(595.0, 842.0, 60.0);
+        let pages = d.section_pages();
+        for _ in 0..3 {
+            d = read(&write(&d), false).unwrap();
+            assert_eq!(d.section_pages(), pages);
+            let f = d.paras.iter().find_map(|p| p.image.as_ref()).unwrap().frac;
+            assert!((f - 0.5).abs() < 0.001, "{f}");
+        }
+    }
+
+    #[test]
     fn corpus_odt_round_trips() {
         for name in ["report.odt", "comments.odt", "hf-notes.odt", "report.fodt"] {
             round_trip(&corpus(name));
@@ -3076,6 +3155,19 @@ mod tests {
             assert!(doc.paras.iter().any(|p| p.image.is_some()), "{name} picture");
             assert!(doc.footnotes.iter().any(|f| f.contains("COMPLEX-ODT-FOOTNOTE-TEXT")), "{name} footnote");
             assert!(doc.paras.iter().flat_map(|p| &p.runs).any(|r| r.link.is_some()), "{name} hyperlink");
+        }
+    }
+
+    #[test]
+    fn a_picture_keeps_its_size_through_many_saves() {
+        // The reader measured with another page width than the writer, so each save made the picture 6 % smaller.
+        let p = Para { image: Image::from_raw(png_bytes(40, 20), 0.37), ..Default::default() };
+        let mut d = Doc::new(vec![p], Looks::default_looks());
+        d.looks.page = PageSetup { w: 612.0, h: 792.0, left: 40.0, right: 40.0, ..PageSetup::default() };
+        for _ in 0..4 {
+            d = read(&write(&d), false).unwrap();
+            let f = d.paras.iter().find_map(|p| p.image.as_ref()).unwrap().frac;
+            assert!((f - 0.37).abs() < 0.001, "{f}");
         }
     }
 
@@ -3321,7 +3413,7 @@ mod tests {
         assert_eq!(numbered, vec![("first".to_string(), 0), ("nested".to_string(), 1), ("second".to_string(), 0)]);
         let image = doc.paras.iter().find_map(|p| p.image.as_ref()).expect("embedded picture");
         assert_eq!(image.ext, "png");
-        assert!((image.frac - 144.0 / 481.9).abs() < 0.01, "frac {}", image.frac);
+        assert!((image.frac * doc.looks.page.text_width() - 144.0).abs() < 1.0, "frac {}", image.frac);
         // And it writes back out as a package that reads the same.
         let back = read(&write(&doc), false).unwrap();
         assert_eq!(shape(&doc), shape(&back));

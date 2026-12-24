@@ -4,7 +4,7 @@
 //! (notes, comments, headers, page setup), so that one list of steps can undo all of them.
 
 use super::text;
-use crate::doc::{endnotes, notes, runs, Bookmark, Comment, Doc, Image, PStyle, Para, RevBy, Run, Table, TextBox};
+use crate::doc::{endnotes, notes, runs, Bookmark, Comment, Doc, Image, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
 use std::time::{Duration, Instant};
 use super::place::{cell_paras, Addr, Pos};
 
@@ -637,7 +637,7 @@ impl WordEdit {
             end_off = Self::len_of(&out[last]);
             let own = std::mem::take(&mut out[last].runs);
             out[last].runs = runs::norm(own.into_iter().chain(b).collect());
-            out[last].section_break = p.section_break;
+            (out[last].section_break, out[last].section_page) = (p.section_break, p.section_page.clone());
         }
         debug_assert!(out.len() >= n);
         let to = Pos::new(Self::addr(&at.at, i + out.len() - 1), end_off);
@@ -676,7 +676,7 @@ impl WordEdit {
         if i == k {
             if p.is_block() {
                 let mut rest = Para::default();
-                rest.section_break = p.section_break;
+                (rest.section_break, rest.section_page) = (p.section_break, p.section_page.clone());
                 let to = Pos::new(a.at, 0);
                 // The document, or a cell, always has one paragraph; between others the object just goes.
                 let new = if story.len() == 1 { vec![rest] } else { Vec::new() };
@@ -722,7 +722,7 @@ impl WordEdit {
                 (Some(x), Some(y)) => {
                     // An empty start takes the look of the text that comes up to it.
                     let look = if x.is_empty() && !y.is_empty() { Para { page_break: p.page_break, ..q.clone() } } else { p.clone() };
-                    out.push(Para { runs: runs::norm(x.into_iter().chain(y).collect()), section_break: q.section_break, ..look });
+                    out.push(Para { runs: runs::norm(x.into_iter().chain(y).collect()), section_break: q.section_break, section_page: q.section_page.clone(), ..look });
                     to = a;
                 }
                 (Some(x), None) => {
@@ -894,7 +894,7 @@ impl WordEdit {
             let to = Pos::new(Self::addr(&at.at, i + 1), 0);
             return self.put(&at.at, i, i + 1, vec![over, p], (to, to), Kind::Other);
         }
-        next.section_break = p.section_break;
+        (next.section_break, next.section_page) = (p.section_break, p.section_page.clone());
         let plain = b.is_empty();
         next.runs = b;
         let first = Para { runs: a, section_break: false, ..p };
@@ -1736,6 +1736,69 @@ impl WordEdit {
             }
         });
         n
+    }
+
+    /// The section that a paragraph of the body is in, from 0.
+    pub fn section_of(&self, para: usize) -> usize {
+        self.doc.paras.iter().take(para).filter(|p| p.section_break).count()
+    }
+
+    /// The page of the section with the caret.
+    pub fn page_here(&self) -> PageSetup {
+        self.doc.section_pages().into_iter().nth(self.section_of(self.head.at.para)).unwrap_or_else(|| self.doc.looks.page.clone())
+    }
+
+    /// Gives the section with the caret, or the whole document, another page.
+    pub fn set_page(&mut self, new: PageSetup, whole: bool) {
+        let ends: Vec<usize> = (0..self.doc.paras.len()).filter(|i| self.doc.paras[*i].section_break).collect();
+        let here = self.section_of(self.head.at.para);
+        self.as_one(|e| {
+            for (_, i) in ends.iter().enumerate().filter(|(k, _)| whole || *k == here) {
+                let page = std::sync::Arc::new(new.clone());
+                e.change_para(*i, Kind::Other, |p| p.section_page = Some(page));
+            }
+            if whole || here >= ends.len() {
+                // A section without a page of its own has the page of the document, and it keeps the one it has now.
+                let old = std::sync::Arc::new(e.doc.looks.page.clone());
+                for i in ends.iter().filter(|_| !whole) {
+                    if e.doc.paras[*i].section_page.is_none() {
+                        e.change_para(*i, Kind::Other, |p| p.section_page = Some(old.clone()));
+                    }
+                }
+                e.set_rest(Kind::Other, |d| d.looks.page = new);
+            }
+        });
+    }
+
+    /// Ends the section after the paragraph with the caret. The next paragraph starts on a new page, and the new section has
+    /// the same page and the headers of the document.
+    pub fn end_section(&mut self) {
+        let page = std::sync::Arc::new(self.page_here());
+        self.as_one(|e| {
+            let last = e.range().1;
+            e.select(last, last);
+            let i = last.at.para;
+            if e.doc.paras.get(i).is_none_or(|p| p.section_break) {
+                return;
+            }
+            let here = e.section_of(i);
+            e.change_para(i, Kind::Other, |p| (p.section_break, p.section_page) = (true, Some(page)));
+            e.set_rest(Kind::Other, |d| {
+                // The parts of a section that is cut in two are the same on both sides.
+                let own = here.checked_sub(1).and_then(|k| d.sections.get(k)).cloned().unwrap_or_default();
+                while d.sections.len() < here {
+                    d.sections.push(Default::default());
+                }
+                d.sections.insert(here, own);
+            });
+            if i + 1 == e.doc.paras.len() {
+                let to = Pos::new(Addr::body(i + 1), 0);
+                e.replace(i + 1, 0, vec![Para::default()], (to, to), Kind::Other);
+            } else if !e.doc.paras[i + 1].is_block() {
+                let to = Pos::new(Addr::body(i + 1), 0);
+                e.select(to, to);
+            }
+        });
     }
 
     /// Headings: (paragraph, level from 1, text).

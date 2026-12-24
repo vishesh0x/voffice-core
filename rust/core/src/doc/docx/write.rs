@@ -437,8 +437,8 @@ pub(super) fn image_aspect(im: &Image) -> f32 {
     }
 }
 
-pub(super) fn image_xml(im: &Image, n: usize, ppr: &str, markers: (&str, &str)) -> String {
-    let cx = (im.frac * TEXT_WIDTH_EMU) as i64;
+pub(super) fn image_xml(im: &Image, text_emu: f32, n: usize, ppr: &str, markers: (&str, &str)) -> String {
+    let cx = (im.frac * text_emu) as i64;
     let cy = (cx as f32 / image_aspect(im).max(0.05)) as i64;
     let cropped = im.crop_l > 0.0 || im.crop_t > 0.0 || im.crop_r > 0.0 || im.crop_b > 0.0;
     let crop = if cropped {
@@ -485,8 +485,8 @@ pub(super) fn image_xml(im: &Image, n: usize, ppr: &str, markers: (&str, &str)) 
 }
 
 /// A paragraph's mark: an inline picture run at the start of its text.
-pub(super) fn mark_run(im: &Image, n: usize) -> String {
-    let cx = (im.frac * TEXT_WIDTH_EMU).round() as i64;
+pub(super) fn mark_run(im: &Image, text_emu: f32, n: usize) -> String {
+    let cx = (im.frac * text_emu).round() as i64;
     let cy = (cx as f32 / image_aspect(im).max(0.05)).round() as i64;
     format!(
         "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Mark {n}\"/>\
@@ -542,8 +542,25 @@ pub(super) fn covered_by(t: &Table, r: usize, c: usize) -> Option<(usize, usize)
     None
 }
 
-pub(super) fn table_xml(m: &Doc, t: &Table) -> String {
-    let total = round(m.looks.page.text_width() * 20.0);
+/// The page of a section, in the order that the schema gives: size, margins, line numbers, columns.
+fn page_xml(pg: &PageSetup) -> String {
+    let tw = |v: f32| round(v * 20.0);
+    format!(
+        "<w:pgSz w:w=\"{}\" w:h=\"{}\"{} /><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>{}{}",
+        tw(pg.w),
+        tw(pg.h),
+        if pg.w > pg.h { " w:orient=\"landscape\"" } else { "" },
+        tw(pg.top),
+        tw(pg.right),
+        tw(pg.bottom),
+        tw(pg.left),
+        if pg.line_numbers { "<w:lnNumType w:countBy=\"1\" w:restart=\"newPage\"/>" } else { "" },
+        if pg.cols > 1 { format!("<w:cols w:num=\"{}\" w:space=\"{}\"/>", pg.cols, tw(pg.col_gap)) } else { String::new() },
+    )
+}
+
+pub(super) fn table_xml(m: &Doc, t: &Table, page: &PageSetup) -> String {
+    let total = round(page.text_width() * 20.0);
     let cols = t.col_count().max(1);
     let ws: Vec<i32> = t.fractions().iter().map(|f| round(f * total as f32)).collect();
     let style_val = ["single", "double", "dashed", "dotted", "single"][t.border_style.clamp(0, 4) as usize];
@@ -941,7 +958,8 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let threaded = !comments.is_empty() && threads::any(&m.comments);
     let comment_at: Vec<usize> = (0..m.comments.len()).filter(|&i| m.comments[i].para.is_some_and(|p| p < m.paras.len())).collect();
     let para_id = |k: usize| format!("{:08X}", 0x1000_0000 + k + 1);
-    let ln_num = if m.looks.page.line_numbers { "<w:lnNumType w:countBy=\"1\" w:restart=\"newPage\"/>" } else { "" };
+    let pages = m.section_pages();
+    let page_at = |i: usize| pages.get(i).unwrap_or(&m.looks.page);
     let sec_refs = |i: usize| -> String {
         if !multi_sec {
             return format!(
@@ -1168,7 +1186,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
                 inner.push_str("<w:pageBreakBefore/>");
             }
             if p.section_break && multi_sec {
-                inner.push_str(&format!("<w:sectPr>{}{ln_num}</w:sectPr>", sec_refs(sec_idx)));
+                inner.push_str(&format!("<w:sectPr>{}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx))));
             }
             if inner.is_empty() {
                 String::new()
@@ -1195,7 +1213,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         if let Some(im) = &p.image {
             image_no += 1;
-            sb.push_str(&image_xml(im, image_no, &block_ppr(sec_idx), (&marker_pre, &marker_post)));
+            sb.push_str(&image_xml(im, page_at(sec_idx).text_width() * EMU_PER_PT, image_no, &block_ppr(sec_idx), (&marker_pre, &marker_post)));
             if p.section_break {
                 sec_idx += 1;
             }
@@ -1212,9 +1230,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
             if p.page_break {
                 sb.push_str("<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>");
             }
-            sb.push_str(&table_xml(m, t));
+            sb.push_str(&table_xml(m, t, page_at(sec_idx)));
             if p.section_break && multi_sec {
-                sb.push_str(&format!("<w:p><w:pPr><w:sectPr>{}{ln_num}</w:sectPr></w:pPr></w:p>", sec_refs(sec_idx)));
+                sb.push_str(&format!("<w:p><w:pPr><w:sectPr>{}{}</w:sectPr></w:pPr></w:p>", sec_refs(sec_idx), page_xml(page_at(sec_idx))));
             }
             if p.section_break {
                 sec_idx += 1;
@@ -1272,13 +1290,13 @@ pub fn write(m: &Doc) -> Vec<u8> {
         if p.section_break && multi_sec {
             let first_here = if first && sec_idx == 0 { first_refs } else { "" };
             let title_pg = if first && sec_idx == 0 { "<w:titlePg/>" } else { "" };
-            sb.push_str(&format!("<w:sectPr>{}{first_here}{ln_num}{title_pg}</w:sectPr>", sec_refs(sec_idx)));
+            sb.push_str(&format!("<w:sectPr>{}{first_here}{}{title_pg}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx))));
         }
         sb.push_str("</w:pPr>");
         sb.push_str(&marker_pre);
         if let Some(im) = &p.mark {
             image_no += 1;
-            sb.push_str(&mark_run(im, image_no));
+            sb.push_str(&mark_run(im, page_at(sec_idx).text_width() * EMU_PER_PT, image_no));
         }
         let mut open_link: Option<String> = None;
         for r in &p.runs {
@@ -1348,23 +1366,12 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if m.paras.is_empty() || m.paras.last().is_some_and(|p| p.table.is_some()) {
         sb.push_str("<w:p/>");
     }
-    let pg = &m.looks.page;
-    let tw = |v: f32| round(v * 20.0);
     let first_final = first && (!multi_sec || breaks == 0);
     sb.push_str(&format!(
-        "<w:sectPr>{}{}{}<w:pgSz w:w=\"{}\" w:h=\"{}\"{} /><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>{}{}{}</w:sectPr></w:body></w:document>",
+        "<w:sectPr>{}{}{}{}</w:sectPr></w:body></w:document>",
         sec_refs(n_sec - 1),
         if first_final { first_refs } else { "" },
-        "",
-        tw(pg.w),
-        tw(pg.h),
-        if pg.w > pg.h { " w:orient=\"landscape\"" } else { "" },
-        tw(pg.top),
-        tw(pg.right),
-        tw(pg.bottom),
-        tw(pg.left),
-        if pg.cols > 1 { format!("<w:cols w:num=\"{}\" w:space=\"{}\"/>", pg.cols, tw(pg.col_gap)) } else { String::new() },
-        ln_num,
+        page_xml(&m.looks.page),
         if first_final { "<w:titlePg/>" } else { "" }
     ));
 
