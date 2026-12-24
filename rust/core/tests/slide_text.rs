@@ -125,3 +125,40 @@ fn a_deck_written_as_the_other_kind_keeps_lists_levels_and_looks() {
         assert_eq!(got, [w("One\nmore", 0, true, "", 0), w("Two", 1, true, "", 2), w("Three", 0, false, "1. ", 0), w("Four", 0, false, "2. ", 0)], "{kind}");
     }
 }
+
+#[test]
+fn objects_go_to_another_slide_and_another_deck() {
+    use documents_core::slides::model::ImageInput;
+    let png = documents_core::slides::model::media::placeholder_poster();
+    for (mut f, kind) in both() {
+        let e = f.editor();
+        assert!(e.add_picture(0, &ImageInput { bytes: png.clone(), ext: "png".into(), w_px: 1, h_px: 1 }));
+        let chart = e.add_chart(0, 0, &["a".into(), "b".into()], &[("s".into(), vec![1.0, 2.0])], "Sales").unwrap();
+        let ids: Vec<i32> = e.objects(0).iter().map(|o| o.id).collect();
+        assert_eq!(ids.len(), 3, "{kind}");
+        let clips: Vec<_> = ids.iter().map(|i| e.copy_object(0, *i).unwrap()).collect();
+        // Cut: gone from the slide, still on the clipboard.
+        ids.iter().for_each(|i| e.remove_object(0, *i));
+        assert!(e.objects(0).is_empty(), "{kind}");
+        let new: Vec<i32> = clips.iter().map(|c| e.paste_object(1, c).unwrap()).collect();
+        let _ = chart;
+        let check = |e: &mut dyn DeckEditor, at: i32| {
+            let s = e.slide(at).unwrap();
+            assert_eq!(s.shapes.iter().filter(|s| s.lines.iter().any(|l| l.words() == "Second" && l.bullet)).count(), 1, "{kind}");
+            assert_eq!(s.shapes.iter().filter(|s| s.image.as_ref().is_some_and(|i| i.bytes == png)).count(), 1, "{kind}");
+            assert_eq!(s.shapes.iter().filter_map(|s| s.chart.as_ref()).map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Sales"], "{kind}");
+        };
+        check(e, 1);
+        // Twice, and each chart is its own.
+        let c = e.paste_object(0, &clips[2]).unwrap();
+        assert!(e.update_chart(0, c, &["a".into()], &[("s".into(), vec![9.0])], "Other"));
+        check(e, 1);
+        assert!(new.iter().all(|i| e.objects(1).iter().any(|o| o.id == *i)), "{kind}");
+        // Another deck of the same kind, saved and opened again.
+        let mut other = DeckFile::read(&if kind == "pptx" { documents_core::slides::pptx::write_deck(&Deck { slides: vec![SlideM::default()], ..Default::default() }) } else { documents_core::slides::odp::write_deck(&Deck { slides: vec![SlideM::default()], ..Default::default() }) }, kind).unwrap();
+        clips.iter().for_each(|c| assert!(other.editor().paste_object(0, c).is_some()));
+        let b = other.snapshot();
+        other.restore(&b).unwrap();
+        check(other.editor(), 0);
+    }
+}

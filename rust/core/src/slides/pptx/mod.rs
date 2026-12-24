@@ -23,7 +23,7 @@ use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::layout::{self, LayoutBox, Role};
 use super::model::{sanitize, sanitize_objects, MAX_GROUP_DEPTH, 
     connectors, effects, media, read_entries, set_entry, write_entries, Caps, Deck, DeckEditor,
-    Entries, ImageInput, LineFmt, ParaEdit, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SRun, SShape, SlideM,
+    Entries, ImageInput, LineFmt, ObjClip, ParaEdit, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SRun, SShape, SlideM,
 };
 use super::size::{self, Fit};
 use super::style::{self, Fill, Line as StyleLine, ShapeStyle};
@@ -1283,6 +1283,14 @@ impl DeckEditor for PptxDoc {
         self.ensure_text_impl(slide, id)
     }
 
+    fn copy_object(&mut self, slide: i32, id: i32) -> Option<ObjClip> {
+        self.copy_object_impl(slide, id)
+    }
+
+    fn paste_object(&mut self, slide: i32, clip: &ObjClip) -> Option<i32> {
+        self.paste_object_impl(slide, clip)
+    }
+
     fn parts(&mut self) -> &mut Entries {
         &mut self.entries
     }
@@ -1598,6 +1606,7 @@ impl DeckEditor for PptxDoc {
     }
 }
 
+mod clip;
 mod edit_objects;
 mod edit_slides;
 mod edit_tables;

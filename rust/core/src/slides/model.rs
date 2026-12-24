@@ -60,6 +60,19 @@ pub struct SRun {
     pub font: Option<String>,
 }
 
+/// An object on the clipboard, with all that it needs from its package.
+#[derive(Debug, Clone)]
+pub struct ObjClip {
+    pub(super) odp: bool,
+    pub(super) node: crate::xml::Node,
+    /// For .pptx: (id, type, target, external) of the relationships that the object names.
+    pub(super) rels: Vec<(String, String, String, bool)>,
+    /// (name, bytes, content type)
+    pub(super) parts: Vec<(String, Vec<u8>, String)>,
+    /// For .odp: the automatic styles that the object names.
+    pub(super) styles: Vec<crate::xml::Node>,
+}
+
 /// A paragraph for [`DeckEditor::set_paras`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ParaEdit {
@@ -566,6 +579,14 @@ pub trait DeckEditor {
     /// Makes a place for text in a shape that has none, so that `set_paras` works on it.
     fn ensure_text(&mut self, _slide: i32, _id: i32) -> bool {
         false
+    }
+    /// An object with its pictures, charts and styles, for the clipboard.
+    fn copy_object(&mut self, _slide: i32, _id: i32) -> Option<ObjClip> {
+        None
+    }
+    /// Puts a copied object on a slide, also one from another presentation of the same kind. Gives its new id.
+    fn paste_object(&mut self, _slide: i32, _clip: &ObjClip) -> Option<i32> {
+        None
     }
     /// The parts of the package, for a history that shares the parts that did not change.
     fn parts(&mut self) -> &mut Entries;
