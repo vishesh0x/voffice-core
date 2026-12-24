@@ -158,6 +158,11 @@ impl View {
         if self.headers { ((46.0 * self.zoom).max(34.0).round(), (22.0 * self.zoom).max(18.0).round()) } else { (0.0, 0.0) }
     }
 
+    /// Where a place `p` of an axis is on the widget: `head` is the header, and the first `frozen` ones do not scroll.
+    pub fn place(a: &Axis, frozen: u32, scroll: f64, zoom: f64, head: f64, p: f64) -> f64 {
+        head + if p < a.pos(frozen) { p } else { p - scroll } * zoom
+    }
+
     /// The box of a range of cells on the widget. A range over the frozen edge gets its whole box.
     pub fn rect(&self, g: &Grid, s: &Sheet, r1: u32, c1: u32, r2: u32, c2: u32) -> (f64, f64, f64, f64) {
         let (hw, hh) = self.head();
