@@ -38,6 +38,10 @@ fn text_is_selected_marked_and_found() {
     assert!(e.selected_text().contains(&w));
     let (start, _) = e.line_at(at);
     assert!(e.vertical(start, true) > start);
+    let hits = e.find(&w.to_uppercase(), false, true);
+    assert!(hits.contains(&(a, z)));
+    assert_eq!(e.boxes(a, z).len(), 1);
+    assert!(e.find(&w.to_uppercase(), true, true).is_empty() || w == w.to_uppercase());
 }
 
 #[test]
@@ -50,7 +54,7 @@ fn pages_move_turn_and_go() {
     assert_eq!((e.text(n - 1).text(), e.page), (first.clone(), n - 1));
     e.undo();
     assert_eq!(e.text(0).text(), first);
-    e.duplicate_page(0).unwrap();
+    e.duplicate_pages(&[0]).unwrap();
     assert_eq!((e.pages(), e.text(1).text()), (n + 1, first.clone()));
     e.rotate(&[0], 90).unwrap();
     assert_eq!(e.text(0).text(), first);

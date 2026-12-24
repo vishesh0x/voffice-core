@@ -188,10 +188,9 @@ impl PdfEdit {
         Ok(())
     }
 
-    pub fn duplicate_page(&mut self, page: usize) -> Result<(), String> {
-        let mut o = self.order();
-        let Some(e) = o.get(page).copied() else { return Ok(()) };
-        o.insert(page + 1, e);
+    /// Puts a copy of each page after it, as one step.
+    pub fn duplicate_pages(&mut self, pages: &[usize]) -> Result<(), String> {
+        let o: Vec<PageEdit> = self.order().into_iter().enumerate().flat_map(|(i, e)| std::iter::repeat_n(e, 1 + usize::from(pages.contains(&i)))).collect();
         self.apply(|b| pdf::organize(b, &o))
     }
 
@@ -200,6 +199,53 @@ impl PdfEdit {
     pub fn text(&mut self, page: usize) -> Arc<PageText> {
         let b = self.bytes.clone();
         self.texts.entry(page).or_insert_with(|| Arc::new(pdf_text::page(&b, page).unwrap_or_default())).clone()
+    }
+
+    /// The text of all pages, read at once: page by page it would read the whole file again for each one.
+    pub fn read_all(&mut self) {
+        if self.texts.len() < self.count {
+            let l = pdf_text::pages_text(&self.bytes).unwrap_or_default();
+            self.texts_from(self.rev, l);
+        }
+    }
+
+    /// Takes texts that another thread read from `bytes` of this revision.
+    pub fn texts_from(&mut self, revision: u64, l: Vec<PageText>) {
+        if revision == self.rev {
+            l.into_iter().enumerate().take(self.count).for_each(|(i, t)| _ = self.texts.entry(i).or_insert_with(|| Arc::new(t)));
+        }
+    }
+
+    /// Every place of a text. A line end in the file counts as a space, so words that wrap are found too.
+    pub fn find(&mut self, what: &str, case: bool, whole: bool) -> Vec<(At, At)> {
+        let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
+        if what.is_empty() {
+            return Vec::new();
+        }
+        self.read_all();
+        let mut out = Vec::new();
+        for p in 0..self.count {
+            let t = self.text(p);
+            let hay: String = t.chars.iter().map(|c| if c.0 == '\n' { ' ' } else { c.0 }).collect();
+            let mut at = (0, 0);
+            for (a, b) in super::text::find(&hay, &what, case, whole) {
+                // Bytes of the text become characters.
+                let mut chars = |to: usize| {
+                    at = (to, at.1 + hay.get(at.0..to).map_or(0, |s| s.chars().count()));
+                    at.1
+                };
+                let (x, y) = (chars(a), chars(b));
+                out.push(((p, x), (p, y)));
+            }
+        }
+        out
+    }
+
+    /// The boxes of a part of the text on one page, one for each line.
+    pub fn boxes(&mut self, a: At, b: At) -> Vec<Rect> {
+        let t = self.text(a.0);
+        let n = t.chars.len();
+        t.line_boxes(a.1.min(n), b.1.min(n).max(a.1.min(n)))
     }
 
     pub fn has_selection(&self) -> bool {
