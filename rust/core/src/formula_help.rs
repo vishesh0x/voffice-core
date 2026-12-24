@@ -110,6 +110,11 @@ fn units(formula: &str, cursor: u32) -> Option<Vec<u16>> {
     Some(t[..cur].to_vec())
 }
 
+const OFTEN: [&str; 40] = [
+    "SUM", "AVERAGE", "COUNT", "IF", "MAX", "MIN", "ROUND", "SUMIF", "COUNTIF", "COUNTA", "VLOOKUP", "XLOOKUP", "INDEX", "MATCH", "SUMIFS", "COUNTIFS", "AVERAGEIF", "IFERROR", "AND", "OR", "NOT",
+    "TODAY", "NOW", "DATE", "LEFT", "RIGHT", "MID", "LEN", "TRIM", "CONCAT", "TEXT", "FILTER", "SORT", "UNIQUE", "ABS", "SUMPRODUCT", "MEDIAN", "MONTH", "YEAR", "HLOOKUP",
+];
+
 /// The functions whose names start with the word just before the cursor (at most `limit`), when the cursor ends a word that can be
 /// a function name. Nothing inside strings, quoted sheet names, after "!" (a reference) or when the text is not a formula.
 pub fn suggestions(formula: &str, cursor: u32, limit: u32) -> Option<Suggestions> {
@@ -132,7 +137,9 @@ pub fn suggestions(formula: &str, cursor: u32, limit: u32) -> Option<Suggestions
     let catalog = funcs::catalog();
     let mut items: Vec<FunctionHelp> = catalog.iter().filter(|e| e.0.starts_with(&word)).map(help).collect();
     // A name typed in full (or nothing else fits) still shows, so its signature can be read; shorter names come first.
-    items.sort_by(|a, b| a.name.len().cmp(&b.name.len()).then(a.name.cmp(&b.name)));
+    // The functions that people use most come before the others.
+    let often = |n: &str| OFTEN.iter().position(|o| *o == n).unwrap_or(OFTEN.len());
+    items.sort_by(|a, b| often(&a.name).cmp(&often(&b.name)).then(a.name.len().cmp(&b.name.len())).then(a.name.cmp(&b.name)));
     items.truncate(limit as usize);
     if items.is_empty() {
         return None;
@@ -332,6 +339,7 @@ mod tests {
         let s = suggestions("=IF(A1>2,vlo", 12, 5).unwrap();
         assert_eq!(s.start, 9);
         assert_eq!(s.items[0].name, "VLOOKUP");
+        assert_eq!(suggestions("=av", 3, 5).unwrap().items[0].name, "AVERAGE");
         assert!(suggestions("=\"SU", 4, 5).is_none());
         assert!(suggestions("=Sheet1!A", 9, 5).is_none());
         assert!(suggestions("SU", 2, 5).is_none());
