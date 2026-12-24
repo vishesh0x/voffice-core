@@ -834,3 +834,19 @@ fn tracked_changes_keep_their_authors_and_dates() {
     assert_eq!(got[..4], runs[..4]);
     assert_eq!(got[4].by.as_ref().map(|b| (b.author.as_str(), b.date.is_empty())), Some(("Me", false)));
 }
+
+#[test]
+fn equations_stay_equations() {
+    let eq = "<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><w:rPr><w:b/></w:rPr><m:t>b</m:t></m:r></m:den></m:f></m:oMath>";
+    let body = format!("<w:p><w:r><w:t xml:space=\"preserve\">Eq </w:t></w:r>{eq}{eq}<w:r><w:t xml:space=\"preserve\"> end</w:t></w:r></w:p>");
+    let mut d = read(&make_docx(&body, &[], ""), false, true).unwrap();
+    assert_eq!(text_of(&d), "Eq a/ba/b end\n");
+    let xml = |d: &Doc| String::from_utf8(read_zip(&write(d)).unwrap()["word/document.xml"].clone()).unwrap();
+    let saved = xml(&d);
+    assert_eq!(saved.matches("<m:oMath ").count(), 2, "{saved}");
+    assert_eq!(saved.matches("<m:den>").count(), 2);
+    assert_eq!(text_of(&read(&write(&d), false, true).unwrap()), "Eq a/ba/b end\n");
+    // Changed text is text.
+    d.paras[0].runs[1].text = "a/c".into();
+    assert_eq!(xml(&d).matches("<m:oMath ").count(), 1);
+}

@@ -765,6 +765,7 @@ impl F {
             link: self.link.clone(),
             rev: 0,
             by: None,
+            math: None,
             u_style: self.u_style,
             spacing: self.spacing,
             small_caps: self.small_caps,

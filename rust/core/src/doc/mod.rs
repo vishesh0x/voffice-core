@@ -89,6 +89,15 @@ pub struct Run {
     pub caps: bool,
     /// Who made the tracked change and when, for a run with a `rev`. None: the document's `rev_author`, now.
     pub by: Option<std::sync::Arc<RevBy>>,
+    /// The equation of the file that this text stands for. A save writes it back as long as nobody changed the text.
+    pub math: Option<std::sync::Arc<Equation>>,
+}
+
+/// An equation as Word's XML (`m:oMath` or `m:oMathPara`), with the plain text that shows for it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Equation {
+    pub text: String,
+    pub xml: String,
 }
 
 /// The author and the date (ISO 8601, may be empty) of a tracked change.
@@ -116,6 +125,12 @@ impl Run {
             && self.link == o.link
             && self.rev == o.rev
             && (self.rev == 0 || self.by == o.by)
+            && match (&self.math, &o.math) {
+                (None, None) => true,
+                // Two parts of one equation join again, two equations next to each other do not.
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            }
             && self.u_style == o.u_style
             && self.spacing == o.spacing
             && self.small_caps == o.small_caps

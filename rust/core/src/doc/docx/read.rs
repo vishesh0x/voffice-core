@@ -872,6 +872,8 @@ pub(super) struct Reader<'a> {
 /// One piece of a paragraph's inline content, with the hyperlink it sits in and its tracked-change mark.
 pub(super) enum Item<'a> {
     Run(&'a Node, Option<String>, i32),
+    /// An equation: its plain text and its element.
+    Math(String, &'a Node, Option<String>, i32),
     Text(String, Option<String>, i32),
 }
 
@@ -998,7 +1000,7 @@ impl<'a> Reader<'a> {
                 "m:oMath" | "m:oMathPara" => {
                     let t = omml_text(c);
                     if !t.is_empty() {
-                        out.push(Item::Text(t, link.clone(), rev));
+                        out.push(Item::Math(t, c, link.clone(), rev));
                     }
                 }
                 "w:sdt" => {
@@ -1075,6 +1077,13 @@ impl<'a> Reader<'a> {
         let mut break_after = false;
         for item in items {
             let (node, link, rev) = match item {
+                Item::Math(t, n, link, rev) => {
+                    if self.rev_visible(rev) {
+                        let math = equation_xml(n).map(|xml| std::sync::Arc::new(Equation { text: t.clone(), xml }));
+                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), math, ..Run::default() });
+                    }
+                    continue;
+                }
                 Item::Text(t, link, rev) => {
                     if self.rev_visible(rev) && !t.is_empty() {
                         run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), ..Run::default() });
@@ -1141,6 +1150,7 @@ impl<'a> Reader<'a> {
                     link,
                     rev: self.rev_out(rev),
                     by: self.rev_by(rev),
+                    math: None,
                     u_style: match rpr.and_then(|r| r.child("w:u")).and_then(|n| n.attr("w:val")) {
                         Some("double") => 1,
                         Some("dotted") | Some("dottedHeavy") => 2,
@@ -1762,6 +1772,22 @@ pub(super) fn sym_glyph(n: &Node) -> Option<char> {
         0xF0B7 | 0xB7 => Some('•'),
         _ => char::from_u32(v & 0xFF).filter(|c| !c.is_control()),
     }
+}
+
+/// The equation as XML that can stand in another document, or None when it uses a namespace that the writer does not declare.
+fn equation_xml(n: &Node) -> Option<String> {
+    fn known(n: &Node) -> bool {
+        let ok = |k: &str| k.split_once(':').is_none_or(|(p, _)| matches!(p, "m" | "w" | "xml" | "xmlns"));
+        ok(&n.name) && n.attrs.iter().all(|(k, _)| ok(k) && !k.starts_with("r:")) && n.children.iter().all(known)
+    }
+    if !known(n) {
+        return None;
+    }
+    let mut n = n.clone();
+    n.set_attr("xmlns:m", Some("http://schemas.openxmlformats.org/officeDocument/2006/math"));
+    let mut out = String::new();
+    n.to_mixed_xml(&mut out);
+    Some(out)
 }
 
 /// Office Math as plain text: runs in order, fractions as a/b, scripts with ^ and _, roots with √,

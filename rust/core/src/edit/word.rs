@@ -506,6 +506,7 @@ impl WordEdit {
         if a.off >= Self::len_of(&p) || !self.link_goes_on(&p, a.off) {
             f.link = None;
         }
+        f.math = None;
         if f.rev == 2 {
             f.rev = 0;
             f.by = None;

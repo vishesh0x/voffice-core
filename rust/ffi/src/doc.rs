@@ -268,7 +268,7 @@ fn run_in(r: DocRun) -> d::Run {
     d::Run {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
-        double_strike: r.double_strike, caps: r.caps, by: None,
+        double_strike: r.double_strike, caps: r.caps, by: None, math: None,
     }
 }
 

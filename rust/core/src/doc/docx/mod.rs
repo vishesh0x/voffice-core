@@ -15,11 +15,11 @@
 //! - Custom styles round-trip: a `VofficeCustom_<id>` style in the file reads back as the model's
 //!   `VofficeCustom:<name>` (from the style's `w:name`), and a standard-prefixed own style the writer
 //!   made (`Heading1_P2`) reads back as `P2`, so write -> read is stable.
-//! - Equations (`m:oMath`) read as plain text (fractions as `a/b`, scripts with `^`/`_`, roots with `√`);
+//! - Equations (`m:oMath`) keep their XML, which a save writes back, and show as plain text (fractions as `a/b`, scripts with `^`/`_`, roots with `√`);
 //!   checkbox content controls read as ☐/☑. The Kotlin reader dropped equation text; checkbox glyphs it
 //!   kept only as the literal run text Word writes.
 
-use super::{endnotes, endnotes::NoteRef, lists, notes, rich_text, threads, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, RevBy, Run, SectionProps, Table, TextBox, Edge, HfArt, DocFont};
+use super::{endnotes, endnotes::NoteRef, lists, notes, rich_text, threads, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Equation, RevBy, Run, SectionProps, Table, TextBox, Edge, HfArt, DocFont};
 use crate::xml::{self, esc, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};

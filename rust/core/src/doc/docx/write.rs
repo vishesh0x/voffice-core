@@ -214,6 +214,9 @@ pub(super) fn styles_xml(m: &Doc) -> String {
 }
 
 pub(super) fn run_xml(r: &Run) -> String {
+    if let Some(m) = r.math.as_ref().filter(|m| m.text == r.text) {
+        return m.xml.clone();
+    }
     let mut pr = String::new();
     if let Some(f) = &r.font {
         pr.push_str(&format!("<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"/>", esc(f)));
@@ -293,7 +296,7 @@ fn end_ref_xml(n: usize) -> String {
 
 /// A run whose «Field» placeholders are written as MERGEFIELD fields (showing «Field», as Word does).
 pub(super) fn field_runs_xml(r: &Run) -> String {
-    if !r.text.contains('«') {
+    if !r.text.contains('«') || r.math.as_ref().is_some_and(|m| m.text == r.text) {
         return run_xml(r);
     }
     // MailMerge.FIELD = «([^«»\n]{1,64})»
