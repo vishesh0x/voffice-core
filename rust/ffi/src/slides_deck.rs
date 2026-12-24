@@ -267,6 +267,7 @@ fn line_in(l: &DeckLine) -> m::SLine {
         spacing: l.spacing,
         space_before: l.space_before,
         space_after: l.space_after,
+        ..m::SLine::default()
     }
 }
 fn chart_out(c: m::SChart) -> DeckChart {
@@ -770,7 +771,7 @@ mod tests {
     use super::*;
 
     /// An editor whose `set_text` panics, the way a codec fault would.
-    struct Faulty(i32);
+    struct Faulty(i32, Vec<(String, Vec<u8>)>);
     impl m::DeckEditor for Faulty {
         fn version(&self) -> i32 {
             self.0
@@ -791,11 +792,17 @@ mod tests {
         fn write(&mut self) -> Vec<u8> {
             vec![1, 2, 3]
         }
+        fn parts(&mut self) -> &mut Vec<(String, Vec<u8>)> {
+            &mut self.1
+        }
+        fn copy(&self) -> Box<dyn m::DeckEditor + Send> {
+            Box::new(Faulty(self.0, self.1.clone()))
+        }
     }
 
     #[test]
     fn one_panic_does_not_wedge_the_deck() {
-        let h = DeckHandle { inner: Mutex::new(Box::new(Faulty(1))) };
+        let h = DeckHandle { inner: Mutex::new(Box::new(Faulty(1, Vec::new()))) };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.set_text(1, "x".into())));
         assert!(r.is_err(), "the fault reaches the caller (UniFFI makes it an exception)");
         assert!(h.inner.is_poisoned());
