@@ -12,6 +12,9 @@ and file handling.
 
 - `rust/core` (`documents-core`): the engine — spreadsheet formulas (553 functions) and XLSX/ODS/CSV codecs,
   DOCX/ODT/RTF/HTML/EPUB/Markdown/text (with old code pages) and PPTX/ODP codecs, legacy .doc/.xls/.ppt/.wps readers, PDF operations, scanner imaging.
+  - `file`: opens and saves a file from its bytes (format, password, template, what a save drops). The app does the disk work.
+  - `edit`: the editors of documents and workbooks with undo, find, tables, formats and the clipboard, and no user interface.
+  - `sheet_grid`: sizes of rows and columns, the cell at a point, printed pages and conditional formats.
 - `rust/ffi` (`documents-ffi`): thin UniFFI wrapper; builds the `.so` / `.a` and generates Kotlin/Swift bindings.
 - `rust/build-android.sh`, `rust/build-host.sh`: build the native libraries + generate bindings (callers pass the
   output directories; defaults land in `rust/build/`).
@@ -31,7 +34,8 @@ and in voffice-android from the move on.
   (`-PvofficeCoreDir`, `$VOFFICE_CORE_DIR`, sibling `../voffice-core`, then the submodule), its `:shared` module
   runs `rust/build-android.sh` / `build-host.sh`, and `VERSION` here is checked against `voffice.coreVersion`
   there (warn by default, fail with `-Pvoffice.strictCoreVersion=true` in CI).
-- macOS/iOS (Swift) and Linux apps will consume the same `rust/ffi` surface with generated Swift bindings and a
+- [voffice-linux](https://github.com/vishesh0x/voffice-linux) is Rust too, so it uses `documents-core` as a crate, without UniFFI.
+- macOS/iOS (Swift) apps consume the same `rust/ffi` surface with generated Swift bindings and a
   static library / XCFramework; no Kotlin is involved.
 
 ## Building and tests

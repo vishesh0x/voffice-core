@@ -27,6 +27,8 @@ cbc = { version = "0.2", default-features = false }
 # decoders from Firefox, and Firefox's detector that picks the code page of a file with no byte-order mark.
 encoding_rs = "0.8"
 chardetng = "1"
+# Letters as a reader sees them, for the caret and Backspace (edit/text.rs).
+unicode-segmentation = "1"
 
 [dev-dependencies]
 # Only for tests/pdf_sign.rs: an independent DER decoder checks the hand-written DER writer of pdf_sign.rs.

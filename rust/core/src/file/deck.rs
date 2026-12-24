@@ -1,0 +1,87 @@
+//! Presentations: the core's in-place editors keep the whole package, so parts that Voffice does not know stay in the file.
+
+use super::Problem;
+use crate::slides::model::{Deck, DeckEditor, SlideM};
+use crate::slides::odp::{self, OdpDoc};
+use crate::slides::pptx::{self, PptxDoc};
+use crate::slides::{layout, theme};
+use crate::{legacy, office_logic, office_more};
+
+pub struct DeckFile {
+    editor: Box<dyn DeckEditor + Send>,
+    /// "pptx" or "odp": the package that the editor holds.
+    package: &'static str,
+}
+
+impl DeckFile {
+    fn from_package(bytes: &[u8], package: &'static str) -> Result<DeckFile, Problem> {
+        let editor: Box<dyn DeckEditor + Send> = match package {
+            "odp" => Box::new(OdpDoc::from_bytes(bytes).map_err(Problem::core)?),
+            _ => Box::new(PptxDoc::from_bytes(bytes).map_err(Problem::core)?),
+        };
+        Ok(DeckFile { editor, package })
+    }
+
+    pub fn read(bytes: &[u8], format: &str) -> Result<DeckFile, Problem> {
+        match format {
+            "odp" => DeckFile::from_package(&super::word::odf_package(bytes)?, "odp"),
+            // The old binary format opens as a new copy: the core reads the slides and writes them as .pptx.
+            "ppt" => {
+                let (deck, _) = legacy::read_ppt(bytes).map_err(Problem::core)?;
+                DeckFile::from_package(&pptx::write_deck(&deck), "pptx")
+            }
+            _ => DeckFile::from_package(bytes, "pptx"),
+        }
+    }
+
+    /// A new 16:9 presentation from one of the core's templates ("blank", "pitch", ...), with real layouts, so that a
+    /// change of theme or layout later moves its text boxes.
+    pub fn template(id: &str) -> Result<DeckFile, Problem> {
+        let empty = Deck { slides: vec![SlideM::default()], ..Default::default() };
+        let mut f = DeckFile::from_package(&pptx::write_deck(&empty), "pptx")?;
+        let (outline, look) = office_more::template_deck(id);
+        let themes = theme::builtin();
+        if let Some(t) = themes.get(look.max(0) as usize) {
+            f.editor.apply_theme(t);
+        }
+        for (i, s) in outline.iter().enumerate() {
+            let kind = if i == 0 && s.body.is_empty() { layout::TITLE } else { layout::CONTENT };
+            let texts = if kind == layout::TITLE { vec![s.title.clone(), String::new()] } else { vec![s.title.clone(), String::new(), s.body.clone()] };
+            f.editor.add_slide(i as i32, kind as i32, &texts);
+            if !s.notes.is_empty() {
+                f.editor.set_notes(i as i32 + 1, &s.notes);
+            }
+        }
+        f.editor.delete(0);
+        Ok(f)
+    }
+
+    pub fn editor(&mut self) -> &mut dyn DeckEditor {
+        self.editor.as_mut()
+    }
+
+    pub fn deck(&mut self) -> Deck {
+        self.editor.deck()
+    }
+
+    /// The package as it is now, for Undo.
+    pub fn snapshot(&mut self) -> Vec<u8> {
+        self.editor.write()
+    }
+
+    /// Puts a package from `snapshot` back.
+    pub fn restore(&mut self, bytes: &[u8]) -> Result<(), Problem> {
+        *self = DeckFile::from_package(bytes, self.package)?;
+        Ok(())
+    }
+
+    /// The bytes in the format that `name` asks for. Another package kind than the open one goes through the plain deck.
+    pub fn write(&mut self, name: &str) -> Result<Vec<u8>, Problem> {
+        let odp = office_logic::format_ext(name) == "odp";
+        Ok(match (odp, self.package == "odp") {
+            (true, false) => odp::write_deck(&self.editor.deck()),
+            (false, true) => pptx::write_deck(&self.editor.deck()),
+            _ => self.editor.write(),
+        })
+    }
+}
