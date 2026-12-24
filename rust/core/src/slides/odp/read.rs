@@ -647,6 +647,7 @@ impl<'a> Reader<'a> {
                     .unwrap_or(1.0);
                 lines.push(SLine {
                     runs: parts,
+                    list: if !para.in_list || cls == Some("title") { 0 } else if num.is_some() { 2 } else { 1 },
                     text: format!("{prefix}{text}"),
                     size_pt: first.size_pt,
                     bold: first.bold,

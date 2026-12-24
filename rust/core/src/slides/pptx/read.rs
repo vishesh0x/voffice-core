@@ -740,9 +740,12 @@ impl<'a> Reader<'a> {
                 });
             let algn = p_chain.iter().find_map(|n| n.attr("algn"));
             // Bullets: the nearest level that says anything decides (buNone switches them off).
-            let bu = p_chain.iter().filter(|_| !blank).find(|n| {
+            let bu = p_chain.iter().find(|n| {
                 n.child("a:buNone").is_some() || n.child("a:buChar").is_some() || n.child("a:buAutoNum").is_some()
             });
+            let list = bu.map_or(0, |b| if b.child("a:buChar").is_some() { 1 } else if b.child("a:buAutoNum").is_some() { 2 } else { 0 });
+            // An empty paragraph shows none.
+            let bu = bu.filter(|_| !blank);
             let mut bullet = false;
             let mut ch = "•".to_string();
             let mut prefix = String::new();
@@ -837,6 +840,7 @@ impl<'a> Reader<'a> {
             }
             lines.push(SLine {
                 runs: parts,
+                list,
                 text: format!("{prefix}{text}"),
                 size_pt: size,
                 bold: first.bold,

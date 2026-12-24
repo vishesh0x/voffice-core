@@ -60,6 +60,11 @@ impl DeckFile {
         self.editor.as_mut()
     }
 
+    /// Puts another state of the same presentation in, for Undo.
+    pub fn set_editor(&mut self, e: Box<dyn DeckEditor + Send>) {
+        self.editor = e;
+    }
+
     pub fn deck(&mut self) -> Deck {
         self.editor.deck()
     }

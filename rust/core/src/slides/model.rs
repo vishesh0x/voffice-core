@@ -107,6 +107,8 @@ pub struct SLine {
     pub space_after: f32,
     /// The parts of the line when it has more than one look; empty: all of it looks like the fields above.
     pub runs: Vec<SRun>,
+    /// 0 no list, 1 bullets, 2 numbers. An empty list item has a kind here but shows no bullet or number.
+    pub list: i32,
 }
 
 impl Default for SLine {
@@ -129,6 +131,7 @@ impl Default for SLine {
             space_before: -1.0,
             space_after: -1.0,
             runs: Vec::new(),
+            list: 0,
         }
     }
 }
