@@ -5,7 +5,7 @@
 
 use super::text;
 use crate::file::deck::DeckFile;
-use crate::slides::arrange::{self, Align, Rect};
+use crate::slides::arrange::{self, Align, Point, Rect};
 use crate::slides::model::{Deck, DeckEditor, Entries, ImageInput, LineFmt, ObjClip, ParaEdit, SLine, SObject, SShape, SlideM};
 use crate::slides::style::ShapeStyle;
 use std::sync::Arc;
@@ -91,7 +91,18 @@ fn rect(o: &SObject) -> Rect {
 impl DeckEdit {
     pub fn new(mut file: DeckFile) -> DeckEdit {
         file.editor().set_exact(true);
-        let deck = file.deck();
+        let mut deck = file.deck();
+        if deck.slides.is_empty() {
+            // A file without slides holds nothing to keep, and a user needs a slide to work on.
+            if let Ok(f) = DeckFile::template("blank") {
+                file = f;
+                file.editor().set_exact(true);
+                deck = file.deck();
+            }
+            if deck.slides.is_empty() {
+                deck.slides.push(SlideM::default());
+            }
+        }
         DeckEdit { file, deck, objects: None, slide: 0, selected: Vec::new(), text: None, undo: Vec::new(), redo: Vec::new(), live: 0, rev: 0, count: 0 }
     }
 
@@ -376,9 +387,20 @@ impl DeckEdit {
         self.add(at, |e, i| _ = e.add_shape(i, &kind, color as i32))
     }
 
-    pub fn add_line(&mut self, kind: &str, color: u32, tail: i32, at: Option<Rect>) -> Option<i32> {
+    /// A line from one point of the slide to another.
+    pub fn add_line(&mut self, kind: &str, color: u32, tail: i32, ends: Option<(Point, Point)>) -> Option<i32> {
         let kind = kind.to_string();
-        self.add(at, |e, i| _ = e.add_line(i, &kind, color as i32, 0, tail))
+        let place = ends.map(|(a, b)| arrange::line_box(a, b));
+        self.add(place.map(|p| p.0), |e, i| {
+            if let (Some(id), Some((_, h, v))) = (e.add_line(i, &kind, color as i32, 0, tail), place) {
+                if h {
+                    e.flip_object(i, id, true);
+                }
+                if v {
+                    e.flip_object(i, id, false);
+                }
+            }
+        })
     }
 
     /// An empty text box with the caret in it.

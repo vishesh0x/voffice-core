@@ -369,6 +369,52 @@ fn tidy(pts: Vec<Point>) -> Vec<Point> {
     out
 }
 
+/// The box of an object after a pull of one of its handles. All lengths are in units that are the same across and down
+/// (points of the slide). `side` is where the handle is: -1 left or top, 0 in the middle, 1 right or bottom. `d` is how far
+/// the pointer went. The object can be turned by `deg`: then the pull counts along its own sides, and the side across from
+/// the handle stays in place. `keep`: the shape of the box stays. `centred`: the middle stays in place.
+pub fn pull(r: Rect, deg: f32, side: (i32, i32), d: (f32, f32), keep: bool, centred: bool) -> Rect {
+    let (s, c) = deg.to_radians().sin_cos();
+    let (dx, dy) = (d.0 * c + d.1 * s, d.1 * c - d.0 * s);
+    let twice = if centred { 2.0 } else { 1.0 };
+    let least = 2.0f32;
+    let mut w = (r.w + side.0 as f32 * dx * twice).max(least);
+    let mut h = (r.h + side.1 as f32 * dy * twice).max(least);
+    if keep && r.w > 0.0 && r.h > 0.0 {
+        let k = match side {
+            (0, _) => h / r.h,
+            (_, 0) => w / r.w,
+            _ => (w / r.w).max(h / r.h),
+        };
+        w = (r.w * k).max(least);
+        h = (r.h * k).max(least);
+    }
+    let (mx, my) = if centred { (0.0, 0.0) } else { (side.0 as f32 * (w - r.w) / 2.0, side.1 as f32 * (h - r.h) / 2.0) };
+    let (cx, cy) = (r.cx() + mx * c - my * s, r.cy() + mx * s + my * c);
+    Rect::new(cx - w / 2.0, cy - h / 2.0, w, h)
+}
+
+/// The box and the flips (across, down) of a straight line from one point to another.
+pub fn line_box(from: Point, to: Point) -> (Rect, bool, bool) {
+    (Rect::new(from.x.min(to.x), from.y.min(to.y), (to.x - from.x).abs(), (to.y - from.y).abs()), to.x < from.x, to.y < from.y)
+}
+
+/// The two ends of a line with this box and these flips.
+pub fn line_ends(r: Rect, flip_h: bool, flip_v: bool) -> (Point, Point) {
+    let (x0, x1) = if flip_h { (r.right(), r.x) } else { (r.x, r.right()) };
+    let (y0, y1) = if flip_v { (r.bottom(), r.y) } else { (r.y, r.bottom()) };
+    (Point::new(x0, y0), Point::new(x1, y1))
+}
+
+/// The turn (0 to 360 degrees) of an object whose handle over its middle is pulled to a point, in square units.
+/// `steps`: only turns of 15 degrees. Near a quarter turn it goes to exactly that.
+pub fn turn_to(r: Rect, p: Point, steps: bool) -> f32 {
+    let a = (p.x - r.cx()).atan2(r.cy() - p.y).to_degrees();
+    let a = if steps { (a / 15.0).round() * 15.0 } else { a };
+    let quarter = (a / 90.0).round() * 90.0;
+    (if (a - quarter).abs() < 3.0 { quarter } else { a }).rem_euclid(360.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,5 +600,32 @@ mod tests {
         let a = Rect::new(0.4, 0.4, 0.2, 0.2);
         let r = connector_route(a, Side::Right, 0.5, a, Side::Right, 0.5, 0.0);
         assert!(orthogonal(&r) && pt(r[0], 0.6, 0.5) && pt(r[r.len() - 1], 0.6, 0.5));
+    }
+
+    #[test]
+    fn a_pull_keeps_the_other_side_in_place() {
+        let r = Rect::new(100.0, 100.0, 50.0, 40.0);
+        assert_eq!(pull(r, 0.0, (1, 1), (10.0, 20.0), false, false), Rect::new(100.0, 100.0, 60.0, 60.0));
+        assert_eq!(pull(r, 0.0, (-1, 0), (10.0, 20.0), false, false), Rect::new(110.0, 100.0, 40.0, 40.0));
+        assert_eq!(pull(r, 0.0, (1, 0), (10.0, 0.0), false, true), Rect::new(90.0, 100.0, 70.0, 40.0));
+        let k = pull(r, 0.0, (1, 1), (50.0, 0.0), true, false);
+        assert!((k.w - 100.0).abs() < 0.01 && (k.h - 80.0).abs() < 0.01);
+        // A quarter turn: its right side points down.
+        let t = pull(r, 90.0, (1, 0), (0.0, 10.0), false, false);
+        assert!((t.w - 60.0).abs() < 0.01 && (t.h - 40.0).abs() < 0.01);
+        assert!((t.cx() - r.cx()).abs() < 0.01 && (t.cy() - r.cy() - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn lines_go_from_end_to_end_and_turns_stop_at_quarters() {
+        let (a, b) = (Point::new(0.8, 0.1), Point::new(0.2, 0.5));
+        let (r, h, v) = line_box(a, b);
+        assert!(h && !v);
+        let (x, y) = line_ends(r, h, v);
+        assert!((x.x - a.x).abs() < 1e-6 && (x.y - a.y).abs() < 1e-6 && (y.x - b.x).abs() < 1e-6 && (y.y - b.y).abs() < 1e-6);
+        let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(turn_to(r, Point::new(5.0, -20.0), false), 0.0);
+        assert_eq!(turn_to(r, Point::new(40.0, 5.5), false), 90.0);
+        assert_eq!(turn_to(r, Point::new(20.0, -9.0), true), 45.0);
     }
 }
