@@ -887,7 +887,7 @@ pub(super) fn numbering_xml(looks: &Looks, extra: &[(u32, i32, i32)]) -> String 
 }
 
 /// The current UTC time as ISO 8601 seconds, for tracked-change dates.
-pub(super) fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1310,7 +1310,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
                 if n == 0 && r.rev != 0 && !t.is_empty() {
                     // A tracked change: Word's w:ins / w:del around the run, deleted text as w:delText.
                     rev_id += 1;
-                    let attrs = format!("w:id=\"{}\" w:author=\"{}\" w:date=\"{rev_date}\"", 1000 + rev_id, esc(&m.rev_author));
+                    let (who, when) = r.by.as_deref().map_or((&m.rev_author, &rev_date), |b| (&b.author, &b.date));
+                    let when = if when.is_empty() { String::new() } else { format!(" w:date=\"{}\"", esc(when)) };
+                    let attrs = format!("w:id=\"{}\" w:author=\"{}\"{when}", 1000 + rev_id, esc(who));
                     let run = run_xml(&Run { text: t.clone(), ..r.clone() });
                     if r.rev == 1 {
                         sb.push_str(&format!("<w:ins {attrs}>{run}</w:ins>"));

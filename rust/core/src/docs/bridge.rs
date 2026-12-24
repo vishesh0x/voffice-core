@@ -104,6 +104,7 @@ fn run_out(r: &Run) -> d::Run {
         va: r.vert as i32,
         link: r.link.clone(),
         rev: r.rev as i32,
+        by: None,
         spacing: r.spacing,
         small_caps: r.small_caps,
         double_strike: r.double_strike,

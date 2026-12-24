@@ -4,7 +4,7 @@
 //! (notes, comments, headers, page setup), so that one list of steps can undo all of them.
 
 use super::text;
-use crate::doc::{endnotes, notes, runs, Bookmark, Comment, Doc, Image, PStyle, Para, Run, Table, TextBox};
+use crate::doc::{endnotes, notes, runs, Bookmark, Comment, Doc, Image, PStyle, Para, RevBy, Run, Table, TextBox};
 use std::time::{Duration, Instant};
 use super::place::{cell_paras, Addr, Pos};
 
@@ -508,6 +508,7 @@ impl WordEdit {
         }
         if f.rev == 2 {
             f.rev = 0;
+            f.by = None;
         }
         f
     }
@@ -520,11 +521,23 @@ impl WordEdit {
         }
     }
 
+    /// The author and the time for a change that is made now. Letters of one minute share it, so that they stay one run.
+    fn mine(&self) -> Option<std::sync::Arc<RevBy>> {
+        let now = crate::doc::docx::now_iso();
+        let date = format!("{}:00Z", now.get(..16).unwrap_or(&now));
+        Some(std::sync::Arc::new(RevBy { author: self.author.clone(), date }))
+    }
+
+    /// The marks of new text: its `rev` and `by`.
+    pub fn tracked(&self) -> (i32, Option<std::sync::Arc<RevBy>>) {
+        if self.track { (1, self.mine()) } else { (0, None) }
+    }
+
     /// Takes a part out of runs. With change tracking the letters stay, marked as deleted.
     fn cut(&self, l: &[Run], from: usize, to: usize) -> (Vec<Run>, Vec<Run>, Vec<Run>) {
         let a = split_runs(l, from).0;
         let b = split_runs(l, to).1;
-        let kept = if self.track { slice_runs(l, from, to).into_iter().filter(|r| r.rev != 1).map(|r| Run { rev: 2, ..r }).collect() } else { Vec::new() };
+        let kept = if self.track { slice_runs(l, from, to).into_iter().filter(|r| r.rev != 1).map(|r| if r.rev == 2 { r } else { Run { rev: 2, by: self.mine(), ..r } }).collect() } else { Vec::new() };
         (a, kept, b)
     }
 
@@ -532,7 +545,7 @@ impl WordEdit {
     pub fn insert(&mut self, s: &str, kind: Kind) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         let mut f = self.typing_format();
-        f.rev = i32::from(self.track);
+        (f.rev, f.by) = self.tracked();
         let base = self.para(&self.range().0.at).unwrap_or_default();
         let mut ps: Vec<Para> = Vec::new();
         for (i, line) in s.split('\n').enumerate() {
@@ -545,8 +558,9 @@ impl WordEdit {
         self.insert_paras(ps, kind);
         if kind == Kind::Typing {
             // The format stays for the letters after this one.
-            let next = Run { rev: 0, ..f };
-            if self.para(&self.head.at).is_some_and(|p| format_at(&p.runs, self.head.off).same_fmt(&Run { rev: i32::from(self.track), ..next.clone() })) {
+            let mine = f.by.clone();
+            let next = Run { rev: 0, by: None, ..f };
+            if self.para(&self.head.at).is_some_and(|p| format_at(&p.runs, self.head.off).same_fmt(&Run { rev: i32::from(self.track), by: mine, ..next.clone() })) {
                 self.pending = None;
             } else {
                 self.pending = Some(next);
@@ -888,7 +902,7 @@ impl WordEdit {
         self.put(&at.at, i, i + 1, vec![first, next], (to, to), Kind::Other);
         // Bold, a colour and so on go on in the next line.
         if plain && same_look && !keep.same_fmt(&Run::default()) {
-            self.pending = Some(Run { link: None, va: 0, rev: 0, ..keep });
+            self.pending = Some(Run { link: None, va: 0, rev: 0, by: None, ..keep });
         }
     }
 
@@ -1083,7 +1097,7 @@ impl WordEdit {
 
     /// Takes every format off the selected letters.
     pub fn clear_format(&mut self) {
-        self.format(Kind::Other, |r| *r = Run { text: std::mem::take(&mut r.text), rev: r.rev, link: r.link.clone(), ..Run::default() });
+        self.format(Kind::Other, |r| *r = Run { text: std::mem::take(&mut r.text), rev: r.rev, by: r.by.clone(), link: r.link.clone(), ..Run::default() });
     }
 
     /// Sentence, lower, UPPER, Title and tOGGLE case, by the core's numbers.

@@ -333,6 +333,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         num_to_abstract: &num_to_abstract,
         style_num: &style_num,
         mode,
+        changes: Default::default(),
         notes: Vec::new(),
         out: Vec::new(),
         para_of: HashMap::new(),
@@ -849,6 +850,8 @@ pub(super) struct Reader<'a> {
     pub(super) num_to_abstract: &'a HashMap<String, String>,
     pub(super) style_num: &'a HashMap<String, (String, Option<String>)>,
     pub(super) mode: Mode,
+    /// The authors and dates of the tracked changes, see [`Reader::change`].
+    pub(super) changes: std::cell::RefCell<Vec<std::sync::Arc<RevBy>>>,
     pub(super) notes: Vec<String>,
     pub(super) out: Vec<Para>,
     pub(super) para_of: HashMap<usize, usize>,
@@ -882,17 +885,34 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The mark that the runs inside a change carry through the reader: 1 inserted or 2 deleted in the two lowest bits, and
+    /// above them the number of its author and date in `changes`.
+    fn change(&self, n: &Node, kind: i32) -> i32 {
+        let by = RevBy { author: n.attr("w:author").unwrap_or("").to_string(), date: n.attr("w:date").unwrap_or("").to_string() };
+        let mut l = self.changes.borrow_mut();
+        let k = l.iter().rposition(|b| **b == by).unwrap_or_else(|| {
+            l.push(std::sync::Arc::new(by));
+            l.len() - 1
+        });
+        kind | i32::try_from(k + 1).map_or(0, |k| k.saturating_mul(4) & !3)
+    }
+
+    pub(super) fn rev_by(&self, rev: i32) -> Option<std::sync::Arc<RevBy>> {
+        let k = usize::try_from(rev >> 2).ok()?.checked_sub(1)?;
+        self.changes.borrow().get(k).filter(|_| self.eff_mode() == Mode::Keep).cloned()
+    }
+
     pub(super) fn rev_visible(&self, rev: i32) -> bool {
         match self.eff_mode() {
-            Mode::Accept => rev != 2,
-            Mode::Reject => rev != 1,
+            Mode::Accept => rev & 3 != 2,
+            Mode::Reject => rev & 3 != 1,
             Mode::Keep => true,
         }
     }
 
     pub(super) fn rev_out(&self, rev: i32) -> i32 {
         if self.eff_mode() == Mode::Keep {
-            rev
+            rev & 3
         } else {
             0
         }
@@ -972,8 +992,8 @@ impl<'a> Reader<'a> {
                         .or_else(|| link.clone());
                     self.linked(c, &l, rev, out, depth + 1);
                 }
-                "w:ins" | "w:moveTo" => self.linked(c, link, 1, out, depth + 1),
-                "w:del" | "w:moveFrom" => self.linked(c, link, 2, out, depth + 1),
+                "w:ins" | "w:moveTo" => self.linked(c, link, self.change(c, 1), out, depth + 1),
+                "w:del" | "w:moveFrom" => self.linked(c, link, self.change(c, 2), out, depth + 1),
                 "w:pPr" | "w:rPr" | "w:sdtPr" => {}
                 "m:oMath" | "m:oMathPara" => {
                     let t = omml_text(c);
@@ -1057,7 +1077,7 @@ impl<'a> Reader<'a> {
             let (node, link, rev) = match item {
                 Item::Text(t, link, rev) => {
                     if self.rev_visible(rev) && !t.is_empty() {
-                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), ..Run::default() });
+                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), ..Run::default() });
                     }
                     continue;
                 }
@@ -1120,6 +1140,7 @@ impl<'a> Reader<'a> {
                     },
                     link,
                     rev: self.rev_out(rev),
+                    by: self.rev_by(rev),
                     u_style: match rpr.and_then(|r| r.child("w:u")).and_then(|n| n.attr("w:val")) {
                         Some("double") => 1,
                         Some("dotted") | Some("dottedHeavy") => 2,

@@ -821,3 +821,16 @@ fn invalid_and_empty() {
     assert_eq!(back.paras.len(), 1);
     assert!(back.paras[0].text().is_empty());
 }
+
+#[test]
+fn tracked_changes_keep_their_authors_and_dates() {
+    let run = |t: &str, rev: i32, who: &str, when: &str| Run { text: t.into(), rev, by: Some(std::sync::Arc::new(RevBy { author: who.into(), date: when.into() })), ..Default::default() };
+    let runs = vec![Run::plain("a "), run("b", 1, "Ravi", "2024-02-03T04:05:06Z"), run("c", 1, "Asha", ""), run("d", 2, "Ravi", "2025-01-01T00:00:00Z"), Run { rev: 1, ..Run::plain("e") }];
+    let mut doc = Doc::new(vec![Para::new(PStyle::Body, runs.clone())], Looks::default_looks());
+    doc.rev_author = "Me".into();
+    let back = read(&write(&doc), false, true).unwrap();
+    let got = &back.paras[0].runs;
+    assert_eq!(got.len(), 5);
+    assert_eq!(got[..4], runs[..4]);
+    assert_eq!(got[4].by.as_ref().map(|b| (b.author.as_str(), b.date.is_empty())), Some(("Me", false)));
+}

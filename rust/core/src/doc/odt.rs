@@ -764,6 +764,7 @@ impl F {
             va: self.va,
             link: self.link.clone(),
             rev: 0,
+            by: None,
             u_style: self.u_style,
             spacing: self.spacing,
             small_caps: self.small_caps,

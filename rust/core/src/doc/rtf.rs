@@ -1008,6 +1008,7 @@ impl Reader {
                 va: c.va,
                 link: c.link.clone(),
                 rev: 0,
+                by: None,
                 u_style: c.u_style,
                 spacing: c.spacing,
                 small_caps: c.small_caps,

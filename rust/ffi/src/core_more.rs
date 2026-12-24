@@ -25,6 +25,7 @@ fn run_of(r: &DocRun) -> Run {
         small_caps: r.small_caps,
         double_strike: r.double_strike,
         caps: r.caps,
+        by: None,
     }
 }
 fn doc_run(r: &Run) -> DocRun {

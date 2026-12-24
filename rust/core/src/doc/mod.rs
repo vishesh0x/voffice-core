@@ -87,6 +87,15 @@ pub struct Run {
     pub small_caps: bool,
     pub double_strike: bool,
     pub caps: bool,
+    /// Who made the tracked change and when, for a run with a `rev`. None: the document's `rev_author`, now.
+    pub by: Option<std::sync::Arc<RevBy>>,
+}
+
+/// The author and the date (ISO 8601, may be empty) of a tracked change.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RevBy {
+    pub author: String,
+    pub date: String,
 }
 
 impl Run {
@@ -106,6 +115,7 @@ impl Run {
             && self.va == o.va
             && self.link == o.link
             && self.rev == o.rev
+            && (self.rev == 0 || self.by == o.by)
             && self.u_style == o.u_style
             && self.spacing == o.spacing
             && self.small_caps == o.small_caps
@@ -140,7 +150,7 @@ pub mod runs {
     /// The runs with their tracked changes accepted (insertions kept, deletions gone) or rejected.
     pub fn resolve(l: &[Run], accept: bool) -> Vec<Run> {
         let drop = if accept { 2 } else { 1 };
-        norm(l.iter().filter(|r| r.rev != drop).map(|r| Run { rev: 0, ..r.clone() }).collect())
+        norm(l.iter().filter(|r| r.rev != drop).map(|r| Run { rev: 0, by: None, ..r.clone() }).collect())
     }
 }
 
