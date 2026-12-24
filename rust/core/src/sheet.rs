@@ -667,31 +667,22 @@ impl Sheet {
 
     /// Structural edits keep formulas pointing at the same cells: references at or after the change move, a range grows or shrinks
     /// when the change falls inside it, a reference to a deleted cell becomes #REF!. Charts move the same way. Same rules as Kotlin.
-    fn shift(&mut self, by_row: bool, at: u32, insert: bool) {
+    pub(crate) fn shift(&mut self, by_row: bool, at: u32, insert: bool) {
         self.changed();
+        let fix = |v: &str| -> String {
+            crate::refs::rewrite_refs(v, |r1, c1, r2, c2| moved_range(by_row, at, insert, [r1, c1, r2, c2]))
+        };
         let mv = |r: u32, c: u32| -> Option<(u32, u32)> {
             let v = if by_row { r } else { c };
             let nv = if insert { if v >= at { v + 1 } else { v } } else if v == at { return None } else if v > at { v - 1 } else { v };
             Some(if by_row { (nv, c) } else { (r, nv) })
         };
-        let span = |a: u32, b: u32| -> Option<(u32, u32)> {
-            if insert {
-                Some((if a >= at { a + 1 } else { a }, if b >= at { b + 1 } else { b }))
-            } else {
-                let na = if a > at { a - 1 } else { a };
-                if b < at { return Some((na, b)); }
-                if b == 0 { return None; }
-                let nb = b - 1;
-                if nb < na || (a == at && b == at) { None } else { Some((na, nb)) }
-            }
-        };
+        let span = |a: u32, b: u32| moved_span(a, b, at, insert);
         let old = std::mem::take(&mut self.cells);
         for ((r, c), v) in old {
             if let Some(k) = mv(r, c) {
                 let nv = if v.starts_with('=') {
-                    crate::refs::rewrite_refs(&v, |r1, c1, r2, c2| {
-                        if by_row { span(r1, r2).map(|(a, b)| [a, c1, b, c2]) } else { span(c1, c2).map(|(a, b)| [r1, a, r2, b]) }
-                    })
+                    fix(&v)
                 } else {
                     v
                 };
@@ -744,6 +735,12 @@ impl Sheet {
         for mut cr in old {
             let moved = if by_row { span(cr.r1, cr.r2).map(|(a, b)| { cr.r1 = a; cr.r2 = b; }) } else { span(cr.c1, cr.c2).map(|(a, b)| { cr.c1 = a; cr.c2 = b; }) };
             if moved.is_some() {
+                // The formula of a rule moves as the formulas in cells do.
+                for v in [&mut cr.v1, &mut cr.v2] {
+                    if v.starts_with('=') {
+                        *v = fix(v);
+                    }
+                }
                 self.cond.push(cr);
             }
         }
@@ -751,6 +748,12 @@ impl Sheet {
         for mut v in old {
             let moved = if by_row { span(v.r1, v.r2).map(|(a, b)| { v.r1 = a; v.r2 = b; }) } else { span(v.c1, v.c2).map(|(a, b)| { v.c1 = a; v.c2 = b; }) };
             if moved.is_some() {
+                // The cells that hold the choices of a list, or the limits, can move too.
+                for x in [&mut v.v1, &mut v.v2] {
+                    if x.starts_with('=') {
+                        *x = fix(x);
+                    }
+                }
                 self.validations.push(v);
             }
         }
@@ -919,6 +922,28 @@ impl Sheet {
         }
     }
 
+}
+
+/// Where rows or columns `a..=b` are after an insert or a delete at `at`; None when they are gone.
+fn moved_span(a: u32, b: u32, at: u32, insert: bool) -> Option<(u32, u32)> {
+    if insert {
+        return Some((if a >= at { a + 1 } else { a }, if b >= at { b + 1 } else { b }));
+    }
+    let na = if a > at { a - 1 } else { a };
+    if b < at {
+        return Some((na, b));
+    }
+    let nb = b.checked_sub(1)?;
+    if nb < na || (a == at && b == at) { None } else { Some((na, nb)) }
+}
+
+/// Where a range [r1, c1, r2, c2] is after an insert or a delete of row or column `at`; None when all of it is gone.
+pub(crate) fn moved_range(by_row: bool, at: u32, insert: bool, [r1, c1, r2, c2]: [u32; 4]) -> Option<[u32; 4]> {
+    if by_row {
+        moved_span(r1, r2, at, insert).map(|(a, b)| [a, c1, b, c2])
+    } else {
+        moved_span(c1, c2, at, insert).map(|(a, b)| [r1, a, r2, b])
+    }
 }
 
 /// The raw cell text for `text` read from a file as text: an apostrophe goes in front when the text would otherwise read

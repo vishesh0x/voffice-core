@@ -68,6 +68,55 @@ impl Book {
         self.changed();
     }
 
+    pub fn insert_row(&mut self, i: usize, at: u32) {
+        self.shift(i, true, at, true);
+    }
+
+    pub fn delete_row(&mut self, i: usize, at: u32) {
+        self.shift(i, true, at, false);
+    }
+
+    pub fn insert_col(&mut self, i: usize, at: u32) {
+        self.shift(i, false, at, true);
+    }
+
+    pub fn delete_col(&mut self, i: usize, at: u32) {
+        self.shift(i, false, at, false);
+    }
+
+    /// Inserts or deletes a row or column of sheet `i`. [`Sheet`]'s own functions move only the references inside that sheet; here
+    /// the references to it from every sheet ("Sales!B2"), and the workbook names, keep pointing at the same cells too.
+    fn shift(&mut self, i: usize, by_row: bool, at: u32, insert: bool) {
+        let Some(name) = self.sheets.get(i).map(|s| s.name.clone()) else { return };
+        self.sheets[i].shift(by_row, at, insert);
+        if name.is_empty() {
+            return self.changed();
+        }
+        let fix = |f: &str| {
+            crate::refs::rewrite_sheet_refs(f, &name, |r1, c1, r2, c2| crate::sheet::moved_range(by_row, at, insert, [r1, c1, r2, c2]))
+        };
+        for s in &mut self.sheets {
+            for (r, c, raw) in s.entries() {
+                if raw.starts_with('=') && raw.contains('!') {
+                    let new = fix(&raw);
+                    if new != raw {
+                        s.set(r, c, &new);
+                    }
+                }
+            }
+            for v in s.validations.iter_mut().flat_map(|v| [&mut v.v1, &mut v.v2]).chain(s.cond.iter_mut().flat_map(|c| [&mut c.v1, &mut c.v2])) {
+                if v.starts_with('=') && v.contains('!') {
+                    *v = fix(v);
+                }
+            }
+        }
+        if !self.names.is_empty() {
+            let names = self.names.iter().map(|(n, f)| (n.clone(), fix(f))).collect();
+            self.set_names(names);
+        }
+        self.changed();
+    }
+
     /// Evaluated value of a cell of sheet `i`.
     pub fn value(&self, i: usize, r: u32, c: u32) -> Value {
         match self.sheets.get(i) {
