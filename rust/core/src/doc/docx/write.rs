@@ -93,6 +93,9 @@ pub(super) fn style_xml(id: &str, name: &str, l: &Look, default: bool) -> String
     if l.widow {
         sb.push_str("<w:widowControl/>");
     }
+    if l.no_line_numbers {
+        sb.push_str("<w:suppressLineNumbers/>");
+    }
     sb.push_str(&format!(
         "<w:spacing w:before=\"{}\" w:after=\"{}\" w:line=\"{}\" w:lineRule=\"auto\"/>",
         round(l.before * 20.0),
@@ -554,7 +557,11 @@ fn page_xml(pg: &PageSetup) -> String {
         tw(pg.right),
         tw(pg.bottom),
         tw(pg.left),
-        if pg.line_numbers { "<w:lnNumType w:countBy=\"1\" w:restart=\"newPage\"/>" } else { "" },
+        if pg.line_numbers {
+            format!("<w:lnNumType w:countBy=\"{}\" w:restart=\"{}\"/>", pg.line_step.max(1), if pg.line_restart { "newPage" } else { "continuous" })
+        } else {
+            String::new()
+        },
         if pg.cols > 1 { format!("<w:cols w:num=\"{}\" w:space=\"{}\"/>", pg.cols, tw(pg.col_gap)) } else { String::new() },
     )
 }
@@ -1256,6 +1263,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
             sb.push_str("<w:pageBreakBefore/>");
         }
         sb.push_str(&widow);
+        if p.no_line_numbers {
+            sb.push_str("<w:suppressLineNumbers/>");
+        }
         if p.before.is_some() || p.after.is_some() || p.line.is_some() {
             sb.push_str("<w:spacing");
             if let Some(v) = p.before {

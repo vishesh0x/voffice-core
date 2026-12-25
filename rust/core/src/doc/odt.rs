@@ -485,7 +485,7 @@ fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, color: p.color }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color }
 }
 
 /// Reads the looks of an OpenDocument text: the default paragraph style, named and automatic paragraph styles
@@ -560,6 +560,8 @@ impl OdtLooks {
             cols: cols_node.and_then(|c| c.attr("fo:column-count")).and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(1, 4)).unwrap_or(1),
             col_gap: pt(cols_node.and_then(|c| c.attr("fo:column-gap"))).unwrap_or(d.col_gap),
             line_numbers: false,
+            line_step: 1,
+            line_restart: true,
             color: Self::color(props.and_then(|p| p.attr("fo:background-color"))).unwrap_or(0),
         })
     }
@@ -632,6 +634,9 @@ impl OdtLooks {
             }
             if let Some(v) = p.attr("fo:keep-with-next") {
                 l.keep_next = v == "always";
+            }
+            if let Some(v) = p.attr("text:number-lines") {
+                l.no_line_numbers = v == "false";
             }
             if let Some(v) = p.attr("fo:keep-together") {
                 l.keep_lines = v == "always";
@@ -1803,12 +1808,16 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
             None => by_id.push((key, v)),
         }
     }
-    let line_numbers = style_roots.iter().any(|r| !r.all("text:linenumbering-configuration").is_empty());
+    // LibreOffice writes this element into every document and turns it off with text:number-lines="false".
+    let lines = style_roots.iter().find_map(|r| r.all("text:linenumbering-configuration").into_iter().next()).filter(|n| n.attr("text:number-lines") != Some("false"));
     let mut page = last_page;
-    if line_numbers {
-        page.line_numbers = true;
+    if let Some(n) = lines {
+        let step = n.attr("text:increment").and_then(|v| v.parse::<i32>().ok()).unwrap_or(1).clamp(1, 100);
+        let by_page = n.attr("text:restart-on-page") == Some("true");
+        let set = |p: &mut PageSetup| (p.line_numbers, p.line_step, p.line_restart) = (true, step, by_page);
+        set(&mut page);
         for p in reader.paras.iter_mut().filter_map(|p| p.section_page.as_mut()) {
-            std::sync::Arc::make_mut(p).line_numbers = true;
+            set(std::sync::Arc::make_mut(p));
         }
     }
     let looks = Looks { by_style: base_looks.by_style, by_id, page, bullets: Vec::new() };
@@ -1988,7 +1997,7 @@ impl Writer {
 
     fn p_name(&mut self, doc: &Doc, p: &Para, para_index: Option<usize>) -> String {
         let l = doc.looks.of(p);
-        let props = with_keeps(self.para_props(&l, p.align, p.before.unwrap_or(l.before), p.after.unwrap_or(l.after), p.line.unwrap_or(l.line), p.indent, p.first_line, p.page_break, p.drop_cap), para_keeps(p, &l, self.keeps_used))
+        let props = with_numbers(with_keeps(self.para_props(&l, p.align, p.before.unwrap_or(l.before), p.after.unwrap_or(l.after), p.line.unwrap_or(l.line), p.indent, p.first_line, p.page_break, p.drop_cap), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
             + &self.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false);
         let parent = p
             .style_id
@@ -2144,6 +2153,14 @@ fn para_keeps(p: &Para, l: &Look, used: [bool; 3]) -> [Option<bool>; 3] {
     let (next, lines, widow) = p.keeps(l);
     let say = |on: bool, own: Option<bool>, used: bool| if on { Some(true) } else if used || own == Some(false) { Some(false) } else { None };
     [say(next, p.keep_next, used[0]), say(lines, p.keep_lines, used[1]), say(widow, p.widow, used[2])]
+}
+
+/// Paragraph properties of lines that have no line numbers.
+fn with_numbers(props: String, off: bool) -> String {
+    match props.strip_prefix("<style:paragraph-properties").filter(|_| off) {
+        Some(rest) => format!("<style:paragraph-properties text:number-lines=\"false\"{rest}"),
+        None => props,
+    }
 }
 
 /// Paragraph properties with keep with next, keep together and widows / orphans added (None: not written).
@@ -2364,7 +2381,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         let l = lk.style(st).cloned().unwrap_or_else(|| lk.body());
         if name == "Standard" {
             named.push_str("<style:style style:name=\"Standard\" style:display-name=\"Standard\" style:family=\"paragraph\">");
-            named.push_str(&with_keeps(w.para_props(&l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false), look_keeps(&l, w.keeps_used)));
+            named.push_str(&with_numbers(with_keeps(w.para_props(&l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false), look_keeps(&l, w.keeps_used)), l.no_line_numbers));
             named.push_str(&w.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false));
             named.push_str("</style:style>");
         } else {
@@ -2584,11 +2601,13 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     } else {
         "<style:style style:name=\"Endnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>"
     };
-    let line_nums = if pages.iter().any(|p| p.line_numbers) {
-        "<text:linenumbering-configuration text:increment=\"1\" style:num-format=\"1\" text:number-position=\"left\" text:offset=\"0.2in\"><text:linenumbering-separator/></text:linenumbering-configuration>"
-    } else {
-        ""
-    };
+    let line_nums = pages.iter().find(|p| p.line_numbers).map_or(String::new(), |p| {
+        format!(
+            "<text:linenumbering-configuration text:number-lines=\"true\" text:increment=\"{}\" text:restart-on-page=\"{}\" style:num-format=\"1\" text:number-position=\"left\" text:offset=\"0.2in\"/>",
+            p.line_step.max(1),
+            p.line_restart
+        )
+    });
     let header_of = |s: usize| -> &str {
         if s == 0 {
             &m.header
@@ -2694,7 +2713,7 @@ fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &L
         "<style:style style:name=\"{name}\" style:display-name=\"{}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\">",
         esc(disp)
     ));
-    named.push_str(&with_keeps(w.para_props(l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false), look_keeps(l, w.keeps_used)));
+    named.push_str(&with_numbers(with_keeps(w.para_props(l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false), look_keeps(l, w.keeps_used)), l.no_line_numbers));
     named.push_str(&w.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false));
     named.push_str("</style:style>");
 }
@@ -3212,7 +3231,7 @@ mod tests {
             "VofficeCustom:My Style".into(),
             Look { font: "Georgia".into(), size_pt: 14.0, color: 0xFF123456u32 as i32, bold: true, before: 4.0, after: 4.0, line: 1.2, align: 1, ..Look::default() },
         ));
-        looks.page = PageSetup { w: 612.0, h: 792.0, left: 54.0, right: 54.0, top: 60.0, bottom: 60.0, cols: 2, col_gap: 18.0, line_numbers: true, color: 0 };
+        looks.page = PageSetup { w: 612.0, h: 792.0, left: 54.0, right: 54.0, top: 60.0, bottom: 60.0, cols: 2, col_gap: 18.0, line_numbers: true, color: 0, ..Default::default() };
         let run = |text: &str, f: &dyn Fn(&mut Run)| {
             let mut r = Run::plain(text);
             f(&mut r);

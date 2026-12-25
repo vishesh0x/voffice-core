@@ -437,9 +437,6 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         }
         doc.sections.push(SectionProps { header: part("w:headerReference"), footer: part("w:footerReference") });
     }
-    if sect.and_then(|s| s.child("w:lnNumType")).is_some() {
-        doc.looks.page.line_numbers = true;
-    }
     doc.looks.page.color = page_color(&z, &document);
     doc.first_page = body.all("w:sectPr").iter().any(|s| {
         s.child("w:titlePg").is_some_and(|t| matches!(t.attr("w:val"), None | Some("1") | Some("true") | Some("on")))
@@ -1278,6 +1275,7 @@ impl<'a> Reader<'a> {
             para.keep_next = on_opt(ppr.and_then(|x| x.child("w:keepNext")));
             para.keep_lines = on_opt(ppr.and_then(|x| x.child("w:keepLines")));
             para.widow = on_opt(ppr.and_then(|x| x.child("w:widowControl")));
+            para.no_line_numbers = on(ppr.and_then(|x| x.child("w:suppressLineNumbers")));
             first_index = Some(self.out.len());
             last_index = first_index;
             self.out.push(para);

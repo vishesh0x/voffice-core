@@ -236,6 +236,7 @@ fn page_out(p: &PageSetup) -> d::PageSetup {
         col_gap: p.column_gap,
         line_numbers: false,
         color: 0,
+        ..Default::default()
     }
 }
 

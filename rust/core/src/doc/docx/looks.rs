@@ -148,6 +148,9 @@ impl DocxLooks {
         if let Some(v) = on_opt(p.child("w:widowControl")) {
             l.widow = v;
         }
+        if let Some(v) = on_opt(p.child("w:suppressLineNumbers")) {
+            l.no_line_numbers = v;
+        }
         l
     }
 
@@ -349,6 +352,9 @@ pub(super) fn page_of_section(sect: Option<&Node>) -> PageSetup {
     let sz = sect.and_then(|s| s.child("w:pgSz"));
     let mar = sect.and_then(|s| s.child("w:pgMar"));
     let cols = sect.and_then(|s| s.child("w:cols"));
+    // Without a w:countBy the element sets only the place of the numbers, and Word shows none.
+    let lines = sect.and_then(|s| s.child("w:lnNumType"));
+    let step = lines.and_then(|l| i32_of(l.attr("w:countBy"))).unwrap_or(0).clamp(0, 100);
     let d = PageSetup::default();
     sane_page(PageSetup {
         w: tw(sz, "w:w").unwrap_or(d.w),
@@ -359,7 +365,9 @@ pub(super) fn page_of_section(sect: Option<&Node>) -> PageSetup {
         bottom: tw(mar, "w:bottom").unwrap_or(d.bottom),
         cols: cols.and_then(|c| i32_of(c.attr("w:num"))).map(|n| n.clamp(1, 4)).unwrap_or(1),
         col_gap: tw(cols, "w:space").unwrap_or(d.col_gap),
-        line_numbers: sect.is_some_and(|s| s.child("w:lnNumType").is_some()),
+        line_numbers: step > 0,
+        line_step: step.max(1),
+        line_restart: !matches!(lines.and_then(|l| l.attr("w:restart")), Some("continuous") | Some("newSection")),
         color: 0,
     })
 }
@@ -388,5 +396,5 @@ pub(super) fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, color: p.color }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color }
 }

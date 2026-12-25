@@ -411,6 +411,8 @@ pub struct Para {
     pub keep_next: Option<bool>,
     pub keep_lines: Option<bool>,
     pub widow: Option<bool>,
+    /// The lines of this paragraph have no line number and do not count.
+    pub no_line_numbers: bool,
 }
 
 impl Default for Para {
@@ -446,6 +448,7 @@ impl Para {
             keep_next: None,
             keep_lines: None,
             widow: None,
+            no_line_numbers: false,
         }
     }
 
@@ -648,6 +651,8 @@ pub struct Look {
     pub keep_next: bool,
     pub keep_lines: bool,
     pub widow: bool,
+    /// Paragraphs of this style have no line numbers.
+    pub no_line_numbers: bool,
 }
 
 impl Default for Look {
@@ -667,6 +672,7 @@ impl Default for Look {
             keep_next: false,
             keep_lines: false,
             widow: false,
+            no_line_numbers: false,
         }
     }
 }
@@ -683,13 +689,17 @@ pub struct PageSetup {
     pub cols: i32,
     pub col_gap: f32,
     pub line_numbers: bool,
+    /// Only each n-th line shows its number (0 and 1: every line).
+    pub line_step: i32,
+    /// The line numbers start again at 1 on each page.
+    pub line_restart: bool,
     /// The colour of the pages, ARGB (0: none, white paper).
     pub color: i32,
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, color: 0 }
+        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0 }
     }
 }
 

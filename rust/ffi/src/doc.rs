@@ -440,6 +440,7 @@ fn look_in(l: DocLook) -> d::Look {
         keep_next: l.keep_next,
         keep_lines: l.keep_lines,
         widow: l.widow,
+        ..Default::default()
     }
 }
 
@@ -484,7 +485,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     let looks = d::Looks {
         by_style: m.by_style.into_iter().map(|s| (d::PStyle::from_index(s.style), look_in(s.look))).collect(),
         by_id: m.by_id.into_iter().map(|s| (s.id, look_in(s.look))).collect(),
-        page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color },
+        page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color, ..Default::default() },
         bullets: m.bullets,
     };
     let mut doc = d::Doc::new(m.paras.into_iter().map(para_in).collect(), looks);
