@@ -18,7 +18,7 @@ pub fn picture_type(b: &[u8]) -> Option<&'static str> {
     } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
         Some("webp")
     } else {
-        None
+        crate::metafile::type_of(b)
     }
 }
 
@@ -32,6 +32,7 @@ pub fn picture_size(b: &[u8]) -> Option<(i32, i32)> {
     let size = match picture_type(b)? {
         "png" => (be32(16)?, be32(20)?),
         "gif" => (le16(6)?, le16(8)?),
+        "emf" | "wmf" => crate::metafile::pixels_of(b)?,
         "bmp" => (le32(18)?, le32(22)?.abs()),
         "webp" => match b.get(12..16)? {
             b"VP8 " => (le16(26)? & 0x3FFF, le16(28)? & 0x3FFF),

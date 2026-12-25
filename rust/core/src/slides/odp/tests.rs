@@ -438,7 +438,7 @@ fn write_deck_round_trip() {
     let mut table = SShape { x: 0.5, y: 0.55, w: 0.4, h: 0.25, key: Some(2), ..Default::default() };
     table.table = Some(vec![vec!["A".into(), "B".into()], vec!["1".into(), "2".into()]]);
     let mut chart = SShape { x: 0.1, y: 0.1, w: 0.5, h: 0.4, key: Some(0), ..Default::default() };
-    chart.chart = Some(SChart { kind: 3, categories: vec!["x".into(), "y".into()], series: vec![("S".into(), vec![1.0, 2.0])], title: "Pie".into() });
+    chart.chart = Some(SChart { kind: 3, categories: vec!["x".into(), "y".into()], series: vec![("S".into(), vec![1.0, 2.0])], title: "Pie".into(), look: None });
     let mut media_shape = SShape { x: 0.7, y: 0.1, w: 0.2, h: 0.2, ..Default::default() };
     media_shape.media = Some(SMedia { kind: media::AUDIO, mime: "audio/mpeg".into(), bytes: b"mp3".to_vec(), poster: None, name: "a.mp3".into() });
     let mut conn = SShape { x: 0.4, y: 0.65, w: 0.1, h: 0.05, geom: "bentConnector3".into(), line: Some(0xFF00_0000_u32 as i32), ..Default::default() };

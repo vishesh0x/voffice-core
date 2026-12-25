@@ -174,6 +174,8 @@ pub struct SChart {
     pub categories: Vec<String>,
     pub series: Vec<(String, Vec<f64>)>,
     pub title: String,
+    /// How the chart looks in the file. None: a chart of the app, with the usual look.
+    pub look: Option<std::sync::Arc<crate::plot::Plot>>,
 }
 
 /// Embedded audio/video (the Kotlin `SMedia`; `kind` 0 audio, 1 video).
@@ -790,8 +792,11 @@ pub fn read_entries(data: &[u8]) -> Result<Entries, String> {
             return Err("The package is too large to open".into());
         }
         let mut bytes = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
+        // Of a part with a bad checksum or damaged data stays what could be read, so that one picture does not cost the deck.
+        if f.read_to_end(&mut bytes).is_err() && bytes.is_empty() {
+            continue;
+        }
+        let name = f.name().map(|n| n.replace('\\', "/")).unwrap_or_default();
         if let Some(slot) = out.iter_mut().find(|(n, _)| *n == name) {
             // The same part twice (a damaged or hand-edited zip): the later copy wins, as before, unless it is XML
             // that cannot be read and the earlier copy can.

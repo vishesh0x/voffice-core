@@ -284,6 +284,7 @@ fn chart_in(c: &DeckChart) -> m::SChart {
         categories: c.categories.clone(),
         series: c.series.iter().map(|s| (s.name.clone(), s.values.clone())).collect(),
         title: c.title.clone(),
+        look: None,
     }
 }
 fn media_out(v: m::SMedia) -> DeckMedia {

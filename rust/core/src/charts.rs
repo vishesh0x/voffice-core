@@ -2,6 +2,7 @@
 //! labels and axes; only its cell references and its stored values follow the sheet. A chart that Voffice cannot build itself
 //! (a scatter chart, or one with cells of other sheets) is kept in the same way.
 
+use crate::plot::{Kind, Plot};
 use crate::refs::{parse_ref, ref_name};
 use crate::sheet::{ChartData, ChartSpec, Place, Sheet};
 use crate::Value;
@@ -14,6 +15,8 @@ pub struct ChartPart {
     pub xml: String,
     /// The cells and the title that the part is for: with other ones, a new part is made.
     key: (u8, u8, [u32; 4], bool, String),
+    /// How the part looks.
+    plot: Option<Arc<Plot>>,
 }
 
 /// A chart that has no [`ChartSpec`]: it stays in the file, and it is drawn when its kind can be drawn.
@@ -27,6 +30,7 @@ pub struct KeptChart {
     pub stack: u8,
     pub colors: Vec<u32>,
     pub xml: Arc<String>,
+    pub plot: Option<Arc<Plot>>,
 }
 
 type Area = (Option<String>, [u32; 4]);
@@ -227,7 +231,14 @@ fn titled(t: &str, title: &str) -> Option<String> {
 
 /// The colour of a filled element: its own, or one of the theme (`theme` as in the cell styles: lt1, dk1, lt2, dk2, accents).
 fn fill(n: &Node, theme: &[u32]) -> Option<u32> {
-    let f = n.children.iter().find(|c| c.name.ends_with("solidFill"))?.children.first()?;
+    color(n.children.iter().find(|c| c.name.ends_with("solidFill"))?.children.first()?, theme)
+}
+
+/// The colour of an a:srgbClr, a:schemeClr or a:sysClr.
+fn color(f: &Node, theme: &[u32]) -> Option<u32> {
+    if f.name.ends_with("sysClr") {
+        return u32::from_str_radix(f.attr("lastClr").unwrap_or(if f.attr("val") == Some("window") { "FFFFFF" } else { "000000" }), 16).ok().map(|c| 0xFF00_0000 | c);
+    }
     let v = f.attr("val")?;
     if f.name.ends_with("srgbClr") {
         return u32::from_str_radix(v, 16).ok().map(|c| 0xFF00_0000 | c);
@@ -237,16 +248,21 @@ fn fill(n: &Node, theme: &[u32]) -> Option<u32> {
         "dk1" | "tx1" => 1,
         "lt2" | "bg2" => 2,
         "dk2" | "tx2" => 3,
+        "hlink" => 10,
+        "folHlink" => 11,
         _ => v.strip_prefix("accent")?.parse::<usize>().ok()? + 3,
     };
     // Without a theme, the colours of Office.
     const OFFICE: [u32; 6] = [0xFF44_72C4, 0xFFED_7D31, 0xFFA5_A5A5, 0xFFFF_C000, 0xFF5B_9BD5, 0xFF70_AD47];
-    let mut c = theme.get(i).copied().or_else(|| OFFICE.get(i.checked_sub(4)?).copied())?;
+    let usual = || match i { 0 => Some(0xFFFF_FFFF), 1 => Some(0xFF00_0000), 2 => Some(0xFFE7_E6E6), 3 => Some(0xFF44_546A), _ => OFFICE.get(i - 4).copied() };
+    let mut c = theme.get(i).copied().or_else(usual)?;
     for m in &f.children {
         let v = m.attr("val").and_then(|v| v.parse::<i32>().ok());
         c = match m.name.rsplit(':').next() {
             Some("lumMod") => crate::slides::theme::adjust(c, v, None, None, None, None),
             Some("lumOff") => crate::slides::theme::adjust(c, None, v, None, None, None),
+            Some("tint") => crate::slides::theme::adjust(c, None, None, v, None, None),
+            Some("shade") => crate::slides::theme::adjust(c, None, None, None, v, None),
             _ => c,
         };
     }
@@ -299,6 +315,7 @@ pub(crate) fn read(bytes: &[u8], doc: &Node, sheet: &str, theme: &[u32], place: 
         colors.clear();
     }
     let part = alone(bytes);
+    let plot = crate::plot::read(doc, &|n| color(n, theme), theme.iter().skip(4).take(6).copied().collect()).map(Arc::new);
     let f_of = |s: &Node, tag: &str| s.all_local(tag).first().and_then(|n| n.all_local("f").first().map(|f| f.text.clone())).and_then(|f| area(&f));
     let own = |a: &Area| a.0.as_ref().is_none_or(|n| sheet.is_empty() || same(n, sheet));
     let vals: Vec<Option<Area>> = sers.iter().map(|s| f_of(s, "val")).collect();
@@ -327,10 +344,10 @@ pub(crate) fn read(bytes: &[u8], doc: &Node, sheet: &str, theme: &[u32], place: 
     });
     match spec {
         Some(mut s) => {
-            s.part = part.map(|xml| Arc::new(ChartPart { xml, key: s.key() }));
+            s.part = part.map(|xml| Arc::new(ChartPart { xml, key: s.key(), plot }));
             Some(Ok(s))
         }
-        None => Some(Err(KeptChart { place, kind, title, stack, colors, xml: Arc::new(part?) })),
+        None => Some(Err(KeptChart { place, kind, title, stack, colors, xml: Arc::new(part?), plot })),
     }
 }
 
@@ -351,7 +368,7 @@ impl Sheet {
             *n = f(n);
         }
         for k in &mut self.kept_charts {
-            k.xml = Arc::new(moved(&k.xml, f));
+            k.follow(f);
         }
         self.parts.rename(old, new);
     }
@@ -370,21 +387,72 @@ impl ChartSpec {
     /// Another title. The part of the file keeps the rest of the chart.
     pub(crate) fn retitle(&mut self, title: &str) {
         let part = self.own_part().and_then(|p| titled(&p.xml, title));
+        let plot = self.own_part().and_then(|p| p.plot.as_deref().cloned()).map(|mut p| {
+            p.title = (!title.is_empty()).then(|| crate::plot::Words { text: title.into(), ..p.title.take().unwrap_or_default() });
+            Arc::new(p)
+        });
         self.title = title.to_string();
         if let Some(xml) = part {
-            self.part = Some(Arc::new(ChartPart { xml, key: self.key() }));
+            self.part = Some(Arc::new(ChartPart { xml, key: self.key(), plot }));
         }
     }
 
     /// The cells moved: `f` moves the references of the part too. `was`: the chart before the move.
-    pub(crate) fn follow(&mut self, was: &ChartSpec, f: impl FnMut(&str) -> String) {
+    pub(crate) fn follow(&mut self, was: &ChartSpec, mut f: impl FnMut(&str) -> String) {
         if let Some(p) = was.own_part() {
-            self.part = Some(Arc::new(ChartPart { xml: moved(&p.xml, f), key: self.key() }));
+            self.part = Some(Arc::new(ChartPart { xml: moved(&p.xml, &mut f), key: self.key(), plot: moved_plot(&p.plot, &mut f) }));
         }
+    }
+
+    /// How the chart looks now, with the values of the cells.
+    pub fn plot(&self, sheets: &[Sheet], own: usize) -> Plot {
+        if let Some(p) = self.own_part().and_then(|p| p.plot.as_ref()) {
+            return live(p, sheets, own);
+        }
+        let Some(s) = sheets.get(own) else { return Plot::default() };
+        let shown = |r: u32, c: u32| s.shown_in(r, c, sheets);
+        let first = self.r1 + u32::from(self.header);
+        let multi = self.c2 > self.c1;
+        let last = self.r2.min(first.saturating_add(2000)).min(s.rows());
+        let cats: Vec<String> = (first..=last).map(|r| if multi { shown(r, self.c1) } else { (r - first + 1).to_string() }).collect();
+        let cols = if multi { self.c1 + 1..=self.c2.min(self.c1 + 60) } else { self.c1..=self.c1 };
+        let series: Vec<(String, Vec<f64>)> = cols
+            .enumerate()
+            .map(|(k, c)| {
+                let name = Some(shown(self.r1, c)).filter(|n| self.header && !n.trim().is_empty()).unwrap_or_else(|| format!("Series {}", k + 1));
+                (name, (first..=last).map(|r| if let Value::Number(n) = s.value_in(r, c, sheets) { n } else { f64::NAN }).collect())
+            })
+            .collect();
+        let kind = match self.kind { 1 => Kind::Line, 2 => Kind::Pie, 3 => Kind::Bar, 4 => Kind::Area, 5 => Kind::Doughnut, _ => Kind::Column };
+        Plot::simple(kind, self.stack, &self.title, &cats, &series, &self.colors)
     }
 }
 
+fn live(p: &Plot, sheets: &[Sheet], own: usize) -> Plot {
+    p.live(&|f, number| {
+        let (name, at) = area(f)?;
+        values_of(sheets, find_sheet(sheets, own, name.as_deref())?, at, number)
+    })
+}
+
+fn moved_plot(p: &Option<Arc<Plot>>, f: &mut dyn FnMut(&str) -> String) -> Option<Arc<Plot>> {
+    let mut p = p.as_deref()?.clone();
+    p.moved(f);
+    Some(Arc::new(p))
+}
+
 impl KeptChart {
+    /// Its cells moved.
+    pub(crate) fn follow(&mut self, mut f: impl FnMut(&str) -> String) {
+        self.xml = Arc::new(moved(&self.xml, &mut f));
+        self.plot = moved_plot(&self.plot, &mut f);
+    }
+
+    /// How the chart looks now. None: its kind is not drawn.
+    pub fn plot(&self, sheets: &[Sheet], own: usize) -> Option<Plot> {
+        self.plot.as_ref().filter(|p| !p.groups.is_empty()).map(|p| live(p, sheets, own))
+    }
+
     /// The names and numbers that the chart shows now. Empty for a kind that is not drawn.
     pub fn data(&self, sheets: &[Sheet], own: usize) -> ChartData {
         let mut out = ChartData { categories: Vec::new(), series: Vec::new() };

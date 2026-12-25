@@ -103,7 +103,7 @@ impl Book {
             if k != i {
                 s.parts.formulas(&fix);
                 for c in &mut s.kept_charts {
-                    c.xml = std::sync::Arc::new(crate::charts::moved(&c.xml, fix));
+                    c.follow(fix);
                 }
             }
             for (r, c, raw) in s.entries() {

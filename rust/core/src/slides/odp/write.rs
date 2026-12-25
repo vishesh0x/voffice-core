@@ -21,7 +21,7 @@ pub(super) fn picture_type(bytes: &[u8]) -> &'static str {
     } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         "webp"
     } else {
-        "png"
+        crate::metafile::type_of(bytes).unwrap_or("png")
     }
 }
 
@@ -167,12 +167,14 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
                         "gif" => "gif",
                         "bmp" => "bmp",
                         "webp" => "webp",
+                        "emf" => "emf",
+                        "wmf" => "wmf",
                         _ => "png",
                     };
                     pic_seq += 1;
                     let path = format!("Pictures/voffice{pic_seq}.{ext}");
                     set_entry(&mut files, &path, pic.bytes.clone());
-                    manifest.push((path.clone(), format!("image/{}", if ext == "jpg" { "jpeg" } else { ext })));
+                    manifest.push((path.clone(), format!("image/{}", match ext { "jpg" => "jpeg", "emf" => "x-emf", "wmf" => "x-wmf", e => e })));
                     path
                 }};
             }

@@ -665,7 +665,7 @@ fn chart_of_node(root: &Node) -> Option<SChart> {
         })
         .collect();
     let title = first_all(root, "c:title").map_or(String::new(), |t| t.all("a:t").iter().map(|x| x.text.as_str()).collect());
-    Some(SChart { kind, categories: cats, series, title })
+    Some(SChart { kind, categories: cats, series, title, look: None })
 }
 
 #[derive(Clone, Copy)]
@@ -1622,5 +1622,6 @@ mod tests;
 use edit_util::*;
 use read::*;
 pub use write::write_deck;
+pub(crate) use read::drawing_shapes;
 #[allow(unused_imports)]
 use write::*;

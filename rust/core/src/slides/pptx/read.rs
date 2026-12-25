@@ -504,7 +504,13 @@ impl<'a> Reader<'a> {
         let chart_rid = first_all(data, "c:chart").and_then(|c| c.attr("r:id")).map(|s| s.to_string());
         let chart_key = self.rel_target(part, chart_rid.as_deref());
         let Some(chart_xml) = self.xml(chart_key.as_deref()) else { return };
-        if let Some(chart) = chart_of_node(&chart_xml) {
+        let colors = |n: &Node| color_el(n, th, None).map(|c| c as u32);
+        let accents = (1..=6).filter_map(|i| th.scheme.get(&format!("accent{i}")).map(|c| *c as u32)).collect();
+        let look = crate::plot::read(&chart_xml, &colors, accents).map(std::sync::Arc::new);
+        // A kind that only the look knows (a scatter chart, a radar) has no plain values.
+        let plain = chart_of_node(&chart_xml).or_else(|| look.as_ref().filter(|l| !l.groups.is_empty()).map(|_| SChart::default()));
+        if let Some(mut chart) = plain {
+            chart.look = look;
             let mut sh = SShape { x: b[0], y: b[1], w: b[2], h: b[3], chart: Some(chart), ..Default::default() };
             sh.alt_text = alt_of(n);
             out.push(sh);
@@ -865,7 +871,9 @@ impl<'a> Reader<'a> {
             });
         }
         let pic_fill = self.pic_fill.take();
-        if lines.is_empty() && fill.is_none() && line.is_none() && pic_fill.is_none() {
+        // A shape of a Word drawing has its text elsewhere, and says so in its description.
+        let words = sp.child("p:nvSpPr").and_then(|n| n.child("p:cNvPr")).and_then(|n| n.attr("descr")).is_some_and(|d| d.starts_with('\u{1}'));
+        if lines.is_empty() && fill.is_none() && line.is_none() && pic_fill.is_none() && !words {
             return;
         }
         // How the text sits in the box (the first bodyPr up the placeholder chain that says).
@@ -1124,4 +1132,17 @@ pub(super) fn parse_slide(
         }
     }
     SlideM { shapes, bg, ..Default::default() }
+}
+
+/// The shapes of a drawing in a Word or Excel file. `tree` holds them under the names of a slide (p:sp, p:pic, p:grpSp,
+/// p:graphicFrame), `entries` the parts that they name, and `part` is the part whose relationships give the names.
+/// `w` and `h` are the size of the drawing in EMU; the places of the shapes are shares of it.
+pub(crate) fn drawing_shapes(entries: &Entries, part: &str, tree: &Node, w: f32, h: f32) -> Vec<SShape> {
+    let mut imgs = HashMap::new();
+    let mut r = Reader::new(entries, w.max(1.0), h.max(1.0), &mut imgs, None);
+    r.exact = true;
+    let th = r.theme_for(Some(part));
+    let mut out = Vec::new();
+    r.tree(tree, part, &th, IDENTITY, &mut out, false, &TreeMode::Artwork, None);
+    out
 }

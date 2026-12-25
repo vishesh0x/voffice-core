@@ -1020,5 +1020,5 @@ pub(super) fn chart_of_doc(root: &Node, outer_style: impl Fn(Option<&str>) -> Op
         .first()
         .map(|t| t.all("text:p").iter().map(|p| plain(p)).collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
-    Some(SChart { kind, categories: cats, series, title })
+    Some(SChart { kind, categories: cats, series, title, look: None })
 }

@@ -988,7 +988,7 @@ impl Sheet {
         let part = |f: &str| crate::refs::rewrite_sheet_refs(f, &own, |r1, c1, r2, c2| moved_range(by_row, at, insert, [r1, c1, r2, c2]));
         for k in &mut self.kept_charts {
             place(&mut k.place.row, &mut k.place.col);
-            k.xml = std::sync::Arc::new(crate::charts::moved(&k.xml, part));
+            k.follow(part);
         }
         for mut ch in old {
             if let Some(p) = &mut ch.place {
