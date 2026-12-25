@@ -1,12 +1,11 @@
 //! What a save keeps and what it drops.
 //!
 //! The DOCX, XLSX, ODT and ODS writers make a new package from the model, so content that the model does not hold
-//! (pivot tables, macros, threaded comments, Excel Tables, print setup, SmartArt ...) is not in the saved file. This
+//! (macros, custom data, external links, SmartArt ...) is not in the saved file. This
 //! module does two things after the writer:
 //!
 //! 1. [`keep`] copies the parts that can go back unchanged from the original package into the saved one: custom XML
-//!    data and custom document properties (OOXML), print setup of each sheet, external links, data connections,
-//!    pivot caches and tables, Excel Tables, threaded comments and query tables (XLSX), the glossary (DOCX),
+//!    data and custom document properties (OOXML), external links and data connections (XLSX), the glossary (DOCX),
 //!    macros, document metadata and settings (OpenDocument), each with the references that make it reachable.
 //! 2. [`losses`] counts the content of each kind in the original and in the saved package. Each kind that has fewer
 //!    items after the save is a loss, so the app can warn before it writes over the original file.
@@ -455,7 +454,6 @@ struct Rel {
     id: String,
     kind: String,
     target: String,
-    external: bool,
 }
 
 fn rel_entries(b: &[u8]) -> Vec<Rel> {
@@ -469,9 +467,6 @@ fn rel_entries(b: &[u8]) -> Vec<Rel> {
                 id: n.attr("Id")?.to_string(),
                 kind: n.attr("Type").unwrap_or_default().to_string(),
                 target: n.attr("Target")?.to_string(),
-                external: n
-                    .attr("TargetMode")
-                    .is_some_and(|m| m.eq_ignore_ascii_case("External")),
             })
         })
         .collect()
@@ -509,10 +504,6 @@ fn resolve(dir: &str, target: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.join("/"))
 }
 
-fn dir_of(part: &str) -> &str {
-    part.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
-}
-
 /// The content type the original package gives a part, from its [Content_Types].xml.
 fn original_content_type(original: &Entries, part: &str) -> Option<String> {
     let root = xml::parse_lenient(get(original, "[Content_Types].xml")?).ok()?;
@@ -527,6 +518,13 @@ fn original_content_type(original: &Entries, part: &str) -> Option<String> {
         .map(|c| c.to_string())
 }
 
+/// The content type that the package gives to every part with this file name ending.
+fn default_content_type(e: &Entries, ext: &str) -> Option<String> {
+    let root = xml::parse_lenient(get(e, "[Content_Types].xml")?).ok()?;
+    let list = root.all_local("Default");
+    list.iter().find(|n| n.attr("Extension").is_some_and(|x| x.eq_ignore_ascii_case(ext)))?.attr("ContentType").map(str::to_string)
+}
+
 /// Copies one part (and its own relationships) from the original into the saved package, when the saved package
 /// does not have it. The content type comes from the original, or from `fallback` when the original has none.
 fn copy_part(original: &Entries, saved: &mut Entries, part: &str, fallback: &str) -> bool {
@@ -537,9 +535,17 @@ fn copy_part(original: &Entries, saved: &mut Entries, part: &str, fallback: &str
         return false;
     };
     saved.push((part.to_string(), bytes.clone()));
-    let ct = original_content_type(original, part).unwrap_or_else(|| fallback.to_string());
-    if !ct.is_empty() {
-        add_override(saved, part, &ct);
+    let ext = lower(part.rsplit('.').next().unwrap_or(""));
+    match original_content_type(original, part) {
+        Some(ct) => add_override(saved, part, &ct),
+        // A picture has its type from its file name ending, for all pictures together.
+        None if ext != "xml" => {
+            if let Some(ct) = default_content_type(original, &ext) {
+                add_default(saved, &ext, &ct);
+            }
+        }
+        None if !fallback.is_empty() => add_override(saved, part, fallback),
+        None => {}
     }
     let rels = rels_of(part);
     if let Some(b) = get(original, &rels) {
@@ -812,13 +818,10 @@ fn insert_in_part(e: &mut Entries, part: &str, marks: &[&str], close: &str, add:
     true
 }
 
-/// The parts of a workbook that the sheet model does not hold but that can go back unchanged, with the workbook
-/// and sheet references that make them reachable: external links, data connections, pivot caches and pivot
-/// tables, Excel Tables, threaded comments and persons, query tables. A part is only put back when the saved
-/// package has none of its kind, and a sheet part only into the sheet of the same name, so an edited structure
-/// is never given a reference to a part that belongs to another sheet. Pivot caches are marked refreshOnLoad,
-/// because the cells under them may have changed. What cannot go back safely (SmartArt, slicers, charts,
-/// embedded objects, the data model) stays out and is reported as a loss.
+/// The parts of a workbook that no sheet holds and that can go back unchanged: external links and data connections, with
+/// the references of the workbook to them. Excel Tables, pivot tables and comment threads are in the model of their
+/// sheet (see [`crate::sheet_parts`]). What cannot go back safely (SmartArt, slicers, embedded objects, the data model)
+/// stays out and is reported as a loss.
 fn keep_xlsx_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'static str>) {
     if !has(saved, "[Content_Types].xml") || !has(saved, "xl/workbook.xml") {
         return;
@@ -846,11 +849,20 @@ fn keep_xlsx_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'sta
     }
 
     // External links: the parts, their external targets, and the workbook list of them.
-    let links: Vec<String> = original
-        .iter()
-        .map(|(n, _)| n.clone())
-        .filter(|n| is_xml_in(&lower(n), "xl/externallinks/", "externallink"))
-        .collect();
+    // Formulas name them by their place in that list ("[2]Sheet1!A1"), so the list keeps its order.
+    let list = get(original, wb_rels).map(|b| rel_entries(b)).unwrap_or_default();
+    let links: Vec<String> = get(original, "xl/workbook.xml")
+        .and_then(|b| xml::parse_lenient(b).ok())
+        .map(|wb| {
+            wb.all_local("externalReference")
+                .iter()
+                .filter_map(|r| {
+                    let id = &r.attrs.iter().find(|(k, _)| k.ends_with(":id"))?.1;
+                    resolve("xl", &list.iter().find(|x| x.id == *id)?.target)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     if !links.is_empty()
         && !saved_has(saved, &|n| {
             is_xml_in(n, "xl/externallinks/", "externallink")
@@ -881,192 +893,6 @@ fn keep_xlsx_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'sta
             kept.push("external_links");
         }
     }
-
-    // Pivot caches: definition and records, listed in the workbook with their cache ids.
-    let orig_wb = get(original, "xl/workbook.xml").and_then(|b| xml::parse_lenient(b).ok());
-    let orig_wb_rels = get(original, wb_rels)
-        .map(|b| rel_entries(b))
-        .unwrap_or_default();
-    let caches: Vec<(String, String)> = orig_wb
-        .as_ref()
-        .map(|wb| {
-            wb.all_local("pivotCache")
-                .iter()
-                .filter_map(|c| {
-                    let cache_id = c.attr("cacheId")?.to_string();
-                    let rid = c.attrs.iter().find(|(k, _)| k.ends_with(":id"))?.1.clone();
-                    let rel = orig_wb_rels.iter().find(|r| r.id == rid)?;
-                    Some((cache_id, resolve("xl", &rel.target)?))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let saved_wb_text = get(saved, "xl/workbook.xml")
-        .map(|b| text(b).into_owned())
-        .unwrap_or_default();
-    if !caches.is_empty() && !saved_wb_text.contains("<pivotCaches") {
-        let mut refs = String::new();
-        for (cache_id, part) in &caches {
-            if !copy_part(original, saved, part, "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml") {
-                continue;
-            }
-            // The cells may have changed: ask the next program to refresh the cache from its source.
-            if let Some(b) = get(saved, part).map(|b| text(b).into_owned()) {
-                if let Some(at) = b.find("<pivotCacheDefinition") {
-                    if let Some(end) = b[at..].find('>') {
-                        let tag = &b[at..at + end];
-                        if !tag.contains("refreshOnLoad") {
-                            let out =
-                                format!("{} refreshOnLoad=\"1\"{}", &b[..at + end], &b[at + end..]);
-                            set(saved, part, out.into_bytes());
-                        }
-                    }
-                }
-            }
-            // The records part that the definition points to.
-            for rel in get(original, &rels_of(part))
-                .map(|b| rel_entries(b))
-                .unwrap_or_default()
-            {
-                if let Some(records) = resolve(dir_of(part), &rel.target) {
-                    copy_part(original, saved, &records, "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml");
-                }
-            }
-            let target = part.strip_prefix("xl/").unwrap_or(part);
-            let id = add_rel(
-                saved,
-                wb_rels,
-                &format!("{REL_NS}/pivotCacheDefinition"),
-                target,
-            );
-            refs.push_str(&format!(
-                "<pivotCache cacheId=\"{}\" r:id=\"{id}\"/>",
-                xml::esc(cache_id)
-            ));
-        }
-        if !refs.is_empty() {
-            insert_in_part(
-                saved,
-                "xl/workbook.xml",
-                &["<smartTagPr", "<functionGroups", "<extLst"],
-                "</workbook>",
-                &format!("<pivotCaches>{refs}</pivotCaches>"),
-            );
-        }
-    }
-
-    // Persons, for threaded comments.
-    if !has(saved, "xl/persons/person.xml")
-        && copy_part(
-            original,
-            saved,
-            "xl/persons/person.xml",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.person+xml",
-        )
-    {
-        add_rel(
-            saved,
-            wb_rels,
-            "http://schemas.microsoft.com/office/2017/10/relationships/person",
-            "persons/person.xml",
-        );
-    }
-
-    // Sheet parts, into the sheet of the same name only.
-    let (from, to) = (sheet_parts(original), sheet_parts(saved));
-    let (from_names, to_names) = (sheet_names(original), sheet_names(saved));
-    let mut kept_tables = false;
-    let mut kept_pivots = false;
-    let mut kept_threaded = false;
-    let mut kept_query = false;
-    for (i, (src, dst)) in from.iter().zip(to.iter()).enumerate() {
-        if from_names.get(i) != to_names.get(i) || from_names.get(i).is_none() {
-            continue;
-        }
-        let dst_rels = rels_of(dst);
-        let dst_text = get(saved, dst)
-            .map(|b| text(b).into_owned())
-            .unwrap_or_default();
-        let mut table_refs = String::new();
-        for rel in get(original, &rels_of(src))
-            .map(|b| rel_entries(b))
-            .unwrap_or_default()
-        {
-            if rel.external {
-                continue;
-            }
-            let Some(part) = resolve(dir_of(src), &rel.target) else {
-                continue;
-            };
-            let target = format!("../{}", part.strip_prefix("xl/").unwrap_or(&part));
-            if rel.kind.ends_with("/table") && !dst_text.contains("<tableParts") {
-                if copy_part(
-                    original,
-                    saved,
-                    &part,
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
-                ) {
-                    let id = add_rel(saved, &dst_rels, &rel.kind, &target);
-                    table_refs.push_str(&format!("<tablePart r:id=\"{id}\"/>"));
-                    kept_tables = true;
-                }
-            } else if rel.kind.ends_with("/pivotTable") {
-                if copy_part(
-                    original,
-                    saved,
-                    &part,
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml",
-                ) {
-                    add_rel(saved, &dst_rels, &rel.kind, &target);
-                    kept_pivots = true;
-                }
-            } else if rel.kind.ends_with("/threadedComment")
-                || lower(&part).starts_with("xl/threadedcomments/")
-            {
-                if copy_part(
-                    original,
-                    saved,
-                    &part,
-                    "application/vnd.ms-excel.threadedcomments+xml",
-                ) {
-                    add_rel(saved, &dst_rels, &rel.kind, &target);
-                    kept_threaded = true;
-                }
-            } else if rel.kind.ends_with("/queryTable") {
-                if copy_part(
-                    original,
-                    saved,
-                    &part,
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml",
-                ) {
-                    add_rel(saved, &dst_rels, &rel.kind, &target);
-                    kept_query = true;
-                }
-            }
-        }
-        if !table_refs.is_empty() {
-            let count = table_refs.matches("<tablePart ").count();
-            insert_in_part(
-                saved,
-                dst,
-                &["<extLst"],
-                "</worksheet>",
-                &format!("<tableParts count=\"{count}\">{table_refs}</tableParts>"),
-            );
-        }
-    }
-    if kept_tables {
-        kept.push("excel_tables");
-    }
-    if kept_pivots {
-        kept.push("pivot_tables");
-    }
-    if kept_threaded {
-        kept.push("threaded_comments");
-    }
-    if kept_query && !kept.contains(&"data_connections") {
-        kept.push("data_connections");
-    }
 }
 
 /// The glossary (building blocks) of a document: word/glossary/* with the reference from the document part.
@@ -1091,7 +917,7 @@ fn keep_docx_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'sta
             original,
             saved,
             part,
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml",
+            if lower(part) == "word/glossary/document.xml" { "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml" } else { "" },
         );
     }
     if any {
@@ -1314,45 +1140,23 @@ mod tests {
             ("xl/worksheets/sheet1.xml", "<worksheet xmlns:r=\"r\"><sheetData/></worksheet>"),
         ]);
         let r = report(PkgKind::Xlsx, &orig, saved);
-        for id in [
-            "excel_tables",
-            "pivot_tables",
-            "external_links",
-            "data_connections",
-            "threaded_comments",
-        ] {
+        for id in ["external_links", "data_connections"] {
             assert!(r.kept.contains(&id), "{id} not kept: {:?}", r.kept);
         }
-        // SmartArt cannot go back safely (its drawing reference is gone) and stays a warned loss.
+        // The parts of sheets come from the writer, and here nothing wrote them.
         assert_eq!(
             r.losses.iter().map(|l| l.id).collect::<Vec<_>>(),
-            vec!["smartart"],
+            vec!["excel_tables", "pivot_tables", "smartart", "threaded_comments"],
             "{:?}",
             r.losses
         );
         let out = zip_read(&r.bytes).unwrap_or_default();
         for part in [
-            "xl/tables/table1.xml",
-            "xl/pivotTables/pivotTable1.xml",
-            "xl/pivotCache/pivotCacheDefinition1.xml",
-            "xl/pivotCache/pivotCacheRecords1.xml",
             "xl/externalLinks/externalLink1.xml",
             "xl/connections.xml",
-            "xl/threadedComments/threadedComment1.xml",
-            "xl/persons/person.xml",
         ] {
             assert!(has(&out, part), "{part} missing");
         }
-        let sheet = text(
-            get(&out, "xl/worksheets/sheet1.xml")
-                .map(|b| b.as_slice())
-                .unwrap_or_default(),
-        )
-        .into_owned();
-        assert!(
-            sheet.contains("<tableParts count=\"1\"><tablePart r:id=\""),
-            "{sheet}"
-        );
         let book = text(
             get(&out, "xl/workbook.xml")
                 .map(|b| b.as_slice())
@@ -1363,68 +1167,8 @@ mod tests {
             book.contains("<externalReferences><externalReference r:id=\""),
             "{book}"
         );
-        assert!(
-            book.contains("<pivotCaches><pivotCache cacheId=\"7\" r:id=\""),
-            "{book}"
-        );
-        let def = text(
-            get(&out, "xl/pivotCache/pivotCacheDefinition1.xml")
-                .map(|b| b.as_slice())
-                .unwrap_or_default(),
-        )
-        .into_owned();
-        assert!(def.contains("refreshOnLoad=\"1\""), "{def}");
-        let types = text(
-            get(&out, "[Content_Types].xml")
-                .map(|b| b.as_slice())
-                .unwrap_or_default(),
-        )
-        .into_owned();
-        assert!(
-            types.contains("/xl/tables/table1.xml") && types.contains("spreadsheetml.table+xml"),
-            "{types}"
-        );
         // The saved package still opens as a workbook.
         assert!(crate::xlsx::read(&r.bytes).is_ok());
-    }
-
-    #[test]
-    fn a_renamed_sheet_gets_no_parts_from_the_old_one() {
-        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-        let wb = |name: &str| {
-            format!("<workbook xmlns:r=\"{rel}\"><sheets><sheet name=\"{name}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
-        };
-        let rels = format!("<Relationships><Relationship Id=\"rId1\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
-        let sheet_rels = format!("<Relationships><Relationship Id=\"rId2\" Type=\"{rel}/table\" Target=\"../tables/table1.xml\"/></Relationships>");
-        let orig = zip(&[
-            ("[Content_Types].xml", "<Types></Types>"),
-            ("xl/workbook.xml", &wb("Data")),
-            ("xl/_rels/workbook.xml.rels", &rels),
-            (
-                "xl/worksheets/sheet1.xml",
-                "<worksheet><sheetData/></worksheet>",
-            ),
-            ("xl/worksheets/_rels/sheet1.xml.rels", &sheet_rels),
-            (
-                "xl/tables/table1.xml",
-                "<table name=\"Sales\" ref=\"A1:B3\"/>",
-            ),
-        ]);
-        let saved = zip(&[
-            ("[Content_Types].xml", "<Types></Types>"),
-            ("xl/workbook.xml", &wb("Other")),
-            ("xl/_rels/workbook.xml.rels", &rels),
-            (
-                "xl/worksheets/sheet1.xml",
-                "<worksheet><sheetData/></worksheet>",
-            ),
-        ]);
-        let r = report(PkgKind::Xlsx, &orig, saved);
-        assert!(!r.kept.contains(&"excel_tables"), "{:?}", r.kept);
-        assert_eq!(
-            r.losses.iter().map(|l| l.id).collect::<Vec<_>>(),
-            vec!["excel_tables"]
-        );
     }
 
     #[test]

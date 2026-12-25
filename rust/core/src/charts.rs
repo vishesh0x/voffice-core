@@ -353,6 +353,7 @@ impl Sheet {
         for k in &mut self.kept_charts {
             k.xml = Arc::new(moved(&k.xml, f));
         }
+        self.parts.rename(old, new);
     }
 }
 

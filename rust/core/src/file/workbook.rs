@@ -120,6 +120,7 @@ impl Workbook {
         copy.name = core_more::duplicate_sheet_name(&s.name, &names);
         let (old, new) = (s.name.clone(), copy.name.clone());
         copy.charts_rename(&old, &new);
+        copy.parts.copied();
         self.book.sheets.insert(i + 1, copy);
         self.current = i + 1;
         self.book.changed();

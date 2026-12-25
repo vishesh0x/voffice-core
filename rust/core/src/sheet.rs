@@ -206,6 +206,8 @@ pub struct Sheet {
     pub usual_row: Option<f32>,
     /// How the sheet is printed, as the file says it.
     pub print: PrintSetup,
+    /// Excel Tables, pivot tables and comment threads of the file.
+    pub parts: crate::sheet_parts::SheetParts,
     /// Pictures over the grid (a logo and the like).
     pub pictures: Vec<SheetPic>,
     /// Column widths that differ from the default, in characters of the default font (Excel's unit).
@@ -850,6 +852,7 @@ impl Sheet {
         for p in &mut self.pictures {
             place(&mut p.row, &mut p.col);
         }
+        self.parts.shift(by_row, at, insert, &fix);
         // The references inside the parts of the file have the name of the sheet.
         let own = self.name.clone();
         let part = |f: &str| crate::refs::rewrite_sheet_refs(f, &own, |r1, c1, r2, c2| moved_range(by_row, at, insert, [r1, c1, r2, c2]));

@@ -49,6 +49,7 @@ pub mod charts;
 pub mod sheet;
 pub mod sheet_analysis;
 pub mod sheet_grid;
+pub mod sheet_parts;
 pub mod sheet_tools;
 pub mod slides;
 pub mod spreadsheetml;

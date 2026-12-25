@@ -23,7 +23,7 @@ const MAX_COLS: u32 = 16_384;
 
 /// Some programs (.NET libraries) write every element of a part with a prefix ("x:c"). The readers look for plain
 /// names, so the prefix of the SpreadsheetML and package-relationship namespaces is taken off.
-fn unprefix(mut doc: Node) -> Node {
+pub(crate) fn unprefix(mut doc: Node) -> Node {
     const PLAIN: [&str; 3] = [
         "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
         "http://purl.oclc.org/ooxml/spreadsheetml/main",
@@ -158,6 +158,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     // Old Mac Excel counts dates from 1904-01-01.
     let date1904 = wb.all("workbookPr").first().is_some_and(|p| matches!(p.attr("date1904").map(str::trim), Some("1" | "true")));
     let mut sheets: Vec<Sheet> = Vec::new();
+    let mut paths: Vec<Option<String>> = Vec::new();
     for (at, s) in wb.all("sheet").into_iter().enumerate() {
         let Some(target) = s.attr("r:id").and_then(|id| rels.get(id)) else { continue };
         let target = if let Some(t) = target.strip_prefix('/') { t.to_string() } else { format!("xl/{target}") };
@@ -377,7 +378,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         }
         sh.keep_in_range();
         sheets.push(sh);
+        paths.push(Some(target));
     }
+    crate::sheet_parts::read(&mut |n| pkg.get(n), &wb, &rels, &paths, &mut sheets);
     if sheets.is_empty() {
         let mut sh = Sheet::named("Sheet1");
         sh.names = names;
@@ -958,7 +961,7 @@ fn read_styles(pkg: &mut Pkg) -> Vec<(CellFmt, Option<String>)> {
         .collect()
 }
 
-fn resolve_path(dir: &str, target: &str) -> String {
+pub(crate) fn resolve_path(dir: &str, target: &str) -> String {
     if let Some(t) = target.strip_prefix('/') {
         return t.to_string();
     }
@@ -1116,7 +1119,7 @@ fn font_key(f: &CellFmt) -> (bool, bool, bool, u32, u16) {
 /// A cell format plus its custom number-format text (when the code is 16): the key of a cellXfs entry.
 type XfKey = (CellFmt, Option<String>);
 
-fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)]) -> String {
+fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)], parts: &crate::sheet_parts::Out) -> String {
     let mut fonts: Vec<(bool, bool, bool, u32, u16)> = vec![(false, false, false, 0, 0)];
     for (f, _) in xfs {
         if !fonts.contains(&font_key(f)) {
@@ -1241,8 +1244,8 @@ fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)]) -> String
         s += "</xf>";
     }
     s += "</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>";
-    if !dxfs.is_empty() {
-        s += &format!("<dxfs count=\"{}\">", dxfs.len());
+    if !dxfs.is_empty() || !parts.dxfs.is_empty() {
+        s += &format!("<dxfs count=\"{}\">", dxfs.len() + parts.dxfs.len());
         for (fill, color, bold) in dxfs {
             s += "<dxf>";
             if *bold || *color != 0 {
@@ -1253,9 +1256,10 @@ fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)]) -> String
             }
             s += "</dxf>";
         }
+        s += &parts.dxfs.concat();
         s += "</dxfs>";
     }
-    s + "</styleSheet>"
+    s + &(parts.table_styles.clone() + "</styleSheet>")
 }
 
 fn quote_sheet(name: &str) -> String {
@@ -1397,6 +1401,7 @@ fn worksheet_xml(
     color_dxfs: &[usize],
     drawing_id: Option<&str>,
     legacy_id: Option<&str>,
+    tables: &str,
 ) -> String {
     let mut sb = format!(
         "{HDR}<worksheet xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_R}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:x14ac=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac\" mc:Ignorable=\"x14ac\">"
@@ -1678,6 +1683,7 @@ fn worksheet_xml(
     if let Some(id) = legacy_id {
         sb += &format!("<legacyDrawing r:id=\"{id}\"/>");
     }
+    sb += tables;
     if !s.sparklines.is_empty() {
         sb += "<extLst><ext uri=\"{05C9690B-825F-41B8-905F-8C0A5F1F1A9C}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\">";
         sb += "<x14:sparklineGroups xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\">";
@@ -1697,16 +1703,27 @@ fn worksheet_xml(
 }
 
 /// The legacy comments part of a sheet.
-fn comments_xml(s: &Sheet) -> String {
-    let mut sb = format!("{HDR}<comments xmlns=\"{NS_MAIN}\"><authors><author>Author</author></authors><commentList>");
-    for ((r, c), text) in &s.comments {
-        sb += &format!(
-            "<comment ref=\"{}\" authorId=\"0\"><text><r><t xml:space=\"preserve\">{}</t></r></text></comment>",
-            ref_name(*r, *c),
+fn comments_xml(s: &Sheet, si: usize, threads: &HashMap<(usize, (u32, u32)), (String, String)>) -> String {
+    let mut authors = String::from("<author>Author</author>");
+    let mut list = String::new();
+    let mut n = 0;
+    for (at, text) in &s.comments {
+        // The author of a comment that stands for a thread names the thread.
+        let (author, text) = match threads.get(&(si, *at)) {
+            Some((id, legacy)) => {
+                authors += &format!("<author>tc={}</author>", esc(id));
+                n += 1;
+                (n, legacy)
+            }
+            None => (0, text),
+        };
+        list += &format!(
+            "<comment ref=\"{}\" authorId=\"{author}\"><text><r><t xml:space=\"preserve\">{}</t></r></text></comment>",
+            ref_name(at.0, at.1),
             esc(text)
         );
     }
-    sb + "</commentList></comments>"
+    format!("{HDR}<comments xmlns=\"{NS_MAIN}\"><authors>{authors}</authors><commentList>{list}</commentList></comments>")
 }
 
 /// Minimal VML drawing so Excel shows the comment markers (one hidden note shape per comment).
@@ -1735,12 +1752,19 @@ fn vml_xml(s: &Sheet) -> String {
     sb + "</xml>"
 }
 
-fn sheet_title(name: &str) -> String {
+pub(crate) fn sheet_title(name: &str) -> String {
     name.chars().take(31).collect()
 }
 
 /// Writes an .xlsx file.
 pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
+    if let Some(sheets) = crate::sheet_parts::settled(&wb.sheets) {
+        return write_settled(&Workbook { sheets });
+    }
+    write_settled(wb)
+}
+
+fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut put = |name: &str, body: &str| -> Result<(), String> {
@@ -1771,6 +1795,32 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
             chart_no.insert((si, k), cn);
         }
     }
+    // Differential formats: cell/top-bottom conditional rules and colour filters, in sheet order.
+    let mut dxfs: Vec<(u32, u32, bool)> = Vec::new();
+    let mut cond_dxfs: Vec<Vec<Option<usize>>> = Vec::new();
+    let mut color_dxfs: Vec<Vec<usize>> = Vec::new();
+    for s in &wb.sheets {
+        let mut per_rule = Vec::new();
+        for cr in &s.cond {
+            if cr.kind == 0 || cr.kind == 4 || cr.kind == 5 {
+                per_rule.push(Some(dxfs.len()));
+                dxfs.push((cr.fill, cr.color, cr.bold));
+            } else {
+                per_rule.push(None);
+            }
+        }
+        cond_dxfs.push(per_rule);
+        let mut per_color = Vec::new();
+        if let Some(f) = &s.filter {
+            for (_, colour, font) in &f.color_cols {
+                per_color.push(dxfs.len());
+                // A fill colour rides in the dxf fill, a font colour in the dxf font.
+                dxfs.push(if *font { (0, *colour, false) } else { (*colour, 0, false) });
+            }
+        }
+        color_dxfs.push(per_color);
+    }
+    let parts = crate::sheet_parts::write(&wb.sheets, dxfs.len());
     let ct = |part: &str, ty: &str| format!("<Override PartName=\"{part}\" ContentType=\"{ty}\"/>");
     let mut types = format!("{HDR}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>");
     types += &ct("/xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
@@ -1795,6 +1845,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     for e in &pic_exts {
         types += &format!("<Default Extension=\"{e}\" ContentType=\"{}\"/>", pic_mime(e));
     }
+    types += &parts.types;
     types += "</Types>";
     put("[Content_Types].xml", &types)?;
     put("_rels/.rels", &format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\"><Relationship Id=\"rId1\" Type=\"{NS_R}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"))?;
@@ -1834,38 +1885,13 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
         }
     }
     let names = if names.is_empty() { names } else { format!("<definedNames>{names}</definedNames>") };
-    put("xl/workbook.xml", &(book + "</sheets>" + &names + "<calcPr fullCalcOnLoad=\"1\"/></workbook>"))?;
+    put("xl/workbook.xml", &(book + "</sheets>" + &names + "<calcPr fullCalcOnLoad=\"1\"/>" + &parts.caches + "</workbook>"))?;
     let mut brels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
     for i in 1..=n {
         brels += &format!("<Relationship Id=\"rId{i}\" Type=\"{NS_R}/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>");
     }
-    put("xl/_rels/workbook.xml.rels", &(brels + &format!("<Relationship Id=\"rIdStyles\" Type=\"{NS_R}/styles\" Target=\"styles.xml\"/></Relationships>")))?;
-    // Differential formats: cell/top-bottom conditional rules and colour filters, in sheet order.
-    let mut dxfs: Vec<(u32, u32, bool)> = Vec::new();
-    let mut cond_dxfs: Vec<Vec<Option<usize>>> = Vec::new();
-    let mut color_dxfs: Vec<Vec<usize>> = Vec::new();
-    for s in &wb.sheets {
-        let mut per_rule = Vec::new();
-        for cr in &s.cond {
-            if cr.kind == 0 || cr.kind == 4 || cr.kind == 5 {
-                per_rule.push(Some(dxfs.len()));
-                dxfs.push((cr.fill, cr.color, cr.bold));
-            } else {
-                per_rule.push(None);
-            }
-        }
-        cond_dxfs.push(per_rule);
-        let mut per_color = Vec::new();
-        if let Some(f) = &s.filter {
-            for (_, colour, font) in &f.color_cols {
-                per_color.push(dxfs.len());
-                // A fill colour rides in the dxf fill, a font colour in the dxf font.
-                dxfs.push(if *font { (0, *colour, false) } else { (*colour, 0, false) });
-            }
-        }
-        color_dxfs.push(per_color);
-    }
-    put("xl/styles.xml", &format!("{HDR}{}", styles_xml(&xfs, &fills, &dxfs)))?;
+    put("xl/_rels/workbook.xml.rels", &(brels + &format!("<Relationship Id=\"rIdStyles\" Type=\"{NS_R}/styles\" Target=\"styles.xml\"/>{}</Relationships>", parts.book_rels)))?;
+    put("xl/styles.xml", &format!("{HDR}{}", styles_xml(&xfs, &fills, &dxfs, &parts)))?;
     for (si, s) in wb.sheets.iter().enumerate() {
         let max_c = s.cols().max(s.fmt_entries().iter().map(|e| e.1 + 1).max().unwrap_or(0));
         let has_drawing = s.chart_count() > 0 || !s.pictures.is_empty();
@@ -1873,9 +1899,9 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
         let legacy_id = if s.comments.is_empty() { None } else { Some("rId3") };
         put(
             &format!("xl/worksheets/sheet{}.xml", si + 1),
-            &worksheet_xml(s, &wb.sheets, &xfs, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id),
+            &worksheet_xml(s, &wb.sheets, &xfs, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id, &parts.sheets[si].1),
         )?;
-        if has_drawing || !s.comments.is_empty() {
+        if has_drawing || !s.comments.is_empty() || !parts.sheets[si].0.is_empty() {
             let mut rels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
             if has_drawing {
                 rels += &format!("<Relationship Id=\"rId1\" Type=\"{NS_R}/drawing\" Target=\"../drawings/drawing{}.xml\"/>", si + 1);
@@ -1884,10 +1910,11 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
                 rels += &format!("<Relationship Id=\"rId2\" Type=\"{NS_R}/comments\" Target=\"../comments{}.xml\"/>", si + 1);
                 rels += &format!("<Relationship Id=\"rId3\" Type=\"{NS_R}/vmlDrawing\" Target=\"../drawings/vmlDrawing{}.vml\"/>", si + 1);
             }
+            rels += &parts.sheets[si].0;
             put(&format!("xl/worksheets/_rels/sheet{}.xml.rels", si + 1), &(rels + "</Relationships>"))?;
         }
         if !s.comments.is_empty() {
-            put(&format!("xl/comments{}.xml", si + 1), &comments_xml(s))?;
+            put(&format!("xl/comments{}.xml", si + 1), &comments_xml(s, si, &parts.threads))?;
             put(&format!("xl/drawings/vmlDrawing{}.vml", si + 1), &vml_xml(s))?;
         }
         if has_drawing {
@@ -1919,6 +1946,10 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
             z.start_file(format!("xl/media/s{}p{}.{}", si + 1, k + 1, pic_ext(&p.ext)), opts).map_err(|e| e.to_string())?;
             z.write_all(&p.data).map_err(|e| e.to_string())?;
         }
+    }
+    for (name, bytes) in &parts.files {
+        z.start_file(name.as_str(), opts).map_err(|e| e.to_string())?;
+        z.write_all(bytes).map_err(|e| e.to_string())?;
     }
     let cur = z.finish().map_err(|e| e.to_string())?;
     Ok(cur.into_inner())
