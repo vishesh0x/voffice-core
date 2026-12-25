@@ -556,10 +556,40 @@ fn search(args: &[Val]) -> R<Val> {
     if st < 1 || st as usize > hay.len() + 1 {
         return err("#VALUE!");
     }
+    let how = super::search::rules();
+    if how.odf && needle.is_empty() {
+        return err("#VALUE!");
+    }
+    if how.regex {
+        if let Some(re) = Regex::new(&text(args, 0)?, true) {
+            let hay: Vec<char> = text(args, 1)?.chars().collect();
+            // The start and the place are in UTF-16 units.
+            let mut from = 0;
+            let mut units = 0;
+            while from < hay.len() && units < st as usize - 1 {
+                units += hay[from].len_utf16();
+                from += 1;
+            }
+            // A place where nothing fits the text is no place ("b?" in "abc" is at b).
+            while let Ok(Some(m)) = re.find_at(&hay, from) {
+                match m.first().copied().flatten() {
+                    Some((at, end)) if end > at => return Ok(Val::Num((hay[..at].iter().map(|c| c.len_utf16()).sum::<usize>() + 1) as f64)),
+                    Some((at, _)) if at < hay.len() => from = at + 1,
+                    _ => break,
+                }
+            }
+            return err("#VALUE!");
+        }
+    }
     let mut toks = Vec::new();
     let mut k = 0;
     while k < needle.len() {
         let u = needle[k];
+        if !how.wild {
+            toks.push(W::Lit(u));
+            k += 1;
+            continue;
+        }
         if u == '~' as u16 && k + 1 < needle.len() {
             toks.push(W::Lit(needle[k + 1]));
             k += 2;

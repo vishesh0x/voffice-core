@@ -968,6 +968,8 @@ impl Sheet {
             let out = if crate::parser::work_refused() != refused { Err("#CALC!".to_string()) } else { out };
             DEPTH.with(|x| x.set(d));
             self.evaluating.borrow_mut().remove(&(r, c));
+            // No "-0".
+            let out = out.map(|v| if let Val::Num(n) = v { Val::Num(n + 0.0) } else { v });
             let v = match out {
                 Ok(Val::Num(n)) if !n.is_finite() => Val::Err("#NUM!".into()),
                 Ok(v) => match (v, self.fixed.get(&(r, c))) {

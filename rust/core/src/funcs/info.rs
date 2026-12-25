@@ -1,6 +1,7 @@
 //! Logical, information and database functions.
 
-use super::base::{crit, err, grid, matches, sample, Crit};
+use super::base::{err, grid, sample};
+use super::search::{crit, Crit};
 use super::Ctx;
 use crate::parser::{spread, spread_size, Area, Grid, Parser, Val, R};
 use crate::refs::{col_name, sheet_ref_name};
@@ -394,19 +395,6 @@ fn header(v: &Option<Val>) -> String {
 /// matches no record: computed criteria are not supported).
 type Test = (Option<usize>, Crit);
 
-/// The criterion of a criteria cell. As in Excel's database functions and Advanced Filter, text with no operator matches every
-/// text that starts with it ("Dav" finds "Davolio"); write "=Dav" for the exact text. (LibreOffice matches whole cells.)
-fn db_crit(v: &Val) -> R<Crit> {
-    let mut c = crit(v)?;
-    if let Val::Text(s) = v {
-        let op = ["<>", ">=", "<=", "=", ">", "<"].iter().any(|o| s.starts_with(o));
-        if !op && c.num.is_none() && c.boolean.is_none() {
-            c.text.push('*');
-        }
-    }
-    Ok(c)
-}
-
 /// DAVERAGE, DCOUNT, DCOUNTA, DGET, DMAX, DMIN, DPRODUCT, DSTDEV, DSTDEVP, DSUM, DVAR, DVARP. The database and the criteria start
 /// with a header row; the field is a header (without case) or a column number. In the criteria the cells of one row must all
 /// match (AND) and any row may match (OR); an empty criteria cell is no test.
@@ -446,14 +434,14 @@ fn database(name: &str, args: &[Val]) -> R<Val> {
                 Some(Val::Text(t)) if t.is_empty() => {}
                 Some(v) => {
                     let h = header(cr.at(0, c));
-                    tests.push((heads.iter().position(|x| *x == h), db_crit(v)?));
+                    tests.push((heads.iter().position(|x| *x == h), crit(v, true)?));
                 }
             }
         }
         rows.push(tests);
     }
     let pass = |rec: usize| -> bool {
-        rows.is_empty() || rows.iter().any(|t| t.iter().all(|(col, c)| col.is_some_and(|k| matches(c, db.at(rec, k)))))
+        rows.is_empty() || rows.iter().any(|t| t.iter().all(|(col, c)| col.is_some_and(|k| c.meets(db.at(rec, k)))))
     };
     let records = (1..db.rows).filter(|&r| pass(r));
     let Some(f) = field else { return Ok(Val::Num(records.count() as f64)) };

@@ -1,5 +1,6 @@
 //! How a workbook calculates: formulas that go round in a circle, and what a criterion of SUMIF and the like may hold.
 
+use crate::funcs::search::Search;
 use crate::parser::Val;
 use crate::sheet::Sheet;
 use crate::xml::Node;
@@ -10,6 +11,8 @@ use std::sync::Arc;
 pub struct CalcRules {
     /// Formulas may go round in a circle: at most this many rounds, until a round changes the values by less than this.
     pub rounds: Option<(u32, f64)>,
+    /// What a condition and a search value may hold.
+    pub(crate) search: Search,
     /// What an OpenDocument file says, to write it again.
     odf: Option<Node>,
 }
@@ -24,10 +27,21 @@ impl CalcRules {
 
     /// From the calculation settings of an OpenDocument file.
     pub(crate) fn of_odf(n: Option<&Node>) -> CalcRules {
-        let Some(n) = n else { return CalcRules::default() };
+        // A file with no settings at all comes from an app that has no such choices: they are the ones of Excel.
+        let Some(n) = n else { return CalcRules { search: Search { odf: true, ..Search::default() }, ..Default::default() } };
+        let on = |k: &str, usual: bool| n.attr(k).map_or(usual, |v| v.trim() == "true");
+        // Without a word on it, a text is a regular expression and "a" is not "A".
+        let wild = on("table:use-wildcards", false);
+        let search = Search {
+            wild,
+            regex: !wild && on("table:use-regular-expressions", true),
+            whole: on("table:search-criteria-must-apply-to-whole-cell", true),
+            case: on("table:case-sensitive", true),
+            odf: true,
+        };
         let round = n.child("table:iteration").filter(|i| i.attr("table:status") == Some("enable"));
         let num = |k: &str, usual: f64| round.and_then(|c| c.attr(k)).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(usual);
-        CalcRules { rounds: round.map(|_| (num("table:steps", 100.0).clamp(1.0, 32_767.0) as u32, num("table:maximum-difference", 0.001).abs())), odf: Some(n.clone()) }
+        CalcRules { rounds: round.map(|_| (num("table:steps", 100.0).clamp(1.0, 32_767.0) as u32, num("table:maximum-difference", 0.001).abs())), search, odf: Some(n.clone()) }
     }
 
     /// The attributes that an Excel file needs for the rules, when it did not come with them.
@@ -41,7 +55,20 @@ impl CalcRules {
 
     /// The element for an OpenDocument file.
     pub(crate) fn odf(&self) -> String {
-        let mut n = self.odf.clone().unwrap_or_else(|| Node::new("table:calculation-settings", &[]));
+        let mut n = self.odf.clone().unwrap_or_else(|| {
+            let s = self.search;
+            let mut n = Node::new("table:calculation-settings", &[]);
+            // Each word that is not the usual one of the format.
+            for (k, v) in [
+                ("table:case-sensitive", (!s.case).then_some("false")),
+                ("table:search-criteria-must-apply-to-whole-cell", (!s.whole).then_some("false")),
+                ("table:use-regular-expressions", (!s.regex).then_some("false")),
+                ("table:use-wildcards", s.wild.then_some("true")),
+            ] {
+                n.set_attr(k, v);
+            }
+            n
+        });
         // The writer gives dates from 1899-12-30, and the values of the cells as they are.
         n.children.retain(|c| !matches!(c.name.as_str(), "table:null-date" | "table:iteration"));
         if let Some((k, d)) = self.rounds {

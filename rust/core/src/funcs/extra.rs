@@ -1342,7 +1342,7 @@ fn countuniqueifs(args: &[Val]) -> R<Val> {
         return err("#ERR!");
     }
     let pairs: Vec<(&Val, &Val)> = (1..args.len()).step_by(2).map(|k| (&args[k], &args[k + 1])).collect();
-    let sel = super::base::selected(&g, &pairs)?;
+    let sel = super::search::selected(&g, &pairs)?;
     let mut seen: Vec<&Option<Val>> = Vec::new();
     for k in sel {
         let v = &g.cells[k];

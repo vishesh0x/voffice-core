@@ -4,7 +4,7 @@
 //! Arrays keep empty cells as `None`; a spilled empty cell shows 0, as in Excel. Sorting and comparing follow Excel's order:
 //! numbers, then text (without case), then FALSE / TRUE, then errors; empty cells always last.
 
-use super::base::{self, boolean, cell_out, err, grid, order, wild};
+use super::base::{self, boolean, cell_in_array, cell_out, err, grid, order, wild};
 use super::Ctx;
 use crate::parser::{lift1, spread, spread_size, Area, Grid, Lambda, Parser, Val, R};
 use crate::refs::{col_name, parse_ref};
@@ -647,8 +647,8 @@ fn index(args: &[Val]) -> R<Val> {
     match spread_size(&[rv, cv]) {
         Some((rows, cols)) if rows * cols > 1 => {
             Ok(Val::Grid(Grid::build(rows, cols, |r, c| match pick(&spread(rv, r, c), &spread(cv, r, c)) {
-                Ok(Val::Grid(g)) => cell_out(&g.cells[0]),
-                Ok(v) => v,
+                Ok(Val::Grid(g)) => cell_in_array(&g.cells[0]),
+                Ok(v) => cell_in_array(&Some(v)),
                 Err(e) => Val::Err(e),
             })))
         }
@@ -810,7 +810,7 @@ fn xlookup(args: &[Val], cx: &Ctx) -> R<Val> {
     };
     match v {
         Val::Grid(g) if g.rows * g.cols > 1 => Ok(Val::Grid(Grid::build(g.rows, g.cols, |r, c| match one(&g.get(r, c)) {
-            Ok(Val::Grid(x)) => cell_out(&x.cells[0]),
+            Ok(Val::Grid(x)) => cell_in_array(&x.cells[0]),
             Ok(x) => x,
             Err(e) => Val::Err(e),
         }))),
@@ -841,15 +841,7 @@ fn lookup(args: &[Val]) -> R<Val> {
         if let Val::Err(c) = x {
             return Err(c.clone());
         }
-        let mut hit = None;
-        for (i, c) in keys.iter().enumerate() {
-            match order(c, x) {
-                None => continue,
-                Some(Ordering::Greater) => break,
-                Some(_) => hit = Some(i),
-            }
-        }
-        match hit {
+        match super::search::last_not_above(keys.len(), x, &|i| keys[i].clone()) {
             Some(i) if i < res.len() => Ok(cell_out(&res[i])),
             _ => err("#N/A"),
         }
@@ -1355,7 +1347,7 @@ fn lambda(v: Option<&Val>, params: Option<usize>) -> R<&Lambda> {
 /// A LAMBDA result as one cell of an array: an array of more than one value there is #CALC! (Excel's nested array error).
 fn single(v: R<Val>) -> Val {
     match v {
-        Ok(Val::Grid(g)) if g.rows * g.cols == 1 => cell_out(&g.cells[0]),
+        Ok(Val::Grid(g)) if g.rows * g.cols == 1 => cell_in_array(&g.cells[0]),
         Ok(Val::Grid(_)) | Ok(Val::Lambda(_)) => Val::Err("#CALC!".into()),
         Ok(x) => x,
         Err(e) => Val::Err(e),

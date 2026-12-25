@@ -513,6 +513,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn run(&mut self) -> R<Val> {
+        crate::funcs::search::set_rules(self.sheet.rules.search);
         let v = self.cmp()?;
         self.ws();
         if self.i < self.s.len() {
@@ -597,6 +598,10 @@ impl<'a> Parser<'a> {
             (Val::Num(x), Val::Num(y)) if same_number(*x, *y) => Ordering::Equal,
             (Val::Num(x), Val::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
             (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
+            (Val::Text(x), Val::Text(y)) if x != y && crate::funcs::search::rules().case && x.to_lowercase() == y.to_lowercase() => {
+                // A workbook in which "a" is not "A": the small letter comes first.
+                y.cmp(x)
+            }
             // ASCII text needs no lower-case copies (the same order as to_lowercase gives).
             (Val::Text(x), Val::Text(y)) if x.is_ascii() && y.is_ascii() => {
                 x.bytes().map(|b| b.to_ascii_lowercase()).cmp(y.bytes().map(|b| b.to_ascii_lowercase()))

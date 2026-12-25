@@ -1,7 +1,8 @@
 //! Statistical functions, with SUBTOTAL and AGGREGATE. The distributions are in `stat_prob.rs` (on the special functions of
 //! `stat_dist.rs`) and the regression functions in `stat_reg.rs`.
 
-use super::base::{err, grid, sample, selected, snap, up};
+use super::base::{err, grid, sample, snap, up};
+use super::search::selected;
 use super::Ctx;
 use crate::parser::{lift1, Grid, Parser, Val, R};
 use std::cmp::Ordering;

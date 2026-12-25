@@ -135,8 +135,9 @@ fn linked_files_keep_their_order() {
         let r = rels.split("<Relationship ").find(|r| r.contains(&format!("Id=\"{id}\""))).unwrap().to_string();
         r.split("Target=\"").nth(1).unwrap().split('"').next().unwrap().to_string()
     };
-    has(&target(1), "externalLink2.xml");
-    has(&target(2), "externalLink1.xml");
+    // [1] is the second part of the file that was read, [2] the first one.
+    has(&s.part(&format!("xl/{}", target(1))), "\"Other\"");
+    has(&s.part(&format!("xl/{}", target(2))), "\"Prices\"");
 }
 
 #[test]

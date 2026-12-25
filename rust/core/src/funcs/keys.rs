@@ -91,7 +91,7 @@ mod tests {
     fn the_map_finds_what_a_look_through_finds() {
         let cells: Cells = (0..200).map(|i| match i % 4 { 0 => Some(Val::Num(f64::from(i / 8))), 1 => Some(Val::Text(format!("Item{}", i / 8))), 2 => None, _ => Some(Val::Bool(i > 100)) }).collect::<Vec<_>>().into();
         for v in [Val::Num(3.0), Val::Num(-0.0), Val::Num(3.5), Val::Text("iTEM7".into()), Val::Text("no".into()), Val::Bool(true)] {
-            let slow = cells.iter().position(|c| super::super::base::text_eq_or_wild(c, &v));
+            let slow = cells.iter().position(|c| super::super::search::order(c, &v) == Some(std::cmp::Ordering::Equal));
             (0..5).filter_map(|_| first(&cells, 0, 1, 200, &v)).for_each(|f| assert_eq!(f, slow));
             assert_eq!(first(&cells, 0, 1, 200, &v), Some(slow));
         }

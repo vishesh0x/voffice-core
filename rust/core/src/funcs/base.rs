@@ -1,8 +1,8 @@
 //! The first function library, ported from the Kotlin engine (rust/testdata/engine_cases.tsv runs on it), and the helpers the
 //! other function files share. New functions go in the files beside this one (see `mod.rs`).
 
-use crate::numfmt;
 use crate::parser::{Grid, Parser, Val, R};
+use super::search::{last_not_above, picked, selected, Wanted};
 use crate::value::parse_number;
 use std::cmp::Ordering;
 
@@ -31,8 +31,13 @@ pub(crate) fn grid(v: &Val) -> R<Grid> {
     }
 }
 
+/// The value of a found cell. An empty one stays empty, so that =VLOOKUP(...)&"" gives no 0; on its own it shows 0.
 pub(crate) fn cell_out(v: &Option<Val>) -> Val {
-    v.clone().unwrap_or(Val::Num(0.0))
+    v.clone().unwrap_or(Val::Blank)
+}
+/// The same for a cell of an array: an empty one is 0.
+pub(crate) fn cell_in_array(v: &Option<Val>) -> Val {
+    v.clone().filter(|v| !matches!(v, Val::Blank)).unwrap_or(Val::Num(0.0))
 }
 
 pub(crate) fn int_arg(v: &Val) -> R<i64> {
@@ -74,143 +79,7 @@ pub(crate) fn lower(s: &str) -> String {
     s.to_lowercase()
 }
 
-/// Ordering inside one type (numbers, text without case, booleans); None when the two cannot be compared.
-pub(crate) fn order(a: &Option<Val>, b: &Val) -> Option<Ordering> {
-    match (a, b) {
-        (Some(Val::Num(x)), Val::Num(y)) => Some(x.partial_cmp(y).unwrap_or(Ordering::Equal)),
-        (Some(Val::Text(x)), Val::Text(y)) => Some(lower(x).cmp(&lower(y))),
-        (Some(Val::Bool(x)), Val::Bool(y)) => Some(x.cmp(y)),
-        _ => None,
-    }
-}
-
-/// Wildcard match without case: * any run, ? one character, ~ escapes the next one.
-pub(crate) fn wild(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = lower(pattern).chars().collect();
-    let t: Vec<char> = lower(text).chars().collect();
-    let mut toks: Vec<(char, u8)> = Vec::new();
-    let mut k = 0;
-    while k < p.len() {
-        let ch = p[k];
-        if ch == '~' && k + 1 < p.len() {
-            toks.push((p[k + 1], 0));
-            k += 2;
-            continue;
-        }
-        toks.push((ch, if ch == '*' { 2 } else if ch == '?' { 1 } else { 0 }));
-        k += 1;
-    }
-    let (mut ti, mut pi, mut star, mut mark) = (0usize, 0usize, usize::MAX, 0usize);
-    while ti < t.len() {
-        if pi < toks.len() && (toks[pi].1 == 1 || (toks[pi].1 == 0 && toks[pi].0 == t[ti])) {
-            ti += 1;
-            pi += 1;
-        } else if pi < toks.len() && toks[pi].1 == 2 {
-            star = pi;
-            pi += 1;
-            mark = ti;
-        } else if star != usize::MAX {
-            pi = star + 1;
-            mark += 1;
-            ti = mark;
-        } else {
-            return false;
-        }
-    }
-    while pi < toks.len() && toks[pi].1 == 2 {
-        pi += 1;
-    }
-    pi == toks.len()
-}
-
-pub(crate) fn text_eq_or_wild(cell: &Option<Val>, v: &Val) -> bool {
-    order(cell, v) == Some(Ordering::Equal)
-        || matches!((v, cell), (Val::Text(p), Some(Val::Text(t))) if wild(p, t))
-}
-
-pub(crate) struct Crit {
-    pub(crate) op: &'static str,
-    pub(crate) num: Option<f64>,
-    pub(crate) text: String,
-    pub(crate) boolean: Option<bool>,
-}
-
-pub(crate) fn crit(v: &Val) -> R<Crit> {
-    Ok(match v {
-        Val::Num(n) => Crit { op: "=", num: Some(*n), text: numfmt::fmt(*n), boolean: None },
-        Val::Bool(b) => Crit { op: "=", num: None, text: if *b { "TRUE" } else { "FALSE" }.into(), boolean: Some(*b) },
-        Val::Err(c) => return Err(c.clone()),
-        Val::Grid(_) | Val::Lambda(_) => return err("#VALUE!"),
-        Val::Blank => Crit { op: "=", num: None, text: String::new(), boolean: None },
-        Val::Text(s) => {
-            let op = ["<>", ">=", "<=", "=", ">", "<"].into_iter().find(|o| s.starts_with(o)).unwrap_or("");
-            let rest = s[op.len()..].to_string();
-            let num = if rest.trim().is_empty() { None } else { super::text::text_to_number(&rest) };
-            let boolean = match rest.to_uppercase().as_str() {
-                "TRUE" => Some(true),
-                "FALSE" => Some(false),
-                _ => None,
-            };
-            Crit { op: if op.is_empty() { "=" } else { op }, num, text: rest, boolean }
-        }
-    })
-}
-
-pub(crate) fn test(op: &str, c: Ordering) -> bool {
-    match op {
-        "=" => c == Ordering::Equal,
-        "<>" => c != Ordering::Equal,
-        "<" => c == Ordering::Less,
-        ">" => c == Ordering::Greater,
-        "<=" => c != Ordering::Greater,
-        _ => c != Ordering::Less,
-    }
-}
-
-pub(crate) fn matches(c: &Crit, cell: &Option<Val>) -> bool {
-    if matches!(cell, Some(Val::Err(_))) {
-        return false;
-    }
-    if let Some(n) = c.num {
-        return match cell {
-            Some(Val::Num(x)) => test(c.op, x.partial_cmp(&n).unwrap_or(Ordering::Equal)),
-            _ => c.op == "<>",
-        };
-    }
-    if let Some(b) = c.boolean {
-        return match cell {
-            Some(Val::Bool(x)) => test(c.op, x.cmp(&b)),
-            _ => c.op == "<>",
-        };
-    }
-    let blank = cell.is_none() || matches!(cell, Some(Val::Text(t)) if t.is_empty());
-    if c.text.is_empty() {
-        return match c.op {
-            "=" => blank,
-            "<>" => !blank,
-            _ => false,
-        };
-    }
-    let Some(Val::Text(t)) = cell else { return c.op == "<>" };
-    match c.op {
-        "=" => wild(&c.text, t),
-        "<>" => !wild(&c.text, t),
-        op => test(op, lower(t).cmp(&lower(&c.text))),
-    }
-}
-
-/// Positions of the cells of `shape` that meet every (range, criterion) pair; the ranges must have `shape`'s size.
-pub(crate) fn selected(shape: &Grid, pairs: &[(&Val, &Val)]) -> R<Vec<usize>> {
-    let mut tests = Vec::new();
-    for (r, c) in pairs {
-        let g = grid(r)?;
-        if g.rows != shape.rows || g.cols != shape.cols {
-            return err("#VALUE!");
-        }
-        tests.push((g, crit(c)?));
-    }
-    Ok((0..shape.cells.len()).filter(|&k| tests.iter().all(|(g, c)| matches(c, &g.cells[k]))).collect())
-}
+pub(crate) use super::search::{order, wild};
 
 pub(crate) fn sample(n: &[f64], pop: bool) -> R<f64> {
     if n.len() < if pop { 1 } else { 2 } {
@@ -655,21 +524,14 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
         "COLUMNS" => Val::Num(grid(a(0)?)?.cols as f64),
         "SUMIF" | "AVERAGEIF" => {
             let r = grid(a(0)?)?;
-            let rv = a(0)?;
-            let pick = selected(&r, &[(rv, a(1)?)])?;
-            let vals = match args.get(2) {
-                Some(v) => grid(v)?,
-                None => r.clone(),
-            };
-            let mut ns = Vec::new();
-            for k in pick {
-                let (rr, cc) = (k / r.cols, k % r.cols);
-                if rr < vals.rows && cc < vals.cols {
-                    if let Some(Val::Num(n)) = vals.at(rr, cc) {
-                        ns.push(*n);
-                    }
+            let pick = selected(&r, &[(a(0)?, a(1)?)])?;
+            let ns = match args.get(2) {
+                Some(v) => {
+                    let g = grid(v)?;
+                    picked(&g, pick.into_iter().map(|k| (k / r.cols, k % r.cols)).filter(|(rr, cc)| *rr < g.rows && *cc < g.cols).map(|(rr, cc)| rr * g.cols + cc))?
                 }
-            }
+                None => picked(&r, pick)?,
+            };
             if name == "SUMIF" {
                 Val::Num(ns.iter().sum())
             } else if ns.is_empty() {
@@ -689,7 +551,7 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
             }
             let vals = grid(a(0)?)?;
             let pairs: Vec<(&Val, &Val)> = (1..args.len()).step_by(2).map(|k| (&args[k], &args[k + 1])).collect();
-            let ns: Vec<f64> = selected(&vals, &pairs)?.into_iter().filter_map(|k| match &vals.cells[k] { Some(Val::Num(n)) => Some(*n), _ => None }).collect();
+            let ns = picked(&vals, selected(&vals, &pairs)?)?;
             if name == "SUMIFS" {
                 Val::Num(ns.iter().sum())
             } else if ns.is_empty() {
@@ -708,10 +570,7 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
             Val::Num(selected(&shape, &pairs)?.len() as f64)
         }
         "VLOOKUP" | "HLOOKUP" => {
-            let v = a(0)?;
-            if let Val::Err(c) = v {
-                return Err(c.clone());
-            }
+            let want = Wanted::new(a(0)?)?;
             let g = grid(a(1)?)?;
             let k = int_arg(a(2)?)?;
             let approx = if args.len() > 3 { boolean(a(3)?)? } else { true };
@@ -724,55 +583,36 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
                 return err("#REF!");
             }
             let k = k as usize;
-            let key = |i: usize| if vert { g.at(i, 0) } else { g.at(0, i) };
-            let out = |i: usize| cell_out(if vert { g.at(i, k - 1) } else { g.at(k - 1, i) });
-            if !approx {
-                let hit = super::keys::first(&g.cells, 0, if vert { g.cols } else { 1 }, n, v);
-                return match hit.unwrap_or_else(|| (0..n).find(|i| text_eq_or_wild(key(*i), v))) {
-                    Some(i) => Ok(out(i)),
-                    None => err("#N/A"),
-                };
-            }
-            let mut hit = None;
-            for i in 0..n {
-                match order(key(i), v) {
-                    None => continue,
-                    Some(Ordering::Greater) => break,
-                    Some(_) => hit = Some(i),
-                }
-            }
+            let step = if vert { g.cols } else { 1 };
+            let hit = if approx { last_not_above(n, want.value(), &|i| g.cells[i * step].clone()) } else { want.first(&g.cells, 0, step, n) };
             match hit {
-                Some(i) => out(i),
+                Some(i) => cell_out(if vert { g.at(i, k - 1) } else { g.at(k - 1, i) }),
                 None => return err("#N/A"),
             }
         }
         "MATCH" => {
-            let v = a(0)?;
-            if let Val::Err(c) = v {
-                return Err(c.clone());
-            }
+            let want = Wanted::new(a(0)?)?;
             let g = grid(a(1)?)?;
             if !g.is_line() {
                 return err("#N/A");
             }
             let t = if args.len() > 2 { int_arg(a(2)?)?.clamp(-1, 1) } else { 1 };
-            let mut hit = None;
-            if t == 0 {
-                hit = super::keys::first(&g.cells, 0, 1, g.cells.len(), v).unwrap_or_else(|| g.cells.iter().position(|c| text_eq_or_wild(c, v)));
-            }
-            for (i, c) in g.cells.iter().enumerate().filter(|_| t != 0) {
-                match order(c, v) {
-                    None => continue,
-                    Some(o) => {
-                        let ok = if t == 1 { o != Ordering::Greater } else { o != Ordering::Less };
-                        if ok {
-                            hit = Some(i);
-                        } else {
-                            break;
+            let hit = match t {
+                0 => want.first(&g.cells, 0, 1, g.cells.len()),
+                1 => last_not_above(g.cells.len(), want.value(), &|i| g.cells[i].clone()),
+                // The list goes down: the last value that is not smaller.
+                _ => {
+                    let mut hit = None;
+                    for (i, c) in g.cells.iter().enumerate() {
+                        match order(c, want.value()) {
+                            None => {}
+                            Some(Ordering::Less) => break,
+                            Some(_) => hit = Some(i),
                         }
                     }
+                    hit
                 }
-            }
+            };
             match hit {
                 Some(i) => Val::Num((i + 1) as f64),
                 None => return err("#N/A"),
@@ -805,7 +645,7 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
                 return err("#VALUE!");
             }
             for (i, c) in look.cells.iter().enumerate() {
-                if text_eq_or_wild(c, v) {
+                if order(c, v) == Some(Ordering::Equal) {
                     return Ok(cell_out(&ret.cells[i]));
                 }
             }

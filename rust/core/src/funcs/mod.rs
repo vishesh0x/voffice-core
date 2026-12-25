@@ -13,6 +13,7 @@ mod lookup;
 mod math;
 mod stat;
 pub(crate) mod text;
+pub(crate) mod search;
 mod text_regex;
 
 pub(crate) use date::ymd;
@@ -93,6 +94,31 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> R<Val> {
             let one: Vec<Val> = args.iter().map(|a| crate::parser::spread(a, r, c)).collect();
             one_call(name, &one, cx).unwrap_or_else(Val::Err)
         })));
+    }
+    if let Some((first, step)) = search::conditions(name) {
+        // SUMIF(A1:A9,">5",B1): the cells to add have the size of the first range.
+        if let (true, Some(Val::Grid(g)), Some(b)) = (matches!(name, "SUMIF" | "AVERAGEIF"), args.first(), cx.area(2)) {
+            let (r2, c2) = (b.r1 as u64 + g.rows as u64 - 1, b.c1 as u64 + g.cols as u64 - 1);
+            if (r2, c2) != (b.r2 as u64, b.c2 as u64) && r2 < 1_048_576 && c2 < 16_384 {
+                let whole = Area { r2: r2 as u32, c2: c2 as u32, ..b.clone() };
+                let mut args = args.to_vec();
+                args[2] = cx.area_val(&whole)?;
+                return call(name, &args, &Ctx { p: cx.p, refs: &[] });
+            }
+        }
+        // More conditions in one argument give more results: =SUM(COUNTIF(A1:A9,{"a","b"})).
+        let list: Vec<usize> = (first..args.len()).step_by(step).collect();
+        if list.iter().any(|&k| matches!(&args[k], Val::Grid(g) if g.cells.len() > 1)) {
+            let refs: Vec<&Val> = list.iter().map(|&k| &args[k]).collect();
+            let (rows, cols) = crate::parser::spread_size(&refs).unwrap_or((1, 1));
+            let mut one = args.to_vec();
+            return Ok(Val::Grid(Grid::build(rows, cols, |r, c| {
+                for &k in &list {
+                    one[k] = crate::parser::spread(&args[k], r, c);
+                }
+                one_call(name, &one, cx).unwrap_or_else(Val::Err)
+            })));
+        }
     }
     one_call(name, args, cx)
 }
