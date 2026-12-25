@@ -1688,7 +1688,7 @@ pub fn read_doc_kind(format: &str) -> i32 {
 pub struct WriteDocPlan {
     /// 0 markdown, 1 text, 2 odt, 3 rtf, 4 html, 5 epub, 6 docx.
     pub action: i32,
-    /// True when tracked changes are accepted first (only .docx and .odt keep them).
+    /// True when tracked changes are accepted first (only .docx, .odt and .rtf keep them).
     pub accept: bool,
     /// The file name without its last extension (the HTML page title).
     pub title: String,
@@ -1712,7 +1712,7 @@ pub fn write_doc_plan(name: &str) -> WriteDocPlan {
         None => name.to_string(),
     };
     let epub_title = if kt_is_blank(&title) { "Document".to_string() } else { title.clone() };
-    WriteDocPlan { action, accept: ext != "docx" && ext != "docm" && ext != "odt" && !ext.is_empty(), title, epub_title }
+    WriteDocPlan { action, accept: !matches!(ext.as_str(), "docx" | "docm" | "odt" | "rtf" | ""), title, epub_title }
 }
 
 /// Which sheet reader a detected format takes: 0 csv, 1 ods, 2 xls, 3 xlsx.

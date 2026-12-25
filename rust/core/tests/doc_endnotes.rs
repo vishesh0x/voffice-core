@@ -117,7 +117,7 @@ fn rtf_keeps_endnotes_apart_from_footnotes() {
     let bytes = rtf::write(&d);
     let text = String::from_utf8_lossy(&bytes).into_owned();
     assert_eq!(text.matches("\\footnote\\ftnalt").count(), 4, "{text}");
-    assert_eq!(text.matches("\\chftn").count(), 8, "a mark in the text and in the note: {text}");
+    assert_eq!(text.matches("\\chftn").count(), 10, "a mark in the text and in the note: {text}");
     assert!(text.contains("\\fet2\\aenddoc\\aftnnrlc"), "{text}");
     let back = rtf::read(&bytes).unwrap();
     assert_eq!(back.footnotes, d.footnotes);
@@ -134,16 +134,17 @@ fn rtf_keeps_endnotes_apart_from_footnotes() {
 }
 
 #[test]
-fn rtf_without_endnotes_is_written_as_before() {
+fn rtf_without_endnotes_keeps_its_superscript_letters() {
+    // As the writer before endnotes wrote it: with the notes at the end of the file.
+    let want = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rtf-without-endnotes.rtf")).unwrap();
     let mut d = rtf_doc();
     d.endnotes.clear();
-    let want = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rtf-without-endnotes.rtf")).unwrap();
-    assert_eq!(String::from_utf8_lossy(&rtf::write(&d)), String::from_utf8_lossy(&want));
     // With no endnotes a superscript i is only text, read back as text.
-    let back = rtf::read(&want).unwrap();
-    assert!(back.endnotes.is_empty());
-    assert_eq!(back.footnotes, d.footnotes);
-    assert!(back.paras[0].text().contains(&endnotes::sup(1)));
+    for back in [rtf::read(&want).unwrap(), rtf::read(&rtf::write(&d)).unwrap()] {
+        assert!(back.endnotes.is_empty());
+        assert_eq!(back.footnotes, d.footnotes);
+        assert!(back.paras[0].text().contains(&endnotes::sup(1)));
+    }
 }
 
 #[test]
@@ -164,16 +165,17 @@ fn rtf_reads_word_endnotes_and_keeps_footnotes() {
     assert_eq!(d.paras[0].align, 1, "the endnote's \\ql stays in the endnote");
     assert_eq!(d.paras[0].after, Some(10.0));
     assert!(d.paras[0].runs.iter().any(|r| r.b && r.text == "two"));
-    assert_eq!(d.paras[1].text(), "after", "no mark is put for a footnote");
+    assert_eq!(d.paras[1].text(), format!("after{}", notes::sup(1)));
 }
 
 #[test]
-fn rtf_footnotes_read_as_before() {
-    // A \footnote group without \ftnalt stays a footnote, and nothing is put in the text for it.
+fn rtf_footnotes_stand_where_their_mark_is() {
     let d = rtf::read(br"{\rtf1\ansi\pard a{\super\chftn}{\footnote\pard\plain {\super\chftn} note\par} b\par}").unwrap();
     assert_eq!(d.footnotes, ["note"]);
     assert!(d.endnotes.is_empty());
-    assert_eq!(d.paras[0].text(), "a b");
+    assert_eq!(d.paras[0].text(), format!("a{} b", notes::sup(1)));
+    let back = rtf::read(&rtf::write(&d)).unwrap();
+    assert_eq!((back.paras[0].text(), back.footnotes), (d.paras[0].text(), d.footnotes));
 }
 
 #[test]

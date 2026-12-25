@@ -256,7 +256,10 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
         let r = save_loss::report(name, first, out.bytes);
         out = Prepared { bytes: r.bytes, plain: None, losses: r.losses };
     }
-    if !same {
+    if ext == "rtf" && origin.format == "rtf" {
+        out.bytes = crate::doc::rtf::keep_info(&origin.original, out.bytes);
+        out.losses = crate::doc::rtf::lost(&origin.original, &out.bytes).into_iter().map(|(id, before, after)| save_loss::Loss { id, before, after }).collect();
+    } else if !same {
         out.losses = save_loss::losses_in_format(&origin.format, &origin.original, name, &out.bytes);
         if let (Content::Sheet(w), "csv") = (&*content, ext.as_str()) {
             let before = w.book.sheets.len() as u32;

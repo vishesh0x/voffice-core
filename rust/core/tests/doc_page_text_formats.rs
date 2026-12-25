@@ -187,9 +187,8 @@ fn rtf_keeps_pagination() {
     let r = rtf::write(&d);
     let s = String::from_utf8_lossy(&r);
     assert!(s.contains("\\keepn\\keep\\widctlpar") && s.contains("\\nowidctlpar"), "{s}");
-    // Only what a paragraph sets itself is written: the heading keeps with next by its style, and RTF has no styles here.
-    assert_eq!(s.matches("\\keepn").count(), 1, "{s}");
     let back = rtf::read(&r).unwrap();
+    assert_eq!(effective(&back)[0], effective(&d)[0], "what the style says");
     assert_eq!(effective(&back)[1], (true, true, true));
     assert_eq!(effective(&back)[2], (false, false, false));
 }

@@ -542,10 +542,12 @@ fn err(e: d::DocError) -> CoreError {
     CoreError::new(e.0)
 }
 
-/// Reads an RTF file.
+/// Reads an RTF file, with its recorded changes accepted.
 #[uniffi::export]
 pub fn read_rtf(data: Vec<u8>) -> Result<DocData, CoreError> {
-    d::rtf::read(&data).map(doc_out).map_err(err)
+    let mut doc = d::rtf::read(&data).map_err(err)?;
+    doc.settle_changes(true);
+    Ok(doc_out(doc))
 }
 
 /// Writes an RTF file.
