@@ -186,6 +186,10 @@ fn pictures_repeat_and_change_their_colours() {
     let p = shape(&d, 4);
     assert_eq!(p.image.as_ref().map(|i| (i.width, i.height)), Some((8, 8)));
     assert!(p.tile.is_some());
+    // Half of the points are blue.
+    let mut p = p.clone();
+    p.plain_pattern();
+    assert_eq!((p.fill, p.image), (Some(0xFF80_80FFu32 as i32), None));
 }
 
 #[test]

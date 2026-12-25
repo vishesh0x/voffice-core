@@ -339,6 +339,18 @@ pub struct SShape {
     pub block_center: bool,
 }
 
+impl SShape {
+    /// For an app that cannot repeat a picture: a pattern becomes the colour that it has from far away.
+    pub fn plain_pattern(&mut self) {
+        let small = |p: &Picture| p.width == 8 && p.height == 8 && p.bytes.len() == 54 + 192;
+        let Some(p) = self.image.as_ref().filter(|p| self.tile.is_some() && small(p)) else { return };
+        let mean = |i: usize| (p.bytes[54..].iter().skip(i).step_by(3).map(|v| u32::from(*v)).sum::<u32>() + 32) / 64;
+        self.fill = Some((0xFF00_0000 | mean(2) << 16 | mean(1) << 8 | mean(0)) as i32);
+        self.image = None;
+        self.tile = None;
+    }
+}
+
 /// A picture that repeats.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct STile {
@@ -1085,7 +1097,7 @@ fn sanitize_line(l: &mut SLine) {
         r.size_pt = if !r.size_pt.is_finite() || r.size_pt <= 0.0 { l.size_pt } else { r.size_pt.clamp(1.0, 4000.0) };
     }
     if let Some(p) = l.para.as_mut().filter(|p| !p.sane()) {
-        *p = Default::default();
+        **p = Default::default();
     }
 }
 

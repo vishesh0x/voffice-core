@@ -312,7 +312,8 @@ fn connector_in(c: &DeckConnector) -> m::SConnector {
     m::SConnector { start_id: c.start_id, start_side: c.start_side, end_id: c.end_id, end_side: c.end_side }
 }
 
-fn shape_out(s: m::SShape) -> DeckShape {
+fn shape_out(mut s: m::SShape) -> DeckShape {
+    s.plain_pattern();
     DeckShape {
         x: s.x,
         y: s.y,
@@ -387,6 +388,7 @@ fn shape_in(s: &DeckShape) -> m::SShape {
         text_fit: s.text_fit,
         insets: s.insets.clone(),
         wrap: s.wrap,
+        ..Default::default()
     }
 }
 
