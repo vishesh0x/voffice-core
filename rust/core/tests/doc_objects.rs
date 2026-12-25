@@ -33,7 +33,7 @@ fn package(body: &str, more: &[(&str, &[u8])]) -> Vec<u8> {
         ("[Content_Types].xml", types.into()),
         ("word/document.xml", format!("<w:document {NS}><w:body>{body}</w:body></w:document>").into()),
         ("word/_rels/document.xml.rels", rels(&[("rId5", "chart", "charts/chart1.xml"), ("rId6", "image", "media/image1.png"), ("rId7", "oleObject", "embeddings/old.bin"), ("rId8", "theme", "theme/theme1.xml"), ("rId9", "header", "header1.xml"), ("rId10", "image", "/word/media/image1.png")]).into()),
-        ("word/charts/chart1.xml", b"<c:chartSpace xmlns:c=\"urn:c\"/>".to_vec()),
+        ("word/charts/chart1.xml", b"<c:chartSpace xmlns:c=\"urn:c\"><c:plotArea><c:pieChart><c:ser><c:val><c:pt idx=\"0\"><c:v>4</c:v></c:pt></c:val></c:ser></c:pieChart></c:plotArea></c:chartSpace>".to_vec()),
         ("word/charts/_rels/chart1.xml.rels", rels(&[("rId1", "package", "../embeddings/numbers.xlsx")]).into()),
         ("word/embeddings/numbers.xlsx", b"PK numbers".to_vec()),
         ("word/embeddings/old.bin", b"OLE".to_vec()),
@@ -117,6 +117,7 @@ fn a_chart_in_the_text_goes_back_with_its_parts() {
     assert_eq!(d.paras[0].text(), format!("Look: {MARK} here"));
     let o = d.paras[0].runs[1].object.as_ref().unwrap();
     assert_eq!((o.kind, o.floating, o.w, o.h, o.name.as_str()), (ObjectKind::Chart, false, 100.0, 50.0, "Sales <2026>"));
+    assert_eq!(o.chart().map(|c| (c.kind, c.series)), Some((3, vec![(String::new(), vec![4.0])])));
     let p = whole(&docx::write(&d));
     let doc = text(&p, "word/document.xml");
     assert!(doc.find("Look: ").unwrap() < doc.find("c:chart ").unwrap() && doc.find("c:chart ").unwrap() < doc.find(" here").unwrap());

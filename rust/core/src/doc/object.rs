@@ -97,6 +97,19 @@ impl Shown {
     }
 }
 
+impl Object {
+    /// The chart, with the values that the file saved with it.
+    pub fn chart(&self) -> Option<crate::slides::model::SChart> {
+        if self.kind != ObjectKind::Chart {
+            return None;
+        }
+        self.links.iter().find_map(|l| match &l.to {
+            Target::Part(p) => crate::slides::pptx::chart_of_part(&p.bytes),
+            _ => None,
+        })
+    }
+}
+
 impl super::Para {
     /// The object that this paragraph is a piece of, when nobody changed what it shows.
     pub fn intact(&self) -> Option<&Arc<Object>> {

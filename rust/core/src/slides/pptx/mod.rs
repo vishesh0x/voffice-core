@@ -630,6 +630,11 @@ fn click_builds(root: &Node) -> HashMap<i32, (i32, i32)> {
     out
 }
 
+/// The chart of a chart part (c:chartSpace), with the values that the file saved with it.
+pub fn chart_of_part(xml: &[u8]) -> Option<SChart> {
+    chart_of_node(&crate::xml::parse(xml).ok()?)
+}
+
 /// A chart part read from its cached values.
 fn chart_of_node(root: &Node) -> Option<SChart> {
     let plot = first_all(root, "c:plotArea")?;

@@ -73,7 +73,6 @@ impl Reader {
                 p.table.iter_mut().flat_map(|t| &mut t.rich).for_each(|(_, ps)| off(ps, looks));
             }
         }
-        let mut paras = paras;
         off(&mut paras, &looks);
         let mut doc = Doc::new(paras, looks);
         self.put_heads(&mut doc);
