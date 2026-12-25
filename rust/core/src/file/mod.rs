@@ -6,11 +6,13 @@ pub mod convert;
 pub mod deck;
 pub mod lock;
 pub mod pdf;
+pub mod protect;
 pub mod word;
 pub mod workbook;
 
 use crate::error::{kind_of, ErrorKind};
-use crate::{detect, odf_crypto, office_crypto, office_logic, save_loss};
+use crate::{detect, office_logic, save_loss};
+use protect::Protection;
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -160,15 +162,11 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     }
     let mut used = None;
     let mut wholesome = false;
-    let bytes = if office_crypto::is_encrypted_package(&bytes) {
+    let bytes = if let Some(kind) = Protection::of(&bytes) {
         let p = password.filter(|p| !p.is_empty()).ok_or(Problem::PasswordNeeded)?;
         used = Some(p.to_string());
-        office_crypto::decrypt(&bytes, p).map_err(Problem::core)?
-    } else if odf_crypto::is_encrypted(&bytes) {
-        let p = password.filter(|p| !p.is_empty()).ok_or(Problem::PasswordNeeded)?;
-        used = Some(p.to_string());
-        wholesome = odf_crypto::is_wholesome(&bytes);
-        odf_crypto::decrypt(&bytes, p).map_err(Problem::core)?
+        wholesome = kind == Protection::OpenDocumentWhole;
+        kind.open(&bytes, p).map_err(Problem::core)?
     } else {
         bytes
     };
@@ -267,12 +265,14 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
             }
         }
     }
-    if let (Some(p), true) = (&origin.password, holds_office_password(&ext)) {
-        let locked = office_crypto::encrypt(&out.bytes, p).map_err(Problem::core)?;
-        out.plain = Some(std::mem::replace(&mut out.bytes, locked));
-    }
-    if let (Some(p), true) = (&origin.password, matches!(ext.as_str(), "odt" | "ods" | "odp")) {
-        let locked = if origin.wholesome { odf_crypto::encrypt_wholesome(&out.bytes, p) } else { odf_crypto::encrypt(&out.bytes, p) }.map_err(Problem::core)?;
+    let kind = match ext.as_str() {
+        "odt" | "ods" | "odp" if origin.wholesome => Some(Protection::OpenDocumentWhole),
+        "odt" | "ods" | "odp" => Some(Protection::OpenDocument),
+        e if holds_office_password(e) => Some(Protection::Office),
+        _ => None,
+    };
+    if let (Some(p), Some(kind)) = (&origin.password, kind) {
+        let locked = kind.close(&out.bytes, p).map_err(Problem::core)?;
         out.plain = Some(std::mem::replace(&mut out.bytes, locked));
     }
     Ok(out)

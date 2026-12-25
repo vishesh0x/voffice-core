@@ -331,12 +331,9 @@ fn encrypted(entries: &Entries) -> bool {
     entry(entries, "META-INF/manifest.xml").and_then(|b| parse_xml(b).ok()).is_some_and(|m| {
         m.all("manifest:file-entry")
             .iter()
-            .any(|e| e.attr("manifest:full-path") == Some("content.xml") && e.child("manifest:encryption-data").is_some())
+            .any(|e| matches!(e.attr("manifest:full-path"), Some("content.xml" | "encrypted-package")) && e.child("manifest:encryption-data").is_some())
     })
 }
-
-/// The message for a presentation that was saved with a password.
-pub use super::model::PASSWORD_MESSAGE;
 
 fn entry<'a>(entries: &'a Entries, name: &str) -> Option<&'a [u8]> {
     entries.iter().rev().find(|(n, _)| n == name).map(|(_, b)| b.as_slice())
@@ -355,7 +352,7 @@ fn entry<'a>(entries: &'a Entries, name: &str) -> Option<&'a [u8]> {
 pub fn read(data: &[u8]) -> Result<Deck, String> {
     let entries = entries_of(data)?;
     if encrypted(&entries) {
-        return Err(PASSWORD_MESSAGE.into());
+        return Err(crate::office_crypto::PASSWORD_NEEDED.into());
     }
     let root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an OpenDocument file")?)?;
     let pages: Vec<(Option<Vec<usize>>, &Node)> =
@@ -530,7 +527,7 @@ impl OdpDoc {
 
     pub fn try_new(entries: Entries) -> Result<OdpDoc, String> {
         if encrypted(&entries) {
-            return Err(PASSWORD_MESSAGE.into());
+            return Err(crate::office_crypto::PASSWORD_NEEDED.into());
         }
         // A content part that is cut short or damaged keeps the pages before the damage.
         let root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an .odp file")?)?;

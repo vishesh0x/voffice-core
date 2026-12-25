@@ -1037,12 +1037,12 @@ mod sanitize_tests {
 /// stack of the worker thread (about 1 MB on Android) in the recursive reading.
 pub const MAX_GROUP_DEPTH: usize = 32;
 
-/// The message for an Office file saved with a password (an OLE container with an encrypted package inside).
+/// The message for an old PowerPoint file (.ppt) with a password: Voffice cannot open that kind of protection.
 pub const PASSWORD_MESSAGE: &str = "This presentation is protected with a password. Voffice cannot open password-protected presentations yet.";
 
 /// The parts of a slide package for the app, when the platform's own zip reader failed (a truncated file, no list of
 /// parts at the end, stored parts with data descriptors): [read_entries] with its salvage. A password-protected
-/// PowerPoint file is an OLE container, not a zip; it gets [PASSWORD_MESSAGE].
+/// PowerPoint file is an OLE container, not a zip; it gets [`crate::office_crypto::PASSWORD_NEEDED`].
 pub fn package_entries(data: &[u8]) -> Result<Entries, String> {
     if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
         let encrypted = crate::legacy::Cfb::new(data.to_vec())

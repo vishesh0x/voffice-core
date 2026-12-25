@@ -7,7 +7,7 @@
 /// What went wrong, as the app tells the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The file is encrypted and no password was given (or Voffice cannot open this kind of protected file yet).
+    /// The file is encrypted and no password was given.
     PasswordRequired,
     /// The password that was given does not open the file.
     WrongPassword,

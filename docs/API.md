@@ -49,7 +49,10 @@ the old binary files (.doc, .xls, .ppt) gives `CoreError.Unsupported`. To save w
 
 Password-protected OpenDocument files (.odt, .ods, .odp and template kinds) open and save through the same file
 path as everything else (`file::open_bytes` / `file::prepare`, and so through the edit handles): pass the
-password at open, and a save of a file opened with a password stays encrypted. The per-file form (ODF 1.2,
+password at open, and a save of a file opened with a password stays encrypted. An app that opens and saves with its
+own code uses three functions for the Office and the OpenDocument kind: `file_protection(data)` (how the file is
+protected, or none), `file_unprotect(data, password)` (the plain package) and `file_protect(package, password,
+protection)` (a save in the kind that the file had). The per-file form (ODF 1.2,
 AES-256-CBC with PBKDF2, written by LibreOffice up to 24.2) opens and is what a save writes, so every
 LibreOffice reads the result. The wholesome form of LibreOffice 24.8 and later (one `encrypted-package` entry,
 AES-256-GCM with Argon2id) opens too, and a save keeps it in that form. A wrong password gives

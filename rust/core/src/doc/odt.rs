@@ -2058,9 +2058,6 @@ fn plain_cell(ps: Vec<Para>) -> Vec<Para> {
     out
 }
 
-/// The message for a file that has a password.
-pub const ENCRYPTED: &str = "This file is protected with a password. Voffice cannot open files with a password yet";
-
 /// Reads an .odt (or flat .fodt); tracked changes are accepted, or rejected with `reject` (the document as it
 /// was before them).
 pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
@@ -2078,13 +2075,13 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         let zip = data.starts_with(b"PK");
         // An encrypted package (a password) lists its encryption in the manifest.
         let manifest = z.get("META-INF/manifest.xml").map(|m| String::from_utf8_lossy(m).contains("encryption-data")).unwrap_or(false);
-        return Err(DocError(if manifest { ENCRYPTED.into() } else if zip { "This file is damaged: its main part is missing".into() } else { "Not an OpenDocument file".into() }));
+        return Err(DocError(if manifest { crate::office_crypto::PASSWORD_NEEDED.into() } else if zip { "This file is damaged: its main part is missing".into() } else { "Not an OpenDocument file".into() }));
     };
     if z.get("META-INF/manifest.xml").is_some_and(|m| {
         let m = String::from_utf8_lossy(m);
         m.split("<manifest:file-entry").any(|e| e.contains("\"content.xml\"") && e.contains("encryption-data"))
     }) {
-        return Err(DocError(ENCRYPTED.into()));
+        return Err(DocError(crate::office_crypto::PASSWORD_NEEDED.into()));
     }
     // The main part is read even when it is damaged: the text up to the fault is shown, and the document is marked damaged.
     let (root, bad_xml) = crate::xml::parse_marked(content).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;

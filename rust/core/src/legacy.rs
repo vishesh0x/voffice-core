@@ -373,7 +373,7 @@ pub fn read_doc(bytes: &[u8]) -> Result<Doc, String> {
     }
     // fEncrypted (a password): the text is encrypted, and reading it would show garbage.
     if u16_at(&wd, 0x0A).ok_or_else(broken)? & 0x0100 != 0 {
-        return Err(crate::doc::odt::ENCRYPTED.into());
+        return Err(PASSWORD.into());
     }
     let table_name = if u16_at(&wd, 0x0A).ok_or_else(broken)? & 0x0200 != 0 { "1Table" } else { "0Table" };
     let fc_clx = i32_at(&wd, 0x1A2).ok_or_else(broken)?;
@@ -590,7 +590,7 @@ fn sprm6_size(op: u8) -> Option<usize> {
 fn read_doc6(wd: &[u8]) -> Result<Doc, String> {
     let broken = || "Broken Word document".to_string();
     if u16_at(wd, 0x0A).ok_or_else(broken)? & 0x0100 != 0 {
-        return Err(crate::doc::odt::ENCRYPTED.into());
+        return Err(PASSWORD.into());
     }
     let fc_min = i32_at(wd, 0x18).ok_or_else(broken)?.max(0) as i64;
     let ccp = i32_at(wd, 0x34).ok_or_else(broken)?;

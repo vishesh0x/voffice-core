@@ -436,6 +436,10 @@ fn collect_cols<'a>(node: &'a Node, depth: u8, group_hidden: bool, out: &mut Vec
 
 /// Reads an .ods file.
 pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
+    // With its password, crate::file::protect gives the package back for this reader.
+    if crate::odf_crypto::is_encrypted(bytes) {
+        return Err(crate::office_crypto::PASSWORD_NEEDED.into());
+    }
     // A damaged list of parts at the end of the file: the parts are read from their own headers instead.
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok();
     let salvaged: HashMap<String, Vec<u8>> = if zip.is_none() { crate::zip_salvage::salvage(bytes).into_iter().collect() } else { HashMap::new() };

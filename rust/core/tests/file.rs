@@ -110,3 +110,30 @@ fn a_sheet_rename_moves_the_formulas() {
     assert!(w.delete_sheet(1) && !w.delete_sheet(0));
 }
 
+
+/// Each reader says that a protected OpenDocument file needs a password, so that every app can ask for it.
+#[test]
+fn a_protected_open_document_file_says_that_it_needs_a_password() {
+    use documents_core::error::{kind_of, ErrorKind};
+    use documents_core::file::protect::Protection;
+    for name in ["report.odt", "sales.ods", "launch.odp"] {
+        let plain = std::fs::read(fixtures().join("corpus").join(name)).unwrap();
+        assert_eq!(Protection::of(&plain), None, "{name}");
+        for kind in [Protection::OpenDocument, Protection::OpenDocumentWhole] {
+            let locked = kind.close(&plain, "secret").unwrap();
+            assert_eq!(Protection::of(&locked), Some(kind), "{name}");
+            let said = match &name[name.len() - 3..] {
+                "odt" => documents_core::doc::odt::read(&locked, false).unwrap_err().0,
+                "ods" => documents_core::ods::read(&locked).err().unwrap(),
+                _ => {
+                    let entries = documents_core::slides::model::package_entries(&locked).unwrap();
+                    let e = documents_core::slides::odp::OdpDoc::try_new(entries).err().unwrap();
+                    assert_eq!(e, documents_core::slides::odp::read(&locked).unwrap_err(), "{name}");
+                    e
+                }
+            };
+            assert_eq!(kind_of(&said), ErrorKind::PasswordRequired, "{name}: {said}");
+            assert!(kind.open(&locked, "secret").unwrap().starts_with(b"PK"), "{name}");
+        }
+    }
+}
