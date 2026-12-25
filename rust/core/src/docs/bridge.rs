@@ -109,6 +109,8 @@ fn run_out(r: &Run) -> d::Run {
         math: None,
         field: None,
         object: None,
+        code: None,
+        marks: None,
         control: None,
         spacing: r.spacing,
         small_caps: r.small_caps,

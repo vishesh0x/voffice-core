@@ -101,7 +101,7 @@ fn hyperlink(inst: &str) -> Option<String> {
 
 
 /// The text that an `EQ` field shows: `\\f(1,2)` is "1/2", `\\r(x)` is "√x", and of letters over letters only the lower ones stay.
-fn eq_text(t: &str) -> String {
+pub(crate) fn eq_text(t: &str) -> String {
     fn go(c: &[char], at: &mut usize, depth: usize) -> Vec<String> {
         let mut out = vec![String::new()];
         while *at < c.len() {

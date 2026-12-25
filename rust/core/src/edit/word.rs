@@ -585,12 +585,35 @@ impl WordEdit {
         f.math = None;
         f.field = None;
         f.object = None;
+        // A text field of a form keeps what people write in it; new letters belong to other fields and bookmarks only inside.
+        if f.code.as_ref().is_none_or(|c| c.name() != "FORMTEXT" || c.made.is_some()) {
+            (f.code, f.marks) = self.between(a, b);
+        }
         f.hidden &= self.show_hidden;
         if f.rev == 2 {
             f.rev = 0;
             f.by = None;
         }
         f
+    }
+
+    /// The field and the bookmarks that go on over a place, or over a selection.
+    fn between(&self, a: Pos, b: Pos) -> (Option<std::sync::Arc<crate::doc::Code>>, Option<std::sync::Arc<Vec<String>>>) {
+        let (l, m) = (self.story(&a.at), self.story(&b.at));
+        let runs = |p: &Para| if p.is_block() { Vec::new() } else { p.runs.clone() };
+        let before = l.get(Self::index(&a.at)).map(|p| split_runs(&runs(p), a.off).0).unwrap_or_default();
+        let after = m.get(Self::index(&b.at)).map(|p| split_runs(&runs(p), b.off).1).unwrap_or_default();
+        let has = |r: &&Run| !r.text.is_empty();
+        let x = before.iter().rev().find(has).or_else(|| l[..Self::index(&a.at).min(l.len())].iter().rev().flat_map(|p| p.runs.iter().rev()).find(has));
+        let y = after.iter().find(has).or_else(|| m.get(Self::index(&b.at) + 1..).unwrap_or_default().iter().flat_map(|p| &p.runs).find(has));
+        let (Some(x), Some(y)) = (x, y) else { return (None, None) };
+        let up = |c: &Option<std::sync::Arc<crate::doc::Code>>| std::iter::successors(c.clone(), |c| c.parent.clone());
+        let code = up(&x.code).find(|c| c.made.is_none() && up(&y.code).any(|d| std::sync::Arc::ptr_eq(c, &d)));
+        let marks = match (&x.marks, &y.marks) {
+            (Some(m), Some(n)) => Some(m.iter().filter(|k| n.contains(k)).cloned().collect::<Vec<_>>()).filter(|l| !l.is_empty()).map(std::sync::Arc::new),
+            _ => None,
+        };
+        (code, marks)
     }
 
     fn link_goes_on(&self, p: &Para, off: usize) -> bool {
@@ -671,6 +694,15 @@ impl WordEdit {
         let at = self.head;
         let i = Self::index(&at.at);
         let Some(p) = self.para(&at.at) else { return };
+        // What goes in the middle of a field or a bookmark becomes a part of it.
+        let mut new = new;
+        let (code, marks) = self.between(at, at);
+        if code.is_some() || marks.is_some() {
+            for r in new.iter_mut().flat_map(|p| &mut p.runs) {
+                r.code = r.code.take().or_else(|| code.clone());
+                r.marks = r.marks.take().or_else(|| marks.clone());
+            }
+        }
         let single = new.len() == 1 && !new[0].is_block();
         if p.is_block() {
             // Next to a picture or a table: paragraphs of their own.
@@ -1269,6 +1301,8 @@ impl WordEdit {
                 if !p.is_block() {
                     p.runs = runs::resolve(&slice_runs(&p.runs, x, y), true);
                 }
+                // A bookmark is one place, and its text stays there.
+                p.runs.iter_mut().for_each(|r| r.marks = None);
                 p.section_break = false;
                 (p.end_rev, p.end_by) = (0, None);
                 p

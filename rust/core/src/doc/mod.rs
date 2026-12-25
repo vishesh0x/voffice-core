@@ -104,6 +104,30 @@ pub struct Run {
     pub control: Option<std::sync::Arc<Control>>,
     /// An object in the line of text, for a run of the one character [`object::MARK`].
     pub object: Option<std::sync::Arc<object::Object>>,
+    /// The field of a Word file that this text is the result of (a table of contents, a reference, a date).
+    pub code: Option<std::sync::Arc<Code>>,
+    /// The bookmarks of a Word file that the text stands in, also the hidden ones that references and contents use.
+    pub marks: Option<std::sync::Arc<Vec<String>>>,
+}
+
+/// A field of a Word file. Runs next to each other with the same field are its result.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Code {
+    /// What the field is to do, as people write it: `PAGEREF _Toc1 \h`.
+    pub instr: String,
+    /// The start of the field and its instruction, as Word's runs.
+    pub xml: String,
+    /// The file has no result: this text was made from the instruction.
+    pub made: Option<String>,
+    /// The field that this one stands in.
+    pub parent: Option<std::sync::Arc<Code>>,
+}
+
+impl Code {
+    /// The name of the field in capital letters: `TOC`, `REF`.
+    pub fn name(&self) -> String {
+        self.instr.split_whitespace().next().unwrap_or("").to_uppercase()
+    }
 }
 
 /// A content control of a Word file. Runs or paragraphs next to each other with the same control are its content.
@@ -173,6 +197,12 @@ impl Run {
             && same_control(&self.control, &o.control)
             && self.object.is_none()
             && o.object.is_none()
+            && match (&self.code, &o.code) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            }
+            && self.marks == o.marks
             && match (&self.field, &o.field) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),

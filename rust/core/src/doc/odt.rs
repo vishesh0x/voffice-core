@@ -897,6 +897,8 @@ impl F {
             math: None,
         field: None,
             object: None,
+            code: None,
+            marks: None,
         control: None,
             u_style: self.u_style,
             spacing: self.spacing,

@@ -76,6 +76,7 @@ fn round(v: f32) -> i32 {
     super::kt::round(v)
 }
 
+mod codes;
 mod controls;
 mod fonts;
 mod looks;
@@ -87,6 +88,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
+use codes::*;
 use fonts::*;
 use looks::*;
 use objects::*;

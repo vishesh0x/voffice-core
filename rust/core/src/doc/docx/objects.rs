@@ -182,7 +182,7 @@ impl<'a> Art<'a> {
     pub(super) fn in_text(&self) -> bool {
         match self.kind {
             ObjectKind::Chart | ObjectKind::Diagram | ObjectKind::Embedded | ObjectKind::Control => true,
-            ObjectKind::Picture => false,
+            ObjectKind::Picture | ObjectKind::Field | ObjectKind::Place => false,
             ObjectKind::Shape => !self.floating && self.pictures().is_empty() && self.text().is_empty(),
         }
     }
@@ -439,6 +439,8 @@ pub(super) struct Keeper {
     /// How many paragraphs show each object as the file had it.
     intact: HashMap<usize, usize>,
     done: RefCell<HashMap<usize, usize>>,
+    /// The bookmarks without text that are written.
+    names: RefCell<std::collections::HashSet<String>>,
 }
 
 fn address(o: &Arc<Object>) -> usize {
@@ -572,7 +574,20 @@ impl Keeper {
 
     /// The shapes that go with a paragraph and do not show, as runs.
     pub(super) fn hidden(&self, p: &Para) -> String {
-        p.hidden_objects().map(|o| format!("<w:r>{}</w:r>", self.xml(o, ""))).collect()
+        p.hidden_objects()
+            .map(|o| match o.kind {
+                ObjectKind::Field => o.xml.clone(),
+                ObjectKind::Place => {
+                    let mut names = self.names.borrow_mut();
+                    if !names.insert(o.name.clone()) {
+                        return String::new();
+                    }
+                    let id = 100_000 + names.len();
+                    format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"{}\"/><w:bookmarkEnd w:id=\"{id}\"/>", esc(&o.name))
+                }
+                _ => format!("<w:r>{}</w:r>", self.xml(o, "")),
+            })
+            .collect()
     }
 
     /// The theme of the document, a relationship of its own.

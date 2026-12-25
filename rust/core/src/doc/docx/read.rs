@@ -2,6 +2,7 @@
 use super::*;
 use crate::doc::geo::{self, Geo, HfBody, TablePlace};
 use crate::doc::object::{self, Held, Object};
+use crate::doc::Code;
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ reading
@@ -311,6 +312,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let mut reader = Reader {
         z: &z,
         source: &source,
+        codes: Codes::of(body, false, if keep { &[] } else if reject { &["w:ins", "w:moveTo"] } else { &["w:del", "w:moveFrom"] }),
         rels: &rels,
         looks: &looks,
         foot_src: &foot_src,
@@ -323,6 +325,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         out: Vec::new(),
         para_of: HashMap::new(),
         bookmark_src: Vec::new(),
+        names: Vec::new(),
         section_src: Vec::new(),
         section_widths: body.all("w:sectPr").iter().map(|s| page_of_section(Some(s)).text_width() * EMU_PER_PT).collect(),
         break_next: false,
@@ -339,6 +342,11 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     };
     for child in &body.children {
         reader.walk(child, 0);
+    }
+    // The bookmarks after the last paragraph.
+    let places = reader.codes.take_places();
+    if let Some(p) = reader.out.last_mut().filter(|p| p.table.is_none()) {
+        p.objects.extend(places.into_iter().map(place));
     }
     let Reader { notes, mut out, para_of, bookmark_src, section_src, bullet_uses, endnotes, .. } = reader;
     // Each numbered item holds Word's number for now: keep it only where counting on would give another number.
@@ -683,6 +691,7 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
     let mut reader = Reader {
         z,
         source: &source,
+        codes: Codes::of(&root, true, &["w:del", "w:moveFrom"]),
         rels: &own,
         looks,
         foot_src: &texts,
@@ -695,6 +704,7 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         out: Vec::new(),
         para_of: HashMap::new(),
         bookmark_src: Vec::new(),
+        names: Vec::new(),
         section_src: Vec::new(),
         section_widths: vec![text_emu],
         break_next: false,
@@ -801,7 +811,8 @@ pub(super) fn field_text(p: &Node) -> String {
             _ => None,
         }
     }
-    fn walk(n: &Node, sb: &mut String, in_field: &mut i32, shown: &mut bool, depth: usize) {
+    /// `fields`: the open fields, each with its instruction and whether its result shows now.
+    fn walk(n: &Node, sb: &mut String, fields: &mut Vec<(String, bool)>, depth: usize) {
         if depth > 500 {
             return;
         }
@@ -811,40 +822,42 @@ pub(super) fn field_text(p: &Node) -> String {
                 "w:pPr" | "w:rPr" => {}
                 "w:fldSimple" => match token(c.attr("w:instr").unwrap_or("")) {
                     Some(t) => sb.push_str(t),
-                    None => walk(c, sb, in_field, shown, depth + 1),
+                    None => walk(c, sb, fields, depth + 1),
                 },
-                "w:fldChar" => match c.attr("w:fldCharType") {
-                    Some("begin") => {
-                        *in_field += 1;
-                        *shown = false;
+                "w:fldChar" => {
+                    let kind = c.attr("w:fldCharType");
+                    if kind == Some("begin") {
+                        fields.push((String::new(), false));
+                        continue;
                     }
-                    Some("end") => {
-                        *in_field = (*in_field - 1).max(0);
-                        *shown = *in_field == 0;
-                    }
-                    _ => {}
-                },
-                "w:instrText" => {
-                    if let Some(t) = token(&c.text) {
+                    let Some(k) = fields.len().checked_sub(1) else { continue };
+                    let outside = fields[..k].iter().all(|f| f.1);
+                    let page = token(&fields[k].0);
+                    if let Some(t) = page.filter(|_| outside && !fields[k].1) {
                         sb.push_str(t);
+                        // The number that was there when the file was saved does not show.
+                        fields[k].0.clear();
+                    } else if kind == Some("separate") {
+                        fields[k].1 = true;
+                    }
+                    if kind == Some("end") {
+                        fields.pop();
                     }
                 }
-                "w:t" => {
-                    if *shown {
-                        sb.push_str(&c.text);
+                "w:instrText" => {
+                    if let Some(f) = fields.last_mut() {
+                        f.0.push_str(&c.text);
                     }
                 }
-                "w:tab" | "w:ptab" => {
-                    if *shown {
-                        sb.push('\t');
-                    }
-                }
-                _ => walk(c, sb, in_field, shown, depth + 1),
+                "w:t" if fields.iter().all(|f| f.1) => sb.push_str(&c.text),
+                "w:tab" | "w:ptab" if fields.iter().all(|f| f.1) => sb.push('\t'),
+                "w:t" | "w:tab" | "w:ptab" => {}
+                _ => walk(c, sb, fields, depth + 1),
             }
         }
     }
     let mut sb = String::new();
-    walk(p, &mut sb, &mut 0, &mut true, 0);
+    walk(p, &mut sb, &mut Vec::new(), 0);
     sb
 }
 
@@ -931,6 +944,7 @@ pub(super) struct Reader<'a> {
     pub(super) z: &'a HashMap<String, Vec<u8>>,
     /// The package, for the objects that go back into a saved file.
     pub(super) source: &'a Source<'a>,
+    pub(super) codes: Codes,
     pub(super) rels: &'a HashMap<String, String>,
     pub(super) looks: &'a DocxLooks,
     pub(super) foot_src: &'a HashMap<String, String>,
@@ -944,6 +958,8 @@ pub(super) struct Reader<'a> {
     pub(super) out: Vec<Para>,
     pub(super) para_of: HashMap<usize, usize>,
     pub(super) bookmark_src: Vec<(String, usize)>,
+    /// The bookmarks that begin before the next paragraph.
+    pub(super) names: Vec<String>,
     pub(super) section_src: Vec<&'a Node>,
     /// The width of the text in each section, in EMU: pictures are a share of it.
     pub(super) section_widths: Vec<f32>,
@@ -966,12 +982,21 @@ pub(super) struct Reader<'a> {
     pub(super) old_tables: bool,
 }
 
+/// A bookmark without text, as a thing that goes with its paragraph.
+fn place(name: String) -> Held {
+    Held { object: Arc::new(Object { kind: object::ObjectKind::Place, floating: true, pieces: 1, name, ..Default::default() }), shown: object::Shown::Not }
+}
+
 /// One piece of a paragraph's inline content, with the hyperlink it sits in and its tracked-change mark.
 pub(super) enum Item<'a> {
     Run(&'a Node, Option<String>, i32, Option<Arc<Control>>),
     /// An equation: its plain text and its element.
     Math(String, &'a Node, Option<String>, i32, Option<Arc<Control>>),
     Text(String, Option<String>, i32, Option<Arc<Control>>),
+    /// The start or the end of a bookmark, the start and the end of a simple field.
+    Mark(&'a Node),
+    Field(&'a Node),
+    FieldEnd,
 }
 
 impl<'a> Reader<'a> {
@@ -1068,6 +1093,14 @@ impl<'a> Reader<'a> {
         Some(if bullet { PStyle::Bullet } else { PStyle::Number })
     }
 
+    /// The start or the end of a bookmark between paragraphs.
+    fn mark(&mut self, n: &Node) {
+        if n.name == "w:bookmarkStart" {
+            self.names.extend(n.attr("w:name").filter(|n| !n.starts_with('_')).map(str::to_string));
+        }
+        self.codes.mark(n);
+    }
+
     pub(super) fn walk(&mut self, n: &'a Node, depth: usize) {
         if depth > 500 {
             return;
@@ -1093,6 +1126,7 @@ impl<'a> Reader<'a> {
                 self.block = outer;
             }
             "w:sectPr" | "w:pPr" | "w:tblPr" | "w:sdtPr" | "mc:Fallback" => {}
+            "w:bookmarkStart" | "w:bookmarkEnd" => self.mark(n),
             _ => {
                 for c in &n.children {
                     self.walk(c, depth + 1);
@@ -1134,6 +1168,7 @@ impl<'a> Reader<'a> {
                     let l = c
                         .attr("r:id")
                         .and_then(|id| self.rels.get(id).cloned())
+                        .map(|to| match c.attr("w:anchor").filter(|a| !a.is_empty() && !to.contains('#')) { Some(a) => format!("{to}#{a}"), None => to })
                         .or_else(|| c.attr("w:anchor").map(|a| format!("#{a}")))
                         .or_else(|| link.clone());
                     self.linked(c, &l, rev, out, depth + 1);
@@ -1141,6 +1176,12 @@ impl<'a> Reader<'a> {
                 "w:ins" | "w:moveTo" => self.linked(c, link, self.change(c, 1), out, depth + 1),
                 "w:del" | "w:moveFrom" => self.linked(c, link, self.change(c, 2), out, depth + 1),
                 "w:pPr" | "w:rPr" | "w:sdtPr" => {}
+                "w:bookmarkStart" | "w:bookmarkEnd" => out.push(Item::Mark(c)),
+                "w:fldSimple" => {
+                    out.push(Item::Field(c));
+                    self.linked(c, link, rev, out, depth + 1);
+                    out.push(Item::FieldEnd);
+                }
                 "m:oMath" | "m:oMathPara" => {
                     let t = omml_text(c);
                     if !t.is_empty() {
@@ -1230,21 +1271,33 @@ impl<'a> Reader<'a> {
         let mut break_after = false;
         let style_hidden = self.looks.para_hidden(style_raw);
         for item in items {
-            let (node, mut link, rev, control) = match item {
+            let (node, link, rev, control) = match item {
                 Item::Math(t, n, link, rev, control) => {
-                    if self.rev_visible(rev) {
+                    if self.rev_visible(rev) && self.codes.shows() {
                         let math = equation_xml(n).map(|xml| std::sync::Arc::new(Equation { text: t.clone(), xml }));
-                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), math, control, ..Run::default() });
+                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), math, control, code: self.codes.code(), marks: self.codes.marks(), ..Run::default() });
                     }
                     continue;
                 }
                 Item::Text(t, link, rev, control) => {
-                    if self.rev_visible(rev) && !t.is_empty() {
-                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), control, ..Run::default() });
+                    if self.rev_visible(rev) && !t.is_empty() && self.codes.shows() {
+                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), control, code: self.codes.code(), marks: self.codes.marks(), ..Run::default() });
                     }
                     continue;
                 }
                 Item::Run(n, link, rev, control) => (n, link, rev, control),
+                Item::Mark(n) => {
+                    self.codes.mark(n);
+                    continue;
+                }
+                Item::Field(n) => {
+                    self.codes.simple(n);
+                    continue;
+                }
+                Item::FieldEnd => {
+                    self.codes.simple_end();
+                    continue;
+                }
             };
             if !self.rev_visible(rev) {
                 continue;
@@ -1253,9 +1306,23 @@ impl<'a> Reader<'a> {
             let ch = self.looks.char_look(rpr.and_then(|r| r.child("w:rStyle")).and_then(|n| n.attr("w:val")), rpr);
             let mut sb = String::new();
             // An object in the line of text is a run of its own.
-            let mut parts: Vec<(String, Option<Arc<Object>>)> = Vec::new();
+            let mut parts: Vec<(String, Option<Arc<Object>>, Option<Arc<Code>>, Option<String>)> = Vec::new();
             for c in run_children(node) {
                 match c.name.as_str() {
+                    "w:fldChar" => {
+                        // The text up to here belongs to the field that was open.
+                        if !sb.is_empty() {
+                            parts.push((std::mem::take(&mut sb), None, self.codes.code(), self.codes.link()));
+                        }
+                        match self.codes.step(rpr, c) {
+                            Step::Next => {}
+                            Step::Text(t, code) => parts.push((t, None, code.or_else(|| self.codes.code()), self.codes.link())),
+                            Step::Hidden(xml) => objects.push(Held { object: Arc::new(Object { kind: object::ObjectKind::Field, floating: true, pieces: 1, xml, ..Default::default() }), shown: object::Shown::Not }),
+                        }
+                    }
+                    "w:instrText" => self.codes.instruction(rpr, c),
+                    "w:rPr" => {}
+                    _ if !self.codes.shows() => self.codes.hidden_child(rpr, c),
                     "w:t" | "w:delText" => sb.push_str(&c.text),
                     "w:tab" => sb.push('\t'),
                     "w:br" => {
@@ -1296,8 +1363,8 @@ impl<'a> Reader<'a> {
                         let art = Art::of(c, rev);
                         if art.in_text() {
                             if let Some(o) = self.source.object(&art, &self.looks.lists, false, 1) {
-                                parts.push((std::mem::take(&mut sb), None));
-                                parts.push((object::MARK.to_string(), Some(o)));
+                                parts.push((std::mem::take(&mut sb), None, self.codes.code(), self.codes.link()));
+                                parts.push((object::MARK.to_string(), Some(o), self.codes.code(), self.codes.link()));
                             }
                         }
                     }
@@ -1309,12 +1376,13 @@ impl<'a> Reader<'a> {
                     _ => {}
                 }
             }
-            parts.push((sb, None));
-            let has_objects = parts.len() > 1;
-            for (text, object) in parts.into_iter().filter(|p| !p.0.is_empty()) {
+            parts.push((sb, None, self.codes.code(), self.codes.link()));
+            for (text, object, code, goes) in parts.into_iter().filter(|p| !p.0.is_empty()) {
                 run_list.push(Run {
                     text,
                     object,
+                    code,
+                    marks: self.codes.marks(),
                     b: ch.bold == Some(true),
                     i: ch.italic == Some(true),
                     u: on(rpr.and_then(|r| r.child("w:u"))),
@@ -1329,7 +1397,7 @@ impl<'a> Reader<'a> {
                         Some("subscript") => 2,
                         _ => 0,
                     },
-                    link: if has_objects { link.clone() } else { link.take() },
+                    link: link.clone().or(goes),
                     rev: self.rev_out(rev),
                     by: self.rev_by(rev),
                     math: None,
@@ -1362,6 +1430,7 @@ impl<'a> Reader<'a> {
                 self.section_src.push(s);
             }
         }
+        self.names.extend(p.all("w:bookmarkStart").iter().filter_map(|b| b.attr("w:name")).filter(|n| !n.starts_with('_')).map(str::to_string));
         // A paragraph that is only a page break: the break carries to the next paragraph.
         if run_list.is_empty()
             && images.is_empty()
@@ -1561,7 +1630,10 @@ impl<'a> Reader<'a> {
                 self.out.push(para);
             }
         }
-        // The shapes that do not show go with the first paragraph that there is.
+        // The shapes that do not show go with the first paragraph that there is, and so do bookmarks without text.
+        if first_index.is_some() {
+            objects.extend(self.codes.take_places().into_iter().map(place));
+        }
         if let Some(i) = first_index.filter(|_| !objects.is_empty()) {
             self.out[i].objects.append(&mut objects);
         }
@@ -1582,10 +1654,8 @@ impl<'a> Reader<'a> {
         if let Some(i) = first_index {
             self.para_of.insert(p as *const Node as usize, i);
         }
-        for bm in p.all("w:bookmarkStart") {
-            if let Some(name) = bm.attr("w:name").filter(|n| !n.starts_with('_')) {
-                self.bookmark_src.push((name.to_string(), p as *const Node as usize));
-            }
+        for name in std::mem::take(&mut self.names) {
+            self.bookmark_src.push((name, p as *const Node as usize));
         }
         if break_after {
             self.break_next = true;
@@ -1975,6 +2045,7 @@ impl<'a> Reader<'a> {
                     self.block = outer;
                 }
                 "w:tcPr" | "w:tblPr" | "w:trPr" | "w:sdtPr" | "mc:Fallback" => {}
+                "w:bookmarkStart" | "w:bookmarkEnd" => self.mark(k),
                 _ => self.in_cell(k, depth + 1),
             }
         }

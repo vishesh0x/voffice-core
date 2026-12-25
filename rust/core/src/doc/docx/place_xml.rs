@@ -448,6 +448,13 @@ pub(super) fn hf_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, pic
     sb.extend(g.floats.iter().map(|f| float_xml(f, pics)));
     let mut inline = g.pics.iter();
     for r in p.runs.iter().filter(|r| !r.text.is_empty()) {
+        let around = now.at(r);
+        sb.push_str(around.map_or("", |a| &a.before));
+        if let Some(xml) = around.and_then(|a| a.instead.as_ref()) {
+            sb.push_str(xml);
+            sb.push_str(around.map_or("", |a| &a.after));
+            continue;
+        }
         for (k, part) in r.text.split(PIC).enumerate() {
             if k > 0 {
                 if let Some(i) = inline.next() {
@@ -473,6 +480,7 @@ pub(super) fn hf_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, pic
                 }
             }
         }
+        sb.push_str(around.map_or("", |a| &a.after));
     }
     sb.push_str("</w:p>");
     sb

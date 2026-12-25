@@ -409,10 +409,46 @@ fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
     let mut inline = controls::Open::default();
     // A header has no relationships for links, so its links are plain text.
     let link_of = |r: &Run| r.link.clone().filter(|l| l.starts_with('#') || now.links.contains(l));
-    for r in runs {
+    for (k, r) in runs.iter().enumerate() {
         if r.text.is_empty() {
             continue;
         }
+        // What goes before a run stands outside of its link when the link begins here too.
+        let around = now.at(r);
+        if let Some(a) = around.filter(|a| !a.before.is_empty()) {
+            if open_link.is_some() && link_of(r) != open_link {
+                sb.push_str("</w:hyperlink>");
+                open_link = None;
+            }
+            if inline.changes(&r.control) {
+                if open_link.take().is_some() {
+                    sb.push_str("</w:hyperlink>");
+                }
+                inline.go(&r.control, now, sb);
+            }
+            sb.push_str(&a.before);
+        }
+        run_into(m, r, now, around.and_then(|a| a.instead.as_deref()), &link_of, &mut open_link, &mut inline, sb);
+        if let Some(a) = around.filter(|a| !a.after.is_empty()) {
+            let next = runs[k + 1..].iter().find(|r| !r.text.is_empty());
+            if open_link.is_some() && next.and_then(link_of) != open_link {
+                sb.push_str("</w:hyperlink>");
+                open_link = None;
+            }
+            sb.push_str(&a.after);
+        }
+    }
+    if open_link.is_some() {
+        sb.push_str("</w:hyperlink>");
+    }
+    inline.go(&None, now, sb);
+}
+
+/// One run, with the start and the end of the link and the content controls where they change.
+#[allow(clippy::too_many_arguments)]
+fn run_into(m: &Doc, r: &Run, now: &controls::Now, instead: Option<&str>, link_of: &dyn Fn(&Run) -> Option<String>, link: &mut Option<String>, inline: &mut controls::Open, sb: &mut String) {
+    let mut open_link = link.take();
+    {
         if let Some(o) = r.object.as_ref().filter(|_| r.text.contains(object::MARK)) {
             if open_link.take().is_some() {
                 sb.push_str("</w:hyperlink>");
@@ -427,13 +463,18 @@ fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
                 2 => format!("<w:del {}>{xml}</w:del>", attrs(r.by.as_deref())),
                 _ => xml,
             });
-            continue;
+            return;
         }
         if inline.changes(&r.control) {
             if open_link.take().is_some() {
                 sb.push_str("</w:hyperlink>");
             }
             inline.go(&r.control, now, sb);
+        }
+        if let Some(xml) = instead {
+            sb.push_str(xml);
+            *link = open_link;
+            return;
         }
         for (t, note) in endnotes::split_all(&r.text, m.footnotes.len(), m.endnotes.len()) {
             if let NoteRef::End(e) = note {
@@ -474,10 +515,7 @@ fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
             }
         }
     }
-    if open_link.is_some() {
-        sb.push_str("</w:hyperlink>");
-    }
-    inline.go(&None, now, sb);
+    *link = open_link;
 }
 
 /// A formatted paragraph inside a table cell: its style, place and runs, or its picture.
@@ -1330,7 +1368,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
             }
         };
         // Bookmark and comment markers of this paragraph (a comment covers its whole paragraph).
-        let my_bookmarks: Vec<(usize, &Bookmark)> = m.bookmarks.iter().enumerate().filter(|(_, b)| b.para == Some(pi)).collect();
+        let my_bookmarks: Vec<(usize, &Bookmark)> = m.bookmarks.iter().enumerate().filter(|(_, b)| b.para == Some(pi) && !now.around.1.contains(&b.name)).collect();
         let mine: Vec<usize> = comments.iter().enumerate().filter(|(_, c)| c.para == Some(pi)).map(|(k, _)| k).collect();
         let mut marker_pre = String::new();
         for (bi, b) in &my_bookmarks {
@@ -1381,6 +1419,10 @@ pub fn write(m: &Doc) -> Vec<u8> {
         if let Some(t) = &p.table {
             if p.page_break {
                 sb.push_str("<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>");
+            }
+            // A bookmark in the table that has no text there stands before the table.
+            for (bi, b) in &my_bookmarks {
+                sb.push_str(&format!("<w:bookmarkStart w:id=\"{0}\" w:name=\"{1}\"/><w:bookmarkEnd w:id=\"{0}\"/>", 700 + bi, esc(&b.name)));
             }
             sb.push_str(&table_xml(m, &nums, t, page_at(sec_idx), &cell_pics, &now));
             if p.section_break && multi_sec {
@@ -1530,7 +1572,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
         if let Some(b) = body(footer, kind, section, text) {
             let pics = Pics::new("rIdHfPic");
-            let own = controls::Now::with(Keeper::of("rIdHfKept", &b.paras, nums.of_boxes()).in_part(&name));
+            let own = controls::Now::with(Keeper::of("rIdHfKept", &b.paras, nums.of_boxes()).in_part(&name), &b.paras);
             put!(&format!("word/{name}.xml"), hf_body_xml(m, &nums, b, mark, page_at(section), &pics, &own));
             let kept = own.keeper.rels();
             object_types.push_str(&own.keeper.types());

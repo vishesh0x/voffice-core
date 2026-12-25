@@ -204,7 +204,7 @@ fn level(l: &Node, looks: &DocxLooks) -> ListLevel {
     }
 }
 
-/// The tree of a header or footer with its page fields written as text: {PAGE} and {PAGES} in a run of their own.
+/// The tree of a header or footer with its simple page fields written as text: {PAGE} and {PAGES} in a run of their own.
 pub(super) fn with_page_tokens(n: &Node) -> Node {
     fn token(instr: &str) -> Option<&'static str> {
         match trim(instr).split([' ', '\t']).next().unwrap_or("").to_uppercase().as_str() {
@@ -216,38 +216,13 @@ pub(super) fn with_page_tokens(n: &Node) -> Node {
     fn text(t: &str) -> Node {
         Node { name: "w:t".into(), text: t.into(), ..Default::default() }
     }
-    /// `field`: the instruction so far, and whether the part with the result has started.
-    fn walk(n: &Node, field: &mut Vec<(String, bool, bool)>, depth: usize) -> Node {
+    fn walk(n: &Node, depth: usize) -> Node {
         let mut out = Node { children: Vec::new(), order: Vec::new(), ..n.clone() };
         if depth > 300 {
             return out;
         }
         for c in &n.children {
             match c.name.as_str() {
-                "w:fldChar" => match c.attr("w:fldCharType") {
-                    Some("begin") => field.push((String::new(), false, false)),
-                    Some("separate") => {
-                        if let Some(f) = field.last_mut() {
-                            f.1 = true;
-                            if let Some(t) = token(&f.0) {
-                                f.2 = true;
-                                out.children.push(text(t));
-                            }
-                        }
-                    }
-                    Some("end") => {
-                        // A field without a result part still shows its number.
-                        if let Some((i, false, _)) = field.pop() {
-                            out.children.extend(token(&i).map(text));
-                        }
-                    }
-                    _ => {}
-                },
-                "w:instrText" => {
-                    if let Some(f) = field.last_mut() {
-                        f.0.push_str(&c.text);
-                    }
-                }
                 "w:fldSimple" => match token(c.attr("w:instr").unwrap_or("")) {
                     Some(t) => {
                         let mut r = Node { name: "w:r".into(), ..Default::default() };
@@ -255,18 +230,16 @@ pub(super) fn with_page_tokens(n: &Node) -> Node {
                         r.children.push(text(t));
                         out.children.push(r);
                     }
-                    None => out.children.push(walk(c, field, depth + 1)),
+                    None => out.children.push(walk(c, depth + 1)),
                 },
-                // The number that was there when the file was saved.
-                "w:t" | "w:tab" if field.last().is_some_and(|f| f.2) => {}
                 // A drawing goes back into the file as it is.
                 "w:drawing" | "w:pict" | "w:object" => out.children.push(c.clone()),
-                _ => out.children.push(walk(c, field, depth + 1)),
+                _ => out.children.push(walk(c, depth + 1)),
             }
         }
         out
     }
-    walk(n, &mut Vec::new(), 0)
+    walk(n, 0)
 }
 
 /// The picture of a w:drawing or w:pict in a header: in the line of text, or on the page.

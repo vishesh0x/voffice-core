@@ -10,6 +10,7 @@
 use super::{Control, Doc, Para};
 use crate::xml::{self, Node};
 use std::collections::HashMap;
+use crate::doc::Run;
 use std::sync::Arc;
 
 type Parts = HashMap<String, Vec<u8>>;
@@ -369,12 +370,14 @@ pub(super) struct Now {
     pub(super) links: Vec<String>,
     /// The objects of the file that go back into it.
     pub(super) keeper: super::objects::Keeper,
+    /// The fields and bookmarks at the runs, by their address, and the names of these bookmarks.
+    pub(super) around: (HashMap<usize, super::codes::Around>, std::collections::HashSet<String>),
 }
 
 impl Now {
     /// For a header or footer, which has no controls and links of its own.
-    pub(super) fn with(keeper: super::objects::Keeper) -> Now {
-        Now { keeper, ..Default::default() }
+    pub(super) fn with(keeper: super::objects::Keeper, paras: &[Para]) -> Now {
+        Now { keeper, around: super::codes::around(paras, &[]), ..Default::default() }
     }
 
     pub(super) fn of(doc: &Doc) -> Now {
@@ -394,7 +397,7 @@ impl Now {
         }
         let mut l = Vec::new();
         links(&doc.paras, &mut l);
-        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l, keeper: Default::default() }
+        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l, keeper: Default::default(), around: super::codes::around(&doc.paras, &doc.bookmarks) }
     }
 
     /// Whether the controls use names of Word 2010 and later, which the main part must declare then.
@@ -404,6 +407,11 @@ impl Now {
             paras.iter().any(|p| has(&p.control) || p.runs.iter().any(|r| has(&r.control)) || p.table.as_ref().is_some_and(|t| t.rich.iter().any(|(_, ps)| go(ps))))
         }
         !self.texts.is_empty() && go(&doc.paras)
+    }
+
+    /// The fields and bookmarks that begin and end at a run.
+    pub(super) fn at(&self, r: &Run) -> Option<&super::codes::Around> {
+        self.around.0.get(&(std::ptr::from_ref(r) as usize))
     }
 
     /// The properties of a control for the save.

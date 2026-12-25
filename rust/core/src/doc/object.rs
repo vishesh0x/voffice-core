@@ -15,6 +15,10 @@ pub enum ObjectKind {
     Picture,
     /// A form control of the ActiveX kind.
     Control,
+    /// A field that shows nothing: an entry of an index, a question to the reader. Its XML is runs.
+    Field,
+    /// A bookmark with no text in it, which references and contents use: `Object::name`.
+    Place,
     #[default]
     Shape,
 }
