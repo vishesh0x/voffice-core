@@ -336,6 +336,12 @@ struct Rel {
 struct ThemeInfo {
     scheme: HashMap<String, i32>,
     map: HashMap<String, String>,
+    /// The fonts of headings and of text.
+    fonts: [Option<String>; 2],
+    /// a:fmtScheme: the fills, lines and effects that shape styles name.
+    fmt: Option<std::sync::Arc<Node>>,
+    /// The theme's part.
+    part: Option<String>,
 }
 
 impl ThemeInfo {
@@ -352,18 +358,6 @@ impl ThemeInfo {
         ColorScheme::from_slots("", slots)
     }
 }
-
-const PRESET_COLORS: &[(&str, i32)] = &[
-    ("black", 0xFF00_0000u32 as i32),
-    ("white", -1),
-    ("red", 0xFFFF_0000u32 as i32),
-    ("green", 0xFF00_8000u32 as i32),
-    ("blue", 0xFF00_00FFu32 as i32),
-    ("yellow", 0xFFFF_FF00u32 as i32),
-    ("gray", 0xFF80_8080u32 as i32),
-    ("grey", 0xFF80_8080u32 as i32),
-    ("orange", 0xFFFF_A500u32 as i32),
-];
 
 /// RGB <-> HSL, the same conversion as AndroidX ColorUtils (h 0..360, s and l 0..1; alpha kept opaque).
 fn hsl_from_color(c: i32) -> (f32, f32, f32) {
@@ -414,7 +408,8 @@ fn color_el(e: &Node, th: &ThemeInfo, ph: Option<i32>) -> Option<i32> {
     let mut c = match e.name.as_str() {
         "a:srgbClr" => e.attr("val").and_then(hex_color),
         "a:sysClr" => hex_color(e.attr("lastClr").unwrap_or(if e.attr("val") == Some("window") { "FFFFFF" } else { "000000" })),
-        "a:prstClr" => e.attr("val").and_then(|v| PRESET_COLORS.iter().find(|(n, _)| *n == v).map(|(_, c)| *c)),
+        "a:prstClr" => e.attr("val").and_then(theme::named).map(|c| c as i32),
+        "a:scrgbClr" | "a:hslClr" => style::color_of(&Node { children: Vec::new(), ..e.clone() }, &th.color_scheme()).map(|c| c as i32),
         "a:schemeClr" => e.attr("val").and_then(|v| {
             if v == "phClr" {
                 ph
@@ -425,6 +420,10 @@ fn color_el(e: &Node, th: &ThemeInfo, ph: Option<i32>) -> Option<i32> {
         _ => None,
     }?;
     for m in &e.children {
+        if matches!(m.name.as_str(), "a:comp" | "a:inv" | "a:gray") {
+            c = theme::change(c as u32, after_last(&m.name, ':'), None) as i32;
+            continue;
+        }
         let Some(v) = attr_f(m, "val").map(|v| v / 100000.0) else { continue };
         c = match m.name.as_str() {
             "a:lumMod" => {
@@ -442,7 +441,9 @@ fn color_el(e: &Node, th: &ThemeInfo, ph: Option<i32>) -> Option<i32> {
                 let (h, s, l) = hsl_from_color(c);
                 hsl_to_color(h, (s * v).clamp(0.0, 1.0), l)
             }
-            _ => c,
+            // The colours of a slide are opaque here; the look of a shape has its transparency.
+            "a:alpha" | "a:alphaMod" | "a:alphaOff" => c,
+            n => theme::change(c as u32, after_last(n, ':'), Some((v * 100_000.0).round() as i32)) as i32,
         };
     }
     Some(c)
@@ -1609,17 +1610,22 @@ impl DeckEditor for PptxDoc {
     }
 }
 
+mod art;
 mod clip;
 mod edit_objects;
 mod edit_slides;
 mod edit_tables;
 mod edit_util;
+mod look;
 mod read;
+mod table;
+mod text;
 mod write;
 #[cfg(test)]
 mod tests;
 
 use edit_util::*;
+use look::*;
 use read::*;
 pub use write::write_deck;
 pub(crate) use read::drawing_shapes;

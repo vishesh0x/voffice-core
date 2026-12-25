@@ -265,7 +265,7 @@ fn objects_shapes_and_groups() {
 
     // shape look: gradient + dash + shadow + line ends
     let look = ShapeStyle {
-        fill: Some(Fill::Radial { stops: vec![(0.0, 0xFFFF_FFFF), (1.0, 0xFF44_72C4)] }),
+        fill: Some(Fill::Radial { stops: vec![(0.0, 0xFFFF_FFFF), (1.0, 0xFF44_72C4)], center: (0.5, 0.5) }),
         line: Some(Line { color: Some(0xFF00_0000), width_pt: 1.5, dash: Dash::Dash, head: 1, tail: 5 }),
         shadow: Some(Shadow { color: 0x8080_8080, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0 }),
         flip_h: false,

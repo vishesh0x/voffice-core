@@ -17,10 +17,12 @@ pub struct DeckFile {
 
 impl DeckFile {
     fn from_package(bytes: &[u8], package: &'static str) -> Result<DeckFile, Problem> {
-        let editor: Box<dyn DeckEditor + Send> = match package {
+        let mut editor: Box<dyn DeckEditor + Send> = match package {
             "odp" => Box::new(OdpDoc::from_bytes(bytes).map_err(Problem::core)?),
             _ => Box::new(PptxDoc::from_bytes(bytes).map_err(Problem::core)?),
         };
+        // An empty paragraph takes its place on the slide.
+        editor.set_exact(true);
         Ok(DeckFile { editor, package, fonts: Default::default() })
     }
 

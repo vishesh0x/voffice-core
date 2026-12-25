@@ -618,6 +618,7 @@ impl<'a> Reader<'a> {
                         underline: t("style:text-underline-style").map(|v| v != "none").unwrap_or(false),
                         color: color(t("fo:color").as_deref()),
                         font: t("fo:font-family").or_else(|| t("style:font-name")).map(|f| f.trim_matches(|c| c == '\'' || c == '"').to_string()),
+                        ..Default::default()
                     }
                 };
                 let first = look(span, 0);
@@ -646,6 +647,7 @@ impl<'a> Reader<'a> {
                     .map(|v| v / 100.0)
                     .unwrap_or(1.0);
                 lines.push(SLine {
+                    para: None,
                     runs: parts,
                     list: if !para.in_list || cls == Some("title") { 0 } else if num.is_some() { 2 } else { 1 },
                     text: format!("{prefix}{text}"),

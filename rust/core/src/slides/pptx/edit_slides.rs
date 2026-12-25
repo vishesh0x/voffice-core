@@ -185,13 +185,15 @@ impl PptxDoc {
 
     /// All slides, or a deck with only slide `one`.
     pub(super) fn read_slides(&mut self, one: Option<usize>) -> Deck {
-        let Self { entries, imgs, refs, slides, w_e, h_e, exact, .. } = self;
+        let Self { entries, imgs, refs, slides, w_e, h_e, exact, pres, .. } = self;
         refs.trim();
         let (w_e, h_e) = (*w_e, *h_e);
         let mut reader = Reader::new(entries, w_e, h_e, imgs, Some(refs));
         reader.exact = *exact;
         let mut out = Vec::new();
-        for (_, s) in slides.iter().enumerate().filter(|x| one.is_none_or(|k| k == x.0)) {
+        let first = attr_i(pres, "firstSlideNum").unwrap_or(1);
+        for (i, s) in slides.iter().enumerate().filter(|x| one.is_none_or(|k| k == x.0)) {
+            reader.number = first + i as i32;
             reader.cur_slide = s.key.clone();
             reader.set_ptr_map(&s.root);
             let mut m = reader.slide(&s.key, &s.root);

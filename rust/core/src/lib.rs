@@ -63,6 +63,7 @@ pub mod sheet_rules;
 pub mod sheet_tools;
 pub mod slides;
 pub mod spreadsheetml;
+pub mod symbols;
 mod table_formula;
 pub mod value;
 mod xls_look;

@@ -3,7 +3,7 @@
 //!
 //! Colours are ARGB. DrawingML lengths are EMU (12700 per point), angles 60000ths of a degree, percentages 1000ths.
 
-use super::theme::{self, adjust, hex6, parse_hex, ColorScheme};
+use super::theme::{self, hex6, parse_hex, ColorScheme};
 use crate::xml::{esc, parse, Node};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -17,8 +17,9 @@ pub enum Fill {
     Solid(u32),
     /// Linear gradient; `angle_deg` clockwise from left-to-right, stops at positions 0..1.
     Linear { angle_deg: f32, stops: Vec<(f32, u32)> },
-    /// Radial gradient from the centre (position 0) to the edge (position 1).
-    Radial { stops: Vec<(f32, u32)> },
+    /// Radial gradient from its centre (position 0) to the farthest corner (position 1); `center` is a share of the width
+    /// and of the height.
+    Radial { stops: Vec<(f32, u32)>, center: (f32, f32) },
     /// Picture from the relationship `rel_id`, tiled or stretched.
     Picture { rel_id: String, tile: bool },
 }
@@ -129,9 +130,13 @@ pub fn fill_xml(f: &Fill) -> String {
             let ang = ((*angle_deg as f64 * 60000.0).round() as i64).rem_euclid(21_600_000);
             format!(r#"<a:gradFill rotWithShape="1">{}<a:lin ang="{ang}" scaled="0"/></a:gradFill>"#, stops_xml(stops))
         }
-        Fill::Radial { stops } => format!(
-            r#"<a:gradFill rotWithShape="1">{}<a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>"#,
-            stops_xml(stops)
+        Fill::Radial { stops, center: (x, y) } => format!(
+            r#"<a:gradFill rotWithShape="1">{}<a:path path="circle"><a:fillToRect l="{}" t="{}" r="{}" b="{}"/></a:path></a:gradFill>"#,
+            stops_xml(stops),
+            pct(*x),
+            pct(*y),
+            pct(1.0 - x),
+            pct(1.0 - y)
         ),
         Fill::Picture { rel_id, tile } => {
             let mode = if *tile {
@@ -400,24 +405,6 @@ fn int(n: &Node, a: &str) -> Option<i64> {
     n.attr(a)?.trim().parse().ok()
 }
 
-fn preset(name: &str) -> Option<u32> {
-    Some(match name {
-        "black" => 0x000000,
-        "white" => 0xFFFFFF,
-        "red" => 0xFF0000,
-        "green" => 0x008000,
-        "lime" => 0x00FF00,
-        "blue" => 0x0000FF,
-        "yellow" => 0xFFFF00,
-        "cyan" | "aqua" => 0x00FFFF,
-        "magenta" | "fuchsia" => 0xFF00FF,
-        "gray" | "grey" => 0x808080,
-        "orange" => 0xFFA500,
-        "navy" => 0x000080,
-        _ => return None,
-    } | 0xFF00_0000)
-}
-
 /// Reads a DrawingML colour: a colour element (srgbClr, schemeClr, sysClr, prstClr, scrgbClr) or a node holding
 /// one (solidFill, gs, outerShdw ...), with its lumMod / lumOff / tint / shade / alpha children applied in order.
 pub fn color_of(node: &Node, scheme: &ColorScheme) -> Option<u32> {
@@ -427,7 +414,7 @@ pub fn color_of(node: &Node, scheme: &ColorScheme) -> Option<u32> {
         "srgbClr" => parse_hex(c.attr("val")?)?,
         "schemeClr" => theme::resolve(scheme, c.attr("val")?)?,
         "sysClr" => c.attr("lastClr").and_then(parse_hex).unwrap_or(if c.attr("val") == Some("window") { 0xFFFF_FFFF } else { 0xFF00_0000 }),
-        "prstClr" => preset(c.attr("val")?)?,
+        "prstClr" => theme::named(c.attr("val")?)?,
         "scrgbClr" => {
             let ch = |a: &str| ((int(c, a).unwrap_or(0) as f64 / 100_000.0).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u32;
             0xFF00_0000 | ch("r") << 16 | ch("g") << 8 | ch("b")
@@ -438,15 +425,7 @@ pub fn color_of(node: &Node, scheme: &ColorScheme) -> Option<u32> {
         }
     };
     for m in &c.children {
-        let Some(x) = int(m, "val").map(|x| x as i32) else { continue };
-        v = match lname(m) {
-            "lumMod" => adjust(v, Some(x), None, None, None, None),
-            "lumOff" => adjust(v, None, Some(x), None, None, None),
-            "tint" => adjust(v, None, None, Some(x), None, None),
-            "shade" => adjust(v, None, None, None, Some(x), None),
-            "alpha" => adjust(v, None, None, None, None, Some(x)),
-            _ => v,
-        };
+        v = theme::change(v, lname(m), int(m, "val").map(|x| x as i32));
     }
     Some(v)
 }
@@ -474,8 +453,12 @@ pub fn fill_with(node: &Node, scheme: &ColorScheme) -> Option<Fill> {
                 .map(|l| l.children.iter().filter_map(|g| Some((int(g, "pos")? as f32 / 100_000.0, color_of(g, scheme)?))).collect())
                 .unwrap_or_default();
             stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-            if kid(f, "path").is_some() {
-                Fill::Radial { stops }
+            if let Some(p) = kid(f, "path") {
+                let r = kid(p, "fillToRect");
+                let v = |a: &str| r.and_then(|r| int(r, a)).unwrap_or(0) as f32 / 100_000.0;
+                let c = |a: f32, b: f32| ((a + 1.0 - b) / 2.0).clamp(0.0, 1.0);
+                let center = if r.is_some() { (c(v("l"), v("r")), c(v("t"), v("b"))) } else { (0.5, 0.5) };
+                Fill::Radial { stops, center }
             } else {
                 let angle_deg = kid(f, "lin").and_then(|l| int(l, "ang")).unwrap_or(0) as f32 / 60000.0;
                 Fill::Linear { angle_deg, stops }
@@ -489,11 +472,12 @@ pub fn fill_with(node: &Node, scheme: &ColorScheme) -> Option<Fill> {
     })
 }
 
-fn line_with(ln: &Node, scheme: &ColorScheme) -> Line {
+/// Reads an outline (`a:ln`, or the line of a table cell).
+pub fn line_of(ln: &Node, scheme: &ColorScheme) -> Line {
     let color = match fill_with(ln, scheme) {
         Some(Fill::None) => None,
         Some(Fill::Solid(c)) => Some(c),
-        Some(Fill::Linear { stops, .. } | Fill::Radial { stops }) => Some(stops.first().map_or(0xFF00_0000, |s| s.1)),
+        Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) => Some(stops.first().map_or(0xFF00_0000, |s| s.1)),
         _ => Some(0xFF00_0000),
     };
     let end = |tag: &str| {
@@ -530,7 +514,7 @@ pub fn style_from_sppr_with(xml: &[u8], scheme: &ColorScheme) -> ShapeStyle {
     let flag = |a: &str| xfrm.and_then(|x| x.attr(a)).is_some_and(|v| v == "1" || v == "true");
     ShapeStyle {
         fill: fill_with(&sp, scheme),
-        line: kid(&sp, "ln").map(|l| line_with(l, scheme)),
+        line: kid(&sp, "ln").map(|l| line_of(l, scheme)),
         shadow: kid(&sp, "effectLst").and_then(|e| kid(e, "outerShdw")).map(|o| Shadow {
             color: color_of(o, scheme).unwrap_or(0xFF00_0000),
             blur_pt: int(o, "blurRad").unwrap_or(0) as f32 / 12700.0,
@@ -670,7 +654,7 @@ pub fn odf_graphic_props(s: &ShapeStyle, gradient_name: &str) -> (Vec<(String, S
                 add("draw:opacity", odf_pct(c >> 24));
             }
         }
-        Some(f @ (Fill::Linear { stops, .. } | Fill::Radial { stops })) => {
+        Some(f @ (Fill::Linear { stops, .. } | Fill::Radial { stops, .. })) => {
             let first = stops.first().map_or(0xFF00_0000, |s| s.1);
             let last = stops.last().map_or(first, |s| s.1);
             add("draw:fill", "gradient".into());
@@ -821,7 +805,7 @@ pub fn gradient_from_odf(el_xml: &[u8]) -> Option<Fill> {
     Some(match g.attr_local("style").unwrap_or("linear") {
         "linear" => Fill::Linear { angle_deg: angle, stops: vec![(0.0, start), (1.0, end)] },
         "axial" => Fill::Linear { angle_deg: angle, stops: vec![(0.0, start), (0.5, end), (1.0, start)] },
-        _ => Fill::Radial { stops: vec![(0.0, end), (1.0, start)] },
+        _ => Fill::Radial { stops: vec![(0.0, end), (1.0, start)], center: (0.5, 0.5) },
     })
 }
 
@@ -843,7 +827,7 @@ mod tests {
         };
         match (a, b) {
             (Fill::Linear { angle_deg: a1, stops: s1 }, Fill::Linear { angle_deg: a2, stops: s2 }) => (a1 - a2).abs() < 1e-3 && stops_eq(s1, s2),
-            (Fill::Radial { stops: s1 }, Fill::Radial { stops: s2 }) => stops_eq(s1, s2),
+            (Fill::Radial { stops: s1, .. }, Fill::Radial { stops: s2, .. }) => stops_eq(s1, s2),
             _ => a == b,
         }
     }
@@ -873,7 +857,7 @@ mod tests {
 
     #[test]
     fn radial_and_picture_fills_round_trip() {
-        let r = Fill::Radial { stops: vec![(0.0, 0xFFFFFFFF), (1.0, 0xFF2E7D32)] };
+        let r = Fill::Radial { stops: vec![(0.0, 0xFFFFFFFF), (1.0, 0xFF2E7D32)], center: (0.5, 0.5) };
         assert!(approx_fill(&round_fill(&r), &r));
         assert!(fill_xml(&r).contains(r#"<a:path path="circle"><a:fillToRect l="50000""#));
         for tile in [false, true] {
@@ -887,14 +871,14 @@ mod tests {
     fn every_dash_and_end_round_trips() {
         for (i, d) in DASHES.iter().enumerate() {
             let l = Line { color: Some(0xFF123456), width_pt: 2.25, dash: *d, head: (i % 6) as u8, tail: 5 - (i % 6) as u8 };
-            let back = line_with(&node(&line_xml(&l)), &office());
+            let back = line_of(&node(&line_xml(&l)), &office());
             assert_eq!(back, l);
         }
         let x = line_xml(&Line { color: Some(0xFF000000), width_pt: 1.0, dash: Dash::LongDashDotDot, head: 1, tail: 2 });
         assert_eq!(x, r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:prstDash val="lgDashDotDot"/><a:headEnd type="triangle"/><a:tailEnd type="stealth"/></a:ln>"#);
         let none = Line { color: None, ..Line::default() };
         assert!(line_xml(&none).contains("<a:noFill/>"));
-        assert_eq!(line_with(&node(&line_xml(&none)), &office()).color, None);
+        assert_eq!(line_of(&node(&line_xml(&none)), &office()).color, None);
     }
 
     #[test]
@@ -1011,7 +995,7 @@ mod tests {
             let g = odf_graphic_props(&ShapeStyle { fill: Some(f.clone()), ..Default::default() }, "g").1.unwrap();
             assert!(approx_fill(&gradient_from_odf(g.as_bytes()).unwrap(), &f));
         }
-        let rad = Fill::Radial { stops: vec![(0.0, 0xFFFFFFFF), (1.0, 0xFF2E7D32)] };
+        let rad = Fill::Radial { stops: vec![(0.0, 0xFFFFFFFF), (1.0, 0xFF2E7D32)], center: (0.5, 0.5) };
         let g = odf_graphic_props(&ShapeStyle { fill: Some(rad.clone()), ..Default::default() }, "r").1.unwrap();
         assert!(g.contains(r##"draw:start-color="#2e7d32""##));
         assert!(approx_fill(&gradient_from_odf(g.as_bytes()).unwrap(), &rad));

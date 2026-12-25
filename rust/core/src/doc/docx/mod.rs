@@ -124,6 +124,11 @@ fn round(v: f32) -> i32 {
     super::kt::round(v)
 }
 
+/// An equation as plain text.
+pub(in crate::doc) fn math_text(n: &crate::xml::Node) -> String {
+    read::omml_text(n)
+}
+
 mod codes;
 mod controls;
 mod drawing;

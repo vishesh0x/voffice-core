@@ -18,7 +18,7 @@ fn fill_of(f: st::Fill) -> SlideFill {
             o.angle_deg = angle_deg;
             o.stops = stops(s)
         }
-        st::Fill::Radial { stops: s } => {
+        st::Fill::Radial { stops: s, .. } => {
             o.kind = 3;
             o.stops = stops(s)
         }

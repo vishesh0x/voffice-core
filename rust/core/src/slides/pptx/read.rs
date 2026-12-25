@@ -1,10 +1,13 @@
 //! Reading a slide as PowerPoint lays it out: placeholders inherited from layout and master, text styles, tables and charts.
 
+use super::text::TextFrom;
 use super::*;
 
 pub(super) struct Ctx {
     pub(super) th: ThemeInfo,
     pub(super) chain: Vec<Node>,
+    /// The part of each node of the chain, and last the one of the text style.
+    pub(super) parts: Vec<String>,
     pub(super) tx_style: Option<Node>,
     pub(super) is_title: bool,
     pub(super) is_ph: bool,
@@ -14,7 +17,7 @@ pub(super) struct Ctx {
 
 pub(super) enum TreeMode<'a> {
     Artwork,
-    Slide { layout_tree: Option<&'a Node>, master_tree: Option<&'a Node>, master_tx: Option<&'a Node> },
+    Slide { layout_tree: Option<&'a Node>, master_tree: Option<&'a Node>, master_tx: Option<&'a Node>, layout: &'a str, master: &'a str },
 }
 
 pub(super) struct Reader<'a> {
@@ -32,8 +35,12 @@ pub(super) struct Reader<'a> {
     pub(super) ptr_map: HashMap<usize, (Option<i32>, usize)>,
     /// Groups inside groups being read now (see MAX_GROUP_DEPTH).
     pub(super) group_depth: usize,
-    /// The picture fill (a:blipFill) of the shape about to be read, with its crop and opacity.
-    pub(super) pic_fill: Option<(Picture, Option<SCrop>, f32)>,
+    /// The picture or pattern of the shape about to be read.
+    pub(super) pic_fill: Option<PicFill>,
+    /// The fill of the group around it (for a:grpFill).
+    pub(super) group_fill: Option<Node>,
+    /// The number that the slide shows; 0: not known.
+    pub(super) number: i32,
 }
 
 impl<'a> Reader<'a> {
@@ -57,6 +64,8 @@ impl<'a> Reader<'a> {
             ptr_map: HashMap::new(),
             group_depth: 0,
             pic_fill: None,
+            group_fill: None,
+            number: 0,
         }
     }
 
@@ -142,13 +151,32 @@ impl<'a> Reader<'a> {
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect()
             });
-        ThemeInfo { scheme, map }
+        let face = |t: &str| {
+            let f = first_all(theme.as_ref()?, "a:fontScheme")?.child(t)?.child("a:latin")?.attr("typeface")?;
+            Some(f.to_string()).filter(|f| !f.trim().is_empty())
+        };
+        let fonts = [face("a:majorFont"), face("a:minorFont")];
+        let fmt = theme.as_ref().and_then(|t| first_all(t, "a:fmtScheme")).cloned().map(std::sync::Arc::new);
+        ThemeInfo { scheme, map, fonts, fmt, part: theme_key }
+    }
+
+    /// The text style of the file for text that has no other (p:defaultTextStyle).
+    pub(super) fn default_text(&mut self) -> Option<Node> {
+        self.xml(Some("ppt/presentation.xml"))?.child("p:defaultTextStyle").cloned()
+    }
+
+    /// The colours for one slide or layout: its own colour map, when it has one.
+    fn mapped_theme(&self, th: &ThemeInfo, part: Option<&Node>) -> ThemeInfo {
+        let mut th = th.clone();
+        if let Some(m) = part.and_then(|p| p.child("p:clrMapOvr")).and_then(|o| o.child("a:overrideClrMapping")) {
+            th.map = m.attrs.iter().cloned().collect();
+        }
+        th
     }
 
     pub(super) fn picture(&mut self, part: &str, rid: Option<&str>) -> Option<Picture> {
         let target = self.rel_target(part, rid)?;
         if !self.imgs.contains_key(&target) {
-            // EMF / WMF / SVG: no size, not drawn
             let pic = entry(self.entries, &target).and_then(|b| Picture::of(b.to_vec()));
             self.imgs.insert(target.clone(), pic);
         }
@@ -241,46 +269,19 @@ impl<'a> Reader<'a> {
         let master_key = layout_key.as_deref().and_then(|k| self.rel_of_type(k, "slideMaster"));
         let layout = self.xml(layout_key.as_deref());
         let master = self.xml(master_key.as_deref());
-        let th = self.theme_for(master_key.as_deref());
+        let base = self.theme_for(master_key.as_deref());
+        let th_layout = self.mapped_theme(&base, layout.as_ref());
+        let th = self.mapped_theme(if layout.as_ref().is_some_and(|l| l.child("p:clrMapOvr").is_some()) { &th_layout } else { &base }, Some(root));
         let mut shapes: Vec<SShape> = Vec::new();
 
         // Background: slide, else layout, else master.
         let mut bg: Option<i32> = None;
-        let layers: Vec<(Option<&Node>, Option<&str>)> = vec![
-            (Some(root), Some(slide_key)),
-            (layout.as_ref(), layout_key.as_deref()),
-            (master.as_ref(), master_key.as_deref()),
-        ];
+        let layers = [(Some(root), Some(slide_key)), (layout.as_ref(), layout_key.as_deref()), (master.as_ref(), master_key.as_deref())];
         for (n, part) in layers {
-            let Some(b) = n.and_then(|n| n.child("p:cSld")).and_then(|c| c.child("p:bg")) else { continue };
-            if let Some(pr) = b.child("p:bgPr") {
-                if let (Some(rid), Some(part)) = (
-                    pr.child("a:blipFill").and_then(|f| f.child("a:blip")).and_then(|bl| bl.attr("r:embed")).map(|s| s.to_string()),
-                    part,
-                ) {
-                    if let Some(pic) = self.picture(part, Some(&rid)) {
-                        shapes.push(SShape { x: 0.0, y: 0.0, w: 1.0, h: 1.0, image: Some(pic), ..Default::default() });
-                    }
-                }
-                bg = fill_color_of(Some(pr), &th);
-                // A gradient is drawn as a shape over the whole slide (bg keeps its first colour).
-                if pr.child("a:gradFill").is_some() {
-                    if let Some(f) = fill_of_holder(pr, &th) {
-                        shapes.push(SShape {
-                            x: 0.0,
-                            y: 0.0,
-                            w: 1.0,
-                            h: 1.0,
-                            fill: bg,
-                            look: Some(ShapeStyle { fill: Some(f), line: None, shadow: None, flip_h: false, flip_v: false }),
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-            if let Some(c) = b.child("p:bgRef").and_then(|r| r.children.first()) {
-                bg = color_el(c, &th, None);
-            }
+            let (Some(b), Some(part)) = (n.and_then(|n| n.child("p:cSld")).and_then(|c| c.child("p:bg")), part) else { continue };
+            let (color, shape) = self.background(b, part, &th);
+            bg = color;
+            shapes.extend(shape);
             if bg.is_some() || !shapes.is_empty() {
                 break;
             }
@@ -288,43 +289,45 @@ impl<'a> Reader<'a> {
 
         let master_tx = master.as_ref().and_then(|m| m.child("p:txStyles")).cloned();
         // Artwork of master and layout (not their placeholders, which are only templates).
-        let show_master = root.child("p:cSld").is_some()
-            && root.attr("showMasterSp") != Some("0")
-            && layout.as_ref().and_then(|l| l.attr("showMasterSp")) != Some("0");
+        let shows = |n: &Node| !matches!(n.attr("showMasterSp"), Some("0" | "false"));
+        let show_layout = shows(root);
+        let show_master = show_layout && root.child("p:cSld").is_some() && layout.as_ref().is_none_or(shows);
         if show_master {
             if let (Some(tree), Some(mk)) = (master.as_ref().and_then(|m| m.child("p:cSld")).and_then(|c| c.child("p:spTree")), master_key.as_deref()) {
                 let tree = tree.clone();
-                self.tree(&tree, mk, &th, IDENTITY, &mut shapes, true, &TreeMode::Artwork, None);
+                self.tree(&tree, mk, &base, IDENTITY, &mut shapes, true, &TreeMode::Artwork, None);
             }
         }
-        if let (Some(tree), Some(lk)) = (layout.as_ref().and_then(|l| l.child("p:cSld")).and_then(|c| c.child("p:spTree")), layout_key.as_deref()) {
+        if let (Some(tree), Some(lk), true) = (layout.as_ref().and_then(|l| l.child("p:cSld")).and_then(|c| c.child("p:spTree")), layout_key.as_deref(), show_layout) {
             let tree = tree.clone();
-            self.tree(&tree, lk, &th, IDENTITY, &mut shapes, true, &TreeMode::Artwork, None);
+            self.tree(&tree, lk, &th_layout, IDENTITY, &mut shapes, true, &TreeMode::Artwork, None);
         }
 
         let builds = click_builds(root);
         if let Some(tree) = root.child("p:cSld").and_then(|c| c.child("p:spTree")) {
             let layout_tree = layout.as_ref().and_then(|l| l.child("p:cSld")).and_then(|c| c.child("p:spTree"));
             let master_tree = master.as_ref().and_then(|m| m.child("p:cSld")).and_then(|c| c.child("p:spTree"));
-            let mode = TreeMode::Slide { layout_tree, master_tree, master_tx: master_tx.as_ref() };
+            let mode = TreeMode::Slide { layout_tree, master_tree, master_tx: master_tx.as_ref(), layout: layout_key.as_deref().unwrap_or(""), master: master_key.as_deref().unwrap_or("") };
             self.tree(tree, slide_key, &th, IDENTITY, &mut shapes, false, &mode, Some(&builds));
         }
         SlideM { shapes, bg, ..Default::default() }
     }
 
-    pub(super) fn ctx_for(&self, n: &Node, th: &ThemeInfo, artwork: bool, mode: &TreeMode) -> Ctx {
+    pub(super) fn ctx_for(&self, n: &Node, part: &str, th: &ThemeInfo, artwork: bool, mode: &TreeMode) -> Ctx {
         match mode {
-            TreeMode::Slide { layout_tree, master_tree, master_tx } => {
+            TreeMode::Slide { layout_tree, master_tree, master_tx, layout, master } => {
                 let ph = ph_of(n);
                 let lay = ph.as_ref().and_then(|p| find_ph(*layout_tree, p, true));
                 let mas = ph.as_ref().and_then(|p| find_ph(*master_tree, p, false));
                 let mut chain = vec![n.clone()];
-                if let Some(l) = lay {
-                    chain.push(l);
+                let mut parts = vec![part.to_string()];
+                for (n, p) in [(lay, layout), (mas, master)] {
+                    if let Some(n) = n {
+                        chain.push(n);
+                        parts.push(p.to_string());
+                    }
                 }
-                if let Some(m) = mas {
-                    chain.push(m);
-                }
+                parts.push(master.to_string());
                 let tx_style = match &ph {
                     None => master_tx.and_then(|t| t.child("p:otherStyle")).cloned(),
                     Some(p) if norm_ph(&p.ty) == "title" => master_tx.and_then(|t| t.child("p:titleStyle")).cloned(),
@@ -334,6 +337,7 @@ impl<'a> Reader<'a> {
                 Ctx {
                     th: th.clone(),
                     chain,
+                    parts,
                     tx_style,
                     is_title: ph.as_ref().is_some_and(|p| norm_ph(&p.ty) == "title"),
                     is_ph: ph.is_some(),
@@ -344,6 +348,7 @@ impl<'a> Reader<'a> {
             TreeMode::Artwork => Ctx {
                 th: th.clone(),
                 chain: vec![n.clone()],
+                parts: vec![part.to_string()],
                 tx_style: None,
                 is_title: false,
                 is_ph: false,
@@ -366,17 +371,24 @@ impl<'a> Reader<'a> {
     ) {
         for n in &t.children {
             let from = out.len();
+            // A hidden object stays in the file and does not show.
+            if is_hidden(n) {
+                continue;
+            }
             match n.name.as_str() {
                 "p:sp" | "p:cxnSp" => {
                     if !(artwork && ph_of(n).is_some()) {
-                        let ctx = self.ctx_for(n, th, artwork, mode);
+                        let ctx = self.ctx_for(n, part, th, artwork, mode);
+                        // The shape with what its style takes from the theme and what a group gives to it.
+                        let own = n.child("p:spPr");
+                        let mut full = ctx.th.with_style(own, ctx.style_node.as_ref());
+                        if let (Some(f), Some(p)) = (&self.group_fill, full.as_mut().filter(|p| p.child("a:grpFill").is_some())) {
+                            p.retain_children(|c| c.name != "a:grpFill");
+                            p.add(f.clone());
+                        }
                         // A shape filled with a picture shows the picture, cut to the shape (before: not drawn at all).
-                        self.pic_fill = n.child("p:spPr").and_then(|p| p.child("a:blipFill")).and_then(|bf| {
-                            let rid = bf.child("a:blip").and_then(|b| b.attr("r:embed")).map(|s| s.to_string());
-                            let pic = self.picture(part, rid.as_deref())?;
-                            Some((pic, crop_of_fill(bf), opacity_of_fill(bf)))
-                        });
-                        self.shape(n, &ctx, xf, out);
+                        self.pic_fill = full.as_ref().and_then(|p| self.pic_fill_of(p, part, &ctx.th));
+                        self.shape(n, full.as_ref(), &ctx, xf, out);
                         self.pic_fill = None;
                     }
                 }
@@ -399,6 +411,9 @@ impl<'a> Reader<'a> {
                                     sh.flip_v = x.attr("flipV") == Some("1");
                                 }
                                 sh.media = media;
+                                sh.recolor = first_all(n, "a:blip").map_or(Vec::new(), |b| recolor_of(b, th));
+                                sh.look = look_of(n.child("p:spPr"), th, None);
+                                sh.adj = adjust_values(n.child("p:spPr"));
                                 sh.alt_text = alt_of(n);
                                 sh.crop = crop_of_node(n);
                                 sh.opacity = n.child("p:blipFill").map_or(1.0, opacity_of_fill);
@@ -426,14 +441,24 @@ impl<'a> Reader<'a> {
                     // file with hundreds of levels used up a worker thread's stack.
                     if self.group_depth < MAX_GROUP_DEPTH {
                         self.group_depth += 1;
+                        let pr = n.child("p:grpSpPr");
+                        let own = pr.and_then(|p| p.children.iter().find(|c| matches!(c.name.as_str(), "a:solidFill" | "a:gradFill" | "a:blipFill" | "a:pattFill" | "a:noFill")));
+                        let keep = self.group_fill.clone();
+                        if pr.is_none_or(|p| p.child("a:grpFill").is_none()) {
+                            self.group_fill = own.cloned();
+                        }
                         self.tree(n, part, th, inner, out, artwork, mode, None);
+                        self.group_fill = keep;
+                        self.turn_group(g, xf, &mut out[from..]);
                         self.group_depth -= 1;
                     }
                 }
                 "p:graphicFrame" => self.frame(n, part, th, xf, out),
                 "mc:AlternateContent" => {
-                    if let Some(fb) = n.child("mc:Fallback") {
-                        self.tree(fb, part, th, xf, out, artwork, mode, None);
+                    // Programs that do not know the newer form show the other one; a file without it has only the newer.
+                    let shown = n.child("mc:Fallback").filter(|f| !f.children.is_empty()).or_else(|| n.child("mc:Choice"));
+                    if let Some(s) = shown {
+                        self.tree(s, part, th, xf, out, artwork, mode, None);
                     }
                 }
                 _ => {}
@@ -456,49 +481,18 @@ impl<'a> Reader<'a> {
         let Some(b) = self.box_of(std::slice::from_ref(n), xf, true) else { return };
         let Some(data) = first_all(n, "a:graphicData") else { return };
         if let Some(tbl) = data.child("a:tbl") {
-            let rows: Vec<Vec<String>> = tbl
-                .kids("a:tr")
-                .map(|tr| tr.kids("a:tc").map(|tc| tc.all("a:t").iter().map(|t| t.text.as_str()).collect()).collect())
-                .collect();
-            if rows.is_empty() {
-                return;
+            if let Some(mut sh) = self.table(tbl, part, th, b) {
+                sh.alt_text = alt_of(n);
+                out.push(sh);
             }
-            let style = self.table_style(tbl, th);
-            let n_rows = rows.len();
-            let n_cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-            let fills: Vec<Vec<Option<i32>>> = tbl
-                .kids("a:tr")
-                .enumerate()
-                .map(|(r, tr)| {
-                    tr.kids("a:tc")
-                        .enumerate()
-                        .map(|(c, tc)| {
-                            let pr = tc.child("a:tcPr");
-                            if has_fill_spec(pr) {
-                                fill_color_of(pr, th)
-                            } else {
-                                style.as_ref().and_then(|s| s.fill(r, c, n_rows, n_cols))
-                            }
-                        })
-                        .collect()
-                })
-                .collect();
-            let edge = first_all(tbl, "a:tcPr")
-                .and_then(|pr| pr.child("a:lnL"))
-                .and_then(|ln| fill_color_of(Some(ln), th))
-                .or_else(|| style.as_ref().and_then(|s| s.line));
-            let mut sh = SShape {
-                x: b[0],
-                y: b[1],
-                w: b[2],
-                h: b[3],
-                table: Some(rows),
-                line: Some(edge.or_else(|| th.scheme.get("dk1").copied()).unwrap_or(0xFF00_0000u32 as i32)),
-                table_fill: fills.iter().any(|r| r.iter().any(|f| f.is_some())).then_some(fills),
-                ..Default::default()
-            };
-            sh.alt_text = alt_of(n);
-            out.push(sh);
+            return;
+        }
+        if let Some(ids) = data.all_local("relIds").first() {
+            self.smart_art(ids, part, th, b, out);
+            return;
+        }
+        if first_all(data, "p:oleObj").is_some() {
+            self.object(n, data, part, b, out);
             return;
         }
         let chart_rid = first_all(data, "c:chart").and_then(|c| c.attr("r:id")).map(|s| s.to_string());
@@ -506,91 +500,23 @@ impl<'a> Reader<'a> {
         let Some(chart_xml) = self.xml(chart_key.as_deref()) else { return };
         let colors = |n: &Node| color_el(n, th, None).map(|c| c as u32);
         let accents = (1..=6).filter_map(|i| th.scheme.get(&format!("accent{i}")).map(|c| *c as u32)).collect();
-        let look = crate::plot::read(&chart_xml, &colors, accents).map(std::sync::Arc::new);
+        let mut look = crate::plot::read(&chart_xml, &colors, accents);
+        let back = chart_xml.child("c:spPr").and_then(|p| self.pic_fill_of(p, chart_key.as_deref()?, th));
+        if let (Some(l), true) = (&mut look, back.is_some()) {
+            l.back = crate::plot::Ink::None;
+        }
+        let look = look.map(std::sync::Arc::new);
         // A kind that only the look knows (a scatter chart, a radar) has no plain values.
         let plain = chart_of_node(&chart_xml).or_else(|| look.as_ref().filter(|l| !l.groups.is_empty()).map(|_| SChart::default()));
         if let Some(mut chart) = plain {
             chart.look = look;
             let mut sh = SShape { x: b[0], y: b[1], w: b[2], h: b[3], chart: Some(chart), ..Default::default() };
+            if let Some(p) = back {
+                p.put(&mut sh);
+            }
             sh.alt_text = alt_of(n);
             out.push(sh);
         }
-    }
-
-    pub(super) fn table_style(&mut self, tbl: &Node, th: &ThemeInfo) -> Option<TblStyle> {
-        let pr = tbl.child("a:tblPr")?;
-        let lst = self.xml(Some("ppt/tableStyles.xml"));
-        let id = pr.child("a:tableStyleId").map(|n| n.text.trim().to_string()).filter(|s| !s.is_empty())?;
-        let st = lst.as_ref()?.kids("a:tblStyle").find(|s| s.attr("styleId") == Some(id.as_str()))?;
-        let mut parts: HashMap<String, i32> = HashMap::new();
-        for p in &st.children {
-            if let Some(f) = p.child("a:tcStyle").and_then(|t| t.child("a:fill")) {
-                if let Some(c) = fill_color_of(Some(f), th) {
-                    parts.insert(p.name.strip_prefix("a:").unwrap_or(&p.name).to_string(), c);
-                }
-            }
-        }
-        let flags: HashSet<String> = ["firstRow", "lastRow", "firstCol", "lastCol", "bandRow", "bandCol"]
-            .iter()
-            .filter(|f| matches!(pr.attr(f), Some("1" | "true")))
-            .map(|f| f.to_string())
-            .collect();
-        let bdr = st.child("a:wholeTbl").and_then(|w| w.child("a:tcStyle")).and_then(|t| t.child("a:tcBdr"));
-        let line = bdr
-            .and_then(|b| b.child("a:insideH").or_else(|| b.child("a:top")))
-            .and_then(|e| e.child("a:ln"))
-            .and_then(|ln| fill_color_of(Some(ln), th));
-        Some(TblStyle { parts, flags, line })
-    }
-}
-
-/// A table style from ppt/tableStyles.xml, turned on by the table's firstRow / bandRow / ... flags.
-pub(super) struct TblStyle {
-    pub(super) parts: HashMap<String, i32>,
-    pub(super) flags: HashSet<String>,
-    pub(super) line: Option<i32>,
-}
-impl TblStyle {
-    pub(super) fn fill(&self, r: usize, c: usize, n_rows: usize, n_cols: usize) -> Option<i32> {
-        let on = |f: &str| self.flags.contains(f);
-        let mut out = self.parts.get("wholeTbl").copied();
-        if on("bandCol") {
-            let k = c as i32 - if on("firstCol") { 1 } else { 0 };
-            if k >= 0 {
-                if let Some(v) = self.parts.get(if k % 2 == 0 { "band1V" } else { "band2V" }) {
-                    out = Some(*v);
-                }
-            }
-        }
-        if on("bandRow") {
-            let k = r as i32 - if on("firstRow") { 1 } else { 0 };
-            if k >= 0 {
-                if let Some(v) = self.parts.get(if k % 2 == 0 { "band1H" } else { "band2H" }) {
-                    out = Some(*v);
-                }
-            }
-        }
-        if on("lastCol") && c + 1 == n_cols {
-            if let Some(v) = self.parts.get("lastCol") {
-                out = Some(*v);
-            }
-        }
-        if on("firstCol") && c == 0 {
-            if let Some(v) = self.parts.get("firstCol") {
-                out = Some(*v);
-            }
-        }
-        if on("lastRow") && r + 1 == n_rows {
-            if let Some(v) = self.parts.get("lastRow") {
-                out = Some(*v);
-            }
-        }
-        if on("firstRow") && r == 0 {
-            if let Some(v) = self.parts.get("firstRow") {
-                out = Some(*v);
-            }
-        }
-        out
     }
 }
 
@@ -602,11 +528,12 @@ pub(super) fn fill_of_holder(holder: &Node, th: &ThemeInfo) -> Option<Fill> {
             sp.add(c.clone());
         }
     }
-    style::fill_with(&sp, &th.color_scheme())
+    style::fill_with(&mapped(&sp, th), &th.color_scheme())
 }
 
 impl<'a> Reader<'a> {
-    pub(super) fn shape(&mut self, sp: &Node, c: &Ctx, xf: Xf, out: &mut Vec<SShape>) {
+    /// `sp_pr` is the p:spPr of the shape with what its style takes from the theme.
+    pub(super) fn shape(&mut self, sp: &Node, sp_pr: Option<&Node>, c: &Ctx, xf: Xf, out: &mut Vec<SShape>) {
         let b = match self.box_of(&c.chain, xf, false) {
             Some(b) => b,
             None if c.is_ph => {
@@ -618,7 +545,6 @@ impl<'a> Reader<'a> {
             }
             None => return,
         };
-        let sp_pr = sp.child("p:spPr");
         let style = c.style_node.as_ref();
         let fill = if has_fill_spec(sp_pr) {
             fill_color_of(sp_pr, &c.th)
@@ -649,6 +575,11 @@ impl<'a> Reader<'a> {
             .and_then(|s| s.child("a:fontRef"))
             .and_then(|f| f.children.first())
             .and_then(|e| color_el(e, &c.th, None));
+        let font_ref = style.and_then(|s| s.child("a:fontRef")).and_then(|f| f.attr("idx")).and_then(|i| match i {
+            "major" => c.th.fonts[0].clone(),
+            "minor" => c.th.fonts[1].clone(),
+            _ => None,
+        });
         let geom = geom_of(sp_pr);
         let xfo = sp_pr.and_then(|p| p.child("a:xfrm"));
 
@@ -666,244 +597,32 @@ impl<'a> Reader<'a> {
                     "t".into()
                 }
             });
-        let font_scale = bodies
-            .iter()
-            .find_map(|b| {
-                b.child("a:bodyPr")
-                    .and_then(|p| p.child("a:normAutofit"))
-                    .and_then(|n| attr_f(n, "fontScale"))
-            })
-            // PowerPoint shrinks text to 1 to 100 %. A scale of 0, a negative one or one that is not a number is a
-            // damaged file: the text keeps its own size (before: size 0, then the 18 pt fallback for every line).
-            .map_or(1.0, |v| {
-                let f = v / 100000.0;
-                if f.is_finite() && f > 0.0 { f.clamp(0.01, 1.0) } else { 1.0 }
-            });
-        let mut lines: Vec<SLine> = Vec::new();
-        let mut counters = [0i32; 10];
-        let paras: Vec<&Node> = sp.child("p:txBody").map_or(Vec::new(), |b| b.kids("a:p").collect());
-        for (para_idx, p) in paras.iter().enumerate() {
-            let runs: Vec<&Node> = p.children.iter().filter(|r| r.name == "a:r" || r.name == "a:fld").collect();
-            let mut text = String::new();
-            for r in &p.children {
-                match r.name.as_str() {
-                    "a:r" | "a:fld" => text.push_str(r.child("a:t").map_or("", |t| t.text.as_str())),
-                    "a:br" => text.push('\n'),
-                    _ => {}
-                }
-            }
-            let p_pr = p.child("a:pPr");
-            let lvl = p_pr.and_then(|n| attr_i(n, "lvl")).unwrap_or(0).clamp(0, 8);
-            let blank = text.trim().is_empty();
-            if blank && (!self.exact || c.artwork) {
-                for x in &mut counters[(lvl as usize + 1)..] {
-                    *x = 0;
-                }
-                continue;
-            }
-            let lp = format!("a:lvl{}pPr", lvl + 1);
-            // pChain: the paragraph's own pPr, each body's list style for this level, the master text style.
-            let mut p_chain: Vec<&Node> = Vec::new();
-            if let Some(p_pr) = p_pr {
-                p_chain.push(p_pr);
-            }
-            for body in &bodies {
-                if let Some(n) = body.child("a:lstStyle").and_then(|l| l.child(&lp)) {
-                    p_chain.push(n);
-                }
-            }
-            let shape_chain_len = p_chain.len();
-            if let Some(n) = c.tx_style.as_ref().and_then(|t| t.child(&lp)) {
-                p_chain.push(n);
-            }
-            let r_pr = runs.first().map_or_else(|| p.child("a:endParaRPr"), |r| r.child("a:rPr"));
-            let defs: Vec<&Node> = p_chain.iter().filter_map(|n| n.child("a:defRPr")).collect();
-            let attr_of = |r_pr: Option<&Node>, a: &str| -> Option<String> {
-                r_pr.and_then(|r| r.attr(a)).or_else(|| defs.iter().find_map(|d| d.attr(a))).map(Into::into)
-            };
-            let size_of = |r_pr: Option<&Node>| (attr_of(r_pr, "sz").and_then(|v| v.parse::<f32>().ok()).map_or(if c.is_title { 44.0 } else { 18.0 }, |v| v / 100.0)) * font_scale;
-            let size = size_of(r_pr);
-            // Precedence: the run, the shape's own list styles, the shape style's font colour, then the
-            // master text styles.
-            let shape_defs: Vec<&Node> = p_chain[..shape_chain_len].iter().filter_map(|n| n.child("a:defRPr")).collect();
-            let color_of = |r_pr: Option<&Node>| r_pr
-                .and_then(|r| fill_color_of(Some(r), &c.th))
-                .or_else(|| shape_defs.iter().find_map(|d| fill_color_of(Some(d), &c.th)))
-                .or(font_ref_color)
-                .or_else(|| {
-                    c.tx_style
-                        .as_ref()
-                        .and_then(|t| t.child(&lp))
-                        .and_then(|n| n.child("a:defRPr"))
-                        .and_then(|d| fill_color_of(Some(d), &c.th))
-                })
-                .or_else(|| {
-                    if c.is_ph {
-                        c.th.scheme.get(c.th.map.get("tx1").map_or("dk1", |s| s.as_str())).copied()
-                    } else {
-                        None
-                    }
-                });
-            let algn = p_chain.iter().find_map(|n| n.attr("algn"));
-            // Bullets: the nearest level that says anything decides (buNone switches them off).
-            let bu = p_chain.iter().find(|n| {
-                n.child("a:buNone").is_some() || n.child("a:buChar").is_some() || n.child("a:buAutoNum").is_some()
-            });
-            let list = bu.map_or(0, |b| if b.child("a:buChar").is_some() { 1 } else if b.child("a:buAutoNum").is_some() { 2 } else { 0 });
-            // An empty paragraph shows none.
-            let bu = bu.filter(|_| !blank);
-            let mut bullet = false;
-            let mut ch = "•".to_string();
-            let mut prefix = String::new();
-            if let Some(bu_char) = bu.and_then(|b| b.child("a:buChar")) {
-                bullet = true;
-                ch = bu_char.attr("char").map(map_bullet).unwrap_or_else(|| "•".into());
-            } else if let Some(auto) = bu.and_then(|b| b.child("a:buAutoNum")) {
-                counters[lvl as usize] += 1;
-                for x in &mut counters[(lvl as usize + 1)..] {
-                    *x = 0;
-                }
-                prefix = format!("{} ", auto_num(auto.attr("type").unwrap_or("arabicPeriod"), counters[lvl as usize]));
-            }
-            if bu.is_none_or(|b| b.child("a:buAutoNum").is_none()) {
-                for x in &mut counters[(lvl as usize)..] {
-                    *x = 0;
-                }
-            }
-            let font_of = |r_pr: Option<&Node>| r_pr
-                .and_then(|r| r.child("a:latin"))
-                .or_else(|| defs.iter().find_map(|d| d.child("a:latin")))
-                .and_then(|l| l.attr("typeface"))
-                .filter(|t| !t.starts_with('+'))
-                .map(|s| s.to_string());
-            // Space before / after: points (spcPts, 1/100 pt) or a share of the font size (spcPct); -1 when no level says.
-            let para_space = |name: &str| -> f32 {
-                p_chain
-                    .iter()
-                    .find_map(|n| n.child(name))
-                    .and_then(|sp| {
-                        if let Some(v) = sp.child("a:spcPts").and_then(|v| attr_f(v, "val")) {
-                            Some(v / 100.0)
-                        } else {
-                            sp.child("a:spcPct").and_then(|v| attr_f(v, "val")).map(|v| v / 100000.0 * size)
-                        }
-                    })
-                    .filter(|v| v.is_finite())
-                    .map_or(-1.0, |v| v.clamp(0.0, 1000.0))
-            };
-            let spacing = p_chain
-                .iter()
-                .find_map(|n| {
-                    n.child("a:lnSpc")
-                        .and_then(|l| l.child("a:spcPct"))
-                        .and_then(|s| attr_f(s, "val"))
-                })
-                .map_or(1.0, |v| v / 100000.0);
-            // A field (slide number, date) is kept, not typed over; artwork lines are not editable.
-            let ref_id = if c.artwork || p.child("a:fld").is_some() {
-                None
-            } else if let Some(refs) = self.refs.as_deref_mut() {
-                let (shape_id, occ) = self.ptr_map.get(&(sp as *const Node as usize)).copied().unwrap_or((None, 0));
-                Some(refs.assign(RefLoc { slide_key: self.cur_slide.clone(), shape_id, occ, para: para_idx }))
-            } else {
-                None
-            };
-            let look = |r_pr: Option<&Node>, end: usize| SRun {
-                end,
-                size_pt: size_of(r_pr),
-                bold: attr_of(r_pr, "b").as_deref() == Some("1"),
-                italic: attr_of(r_pr, "i").as_deref() == Some("1"),
-                underline: attr_of(r_pr, "u").is_some_and(|u| u != "none"),
-                color: color_of(r_pr),
-                font: font_of(r_pr),
-            };
-            let first = look(r_pr, 0);
-            let mut parts: Vec<SRun> = Vec::new();
-            let mut end = 0;
-            for r in &p.children {
-                match r.name.as_str() {
-                    "a:r" | "a:fld" => {
-                        let n = r.child("a:t").map_or(0, |t| t.text.len());
-                        end += n;
-                        let l = look(r.child("a:rPr"), end);
-                        match parts.last_mut() {
-                            Some(last) if (SRun { end, ..last.clone() }) == l => last.end = end,
-                            _ if n > 0 => parts.push(l),
-                            _ => {}
-                        }
-                    }
-                    "a:br" => {
-                        end += 1;
-                        if let Some(l) = parts.last_mut() {
-                            l.end = end;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if parts.len() < 2 {
-                parts.clear();
-            }
-            lines.push(SLine {
-                runs: parts,
-                list,
-                text: format!("{prefix}{text}"),
-                size_pt: size,
-                bold: first.bold,
-                bullet,
-                color: first.color,
-                ref_id,
-                italic: first.italic,
-                align: match algn {
-                    Some("ctr") => 1,
-                    Some("r") => 2,
-                    Some("l" | "just" | "dist") => 0,
-                    _ => -1,
-                },
-                level: lvl,
-                bullet_char: ch,
-                underline: first.underline,
-                prefix,
-                font: first.font,
-                spacing: spacing.clamp(0.5, 3.0),
-                space_before: para_space("a:spcBef"),
-                space_after: para_space("a:spcAft"),
-            });
-        }
+        let (scale, less) = Self::fit_of(&bodies);
+        let default = if c.is_ph { None } else { self.default_text() };
+        let from = TextFrom {
+            th: &c.th,
+            styles: c.tx_style.iter().chain(&default).collect(),
+            is_title: c.is_title,
+            is_ph: c.is_ph,
+            artwork: c.artwork,
+            color: font_ref_color,
+            font: font_ref,
+            bold: None,
+            italic: None,
+            scale,
+            less,
+            // The bodies are the ones of the chain, each with its part.
+            parts: &c.chain.iter().zip(&c.parts).filter(|x| x.0.child("p:txBody").is_some()).map(|x| x.1.clone()).chain(c.parts.last().cloned()).collect::<Vec<_>>(),
+            bodies: if sp.child("p:txBody").is_some() { bodies.clone() } else { Vec::new() },
+        };
+        let lines = self.paras(&from, Some(sp));
         let pic_fill = self.pic_fill.take();
         // A shape of a Word drawing has its text elsewhere, and says so in its description.
         let words = sp.child("p:nvSpPr").and_then(|n| n.child("p:cNvPr")).and_then(|n| n.attr("descr")).is_some_and(|d| d.starts_with('\u{1}'));
         if lines.is_empty() && fill.is_none() && line.is_none() && pic_fill.is_none() && !words {
             return;
         }
-        // How the text sits in the box (the first bodyPr up the placeholder chain that says).
-        let body_attr = |k: &str| bodies.iter().find_map(|b| b.child("a:bodyPr").and_then(|p| attr_f(p, k)));
-        let text_fit = bodies
-            .iter()
-            .find_map(|b| {
-                let p = b.child("a:bodyPr")?;
-                if p.child("a:normAutofit").is_some() {
-                    Some(1)
-                } else if p.child("a:spAutoFit").is_some() {
-                    Some(2)
-                } else if p.child("a:noAutofit").is_some() {
-                    Some(0)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-        let insets = vec![
-            body_attr("lIns").unwrap_or(91440.0) / EMU,
-            body_attr("tIns").unwrap_or(45720.0) / EMU,
-            body_attr("rIns").unwrap_or(91440.0) / EMU,
-            body_attr("bIns").unwrap_or(45720.0) / EMU,
-        ];
-        let wrap = bodies.iter().find_map(|b| b.child("a:bodyPr").and_then(|p| p.attr("wrap"))) != Some("none");
         let mut sh = SShape {
-            text_fit,
-            insets,
-            wrap,
             x: b[0],
             y: b[1],
             w: b[2],
@@ -922,28 +641,41 @@ impl<'a> Reader<'a> {
             look: look_of(sp_pr, &c.th, line),
             ..Default::default()
         };
+        Self::body_of(&mut sh, &bodies);
+        // The text of a SmartArt shape has a place of its own.
+        if let Some(t) = sp.child("p:txXfrm") {
+            let v = |n: &str, a: &str| t.child(n).and_then(|n| attr_f(n, a));
+            if let (Some(x), Some(y), Some(w), Some(h), true) = (v("a:off", "x"), v("a:off", "y"), v("a:ext", "cx"), v("a:ext", "cy"), b[2] > 0.0 && b[3] > 0.0) {
+                let (bw, bh) = (b[2] * self.w_e, b[3] * self.h_e);
+                sh.text_box = Some([(xf.x(x) - b[0] * self.w_e) / bw, (xf.y(y) - b[1] * self.h_e) / bh, w * xf.sx / bw, h * xf.sy / bh]);
+            }
+            sh.text_turn += attr_f(t, "rot").unwrap_or(0.0) / 60_000.0;
+        }
         sh.flip_h = xfo.is_some_and(|x| x.attr("flipH") == Some("1"));
         sh.flip_v = xfo.is_some_and(|x| x.attr("flipV") == Some("1"));
-        sh.adj = sp_pr
-            .and_then(|p| p.child("a:prstGeom"))
-            .and_then(|g| g.child("a:avLst"))
-            .map_or(Vec::new(), |av| {
-                av.kids("a:gd")
-                    .filter_map(|gd| gd.attr("fmla").and_then(|f| f.strip_prefix("val ")).and_then(|v| v.trim().parse().ok()))
-                    .collect()
-            });
+        sh.adj = adjust_values(sp_pr);
         sh.head = line_end(ln.and_then(|l| l.child("a:headEnd")));
         sh.tail = line_end(ln.and_then(|l| l.child("a:tailEnd")));
         sh.line_w = ln.and_then(|l| attr_f(l, "w")).unwrap_or(0.0) / EMU;
         sh.alt_text = alt_of(sp);
         sh.connector = connector_of_node(sp);
-        if let Some((pic, crop, opacity)) = pic_fill {
-            sh.image = Some(pic);
-            sh.crop = crop;
-            sh.opacity = opacity;
+        if let Some(p) = pic_fill {
+            p.put(&mut sh);
         }
         out.push(sh);
     }
+}
+
+/// Whether an object is switched off in the file.
+fn is_hidden(n: &Node) -> bool {
+    let nv = n.children.iter().find(|c| c.name.starts_with("p:nv"));
+    nv.and_then(|v| v.child("p:cNvPr")).is_some_and(|p| matches!(p.attr("hidden"), Some("1" | "true")))
+}
+
+/// The adjust values of a preset shape, in the order of the file.
+fn adjust_values(sp_pr: Option<&Node>) -> Vec<f32> {
+    let av = sp_pr.and_then(|p| p.child("a:prstGeom")).and_then(|g| g.child("a:avLst"));
+    av.map_or(Vec::new(), |av| av.kids("a:gd").filter_map(|gd| gd.attr("fmla").and_then(|f| f.strip_prefix("val ")).and_then(|v| v.trim().parse().ok())).collect())
 }
 
 /// The full look of a shape (gradient, transparency, outline width / dash / ends, shadow), read in Rust;
@@ -959,7 +691,7 @@ pub(super) fn look_of(sp_pr: Option<&Node>, th: &ThemeInfo, line: Option<i32>) -
     if !rich {
         return None;
     }
-    let mut s = style::style_from_sppr_with(node_xml(sp_pr).as_bytes(), &th.color_scheme());
+    let mut s = style::style_from_sppr_with(node_xml(&mapped(sp_pr, th)).as_bytes(), &th.color_scheme());
     if let (Some(l), Some(ln)) = (&mut s.line, ln) {
         if !has_fill_spec(Some(ln)) {
             l.color = line.map(|c| c as u32);

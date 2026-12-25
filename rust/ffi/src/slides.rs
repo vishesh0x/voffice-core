@@ -173,7 +173,7 @@ pub(crate) fn fill_in(f: &SlideFill) -> st::Fill {
     match f.kind {
         1 => st::Fill::Solid(f.color as u32),
         2 => st::Fill::Linear { angle_deg: f.angle_deg, stops: stops_in(&f.stops) },
-        3 => st::Fill::Radial { stops: stops_in(&f.stops) },
+        3 => st::Fill::Radial { stops: stops_in(&f.stops), center: (0.5, 0.5) },
         4 => st::Fill::Picture { rel_id: f.rel_id.clone(), tile: f.tile },
         _ => st::Fill::None,
     }
@@ -192,7 +192,7 @@ pub(crate) fn fill_out(f: st::Fill) -> SlideFill {
             o.angle_deg = angle_deg;
             o.stops = stops_out(stops)
         }
-        st::Fill::Radial { stops } => {
+        st::Fill::Radial { stops, .. } => {
             o.kind = 3;
             o.stops = stops_out(stops)
         }

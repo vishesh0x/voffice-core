@@ -39,6 +39,14 @@ pub fn radial_radius(w: f32, h: f32) -> f32 {
     ((w as f64).hypot(h as f64) / 2.0).max(0.5) as f32
 }
 
+/// Middle and radius of a radial gradient whose middle is a share of a `w` x `h` box: the last stop reaches the farthest
+/// corner.
+pub fn radial(center: (f32, f32), w: f32, h: f32) -> (f32, f32, f32) {
+    let (x, y) = (center.0 * w, center.1 * h);
+    let r = f64::from(x.max(w - x)).hypot(f64::from(y.max(h - y)));
+    (x, y, r.max(0.5) as f32)
+}
+
 /// Outline widths in points the shape editor offers (PowerPoint's list).
 pub const LINE_WIDTHS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0];
 

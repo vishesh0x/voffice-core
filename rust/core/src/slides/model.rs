@@ -7,10 +7,11 @@
 //! names its paragraph inside the editor (the Kotlin `SLine.ref` node) so text edits land in the right place.
 
 use super::fx::{Anim, Transition};
-use super::style::{Fill, ShapeStyle};
+use super::style::{Fill, Line as Edge, ShapeStyle};
 use super::theme::Theme;
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
+use std::sync::Arc;
 
 /// Package entries in file order (the Kotlin `LinkedHashMap<String, ByteArray>`).
 pub type Entries = Vec<(String, Vec<u8>)>;
@@ -58,6 +59,57 @@ pub struct SRun {
     pub underline: bool,
     pub color: Option<i32>,
     pub font: Option<String>,
+    /// 0 as written, 1 small capitals, 2 capitals.
+    pub caps: u8,
+    /// How far the part is raised (above 0) or lowered (below 0), in percent of its size.
+    pub rise: i8,
+    pub strike: bool,
+    /// More space between the letters, in points.
+    pub letter_pt: f32,
+    /// The colour behind the letters.
+    pub back: Option<i32>,
+}
+
+impl SRun {
+    /// Whether the part has a look that the fields of an [`SLine`] cannot say.
+    pub fn special(&self) -> bool {
+        self.caps != 0 || self.rise != 0 || self.strike || self.letter_pt != 0.0 || self.back.is_some()
+    }
+}
+
+/// The marks and measures of a paragraph as its file says them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SPara {
+    /// Space at the start side of the text in points, and how much further in (above 0) or out the first line starts. A mark
+    /// stands at the start of the first line.
+    pub margin: f32,
+    pub indent: f32,
+    /// Space at the end side in points.
+    pub end_margin: f32,
+    /// The paragraph runs from right to left.
+    pub rtl: bool,
+    /// The height of each line in points; 0: from the font and [`SLine::spacing`].
+    pub line_pt: f32,
+    /// Font and colour of the mark or number; None: as the text.
+    pub mark_font: Option<String>,
+    pub mark_color: Option<i32>,
+    /// Size of the mark: above 0 a share of the text, below 0 points, 0 as the text.
+    pub mark_size: f32,
+    /// The picture that stands as the mark.
+    pub mark_pic: Option<Arc<Picture>>,
+    /// The words reach both sides of the column.
+    pub justify: bool,
+    /// Tab stops: place in points and kind (0 left, 1 centre, 2 right, 3 decimal).
+    pub tabs: Vec<(f32, u8)>,
+    /// The distance of the other tab stops in points; 0: not known.
+    pub tab_step: f32,
+}
+
+impl SPara {
+    /// Whether all measures are numbers that can be drawn.
+    fn sane(&self) -> bool {
+        [self.margin, self.indent, self.end_margin, self.line_pt, self.mark_size, self.tab_step].iter().chain(self.tabs.iter().map(|t| &t.0)).all(|v| v.is_finite())
+    }
 }
 
 /// An object on the clipboard, with all that it needs from its package.
@@ -109,6 +161,8 @@ pub struct SLine {
     pub runs: Vec<SRun>,
     /// 0 no list, 1 bullets, 2 numbers. An empty list item has a kind here but shows no bullet or number.
     pub list: i32,
+    /// The measures of the file. None: the app places the line by its level.
+    pub para: Option<Box<SPara>>,
 }
 
 impl Default for SLine {
@@ -132,6 +186,7 @@ impl Default for SLine {
             space_after: -1.0,
             runs: Vec::new(),
             list: 0,
+            para: None,
         }
     }
 }
@@ -147,7 +202,7 @@ impl SLine {
     /// The words cut where the look changes, for a writer. A line break is a part of its own ("\n").
     pub fn parts(&self) -> Vec<(&str, SRun)> {
         let words = self.words();
-        let whole = [SRun { end: words.len(), size_pt: self.size_pt, bold: self.bold, italic: self.italic, underline: self.underline, color: self.color, font: self.font.clone() }];
+        let whole = [SRun { end: words.len(), size_pt: self.size_pt, bold: self.bold, italic: self.italic, underline: self.underline, color: self.color, font: self.font.clone(), ..Default::default() }];
         let mut out = Vec::new();
         let mut at = 0;
         for r in if self.runs.is_empty() { &whole[..] } else { &self.runs[..] } {
@@ -268,6 +323,116 @@ pub struct SShape {
     pub insets: Vec<f32>,
     /// Text wraps at the box's width (bodyPr wrap="square"); false: one line per paragraph (wrap="none").
     pub wrap: bool,
+    /// How far the text is turned in its shape, clockwise in degrees (vertical text is 90 or 270).
+    pub text_turn: f32,
+    /// Columns of the text and the space between them in points; 0 or 1: one column.
+    pub columns: (i32, f32),
+    /// The place of the text as shares of the shape (left, top, width, height), when it is not the shape's own.
+    pub text_box: Option<[f32; 4]>,
+    /// The picture repeats over the shape.
+    pub tile: Option<STile>,
+    /// How the colours of the picture change.
+    pub recolor: Vec<Recolor>,
+    /// The table with its sizes, cells and lines, as it is drawn; `table` has the plain words.
+    pub grid: Option<Arc<STable>>,
+    /// The text as a block stands in the middle of the width (its lines keep their side).
+    pub block_center: bool,
+}
+
+/// A picture that repeats.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct STile {
+    /// Size of one copy in points.
+    pub w: f32,
+    pub h: f32,
+    /// Where the first copy starts, in points from the corner or the middle that `align` names (0 left or top, 1 middle,
+    /// 2 right or bottom, for each direction).
+    pub dx: f32,
+    pub dy: f32,
+    pub align: (u8, u8),
+    /// Every second copy is mirrored, left to right and top to bottom.
+    pub flip: (bool, bool),
+}
+
+/// A change of the colours of a picture, in the order of the file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Recolor {
+    Gray,
+    /// Black and white, with the limit between them (0 to 1).
+    BlackWhite(f32),
+    /// More light and more contrast, -1 to 1 each.
+    Light(f32, f32),
+    /// Dark parts take the first colour and light ones the second.
+    Duo(u32, u32),
+    /// One colour becomes another.
+    Swap(u32, u32),
+}
+
+impl Recolor {
+    /// Changes one pixel: red, green, blue, alpha (not multiplied).
+    pub fn on(&self, p: [u8; 4]) -> [u8; 4] {
+        let f = p.map(|v| f32::from(v) / 255.0);
+        let gray = 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
+        let put = |r: f32, g: f32, b: f32| [r, g, b, f[3]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let parts = |c: u32| [16, 8, 0].map(|s| ((c >> s) & 255) as f32 / 255.0);
+        match *self {
+            Recolor::Gray => put(gray, gray, gray),
+            Recolor::BlackWhite(at) => {
+                let v = f32::from(gray >= at);
+                put(v, v, v)
+            }
+            Recolor::Light(bright, contrast) => {
+                let k = if contrast >= 0.0 { 1.0 / (1.0 - contrast.min(0.99)) } else { 1.0 + contrast.max(-1.0) };
+                let go = |v: f32| (v - 0.5) * k + 0.5 + bright;
+                put(go(f[0]), go(f[1]), go(f[2]))
+            }
+            Recolor::Duo(dark, light) => {
+                let (d, l) = (parts(dark), parts(light));
+                let go = |i: usize| d[i] + (l[i] - d[i]) * gray;
+                put(go(0), go(1), go(2))
+            }
+            Recolor::Swap(from, to) => {
+                let c = parts(from);
+                if (0..3).all(|i| (c[i] - f[i]).abs() < 0.03) {
+                    let t = parts(to);
+                    [t[0], t[1], t[2], ((to >> 24) & 255) as f32 / 255.0 * f[3]].map(|v| (v * 255.0).round() as u8)
+                } else {
+                    p
+                }
+            }
+        }
+    }
+}
+
+/// A table of a slide as its file says it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct STable {
+    /// Widths of the columns and least heights of the rows, in points.
+    pub cols: Vec<f32>,
+    pub rows: Vec<f32>,
+    /// The cells of each row, one for each column.
+    pub cells: Vec<Vec<SCell>>,
+    /// The columns run from right to left.
+    pub rtl: bool,
+    /// The fill behind all cells.
+    pub back: Option<Fill>,
+}
+
+/// A cell of an [`STable`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SCell {
+    pub lines: Vec<SLine>,
+    pub fill: Option<Fill>,
+    pub image: Option<Picture>,
+    /// Lines at the left, right, top and bottom; None: no line.
+    pub edges: [Option<Edge>; 4],
+    /// Space between the lines and the text: left, top, right, bottom, in points.
+    pub insets: [f32; 4],
+    /// 0 top, 1 middle, 2 bottom.
+    pub anchor: i32,
+    pub text_turn: f32,
+    /// Columns and rows that the cell covers. A covered cell has (0, 0).
+    pub span: (usize, usize),
 }
 
 impl Default for SShape {
@@ -308,6 +473,13 @@ impl Default for SShape {
             text_fit: -1,
             insets: Vec::new(),
             wrap: true,
+            text_turn: 0.0,
+            columns: (0, 0.0),
+            text_box: None,
+            tile: None,
+            recolor: Vec::new(),
+            grid: None,
+            block_center: false,
         }
     }
 }
@@ -603,7 +775,7 @@ pub trait DeckEditor {
 pub fn fill_color(f: &Fill) -> Option<i32> {
     match f {
         Fill::Solid(c) => Some(*c as i32),
-        Fill::Linear { stops, .. } | Fill::Radial { stops } => stops.first().map(|s| s.1 as i32),
+        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } => stops.first().map(|s| s.1 as i32),
         _ => None,
     }
 }
@@ -904,6 +1076,19 @@ fn clean_crop(c: Option<SCrop>) -> Option<SCrop> {
     Some(c)
 }
 
+fn sanitize_line(l: &mut SLine) {
+    // Font sizes PowerPoint allows: 1 to 4000 pt. No size or a nonsense one: the usual body size.
+    l.size_pt = if !l.size_pt.is_finite() || l.size_pt <= 0.0 { 18.0 } else { l.size_pt.clamp(1.0, 4000.0) };
+    l.spacing = if !l.spacing.is_finite() || l.spacing <= 0.0 { 1.0 } else { l.spacing.clamp(0.1, 10.0) };
+    l.level = l.level.clamp(0, 8);
+    for r in &mut l.runs {
+        r.size_pt = if !r.size_pt.is_finite() || r.size_pt <= 0.0 { l.size_pt } else { r.size_pt.clamp(1.0, 4000.0) };
+    }
+    if let Some(p) = l.para.as_mut().filter(|p| !p.sane()) {
+        *p = Default::default();
+    }
+}
+
 fn sanitize_shape(sh: &mut SShape) {
     sh.opacity = if sh.opacity.is_finite() { sh.opacity.clamp(0.0, 1.0) } else { 1.0 };
     if sh.insets.len() != 4 || sh.insets.iter().any(|v| !v.is_finite()) {
@@ -923,13 +1108,25 @@ fn sanitize_shape(sh: &mut SShape) {
     if sh.adj.iter().any(|a| !a.is_finite()) {
         sh.adj.clear();
     }
-    for l in &mut sh.lines {
-        // Font sizes PowerPoint allows: 1 to 4000 pt. No size or a nonsense one: the usual body size.
-        l.size_pt = if !l.size_pt.is_finite() || l.size_pt <= 0.0 { 18.0 } else { l.size_pt.clamp(1.0, 4000.0) };
-        l.spacing = if !l.spacing.is_finite() || l.spacing <= 0.0 { 1.0 } else { l.spacing.clamp(0.1, 10.0) };
-        l.level = l.level.clamp(0, 8);
-        for r in &mut l.runs {
-            r.size_pt = if !r.size_pt.is_finite() || r.size_pt <= 0.0 { l.size_pt } else { r.size_pt.clamp(1.0, 4000.0) };
+    sh.lines.iter_mut().for_each(sanitize_line);
+    sh.text_turn = angle(sh.text_turn);
+    sh.columns = (sh.columns.0.clamp(0, 16), if sh.columns.1.is_finite() { sh.columns.1.clamp(0.0, 1000.0) } else { 0.0 });
+    sh.text_box = sh.text_box.filter(|b| b.iter().all(|v| v.is_finite() && v.abs() < 1000.0));
+    sh.tile = sh.tile.filter(|t| [t.w, t.h, t.dx, t.dy].iter().all(|v| v.is_finite()) && t.w >= 0.5 && t.h >= 0.5);
+    if let Some(g) = &mut sh.grid {
+        let bad = |v: &f32| !v.is_finite() || *v < 0.0;
+        let wrong = g.cols.iter().chain(&g.rows).any(bad) || g.cells.iter().flatten().any(|c| c.insets.iter().any(bad) || !c.text_turn.is_finite());
+        // Tables are large, so only a damaged one is copied.
+        if wrong {
+            let g = Arc::make_mut(g);
+            g.cols.iter_mut().chain(&mut g.rows).filter(|v| bad(v)).for_each(|v| *v = 0.0);
+            for c in g.cells.iter_mut().flatten() {
+                c.insets.iter_mut().filter(|v| bad(v)).for_each(|v| *v = 0.0);
+                c.text_turn = angle(c.text_turn);
+            }
+        }
+        if g.cells.iter().flatten().flat_map(|c| &c.lines).any(|l| !l.size_pt.is_finite() || l.size_pt <= 0.0 || !l.spacing.is_finite() || l.para.as_ref().is_some_and(|p| !p.sane())) {
+            Arc::make_mut(g).cells.iter_mut().flatten().flat_map(|c| &mut c.lines).for_each(sanitize_line);
         }
     }
     if let Some(t) = &mut sh.table {

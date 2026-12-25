@@ -2373,7 +2373,7 @@ fn equation_xml(n: &Node) -> Option<String> {
 
 /// Office Math as plain text: runs in order, fractions as a/b, scripts with ^ and _, roots with √,
 /// delimiters kept, matrix rows separated by "; ". Property elements (m:*Pr) contribute nothing.
-pub(super) fn omml_text(n: &Node) -> String {
+pub(in crate::doc) fn omml_text(n: &Node) -> String {
     fn kids(n: &Node, depth: usize) -> String {
         n.children.iter().map(|c| node(c, depth + 1)).collect()
     }
