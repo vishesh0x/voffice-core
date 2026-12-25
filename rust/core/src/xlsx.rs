@@ -76,14 +76,23 @@ fn rich_text(n: Option<&Node>) -> String {
 /// The package's parts: read from the zip when asked, or all at once from their own headers when the list of parts at
 /// the end of the file is damaged.
 enum Pkg<'a> {
-    Zip(zip::ZipArchive<Cursor<&'a [u8]>>),
+    /// The archive, and the names of its parts as they are written in it by their usual form ([`usual`]).
+    Zip(zip::ZipArchive<Cursor<&'a [u8]>>, HashMap<String, String>),
     Salvaged(HashMap<String, Vec<u8>>),
+}
+
+/// The name of a part in small letters and without back slashes: some programs write "xl\workbook.xml" or "XL/Workbook.xml".
+fn usual(name: &str) -> String {
+    name.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase()
 }
 
 impl<'a> Pkg<'a> {
     fn open(bytes: &'a [u8]) -> Result<Self, String> {
         match zip::ZipArchive::new(Cursor::new(bytes)) {
-            Ok(z) => Ok(Pkg::Zip(z)),
+            Ok(z) => {
+                let names = z.file_names().filter_map(|n| n.ok()).map(|n| (usual(&n), n.to_string())).collect();
+                Ok(Pkg::Zip(z, names))
+            }
             Err(e) => {
                 let parts: HashMap<String, Vec<u8>> = crate::zip_salvage::salvage(bytes).into_iter().collect();
                 if parts.is_empty() { Err(e.to_string()) } else { Ok(Pkg::Salvaged(parts)) }
@@ -93,13 +102,14 @@ impl<'a> Pkg<'a> {
 
     fn get(&mut self, name: &str) -> Option<Vec<u8>> {
         match self {
-            Pkg::Zip(zip) => {
-                let f = zip.by_name(name).ok()?;
+            Pkg::Zip(zip, names) => {
+                let own = if zip.index_for_name(name).is_some() { name } else { names.get(&usual(name))? };
+                let f = zip.by_name(own).ok()?;
                 let mut v = Vec::new();
-                f.take(MAX_PART).read_to_end(&mut v).ok()?;
-                Some(v)
+                // Of a part with a bad checksum stays what could be read.
+                (f.take(MAX_PART).read_to_end(&mut v).is_ok() || !v.is_empty()).then_some(v)
             }
-            Pkg::Salvaged(parts) => parts.get(name).cloned(),
+            Pkg::Salvaged(parts) => parts.get(name).or_else(|| parts.iter().find(|p| usual(p.0) == usual(name)).map(|p| p.1)).cloned(),
         }
     }
 
@@ -135,6 +145,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         .xml("xl/sharedStrings.xml")
         .map(|x| x.all("si").iter().map(|si| rich_text(Some(si))).collect())
         .unwrap_or_default();
+    /// The letters that the cells of a workbook can hold together before long texts are cut.
+    const MAX_TEXTS: usize = 256 << 20;
+    let mut texts = 0usize;
     let xfs = read_styles(&mut pkg);
     let dxfs = read_dxfs(&mut pkg);
     // Defined names (named ranges / constants / LAMBDAs) of the workbook and of single sheets. The built-in
@@ -286,6 +299,10 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                         _ => match t {
                             Some("s") => {
                                 if let Some(text) = v.trim().parse::<usize>().ok().and_then(|i| shared.get(i)) {
+                                    // One long text in very many cells fills the memory. Excel has at most 32,767 letters in a cell.
+                                    const LONGEST: usize = 32_767;
+                                    texts += text.len();
+                                    let text = if texts > MAX_TEXTS && text.len() > LONGEST { &text[..(0..=LONGEST).rev().find(|k| text.is_char_boundary(*k)).unwrap_or(0)] } else { text };
                                     sh.set_text(r, col, text);
                                 }
                             }
