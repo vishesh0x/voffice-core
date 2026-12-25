@@ -4,7 +4,7 @@
 //! from fixed rules. Real files say more: indents of the style and of the list level, tab stops, exact line heights, lines and
 //! colours around a paragraph, space inside a cell. All of it is optional here: a paragraph without it keeps the old rules.
 
-use super::{lists, Image, Look, Para, PStyle};
+use super::{lists, numerals, Image, Look, Para, PStyle};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -77,6 +77,8 @@ pub struct ListLevel {
     pub color: i32,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    /// The numbers of the levels over this one show as 1, 2, 3 in its label.
+    pub legal: bool,
 }
 
 /// The levels of one list. Paragraphs of the same list share it.
@@ -266,23 +268,6 @@ pub fn place(p: &Para, look: &Look) -> Place {
     }
 }
 
-/// A number in one of Word's formats.
-pub fn number_text(format: &str, n: i32) -> String {
-    match format {
-        "lowerLetter" => lists::alpha(n),
-        "upperLetter" => lists::alpha(n).to_uppercase(),
-        "lowerRoman" => lists::roman(n.clamp(0, 9999)),
-        "upperRoman" => lists::roman(n.clamp(0, 9999)).to_uppercase(),
-        "decimalZero" => format!("{n:02}"),
-        "ordinal" => {
-            let end = match (n % 100, n % 10) { (11..=13, _) => "th", (_, 1) => "st", (_, 2) => "nd", (_, 3) => "rd", _ => "th" };
-            format!("{n}{end}")
-        }
-        "none" => String::new(),
-        _ => n.to_string(),
-    }
-}
-
 /// The numbers of the levels of its list at each paragraph that has a number or a bullet (0: that level has none yet).
 pub fn counts(ps: &[Para]) -> Vec<Option<[i32; lists::MAX as usize + 1]>> {
     let numbers = lists::numbers(ps);
@@ -298,7 +283,7 @@ pub fn counts(ps: &[Para]) -> Vec<Option<[i32; lists::MAX as usize + 1]>> {
             let l = shape.map_or(p.level.clamp(0, lists::MAX) as usize, |s| s.1);
             let c = known.entry(shape.map_or(0, |s| Arc::as_ptr(s.0) as usize)).or_insert([0; lists::MAX as usize + 1]);
             if let (Some((s, _)), false) = (shape, lists::is_list(p)) {
-                c[l] = if p.start > 0 { p.start } else if c[l] == 0 { s.levels[l].start } else { c[l] + 1 };
+                c[l] = if p.start != 0 { p.start.max(0) } else if c[l] == 0 { s.levels[l].start } else { c[l] + 1 };
             } else if p.style == PStyle::Number {
                 c[l] = numbers[i];
             }
@@ -306,6 +291,22 @@ pub fn counts(ps: &[Para]) -> Vec<Option<[i32; lists::MAX as usize + 1]>> {
             Some(*c)
         })
         .collect()
+}
+
+/// What [`counts`] gives by itself, for a reader that knows the number of each item.
+#[derive(Default)]
+pub(crate) struct States(std::collections::HashMap<usize, [i32; lists::MAX as usize + 1]>);
+
+impl States {
+    /// The number that a heading has to state (`Para::start`), because counting on gives another one. 0: none. To be called for
+    /// the items of the list too.
+    pub(crate) fn state(&mut self, shape: &Arc<ListShape>, level: usize, n: i32) -> i32 {
+        let c = self.0.entry(Arc::as_ptr(shape) as usize).or_default();
+        let by_itself = if c[level] == 0 { shape.levels[level].start } else { c[level] + 1 };
+        c[level] = n;
+        c.iter_mut().skip(level + 1).for_each(|v| *v = 0);
+        if by_itself == n { 0 } else { lists::stated(n) }
+    }
 }
 
 /// The definition of the list that numbers a paragraph, and its level in it.
@@ -324,7 +325,7 @@ pub fn labels(ps: &[Para], bullet: &dyn Fn(i32) -> String) -> Vec<String> {
                 return if p.style == PStyle::Number { lists::number(p.level, c[p.level.clamp(0, lists::MAX) as usize]) } else { bullet(p.level) };
             };
             let level = &shape.levels[l];
-            if level.format == "bullet" || p.style == PStyle::Bullet {
+            if level.format == "bullet" || (p.style == PStyle::Bullet && level.format != "none") {
                 return if level.text.is_empty() { bullet(l as i32) } else { level.text.clone() };
             }
             // Word writes "%1" for the number of the first level, and so on.
@@ -336,7 +337,9 @@ pub fn labels(ps: &[Para], bullet: &dyn Fn(i32) -> String) -> Vec<String> {
                         it.next();
                         let k = d as usize - 1;
                         if let (Some(v), Some(of)) = (c.get(k), shape.levels.get(k)) {
-                            out.push_str(&number_text(&of.format, if *v == 0 { of.start } else { *v }));
+                            // A legal number has only 1, 2, 3, also for the levels over it that count in letters.
+                            let format = if level.legal && of.format != "none" { "decimal" } else { &of.format };
+                            out.push_str(&numerals::text(format, if *v == 0 { of.start } else { *v }));
                         }
                     }
                     None => out.push(ch),

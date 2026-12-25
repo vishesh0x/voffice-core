@@ -2,7 +2,7 @@
 //! cells and headers ([`crate::doc::geo`]).
 use super::*;
 use crate::doc::geo::{self, Geo, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind, TablePlace};
-use crate::doc::Edge;
+use crate::doc::{numerals, Edge};
 use std::sync::Arc;
 
 pub(super) const LEVELS: usize = lists::MAX as usize + 1;
@@ -136,15 +136,7 @@ pub(super) fn list_of(n: &Node, chars: &dyn Fn(&str) -> Option<F>, faces: &HashM
         let f = l.attr("text:style-name").and_then(chars).unwrap_or_default();
         let own = l.child("style:text-properties");
         let num = l.attr("style:num-format").unwrap_or("");
-        let format = match num {
-            _ if bullet || l.name.ends_with("image") => "bullet",
-            "1" => "decimal",
-            "a" => "lowerLetter",
-            "A" => "upperLetter",
-            "i" => "lowerRoman",
-            "I" => "upperRoman",
-            _ => "none",
-        };
+        let format = if bullet || l.name.ends_with("image") { "bullet" } else { numerals::from_odf(num, l.attr("style:num-letter-sync") == Some("true")) };
         let text = if format == "bullet" {
             // Marks of symbol fonts have no letter in the font of the text.
             match l.attr("text:bullet-char").unwrap_or("\u{2022}") {
@@ -184,14 +176,27 @@ pub(super) fn list_of(n: &Node, chars: &dyn Fn(&str) -> Option<F>, faces: &HashM
             color: match own.map(|t| hex_color(t.attr("fo:color"))) { Some(c) if c != 0 => c, _ => f.color },
             bold: f.b.then_some(true),
             italic: f.i.then_some(true),
+            legal: false,
         };
+    }
+    // A level without a number leaves out its point too: 1.1 and not 1..1 for the third of three levels.
+    let empty: Vec<bool> = levels.iter().map(|l| l.format == "none").collect();
+    for (k, l) in levels.iter_mut().enumerate().filter(|(_, l)| !matches!(l.format.as_str(), "none" | "bullet")) {
+        for j in (0..k).filter(|j| empty[*j]) {
+            let name = format!("%{}", j + 1);
+            if let Some(at) = l.text.find(&name) {
+                let end = l.text[at + name.len()..].find('%').map_or(at + name.len(), |i| at + name.len() + i);
+                l.text.replace_range(at..end, "");
+            }
+        }
     }
     List { shape: Arc::new(ListShape { levels }), old }
 }
 
 /// The mark of a number as Word writes it: "%1.%2." for the numbers of the first two levels with points.
 fn number_mark(l: &Node, k: usize, format: &str) -> String {
-    if let Some(f) = l.attr("loext:num-list-format") {
+    // Only the text before and after the numbers shows where the level has none.
+    if let Some(f) = l.attr("loext:num-list-format").filter(|_| format != "none") {
         // "%1%.%2%." names the levels between two percent signs.
         let mut out = String::new();
         let mut rest = f;
@@ -200,9 +205,7 @@ fn number_mark(l: &Node, k: usize, format: &str) -> String {
             let t = &rest[i + 1..];
             match t.split_once('%').and_then(|(n, after)| Some((n.parse::<usize>().ok().filter(|n| (1..=LEVELS).contains(n))?, after))) {
                 Some((n, after)) => {
-                    if n < k || format != "none" {
-                        out.push_str(&format!("%{n}"));
-                    }
+                    out.push_str(&format!("%{n}"));
                     rest = after;
                 }
                 None => {
@@ -352,7 +355,7 @@ pub(super) struct Counting {
     /// The list that is being read.
     now: usize,
     /// What the model counts by itself for the headings of each list.
-    seen: HashMap<usize, [i32; LEVELS]>,
+    seen: geo::States,
 }
 
 /// The list item that is being read.
@@ -389,15 +392,6 @@ impl Counting {
         c[level] = own.unwrap_or(if c[level] == 0 { start } else { c[level] + 1 });
         c.iter_mut().skip(level + 1).for_each(|v| *v = 0);
         c[level]
-    }
-
-    /// The number that a heading has to state, because counting on gives another one (0: none).
-    pub(super) fn state(&mut self, shape: &Arc<ListShape>, level: usize, n: i32) -> i32 {
-        let c = self.seen.entry(Arc::as_ptr(shape) as usize).or_default();
-        let by_itself = if c[level] == 0 { shape.levels[level].start } else { c[level] + 1 };
-        c[level] = n;
-        c.iter_mut().skip(level + 1).for_each(|v| *v = 0);
-        if by_itself == n { 0 } else { n }
     }
 }
 
@@ -469,7 +463,7 @@ impl Reader<'_> {
         if first_here && number {
             let n = self.counting.next(level, l.start, self.item.start.take());
             if labelled {
-                p.start = if p.style == PStyle::Number { n } else { self.counting.state(&list.shape, level, n) };
+                p.start = if p.style == PStyle::Number { lists::stated(n) } else { self.counting.seen.state(&list.shape, level, n) };
             }
         }
         if labelled {
@@ -518,7 +512,7 @@ impl Reader<'_> {
         counts.iter_mut().skip(level + 1).for_each(|v| *v = 0);
         let n = counts[level];
         let mut g = p.geo.as_deref().cloned().unwrap_or_default();
-        p.start = self.counting.state(&list.shape, level, n);
+        p.start = self.counting.seen.state(&list.shape, level, n);
         g.list = Some(list.shape.clone());
         g.numbered = level as u8 + 1;
         let (left, first) = self.own_indents(sn, None);

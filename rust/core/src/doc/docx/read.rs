@@ -1,6 +1,6 @@
 //! Reading a .docx package into the document model.
 use super::*;
-use crate::doc::geo::{Geo, HfBody, TablePlace};
+use crate::doc::geo::{self, Geo, HfBody, TablePlace};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ reading
@@ -256,7 +256,9 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let mut abstract_fmt: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut abstract_text: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut num_to_abstract: HashMap<String, String> = HashMap::new();
-    let mut num_start: HashMap<(String, i32), i32> = HashMap::new();
+    // The numbers that one list (numId) begins with again, and the levels that do not start again after each level over them.
+    let mut num_over: HashMap<(String, i32), i32> = HashMap::new();
+    let mut num_restart: HashMap<(String, i32), i32> = HashMap::new();
     if let Some(num) = &numbering {
         for a in num.kids("w:abstractNum") {
             if let Some(id) = a.attr("w:abstractNumId") {
@@ -275,7 +277,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                         .map(|l| {
                             (
                                 l.attr("w:ilvl").unwrap_or("0").to_string(),
-                                l.child("w:numFmt").and_then(|n| n.attr("w:val")).unwrap_or("bullet").to_string(),
+                                places::format_of(l).unwrap_or("bullet").to_string(),
                             )
                         })
                         .collect(),
@@ -288,28 +290,18 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                 n.child("w:abstractNumId").and_then(|x| x.attr("w:val")).unwrap_or("").to_string(),
             );
         }
-        // Where each list level starts: the list's override, else the abstract level's w:start.
-        let mut abstract_start: HashMap<(String, i32), i32> = HashMap::new();
         for a in num.kids("w:abstractNum") {
             for l in a.kids("w:lvl") {
-                if let (Some(id), Some(lv), Some(st)) =
-                    (a.attr("w:abstractNumId"), i32_of(l.attr("w:ilvl")), i32_of(l.child("w:start").and_then(|x| x.attr("w:val"))))
-                {
-                    abstract_start.insert((id.to_string(), lv), st);
+                if let (Some(id), Some(lv), Some(v)) = (a.attr("w:abstractNumId"), i32_of(l.attr("w:ilvl")), i32_of(l.child("w:lvlRestart").and_then(|x| x.attr("w:val")))) {
+                    num_restart.insert((id.to_string(), lv), v);
                 }
             }
         }
         for n in num.kids("w:num") {
             let id = n.attr("w:numId").unwrap_or("").to_string();
-            let abs = n.child("w:abstractNumId").and_then(|x| x.attr("w:val")).unwrap_or("").to_string();
-            for lv in 0..=lists::MAX {
-                if let Some(&st) = abstract_start.get(&(abs.clone(), lv)) {
-                    num_start.insert((id.clone(), lv), st);
-                }
-            }
             for o in n.kids("w:lvlOverride") {
                 if let (Some(lv), Some(st)) = (i32_of(o.attr("w:ilvl")), i32_of(o.child("w:startOverride").and_then(|x| x.attr("w:val")))) {
-                    num_start.insert((id.clone(), lv), st);
+                    num_over.insert((id.clone(), lv), st);
                 }
             }
         }
@@ -335,8 +327,9 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         block: None,
         inline: Default::default(),
         bullet_uses: HashMap::new(),
-        num_start: &num_start,
-        word_counts: HashMap::new(),
+        num_over: &num_over,
+        num_restart: &num_restart,
+        word_counts: Default::default(),
         endnotes: Vec::new(),
         in_header: false,
         old_tables: old_tables(&z),
@@ -704,8 +697,9 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         block: None,
         inline: Default::default(),
         bullet_uses: HashMap::new(),
-        num_start: &starts,
-        word_counts: HashMap::new(),
+        num_over: &starts,
+        num_restart: &starts,
+        word_counts: Default::default(),
         endnotes: Vec::new(),
         in_header: true,
         old_tables: old_tables(z),
@@ -953,10 +947,10 @@ pub(super) struct Reader<'a> {
     pub(super) inline: std::cell::RefCell<Option<Arc<Control>>>,
     /// How many bullet paragraphs use each abstract list, to find the file's main bullet marks.
     pub(super) bullet_uses: HashMap<String, usize>,
-    /// The first number of each list level, by numId and level (the level's w:start, or the list's w:startOverride).
-    pub(super) num_start: &'a HashMap<(String, i32), i32>,
-    /// Word's count of each list (numId) so far, by level (0: not started).
-    pub(super) word_counts: HashMap<String, [i32; lists::MAX as usize + 1]>,
+    /// The numbers that a list (numId) gives a level by itself (w:startOverride), and the w:lvlRestart of each definition.
+    pub(super) num_over: &'a HashMap<(String, i32), i32>,
+    pub(super) num_restart: &'a HashMap<(String, i32), i32>,
+    pub(super) word_counts: WordCounts,
     /// Endnote texts in the order they are referenced.
     pub(super) endnotes: Vec<String>,
     /// A header or footer: pictures stay in their line of text or at their place on the page.
@@ -1016,18 +1010,49 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Word's number for an item. All lists (numId) of one definition count together; one that says a number of its own starts
+    /// with it, and then the others go on from there.
+    fn word_number(&mut self, id: &str, level: i32) -> i32 {
+        let abs = self.num_to_abstract.get(id).cloned().unwrap_or_else(|| format!("={id}"));
+        let shape = self.looks.lists.shapes.get(id);
+        let start = |k: i32| self.num_over.get(&(id.to_string(), k)).copied().or_else(|| Some(shape?.levels.get(k as usize)?.start)).unwrap_or(1).max(0);
+        let first = self.word_counts.used.insert((id.to_string(), level));
+        let c = self.word_counts.lists.entry(abs.clone()).or_insert([None; lists::MAX as usize + 1]);
+        // A level that no item has shown yet counts as begun once a deeper one has an item.
+        for k in 0..level {
+            c[k as usize].get_or_insert(start(k));
+            self.word_counts.used.insert((id.to_string(), k));
+        }
+        let n = match self.num_over.get(&(id.to_string(), level)).filter(|_| first) {
+            Some(v) => (*v).max(0),
+            None => c[level as usize].map_or(start(level), |n| n.saturating_add(1)),
+        };
+        c[level as usize] = Some(n);
+        for k in level + 1..=lists::MAX {
+            // w:lvlRestart: 0 is never, and n is only after level n or one over it.
+            if self.num_restart.get(&(abs.clone(), k)).is_none_or(|r| level < *r) {
+                c[k as usize] = None;
+            }
+        }
+        n
+    }
+
     pub(super) fn list_kind(&mut self, num_id: Option<&str>, ilvl: Option<&str>) -> Option<PStyle> {
         let num_id = num_id?;
         if num_id == "0" {
             return None;
         }
+        let level = i32_of(ilvl).unwrap_or(0).clamp(0, lists::MAX).to_string();
+        let level = level.as_str();
         let abs = self.num_to_abstract.get(num_id);
-        let fmt = abs
-            .and_then(|a| self.abstract_fmt.get(a))
-            .and_then(|m| m.get(ilvl.unwrap_or("0")))
-            .map(|s| s.as_str())
-            .unwrap_or("bullet");
-        let bullet = fmt == "bullet" || fmt == "none";
+        let fmt = abs.and_then(|a| self.abstract_fmt.get(a)).and_then(|m| m.get(level)).map(|s| s.as_str());
+        let shape = self.looks.lists.shapes.get(num_id).and_then(|s| s.levels.get(level.trim().parse::<usize>().ok()?));
+        // A level without a number and without a mark only gives the place of the text.
+        if shape.is_some_and(|l| matches!(l.format.as_str(), "none" | "bullet") && l.text.is_empty()) {
+            return None;
+        }
+        // A list can have levels of its own in place of those of its definition.
+        let bullet = shape.map(|l| l.format.as_str()).filter(|f| !f.is_empty()).or(fmt).unwrap_or("bullet") == "bullet";
         if bullet {
             if let Some(a) = abs {
                 *self.bullet_uses.entry(a.clone()).or_insert(0) += 1;
@@ -1144,8 +1169,10 @@ impl<'a> Reader<'a> {
         let ppr = p.child("w:pPr");
         let style_raw = ppr.and_then(|x| x.child("w:pStyle")).and_then(|x| x.attr("w:val"));
         let sty = style_raw.unwrap_or("").to_lowercase();
-        let num_pr = ppr.and_then(|x| x.child("w:numPr"));
-        let styled = style_raw.and_then(|s| self.looks.style_number(s));
+        // A paragraph that only ends a section has no number and does not count.
+        let numbers = ppr.and_then(|x| x.child("w:sectPr")).is_none() || !p.all("w:r").is_empty();
+        let num_pr = ppr.and_then(|x| x.child("w:numPr")).filter(|_| numbers);
+        let styled = style_raw.or(self.looks.default_id.as_deref()).filter(|_| numbers).and_then(|s| self.looks.style_number(s));
         let list = if let Some(np) = num_pr.filter(|np| np.child("w:numId").is_some()) {
             self.list_kind(np.child("w:numId").and_then(|n| n.attr("w:val")), np.child("w:ilvl").and_then(|n| n.attr("w:val")))
         } else if let Some((id, lvl)) = &styled {
@@ -1349,16 +1376,13 @@ impl<'a> Reader<'a> {
                     .and_then(|n| n.attr("w:val"))
                     .map(str::to_string)
                     .or_else(|| styled.as_ref().map(|s| s.0.clone()));
-                if let Some(id) = num_id.filter(|id| id != "0" && self.table_depth == 0) {
-                    let l = para.level as usize;
-                    let first = self.num_start.get(&(id.clone(), para.level)).copied().unwrap_or(1);
-                    let counts = self.word_counts.entry(id).or_insert([0; lists::MAX as usize + 1]);
-                    for c in counts.iter_mut().skip(l + 1) {
-                        *c = 0;
-                    }
+                if let Some(id) = num_id.filter(|id| id != "0") {
+                    let n = self.word_number(&id, para.level);
                     if style == PStyle::Number {
-                        counts[l] = if counts[l] == 0 { first } else { counts[l] + 1 };
-                        para.start = counts[l];
+                        para.start = lists::stated(n);
+                        if let Some(s) = self.looks.lists.shapes.get(&id) {
+                            self.word_counts.seen.state(s, para.level as usize, n);
+                        }
                     }
                 }
             }
@@ -1404,11 +1428,17 @@ impl<'a> Reader<'a> {
             }
             // The definition of the list, also for a heading that has a number and is no list item here.
             let direct = num_pr.and_then(|np| np.child("w:numId")).and_then(|n| n.attr("w:val")).map(str::to_string);
-            if let Some(shape) = direct.or_else(|| styled.as_ref().map(|s| s.0.clone())).and_then(|id| self.looks.lists.shapes.get(&id)) {
+            if let Some(shape) = direct.clone().or_else(|| styled.as_ref().map(|s| s.0.clone())).and_then(|id| self.looks.lists.shapes.get(&id)) {
                 geo.list = Some(shape.clone());
                 if !matches!(style, PStyle::Bullet | PStyle::Number) {
                     let l = num_pr.and_then(|np| np.child("w:ilvl")).and_then(|n| i32_of(n.attr("w:val"))).or(styled.as_ref().map(|s| s.1)).unwrap_or(0);
-                    geo.numbered = l.clamp(0, lists::MAX) as u8 + 1;
+                    let l = l.clamp(0, lists::MAX);
+                    geo.numbered = l as u8 + 1;
+                    let (id, shape) = (direct.or_else(|| styled.as_ref().map(|s| s.0.clone())).unwrap_or_default(), shape.clone());
+                    if shape.levels[l as usize].format != "bullet" {
+                        let n = self.word_number(&id, l);
+                        para.start = self.word_counts.seen.state(&shape, l as usize, n);
+                    }
                 }
             }
             geo.pics = std::mem::take(&mut pics);
@@ -1461,6 +1491,15 @@ impl<'a> Reader<'a> {
                 if im.wrap == 0 && im.ready() && cx <= MARK_MAX_EMU && cy <= MARK_MAX_EMU && self.out[t].image.is_none() {
                     self.out[t].mark = images.pop();
                 }
+            }
+        }
+        if !text_emitted && matches!(style, PStyle::Bullet | PStyle::Number) {
+            // An item that is only a picture shows no number here, but the next one goes on after it.
+            let (id, l) = (num_pr.and_then(|np| np.child("w:numId")), num_pr.and_then(|np| np.child("w:ilvl")));
+            let id = id.and_then(|n| n.attr("w:val")).map(str::to_string).or_else(|| styled.as_ref().map(|s| s.0.clone()));
+            let l = l.and_then(|n| i32_of(n.attr("w:val"))).or(styled.as_ref().map(|s| s.1)).unwrap_or(0);
+            if let Some(id) = id.filter(|id| id != "0") {
+                self.word_number(&id, l.clamp(0, lists::MAX));
             }
         }
         if !images.is_empty() {
@@ -1986,6 +2025,8 @@ impl<'a> Reader<'a> {
                         self.out.iter_mut().skip(from).for_each(|p| p.control = self.block.clone());
                     }
                 }
+                // A table in a cell stays a table. One in a header, or very deep, gives its paragraphs.
+                "w:tbl" if !self.in_header && self.table_depth < 20 => self.table(k),
                 "w:sdt" => {
                     let outer = self.block.clone();
                     self.block = controls::control_of(k, outer.clone());
@@ -1999,6 +2040,15 @@ impl<'a> Reader<'a> {
     }
 }
 
+
+/// Word's numbers so far: of each definition of a list by level, the lists that have had an item at a level, and what the model
+/// counts by itself.
+#[derive(Default)]
+pub(super) struct WordCounts {
+    lists: HashMap<String, [Option<i32>; lists::MAX as usize + 1]>,
+    used: std::collections::HashSet<(String, i32)>,
+    seen: geo::States,
+}
 
 /// The rows of a table and the cells of a row, also those in content controls and tracked rows.
 pub(super) fn rows_of(t: &Node) -> Vec<&Node> {
@@ -2025,8 +2075,6 @@ fn inside<'a>(n: &'a Node, name: &str, out: &mut Vec<&'a Node>, depth: usize) {
 
 /// Whether the document is laid out by the rules of Word 2010 and older (its compatibility mode is under 15).
 pub(super) fn old_tables(z: &HashMap<String, Vec<u8>>) -> bool {
-                // A table in a cell stays a table. One in a header, or very deep, gives its paragraphs.
-                "w:tbl" if !self.in_header && self.table_depth < 20 => self.table(k),
     let mode = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()).and_then(|s| {
         s.child("w:compat")?.kids("w:compatSetting").find(|c| c.attr("w:name") == Some("compatibilityMode"))?.attr("w:val")?.parse::<i32>().ok()
     });

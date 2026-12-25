@@ -1,6 +1,7 @@
 //! Writes what [`crate::doc::geo`] holds: indents, tab stops, lines, list definitions, cell space and complete headers.
 use super::*;
 use crate::doc::geo::{self, Float, Geo, HfBody, Inline, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind, PIC};
+use crate::doc::numerals;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -197,10 +198,19 @@ impl Numbering {
 }
 
 fn level_xml(l: i32, v: &ListLevel) -> String {
+    let legal = if v.legal { "<w:isLgl/>" } else { "" };
+    let (format, own) = numerals::word_format(&v.format);
+    let format = format!("<w:numFmt w:val=\"{}\"/>", esc(format));
+    // Word's formats by example are newer than the first form of .docx, so a program that does not know them gets the common one.
+    let format = own.map_or(format.clone(), |e| {
+        format!(
+            "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"w14\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"><w:numFmt w:val=\"custom\" w:format=\"{}\"/></mc:Choice><mc:Fallback>{format}</mc:Fallback></mc:AlternateContent>",
+            esc(&e)
+        )
+    });
     let mut sb = format!(
-        "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"{}\"/>{}<w:lvlText w:val=\"{}\"/><w:lvlJc w:val=\"{}\"/><w:pPr>",
+        "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"{}\"/>{format}{legal}{}<w:lvlText w:val=\"{}\"/><w:lvlJc w:val=\"{}\"/><w:pPr>",
         v.start,
-        esc(if v.format.is_empty() { "none" } else { &v.format }),
         match v.after { 1 => "<w:suff w:val=\"space\"/>", 2 => "<w:suff w:val=\"nothing\"/>", _ => "" },
         esc(&v.text),
         ["left", "center", "right"][v.align.clamp(0, 2) as usize]

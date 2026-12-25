@@ -1,5 +1,6 @@
 //! Where the file puts text: indents, tab stops, lines, list levels, table styles and cell space ([`crate::doc::geo`]).
 use super::*;
+use crate::doc::numerals;
 use crate::doc::geo::{Float, Geo, Inline, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind};
 use std::sync::Arc;
 
@@ -126,6 +127,8 @@ impl Lists {
     pub(super) fn new(root: Option<&Node>, looks: &DocxLooks) -> Lists {
         let mut out = Lists { shapes: HashMap::new(), styled: HashMap::new() };
         let Some(root) = root else { return out };
+        // Lists of one definition count together, so they share their levels, unless one has levels of its own.
+        let mut shared: HashMap<String, Arc<ListShape>> = HashMap::new();
         for n in root.kids("w:num") {
             let (Some(id), Some(abs)) = (n.attr("w:numId"), n.child("w:abstractNumId").and_then(|x| x.attr("w:val"))) else { continue };
             let Some(a) = root.kids("w:abstractNum").find(|a| a.attr("w:abstractNumId") == Some(abs)) else { continue };
@@ -135,7 +138,9 @@ impl Lists {
                 .and_then(|l| l.attr("w:val"))
                 .and_then(|s| root.kids("w:abstractNum").find(|o| o.child("w:styleLink").and_then(|l| l.attr("w:val")) == Some(s)))
                 .unwrap_or(a);
-            let mut levels = vec![ListLevel::default(); lists::MAX as usize + 1];
+            // Word numbers a level that the definition does not have with 1, 2, 3.
+            let mut levels: Vec<ListLevel> =
+                (1..=lists::MAX + 1).map(|k| ListLevel { format: "decimal".into(), text: format!("%{k}."), start: 1, ..Default::default() }).collect();
             for l in a.kids("w:lvl").chain(n.kids("w:lvlOverride").filter_map(|o| o.child("w:lvl"))) {
                 let Some(k) = i32_of(l.attr("w:ilvl")).filter(|k| (0..=lists::MAX).contains(k)) else { continue };
                 levels[k as usize] = level(l, looks);
@@ -143,17 +148,29 @@ impl Lists {
                     out.styled.insert((id.to_string(), s.to_lowercase()), k);
                 }
             }
-            for o in n.kids("w:lvlOverride") {
-                if let (Some(k), Some(v)) = (i32_of(o.attr("w:ilvl")), i32_of(o.child("w:startOverride").and_then(|x| x.attr("w:val")))) {
-                    if let Some(l) = levels.get_mut(k.max(0) as usize) {
-                        l.start = v;
-                    }
+            // The styles List Bullet 2 to 5 have lists with one level each, and the model gives them the level of their name.
+            if a.kids("w:lvl").count() == 1 && a.kids("w:lvl").all(|l| l.attr("w:ilvl") == Some("0")) {
+                let one = levels[0].clone();
+                for (k, l) in (1..).zip(&mut levels).skip(1) {
+                    *l = ListLevel { text: if one.format == "bullet" { one.text.clone() } else { one.text.replace("%1", &format!("%{k}")) }, ..one.clone() };
                 }
             }
-            out.shapes.insert(id.to_string(), Arc::new(ListShape { levels }));
+            let shape = Arc::new(ListShape { levels });
+            let own = n.kids("w:lvlOverride").any(|o| o.child("w:lvl").is_some());
+            out.shapes.insert(id.to_string(), if own { shape } else { shared.entry(abs.to_string()).or_insert(shape).clone() });
         }
         out
     }
+}
+
+/// The number format of a level, also one that Word names by an example and wraps for older programs.
+pub(super) fn format_of(l: &Node) -> Option<&str> {
+    if let Some(f) = l.child("w:numFmt") {
+        return f.attr("w:val").filter(|v| *v != "custom").or_else(|| f.attr("w:format").and_then(numerals::from_word_example)).or(Some("decimal"));
+    }
+    let a = l.child("mc:AlternateContent")?;
+    let own = a.child("mc:Choice").and_then(|c| c.child("w:numFmt")).and_then(|f| f.attr("w:format")).and_then(numerals::from_word_example);
+    own.or_else(|| a.child("mc:Fallback").and_then(|c| c.child("w:numFmt")).and_then(|f| f.attr("w:val")))
 }
 
 fn level(l: &Node, looks: &DocxLooks) -> ListLevel {
@@ -162,7 +179,7 @@ fn level(l: &Node, looks: &DocxLooks) -> ListLevel {
     if let Some(p) = l.child("w:pPr") {
         add_geo(&mut g, p);
     }
-    let format = val("w:numFmt").unwrap_or("decimal").to_string();
+    let format = format_of(l).unwrap_or("decimal").to_string();
     let raw = val("w:lvlText").unwrap_or("");
     let bullet = format == "bullet";
     let text = if bullet { bullet_mark(raw) } else { raw.to_string() };
@@ -173,7 +190,7 @@ fn level(l: &Node, looks: &DocxLooks) -> ListLevel {
         first: g.first.unwrap_or(0.0),
         stop: g.stops.first().map(|s| s.at),
         text,
-        start: val("w:start").and_then(|v| v.trim().parse().ok()).unwrap_or(1),
+        start: val("w:start").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
         after: match val("w:suff") { Some("space") => 1, Some("nothing") => 2, _ => 0 },
         align: match val("w:lvlJc") { Some("center") => 1, Some("right") | Some("end") => 2, _ => 0 },
         // The marks of symbol fonts are read as common characters, which the font of the text has.
@@ -182,6 +199,7 @@ fn level(l: &Node, looks: &DocxLooks) -> ListLevel {
         color: fmt.color.unwrap_or(0),
         bold: fmt.bold,
         italic: fmt.italic,
+        legal: on(l.child("w:isLgl")),
         format,
     }
 }

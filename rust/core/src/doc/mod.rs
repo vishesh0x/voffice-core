@@ -13,6 +13,7 @@ pub mod odt;
 pub mod threads;
 pub mod codepage;
 pub mod rtf;
+pub mod numerals;
 pub mod paging;
 
 /// A paragraph style of the app.
@@ -375,7 +376,6 @@ impl Table {
         });
     }
 
-    pub fn col_count(&self) -> usize {
     /// Puts the paragraphs of a table in a cell into the cell itself, for an app that shows no tables in cells.
     pub fn flatten_cells(&mut self) {
         fn flat(ps: Vec<Para>, out: &mut Vec<Para>) {
@@ -406,6 +406,7 @@ impl Table {
         }
     }
 
+    pub fn col_count(&self) -> usize {
         self.rows.iter().map(|r| r.len()).max().unwrap_or(0)
     }
 
@@ -473,6 +474,7 @@ pub struct Para {
     pub mark: Option<Image>,
     /// The number of a numbered item that does not count on from the item before (0: it counts on). A list that starts
     /// again at 1 after another list, a list that starts at 5, or a list that goes on after a paragraph between.
+    /// -1: the number 0.
     pub start: i32,
     /// Pagination set on the paragraph itself (None: as its style says, see [`Look`]): on the same page as the next
     /// paragraph, all lines on one page, and no single first or last line alone on a page (widow and orphan control).
@@ -594,6 +596,11 @@ pub mod lists {
         }
     }
 
+    /// `Para::start` for the number `n`: 0 means that the item counts on, so the number 0 is written as -1.
+    pub fn stated(n: i32) -> i32 {
+        if n <= 0 { -1 } else { n }
+    }
+
     /// The number of each numbered paragraph (0 for others). A deeper item does not end its parent's list.
     pub fn numbers(ps: &[Para]) -> Vec<i32> {
         let mut out = vec![0; ps.len()];
@@ -612,7 +619,7 @@ pub mod lists {
                 *c = 0;
             }
             if p.style == PStyle::Number {
-                counters[l] = if p.start > 0 { p.start } else { counters[l] + 1 };
+                counters[l] = if p.start != 0 { p.start.max(0) } else { counters[l] + 1 };
                 out[i] = counters[l];
             } else {
                 counters[l] = 0;
@@ -638,7 +645,7 @@ pub mod lists {
                 if p.start == counters[l] + 1 {
                     p.start = 0;
                 }
-                counters[l] = if p.start > 0 { p.start } else { counters[l] + 1 };
+                counters[l] = if p.start != 0 { p.start.max(0) } else { counters[l] + 1 };
             } else {
                 p.start = 0;
                 counters[l] = 0;

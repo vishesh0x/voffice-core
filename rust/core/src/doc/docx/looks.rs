@@ -95,12 +95,15 @@ impl DocxLooks {
 
     /// The list (numId) and level that a paragraph style puts its paragraphs in.
     pub(super) fn style_number(&self, id: &str) -> Option<(String, i32)> {
-        for s in self.style_chain(id) {
+        // A style can say only the level, in the list of the style that it is based on.
+        let mut level = None;
+        let chain = self.style_chain(id);
+        for (k, s) in chain.iter().enumerate() {
             let Some(np) = s.child("w:pPr").and_then(|p| p.child("w:numPr")) else { continue };
+            level = level.or_else(|| np.child("w:ilvl").and_then(|n| i32_of(n.attr("w:val"))));
             let Some(num) = np.child("w:numId").and_then(|n| n.attr("w:val")) else { continue };
-            let sid = s.attr("w:styleId").unwrap_or("").to_lowercase();
-            let level = np.child("w:ilvl").and_then(|n| i32_of(n.attr("w:val"))).or_else(|| self.lists.styled.get(&(num.to_string(), sid)).copied());
-            return Some((num.to_string(), level.unwrap_or(0)));
+            let of = |s: &&Node| self.lists.styled.get(&(num.to_string(), s.attr("w:styleId").unwrap_or("").to_lowercase())).copied();
+            return Some((num.to_string(), level.or_else(|| chain[..=k].iter().find_map(of)).unwrap_or(0)));
         }
         None
     }

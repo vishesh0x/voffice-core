@@ -1,7 +1,7 @@
 //! Writes what [`crate::doc::geo`] holds as OpenDocument: margins, tab stops, lines, list styles, cells and complete headers.
 use super::*;
 use crate::doc::geo::{self, HfBody, Inline, LineRule, ListLevel, ListShape, Place, Spot, StopKind, PIC};
-use crate::doc::Edge;
+use crate::doc::{numerals, Edge};
 use std::sync::Arc;
 
 const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
@@ -128,7 +128,8 @@ fn level_xml(k: usize, l: &ListLevel, chars: Option<&str>) -> String {
         let mark = if l.text.is_empty() { "\u{2022}" } else { &l.text };
         return format!("<text:list-level-style-bullet text:level=\"{}\"{style} text:bullet-char=\"{}\">{props}</text:list-level-style-bullet>", k + 1, esc(mark));
     }
-    let num = match l.format.as_str() { "lowerLetter" => "a", "upperLetter" => "A", "lowerRoman" => "i", "upperRoman" => "I", "none" => "", _ => "1" };
+    let (num, sync) = numerals::to_odf(&l.format);
+    let sync = if sync { " style:num-letter-sync=\"true\"" } else { "" };
     // "%1.%2)" has a front, the levels that show and an end; the whole mark goes into LibreOffice's own attribute too.
     let first = l.text.find('%');
     let last = l.text.rfind('%').map(|i| i + 2);
@@ -158,7 +159,7 @@ fn level_xml(k: usize, l: &ListLevel, chars: Option<&str>) -> String {
     let show = if shown > 1 { format!(" text:display-levels=\"{shown}\"") } else { String::new() };
     let start = if l.start != 1 { format!(" text:start-value=\"{}\"", l.start.max(0)) } else { String::new() };
     format!(
-        "<text:list-level-style-number text:level=\"{}\"{style}{whole} style:num-prefix=\"{}\" style:num-suffix=\"{}\" style:num-format=\"{num}\"{show}{start}>{props}</text:list-level-style-number>",
+        "<text:list-level-style-number text:level=\"{}\"{style}{whole} style:num-prefix=\"{}\" style:num-suffix=\"{}\" style:num-format=\"{num}\"{sync}{show}{start}>{props}</text:list-level-style-number>",
         k + 1,
         esc(prefix),
         esc(suffix)
