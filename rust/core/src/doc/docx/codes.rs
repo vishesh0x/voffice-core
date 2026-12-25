@@ -265,20 +265,8 @@ impl Codes {
         }
     }
 
-    /// A w:fldSimple, whose content is its result, or a w:ruby, whose base text is.
+    /// A w:fldSimple, whose content is its result.
     pub(super) fn simple(&mut self, n: &Node) {
-        if n.name == "w:ruby" {
-            let mut xml = String::new();
-            for c in ["w:rubyPr", "w:rt"].iter().filter_map(|t| n.child(t)) {
-                if let Some(x) = rest(Some(&Node { children: vec![c.clone()], ..Default::default() }), &[]) {
-                    xml.push_str(&x);
-                }
-            }
-            let text: String = n.child("w:rt").map(|t| t.all("w:t").iter().map(|t| t.text.as_str()).collect()).unwrap_or_default();
-            let code = Code { parent: self.code(), ..Code::ruby(&text, xml) };
-            self.fields.push(Field { begin: Node::default(), xml: String::new(), instr: String::new(), result: true, number: false, code: Some(Arc::new(code)), link: None });
-            return;
-        }
         let instr = n.attr("w:instr").unwrap_or("").to_string();
         let begin = Node { name: "w:fldChar".into(), attrs: vec![("w:fldCharType".into(), "begin".into())], ..Default::default() };
         let mut code = Node { name: "w:instrText".into(), ..Default::default() };
@@ -467,7 +455,7 @@ pub(super) fn around(ps: &[Para], bookmarks: &[Bookmark]) -> (HashMap<usize, Aro
             continue;
         }
         let (before, after) = match code.ruby_text() {
-            Some(t) if code.xml.is_empty() => (
+            Some(t) => (
                 format!(
                     "<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val=\"distributeSpace\"/><w:hps w:val=\"10\"/><w:hpsRaise w:val=\"18\"/><w:hpsBaseText w:val=\"21\"/><w:lid w:val=\"ja-JP\"/></w:rubyPr>\
                      <w:rt><w:r><w:rPr><w:sz w:val=\"10\"/></w:rPr><w:t>{}</w:t></w:r></w:rt><w:rubyBase>",
@@ -475,7 +463,6 @@ pub(super) fn around(ps: &[Para], bookmarks: &[Bookmark]) -> (HashMap<usize, Aro
                 ),
                 RUBY_END,
             ),
-            Some(_) => (format!("<w:r><w:ruby>{}<w:rubyBase>", code.xml), RUBY_END),
             None => (format!("{}{SEPARATE}", code.xml), END),
         };
         out.entry(address(runs[a].1)).or_insert_with(Around::default).before.push_str(&before);

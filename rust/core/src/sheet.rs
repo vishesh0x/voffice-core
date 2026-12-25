@@ -39,11 +39,65 @@ pub struct CellFmt {
     pub border: [Border; 4],
     /// Font size in half points (0 = the workbook's default size).
     pub size: u16,
+    /// The number of the whole look that the file gives the cell (see [`crate::cell_look`]); 0 = no more than the fields above.
+    pub look: u32,
 }
 
 impl CellFmt {
     pub fn is_plain(&self) -> bool {
         *self == CellFmt::default()
+    }
+}
+
+/// The formats of whole rows and columns, for the cells that have none of their own. A row comes before a column.
+#[derive(Debug, Clone, Default)]
+pub struct Bands {
+    rows: std::collections::BTreeMap<u32, Band>,
+    cols: std::collections::BTreeMap<u32, Band>,
+}
+
+/// One format from a first row or column (the key) to the last one, with its number-format text.
+#[derive(Debug, Clone)]
+struct Band {
+    last: u32,
+    fmt: CellFmt,
+    text: Option<String>,
+}
+
+impl Bands {
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.cols.is_empty()
+    }
+
+    /// Adds a format for the rows (or columns) `first..=last`, which have none yet.
+    pub fn add(&mut self, rows: bool, first: u32, last: u32, fmt: CellFmt, text: Option<String>) {
+        if rows { &mut self.rows } else { &mut self.cols }.insert(first, Band { last, fmt, text });
+    }
+
+    fn at(list: &std::collections::BTreeMap<u32, Band>, i: u32) -> Option<&Band> {
+        list.range(..=i).next_back().map(|b| b.1).filter(|b| b.last >= i)
+    }
+
+    fn of(&self, r: u32, c: u32) -> Option<&Band> {
+        Self::at(&self.rows, r).or_else(|| Self::at(&self.cols, c))
+    }
+
+    /// (first, last, format, text) of each, rows or columns.
+    pub fn list(&self, rows: bool) -> impl Iterator<Item = (u32, u32, CellFmt, Option<&String>)> {
+        if rows { &self.rows } else { &self.cols }.iter().map(|(k, b)| (*k, b.last, b.fmt, b.text.as_ref()))
+    }
+
+    fn shift(&mut self, by_row: bool, at: u32, insert: bool) {
+        let list = if by_row { &mut self.rows } else { &mut self.cols };
+        *list = std::mem::take(list)
+            .into_iter()
+            .filter_map(|(first, mut b)| {
+                let (first, last) = moved_span(first, b.last, at, insert)?;
+                let most = if by_row { 1_048_576 } else { 16_384 } - 1;
+                b.last = last.min(most);
+                (first <= most).then_some((first, b))
+            })
+            .collect();
     }
 }
 
@@ -235,6 +289,14 @@ pub struct Sheet {
     pub protected: bool,
     /// Gridlines switched off for this sheet.
     pub hide_gridlines: bool,
+    /// Cells with the number 0 show nothing.
+    pub hide_zeros: bool,
+    /// Column A is at the right side.
+    pub right_to_left: bool,
+    /// The sheet that shows when the file opens.
+    pub active: bool,
+    /// Settings of the file that the apps do not change.
+    pub kept: crate::sheet_kept::Kept,
     /// Rows / columns hidden by hand or by a collapsed group.
     pub hidden_rows: std::collections::BTreeSet<u32>,
     pub hidden_cols: std::collections::BTreeSet<u32>,
@@ -247,6 +309,8 @@ pub struct Sheet {
     pub comments: std::collections::BTreeMap<(u32, u32), String>,
     /// Custom number-format text for cells whose format code is 16.
     pub num_fmt_text: std::collections::BTreeMap<(u32, u32), String>,
+    /// The formats of whole rows and columns.
+    pub bands: Bands,
     /// Sparklines drawn in cells.
     pub sparklines: Vec<Sparkline>,
     /// The value that the program that saved the file stored for a formula. Shown in place of the error when this engine
@@ -322,14 +386,34 @@ impl Sheet {
     }
 
     pub fn fmt_of(&self, r: u32, c: u32) -> CellFmt {
-        self.fmts.get(&(r, c)).copied().unwrap_or_default()
+        self.fmts.get(&(r, c)).copied().unwrap_or_else(|| self.band_fmt(r, c))
     }
 
-    /// Sets a cell format; the default format clears it.
+    fn band_fmt(&self, r: u32, c: u32) -> CellFmt {
+        if self.bands.is_empty() { CellFmt::default() } else { self.bands.of(r, c).map(|b| b.fmt).unwrap_or_default() }
+    }
+
+    /// The text of the custom number format that the cell has, from itself or from its row or column.
+    pub fn num_text(&self, r: u32, c: u32) -> Option<&String> {
+        match self.num_fmt_text.get(&(r, c)) {
+            None if !self.bands.is_empty() && !self.fmts.contains_key(&(r, c)) => self.bands.of(r, c)?.text.as_ref(),
+            t => t,
+        }
+    }
+
+    /// Sets a cell format; the format that the cell has without one of its own (the default, mostly) clears it.
     pub fn set_fmt(&mut self, r: u32, c: u32, f: CellFmt) {
-        if f.is_plain() {
+        let clear = f == self.band_fmt(r, c) && (f.is_plain() || f.num != 16 && !self.cells.contains_key(&(r, c)));
+        if clear {
             self.fmts.remove(&(r, c));
         } else {
+            self.fmts.insert((r, c), f);
+        }
+    }
+
+    /// Sets the format that a file gives a cell, also when its row or column has the same one.
+    pub(crate) fn put_fmt(&mut self, r: u32, c: u32, f: CellFmt) {
+        if !f.is_plain() || !self.band_fmt(r, c).is_plain() {
             self.fmts.insert((r, c), f);
         }
     }
@@ -344,6 +428,7 @@ impl Sheet {
     /// Text as shown in the grid: the number format is applied to numbers.
     pub fn shown(&self, r: u32, c: u32) -> String {
         match self.value(r, c) {
+            Value::Number(n) if n == 0.0 && self.hide_zeros => String::new(),
             Value::Number(n) => self.fmt_number(r, c, n),
             v => self.fmt_text(r, c, v),
         }
@@ -353,7 +438,7 @@ impl Sheet {
     pub fn fmt_number(&self, r: u32, c: u32, n: f64) -> String {
         let code = self.fmt_of(r, c).num;
         if code == 16 {
-            if let Some(text) = self.num_fmt_text.get(&(r, c)) {
+            if let Some(text) = self.num_text(r, c) {
                 return crate::numfmt::fmt_custom(n, text);
             }
         }
@@ -370,7 +455,7 @@ impl Sheet {
 
     /// The text of the custom number format of a cell.
     fn custom_format(&self, r: u32, c: u32) -> Option<&str> {
-        (self.fmt_of(r, c).num == 16).then(|| self.num_fmt_text.get(&(r, c)).map(String::as_str)).flatten()
+        (self.fmt_of(r, c).num == 16).then(|| self.num_text(r, c).map(String::as_str)).flatten()
     }
 
     /// The text colour (0xRRGGBB) that the number format of a cell gives its value ("[Red]-0.00"); None when it asks for none.
@@ -445,7 +530,7 @@ impl Sheet {
             let fmt = self.fmt_of(r, c);
             let date = match fmt.num {
                 5 | 9 => true,
-                16 => self.num_fmt_text.get(&(r, c)).is_some_and(|t| crate::numfmt::is_date_format(t)),
+                16 => self.num_text(r, c).is_some_and(|t| crate::numfmt::is_date_format(t)),
                 _ => false,
             };
             if !date {
@@ -857,6 +942,7 @@ impl Sheet {
     /// Text as shown in the grid (number format applied), with the other sheets of its workbook in reach.
     pub fn shown_in(&self, r: u32, c: u32, book: &[Sheet]) -> String {
         match self.value_in(r, c, book) {
+            Value::Number(n) if n == 0.0 && self.hide_zeros => String::new(),
             Value::Number(n) => self.fmt_number(r, c, n),
             v => self.fmt_text(r, c, v),
         }
@@ -902,6 +988,8 @@ impl Sheet {
                 self.fmts.insert(k, v);
             }
         }
+        self.bands.shift(by_row, at, insert);
+        self.kept.shift(by_row, at, insert);
         // The filter moves with its header row / columns; deleting its header row or all its columns removes it.
         if let Some(mut f) = self.filter.take() {
             let mv1 = |v: u32| -> Option<u32> { if insert { Some(if v >= at { v + 1 } else { v }) } else if v == at { None } else { Some(if v > at { v - 1 } else { v }) } };

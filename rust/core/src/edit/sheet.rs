@@ -357,7 +357,7 @@ impl SheetEdit {
 
     fn state(&self, i: usize, r: u32, c: u32) -> CellState {
         let s = &self.wb.book.sheets[i];
-        CellState { raw: s.raw(r, c), fmt: s.fmt_of(r, c), code: s.num_fmt_text.get(&(r, c)).cloned(), note: s.comments.get(&(r, c)).cloned(), saved: s.saved_values.get(&(r, c)).cloned(), fixed: s.fixed.get(&(r, c)).copied() }
+        CellState { raw: s.raw(r, c), fmt: s.fmt_of(r, c), code: s.num_text(r, c).cloned(), note: s.comments.get(&(r, c)).cloned(), saved: s.saved_values.get(&(r, c)).cloned(), fixed: s.fixed.get(&(r, c)).copied() }
     }
 
     fn put(&mut self, i: usize, l: &[(u32, u32, CellState)]) {

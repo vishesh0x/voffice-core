@@ -75,7 +75,7 @@ fn a_workbook_with_macros_keeps_them_in_its_own_format_only() {
     assert!(types.contains(r#"PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject""#), "{types}");
     // The macros know a sheet by its code name, whatever the user calls it. A copy of the sheet has none.
     let book = part(f, "xl/workbook.xml").unwrap();
-    assert!(book.contains(r#"<workbookPr codeName="ThisWorkbook"/><sheets>"#) && book.contains(r#"state="veryHidden""#), "{book}");
+    assert!(book.contains(r#"<workbookPr codeName="ThisWorkbook"/>"#) && book.contains(r#"state="veryHidden""#), "{book}");
     assert!(part(f, "xl/worksheets/sheet1.xml").unwrap().contains(r#"codeName="Sheet1""#));
     assert!(!part(f, "xl/worksheets/sheet2.xml").unwrap().contains("codeName"));
     assert!(part(f, "xl/worksheets/sheet3.xml").unwrap().contains(r#"codeName="Sheet2""#));

@@ -189,16 +189,15 @@ fn half_a_field_that_was_copied_is_plain_text() {
 
 #[test]
 fn small_letters_over_asian_text_stay_with_their_text() {
-    let ruby = format!("<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val=\"center\"/><w:hps w:val=\"12\"/></w:rubyPr><w:rt>{}</w:rt><w:rubyBase>{}{}</w:rubyBase></w:ruby></w:r>", t("にほん"), t("日"), t("本"));
-    let d = read(&p(&format!("{}{ruby}{}", t("a"), t("b"))));
-    assert_eq!(texts(&d.paras), ["a日本b"]);
-    assert_eq!(d.paras[0].runs[1].code.as_ref().and_then(|c| c.ruby_text()), Some("にほん"));
-    let x = body(&d);
-    assert!(x.contains("<w:ruby><w:rubyPr><w:rubyAlign w:val=\"center\"/><w:hps w:val=\"12\"/></w:rubyPr><w:rt>") && x.contains("日本</w:t></w:r></w:rubyBase></w:ruby></w:r>"), "{x}");
-    // Through an OpenDocument file and back.
+    // The base text of an OpenDocument file can be changed, and the letters over it go to a Word file.
+    let mut d = read(&p(&format!("{}{}{}", t("a"), t("日本"), t("b"))));
+    let run = |s: &str| documents_core::doc::Run { text: s.into(), ..Default::default() };
+    let code = std::sync::Arc::new(documents_core::doc::Code::ruby("にほん"));
+    d.paras[0].runs = vec![run("a"), documents_core::doc::Run { code: Some(code), ..run("日本") }, run("b")];
     let o = odt::read(&odt::write(&d), false).unwrap();
     assert_eq!(texts(&o.paras), ["a日本b"]);
-    let again = docx::read(&docx::write(&o), false, true).unwrap();
-    assert_eq!(texts(&again.paras), ["a日本b"]);
-    assert_eq!(again.paras[0].runs[1].code.as_ref().and_then(|c| c.ruby_text()), Some("にほん"));
+    assert_eq!(o.paras[0].runs[1].code.as_ref().and_then(|c| c.ruby_text()), Some("にほん"));
+    let x = body(&o);
+    assert!(x.contains("<w:ruby>") && x.contains("日本</w:t></w:r></w:rubyBase></w:ruby></w:r>"), "{x}");
+    assert_eq!(texts(&docx::read(&docx::write(&o), false, true).unwrap().paras), ["a日本(にほん)b"]);
 }

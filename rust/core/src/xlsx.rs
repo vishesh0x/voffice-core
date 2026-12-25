@@ -7,7 +7,7 @@
 
 use crate::formula_text;
 use crate::refs::{col_name, parse_ref, ref_name};
-use crate::sheet::{Border, CellFmt, ChartSpec, Place, Sheet, SheetPic};
+use crate::sheet::{CellFmt, ChartSpec, Place, Sheet, SheetPic};
 use crate::value::{parse_number, Value};
 use crate::xml::{self, esc, Node};
 use std::collections::HashMap;
@@ -148,7 +148,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     /// The letters that the cells of a workbook can hold together before long texts are cut.
     const MAX_TEXTS: usize = 256 << 20;
     let mut texts = 0usize;
-    let xfs = read_styles(&mut pkg);
+    let styles = read_styles(&mut pkg);
     let dxfs = read_dxfs(&mut pkg);
     // Defined names (named ranges / constants / LAMBDAs) of the workbook and of single sheets. The built-in
     // _xlnm.* names (print titles, _FilterDatabase, …) are not workbook names in the model; the filter
@@ -176,6 +176,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     let names = std::sync::Arc::new(names);
     // Old Mac Excel counts dates from 1904-01-01.
     let date1904 = wb.all("workbookPr").first().is_some_and(|p| matches!(p.attr("date1904").map(str::trim), Some("1" | "true")));
+    let settings = crate::sheet_kept::read_book(&wb);
     let mut sheets: Vec<Sheet> = Vec::new();
     let mut paths: Vec<Option<String>> = Vec::new();
     for (at, s) in wb.all("sheet").into_iter().enumerate() {
@@ -207,6 +208,21 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                 // Excel writes sheet="1" when protection is on; a bare element from some writers means on too.
                 sh.protected = !matches!(sp.attr("sheet"), Some("0" | "false"));
             }
+            // The formats of whole columns and rows, for the cells that the file does not have.
+            let fmt_at = |n: &Node, k: &str| n.attr(k).and_then(|i| i.trim().parse::<usize>().ok()).and_then(|i| styles.cells.get(i)).filter(|f| !f.0.is_plain()).cloned();
+            for col in doc.all("col") {
+                if let (Some(a), Some(b), Some((f, t))) = (col.attr("min").and_then(|v| v.parse::<u32>().ok()), col.attr("max").and_then(|v| v.parse::<u32>().ok()), fmt_at(col, "style")) {
+                    if a >= 1 && b >= a && b <= MAX_COLS {
+                        sh.bands.add(false, a - 1, b - 1, f, t);
+                    }
+                }
+            }
+            for (r, row) in sheet_rows(&doc) {
+                if let (Some("1" | "true"), Some((f, t))) = (row.attr("customFormat"), fmt_at(row, "s")) {
+                    sh.bands.add(true, r, r, f, t);
+                }
+            }
+            crate::sheet_kept::read(&doc, &mut sh);
             // Shared formulas: the first cell holds the text (with si and ref), the others only si; their formula is the first one
             // moved by the distance between the cells.
             let mut masters: HashMap<String, (u32, u32, String)> = HashMap::new();
@@ -242,11 +258,13 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                             }
                         }
                     }
-                    if let Some((fmt, custom)) = c.attr("s").and_then(|i| i.trim().parse::<usize>().ok()).and_then(|i| xfs.get(i)) {
-                        sh.set_fmt(r, col, *fmt);
+                    if let Some((fmt, custom)) = c.attr("s").and_then(|i| i.trim().parse::<usize>().ok()).and_then(|i| styles.cells.get(i)) {
+                        sh.put_fmt(r, col, *fmt);
                         if let Some(text) = custom {
                             sh.num_fmt_text.insert((r, col), text.clone());
                         }
+                    } else {
+                        sh.put_fmt(r, col, Default::default());
                     }
                     let array = fnode.filter(|n| n.attr("t") == Some("array")).map(|n| {
                         let (a, b) = n.attr("ref").map_or(("", ""), |a| a.split_once(':').unwrap_or((a, a)));
@@ -436,6 +454,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             read_charts(&mut pkg, &target, &theme, &mut sh);
             read_pictures(&mut pkg, &target, &mut sh);
         }
+        sh.active = sheets.len() == settings.active();
         if date1904 {
             sh.from_1904_dates();
         }
@@ -443,7 +462,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         sheets.push(sh);
         paths.push(Some(target));
     }
-    crate::sheet_parts::read(&mut |n| pkg.get(n), &wb, &rels, &paths, &mut sheets);
+    crate::sheet_parts::read(&mut |n| pkg.get(n), &wb, &rels, &paths, styles.book, settings, &mut sheets);
     if sheets.is_empty() {
         let mut sh = Sheet::named("Sheet1");
         sh.names = names;
@@ -584,7 +603,7 @@ pub(crate) fn num_code(id: i32, code: Option<&str>) -> (u8, Option<String>) {
 }
 
 /// A format code without the parts that only OpenDocument has (quarter Q, week WW): Excel calls a file with them damaged.
-fn excel_code(code: &str) -> String {
+pub(crate) fn excel_code(code: &str) -> String {
     let c: Vec<char> = code.chars().collect();
     let mut out = String::new();
     let (mut quoted, mut i) = (false, 0);
@@ -654,7 +673,7 @@ fn is_date_code(code: &str) -> bool {
 }
 
 /// Excel border style name for a model style (1 thin, 2 medium, 3 thick, 4 double, 5 dashed, 6 dotted, 7 hair).
-fn border_style_name(style: u8) -> Option<&'static str> {
+pub(crate) fn border_style_name(style: u8) -> Option<&'static str> {
     Some(match style {
         1 => "thin",
         2 => "medium",
@@ -667,7 +686,7 @@ fn border_style_name(style: u8) -> Option<&'static str> {
     })
 }
 
-fn border_style_of(name: Option<&str>) -> u8 {
+pub(crate) fn border_style_of(name: Option<&str>) -> u8 {
     match name {
         Some("thin") => 1,
         Some("medium" | "mediumDashed" | "mediumDashDot" | "mediumDashDotDot" | "slantDashDot") => {
@@ -709,7 +728,7 @@ fn theme_colors(theme: &Node) -> Vec<u32> {
 }
 
 /// An ARGB colour from a <fgColor>/<color> element: rgb, or a theme colour with an optional tint (-1 darker .. 1 lighter). 0 = none.
-fn color_of(c: &Node, theme: &[u32]) -> u32 {
+pub(crate) fn color_of(c: &Node, theme: &[u32]) -> u32 {
     let base = if let Some(rgb) = c.attr("rgb") {
         // Excel ignores the alpha byte of an ARGB colour: "0015140F" (written by some tools) is the opaque near-black, not
         // a clear colour. So every rgb colour is read as opaque.
@@ -981,123 +1000,13 @@ fn read_validations(doc: &Node, sh: &mut Sheet) {
 }
 
 /// cellXfs index -> (appearance, custom number-format text when the format code is 16).
-fn read_styles(pkg: &mut Pkg) -> Vec<(CellFmt, Option<String>)> {
-    let Some(root) = pkg.xml("xl/styles.xml") else { return Vec::new() };
-    let codes: HashMap<i32, String> =
-        root.all("numFmt").iter().filter_map(|n| Some((n.attr("numFmtId")?.parse().ok()?, n.attr("formatCode")?.to_string()))).collect();
-    let theme = pkg.xml("xl/theme/theme1.xml").map(|t| theme_colors(&t)).unwrap_or_default();
-    // A workbook can have its own colours for the colour numbers.
-    let own: Vec<u32> = root
-        .all("indexedColors")
-        .first()
-        .map(|l| l.kids("rgbColor").map(|c| c.attr("rgb").and_then(|v| u32::from_str_radix(v, 16).ok()).map_or(0, |v| v | 0xFF00_0000)).collect())
-        .unwrap_or_default();
-    let color_of = |c: &Node, theme: &[u32]| match c.attr("indexed").and_then(|i| own.get(i.parse::<usize>().ok()?)) {
-        Some(v) if c.attr("rgb").is_none() && c.attr("theme").is_none() => *v,
-        _ => color_of(c, theme),
-    };
-    // (bold, italic, underline, colour, size in half points); a b/i/u element with val="0" or "false" turns it off.
-    let on = |n: Option<&Node>| n.is_some_and(|e| !matches!(e.attr("val"), Some("0") | Some("false") | Some("none")));
-    let half = |n: &Node| -> u16 {
-        n.child("sz").and_then(|s| s.attr("val")).and_then(|v| v.parse::<f32>().ok()).map_or(0, |v| (v * 2.0).round().clamp(2.0, 818.0) as u16)
-    };
-    let fonts: Vec<(bool, bool, bool, u32, u16)> = root
-        .all("fonts")
-        .first()
-        .map(|f| {
-            f.kids("font")
-                .map(|n| (on(n.child("b")), on(n.child("i")), on(n.child("u")), n.child("color").map(|c| color_of(c, &theme)).unwrap_or(0), half(n)))
-                .collect()
-        })
-        .unwrap_or_default();
-    let fills: Vec<u32> = root
-        .all("fills")
-        .first()
-        .map(|f| {
-            f.kids("fill")
-                .map(|n| {
-                    let p = n.child("patternFill");
-                    let color = |name: &str| p.and_then(|p| p.child(name)).map_or(0, |c| color_of(c, &theme));
-                    let kind = crate::xls_look::pattern_kind(p.and_then(|p| p.attr("patternType")).unwrap_or("none"));
-                    match n.child("gradientFill") {
-                        // A gradient shows as the colour in its middle.
-                        Some(g) => {
-                            let stops: Vec<u32> = g.kids("stop").filter_map(|s| s.child("color")).map(|c| color_of(c, &theme)).collect();
-                            match (stops.first(), stops.last()) {
-                                (Some(a), Some(b)) => crate::xls_look::blend(2, *a, *b),
-                                _ => 0,
-                            }
-                        }
-                        None => crate::xls_look::blend(kind, color("fgColor"), color("bgColor")),
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let borders: Vec<[Border; 4]> = root
-        .all("borders")
-        .first()
-        .map(|bs| {
-            bs.kids("border")
-                .map(|b| {
-                    let side = |name: &str| -> Border {
-                        let Some(el) = b.child(name) else { return Border::default() };
-                        let style = border_style_of(el.attr("style"));
-                        if style == 0 {
-                            return Border::default();
-                        }
-                        Border { style, color: el.child("color").map(|c| color_of(c, &theme)).unwrap_or(0) }
-                    };
-                    [side("left"), side("right"), side("top"), side("bottom")]
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let Some(xfs) = root.all("cellXfs").first().copied() else { return Vec::new() };
-    xfs.kids("xf")
-        .map(|xf| {
-            let font = fonts.get(xf.attr("fontId").and_then(|v| v.parse().ok()).unwrap_or(0usize)).copied().unwrap_or((false, false, false, 0, 0));
-            // The default font's colour (usually theme text, i.e. black) is not a direct colour; nor is its size.
-            let base = fonts.first().map(|f| f.3).unwrap_or(0);
-            let base_size = fonts.first().map(|f| f.4).unwrap_or(0);
-            let id: i32 = xf.attr("numFmtId").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let (num, custom) = num_code(id, codes.get(&id).map(String::as_str));
-            let al = xf.child("alignment");
-            let rotation = match al.and_then(|a| a.attr("textRotation")).and_then(|v| v.parse::<i32>().ok()) {
-                Some(255) => 255,
-                Some(v) if (0..=90).contains(&v) => v as i16,
-                Some(v) if (91..=180).contains(&v) => (90 - v) as i16, // 135 means -45 degrees
-                _ => 0,
-            };
-            let fmt = CellFmt {
-                bold: font.0,
-                italic: font.1,
-                align: match al.and_then(|a| a.attr("horizontal")) {
-                    Some("left") => 1,
-                    Some("center" | "centerContinuous") => 2,
-                    Some("right") => 3,
-                    _ => 0,
-                },
-                num,
-                fill: fills.get(xf.attr("fillId").and_then(|v| v.parse().ok()).unwrap_or(0usize)).copied().unwrap_or(0),
-                underline: font.2,
-                color: if font.3 == base { 0 } else { font.3 },
-                valign: match al.and_then(|a| a.attr("vertical")) {
-                    Some("top") => 1,
-                    Some("center") => 2,
-                    Some("bottom") => 3,
-                    _ => 0,
-                },
-                wrap: matches!(al.and_then(|a| a.attr("wrapText")), Some("1" | "true")),
-                shrink: matches!(al.and_then(|a| a.attr("shrinkToFit")), Some("1" | "true")),
-                rotation,
-                unlocked: matches!(xf.child("protection").and_then(|p| p.attr("locked")), Some("0" | "false")),
-                border: borders.get(xf.attr("borderId").and_then(|v| v.parse().ok()).unwrap_or(0usize)).copied().unwrap_or_default(),
-                size: if font.4 == base_size { 0 } else { font.4 },
-            };
-            (fmt, custom)
-        })
-        .collect()
+fn read_styles(pkg: &mut Pkg) -> crate::cell_look::Styles {
+    let Some(root) = pkg.xml("xl/styles.xml") else { return Default::default() };
+    let theme = pkg.get("xl/theme/theme1.xml");
+    let colors = pkg.xml("xl/theme/theme1.xml").map(|t| theme_colors(&t)).unwrap_or_default();
+    let mut out = crate::cell_look::read(&root, colors);
+    out.book.theme = theme.map(std::sync::Arc::new);
+    out
 }
 
 pub(crate) fn resolve_path(dir: &str, target: &str) -> String {
@@ -1247,157 +1156,28 @@ const NS_PKG_REL: &str = "http://schemas.openxmlformats.org/package/2006/relatio
 
 /// The font of a cell format: bold, italic, underline and colour.
 /// Half points as Excel's size text: 40 is "20", 21 is "10.5".
-fn kt_half(z: u16) -> String {
-    if z % 2 == 0 { (z / 2).to_string() } else { format!("{}.5", z / 2) }
+/// The key of the format of a cell.
+fn look_key(s: &Sheet, r: u32, c: u32) -> crate::cell_look::Key {
+    let f = s.fmt_of(r, c);
+    (f, if f.num == 16 { s.num_text(r, c).cloned() } else { None }, s.raw(r, c).starts_with('\''))
 }
 
-fn font_key(f: &CellFmt) -> (bool, bool, bool, u32, u16) {
-    (f.bold, f.italic, f.underline, f.color, f.size)
-}
-
-/// A cell format plus its custom number-format text (when the code is 16): the key of a cellXfs entry.
-type XfKey = (CellFmt, Option<String>);
-
-fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)], parts: &crate::sheet_parts::Out) -> String {
-    let mut fonts: Vec<(bool, bool, bool, u32, u16)> = vec![(false, false, false, 0, 0)];
-    for (f, _) in xfs {
-        if !fonts.contains(&font_key(f)) {
-            fonts.push(font_key(f));
-        }
+fn dxfs_xml(dxfs: &[(u32, u32, bool)], more: &[String]) -> String {
+    if dxfs.is_empty() && more.is_empty() {
+        return String::new();
     }
-    // Custom number formats (codes 6, 7, 9, 15 and 16) get numFmts entries from 164 up.
-    let custom_text = |f: &CellFmt, custom: &Option<String>| -> Option<String> {
-        match f.num {
-            6..=9 | 15 => crate::numfmt::code_text(f.num).map(str::to_string),
-            16 => Some(custom.as_deref().map_or_else(|| "General".to_string(), excel_code)),
-            _ => None,
+    let mut s = format!("<dxfs count=\"{}\">", dxfs.len() + more.len());
+    for (fill, color, bold) in dxfs {
+        s += "<dxf>";
+        if *bold || *color != 0 {
+            s += &format!("<font>{}{}</font>", if *bold { "<b/>" } else { "" }, if *color != 0 { format!("<color rgb=\"{color:08X}\"/>") } else { String::new() });
         }
-    };
-    let mut num_fmts: Vec<String> = Vec::new();
-    for (f, custom) in xfs {
-        if let Some(t) = custom_text(f, custom) {
-            if !num_fmts.contains(&t) {
-                num_fmts.push(t);
-            }
+        if *fill != 0 {
+            s += &format!("<fill><patternFill patternType=\"solid\"><bgColor rgb=\"{fill:08X}\"/></patternFill></fill>");
         }
+        s += "</dxf>";
     }
-    let mut borders: Vec<[Border; 4]> = vec![[Border::default(); 4]];
-    for (f, _) in xfs {
-        if !borders.contains(&f.border) {
-            borders.push(f.border);
-        }
-    }
-    let mut s = format!("<styleSheet xmlns=\"{NS_MAIN}\">");
-    if !num_fmts.is_empty() {
-        s += &format!("<numFmts count=\"{}\">", num_fmts.len());
-        for (i, t) in num_fmts.iter().enumerate() {
-            s += &format!("<numFmt numFmtId=\"{}\" formatCode=\"{}\"/>", 164 + i, esc(t));
-        }
-        s += "</numFmts>";
-    }
-    s += &format!("<fonts count=\"{}\">", fonts.len());
-    for (b, i, u, c, z) in &fonts {
-        s += &format!(
-            "<font>{}{}{}<sz val=\"{}\"/>{}<name val=\"Calibri\"/></font>",
-            if *b { "<b/>" } else { "" },
-            if *i { "<i/>" } else { "" },
-            if *u { "<u/>" } else { "" },
-            if *z == 0 { "11".to_string() } else { kt_half(*z) },
-            if *c != 0 { format!("<color rgb=\"{c:08X}\"/>") } else { String::new() }
-        );
-    }
-    s += &format!("</fonts><fills count=\"{}\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>", 2 + fills.len());
-    for c in fills {
-        s += &format!("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{c:08X}\"/><bgColor indexed=\"64\"/></patternFill></fill>");
-    }
-    s += &format!("</fills><borders count=\"{}\">", borders.len());
-    for border in &borders {
-        s += "<border>";
-        for (side, b) in ["left", "right", "top", "bottom"].iter().zip(border.iter()) {
-            match border_style_name(b.style) {
-                Some(style) => {
-                    s += &format!("<{side} style=\"{style}\">");
-                    if b.color != 0 {
-                        s += &format!("<color rgb=\"{:08X}\"/>", b.color);
-                    }
-                    s += &format!("</{side}>");
-                }
-                None => s += &format!("<{side}/>"),
-            }
-        }
-        s += "<diagonal/></border>";
-    }
-    s += &format!("</borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"{}\">", xfs.len());
-    for (f, custom) in xfs {
-        // Built-in numFmtIds for the model codes that have one; the rest are in numFmts above.
-        let num_id = match f.num {
-            0 => 0,
-            1 => 2,
-            2 => 9,
-            3 => 3,
-            4 => 4,
-            5 => 14,
-            10 => 13,
-            11 => 11,
-            12 => 49,
-            13 => 10,
-            14 => 44,
-            _ => custom_text(f, custom).and_then(|t| num_fmts.iter().position(|x| *x == t)).map(|i| 164 + i).unwrap_or(0),
-        };
-        let font_id = fonts.iter().position(|k| *k == font_key(f)).unwrap_or(0);
-        let fill_id = if f.fill == 0 { 0 } else { 2 + fills.iter().position(|&c| c == f.fill).unwrap_or(0) };
-        let border_id = borders.iter().position(|b| *b == f.border).unwrap_or(0);
-        let has_alignment = f.align != 0 || f.valign != 0 || f.wrap || f.shrink || f.rotation != 0;
-        s += &format!(
-            "<xf numFmtId=\"{num_id}\" fontId=\"{font_id}\" fillId=\"{fill_id}\" borderId=\"{border_id}\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"{}{}>",
-            if has_alignment { " applyAlignment=\"1\"" } else { "" },
-            if f.unlocked { " applyProtection=\"1\"" } else { "" }
-        );
-        if has_alignment {
-            s += "<alignment";
-            if f.align != 0 {
-                s += &format!(" horizontal=\"{}\"", ["general", "left", "center", "right"][(f.align as usize).min(3)]);
-            }
-            if f.valign != 0 {
-                s += &format!(" vertical=\"{}\"", ["", "top", "center", "bottom"][(f.valign as usize).min(3)]);
-            }
-            if f.wrap {
-                s += " wrapText=\"1\"";
-            }
-            if f.shrink {
-                s += " shrinkToFit=\"1\"";
-            }
-            if f.rotation == 255 {
-                s += " textRotation=\"255\"";
-            } else if f.rotation != 0 {
-                // Excel: 0..90 counter-clockwise, 91..180 for -1..-90 degrees.
-                let v = if f.rotation > 0 { f.rotation as i32 } else { 90 - f.rotation as i32 };
-                s += &format!(" textRotation=\"{v}\"");
-            }
-            s += "/>";
-        }
-        if f.unlocked {
-            s += "<protection locked=\"0\"/>";
-        }
-        s += "</xf>";
-    }
-    s += "</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>";
-    if !dxfs.is_empty() || !parts.dxfs.is_empty() {
-        s += &format!("<dxfs count=\"{}\">", dxfs.len() + parts.dxfs.len());
-        for (fill, color, bold) in dxfs {
-            s += "<dxf>";
-            if *bold || *color != 0 {
-                s += &format!("<font>{}{}</font>", if *bold { "<b/>" } else { "" }, if *color != 0 { format!("<color rgb=\"{color:08X}\"/>") } else { String::new() });
-            }
-            if *fill != 0 {
-                s += &format!("<fill><patternFill patternType=\"solid\"><bgColor rgb=\"{fill:08X}\"/></patternFill></fill>");
-            }
-            s += "</dxf>";
-        }
-        s += &parts.dxfs.concat();
-        s += "</dxfs>";
-    }
-    s + &(parts.table_styles.clone() + "</styleSheet>")
+    s + &more.concat() + "</dxfs>"
 }
 
 fn quote_sheet(name: &str) -> String {
@@ -1533,68 +1313,74 @@ fn collapsed_after(outline: &std::collections::HashMap<u32, u8>, hidden: &std::c
 fn worksheet_xml(
     s: &Sheet,
     book: &[Sheet],
-    xfs: &[XfKey],
+    looks: &crate::cell_look::Writer,
     max_c: u32,
     cond_dxfs: &[Option<usize>],
     color_dxfs: &[usize],
     drawing_id: Option<&str>,
     legacy_id: Option<&str>,
     tables: &str,
+    active: bool,
 ) -> String {
     let mut sb = format!(
         "{HDR}<worksheet xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_R}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:x14ac=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac\" mc:Ignorable=\"x14ac\">"
     );
     // Two sheets with one name for macros make a file that Excel repairs, so a copy of a sheet goes out without it.
     let code = if s.code_name.is_empty() || book.iter().take_while(|o| !std::ptr::eq(*o, s)).any(|o| o.code_name.eq_ignore_ascii_case(&s.code_name)) { String::new() } else { format!(" codeName=\"{}\"", esc(&s.code_name)) };
-    if s.tab_color != 0 || s.print.fit || !code.is_empty() {
-        let color = if s.tab_color != 0 { format!("<tabColor rgb=\"{:08X}\"/>", s.tab_color) } else { String::new() };
-        sb += &format!("<sheetPr{code}>{color}{}</sheetPr>", if s.print.fit { "<pageSetUpPr fitToPage=\"1\"/>" } else { "" });
-    }
-    if s.freeze_rows > 0 || s.freeze_cols > 0 || s.hide_gridlines {
-        let (fr, fc) = (s.freeze_rows, s.freeze_cols);
-        sb += "<sheetViews><sheetView workbookViewId=\"0\"";
-        if s.hide_gridlines {
-            sb += " showGridLines=\"0\"";
-        }
-        sb += ">";
-        if fr > 0 || fc > 0 {
-            let pane = if fr > 0 && fc > 0 { "bottomRight" } else if fr > 0 { "bottomLeft" } else { "topRight" };
-            sb += &format!("<pane{}{} topLeftCell=\"{}\" activePane=\"{pane}\" state=\"frozen\"/>",
-                if fc > 0 { format!(" xSplit=\"{fc}\"") } else { String::new() }, if fr > 0 { format!(" ySplit=\"{fr}\"") } else { String::new() }, ref_name(fr, fc));
-        }
-        sb += "</sheetView></sheetViews>";
-    }
-    // Without the usual height, some programs take a lower one.
-    sb += &format!(
-        "<sheetFormatPr{} defaultRowHeight=\"{}\"{}/>",
-        s.usual_col.map(|w| format!(" defaultColWidth=\"{w}\"")).unwrap_or_default(),
-        s.usual_row.unwrap_or(15.0),
-        if s.usual_row.is_some() { " customHeight=\"1\"" } else { "" }
-    );
+    sb += &crate::sheet_kept::head(s, &code, active);
     // Columns: widths, hidden and outline columns, plus collapsed summary columns.
     let collapsed_cols = collapsed_after(&s.col_outline, &s.hidden_cols);
     let mut col_keys: std::collections::BTreeSet<u32> = s.col_width_entries().iter().map(|e| e.0).collect();
     col_keys.extend(s.hidden_cols.iter().copied());
     col_keys.extend(s.col_outline.keys().copied());
     col_keys.extend(collapsed_cols.iter().copied());
-    if !col_keys.is_empty() {
+    let style = |f: CellFmt, t: Option<&String>| looks.get(&(f, t.cloned().filter(|_| f.num == 16), false));
+    // Columns with a format can be all of them, so those that have nothing else go together.
+    let mut spans: Vec<(u32, u32, usize)> = Vec::new();
+    for (a, b, f, t) in s.bands.list(false) {
+        let mut from = a;
+        for c in col_keys.range(a..=b) {
+            if *c > from {
+                spans.push((from, *c - 1, style(f, t)));
+            }
+            spans.push((*c, *c, style(f, t)));
+            from = *c + 1;
+        }
+        if from <= b {
+            spans.push((from, b, style(f, t)));
+        }
+    }
+    spans.extend(col_keys.iter().filter(|c| !s.bands.list(false).any(|b| b.0 <= **c && **c <= b.1)).map(|c| (*c, *c, 0)));
+    spans.sort_unstable();
+    let mut cols: Vec<(u32, u32, String)> = Vec::new();
+    for (c, to, style) in spans {
+        let (width, custom) = match s.col_width(c) {
+            Some(w) => (w, 1),
+            None => (s.usual_col.unwrap_or(8.43), 0),
+        };
+        let mut x = format!(" width=\"{width}\"");
+        if style > 0 {
+            x += &format!(" style=\"{style}\"");
+        }
+        x += &format!(" customWidth=\"{custom}\"");
+        if s.hidden_cols.contains(&c) {
+            x += " hidden=\"1\"";
+        }
+        if let Some(level) = s.col_outline.get(&c) {
+            x += &format!(" outlineLevel=\"{level}\"");
+        }
+        if collapsed_cols.contains(&c) {
+            x += " collapsed=\"1\"";
+        }
+        match cols.last_mut().filter(|l| l.1 + 1 == c && l.2 == x) {
+            Some(l) => l.1 = to,
+            None => cols.push((c, to, x)),
+        }
+    }
+    if !cols.is_empty() {
         sb += "<cols>";
-        for c in col_keys {
-            let (width, custom) = match s.col_width(c) {
-                Some(w) => (w, 1),
-                None => (8.43, 0),
-            };
-            sb += &format!("<col min=\"{}\" max=\"{}\" width=\"{width}\" customWidth=\"{custom}\"", c + 1, c + 1);
-            if s.hidden_cols.contains(&c) {
-                sb += " hidden=\"1\"";
-            }
-            if let Some(level) = s.col_outline.get(&c) {
-                sb += &format!(" outlineLevel=\"{level}\"");
-            }
-            if collapsed_cols.contains(&c) {
-                sb += " collapsed=\"1\"";
-            }
-            sb += "/>";
+        for (a, b, x) in cols {
+            sb += &format!("<col min=\"{}\" max=\"{}\"{x}/>", a + 1, b + 1);
         }
         sb += "</cols>";
     }
@@ -1615,12 +1401,17 @@ fn worksheet_xml(
     row_keys.extend(s.row_heights.keys().copied());
     row_keys.extend(s.row_outline.keys().copied());
     row_keys.extend(collapsed_rows.iter().copied());
+    let row_styles: HashMap<u32, usize> = s.bands.list(true).flat_map(|(a, b, f, t)| (a..=b).map(move |r| (r, (f, t)))).map(|(r, (f, t))| (r, style(f, t))).collect();
+    row_keys.extend(row_styles.keys().copied());
     for r in row_keys {
         let cs: Vec<u32> = used
             .get(&r)
             .map(|cols| cols.iter().copied().filter(|&c| covered.contains_key(&(r, c)) || c < max_c && (!s.raw(r, c).is_empty() || fmt_keys.contains(&(r, c)))).collect())
             .unwrap_or_default();
         sb += &format!("<row r=\"{}\"", r + 1);
+        if let Some(i) = row_styles.get(&r).filter(|i| **i > 0) {
+            sb += &format!(" s=\"{i}\" customFormat=\"1\"");
+        }
         if !s.row_visible(r) {
             sb += " hidden=\"1\"";
         }
@@ -1641,9 +1432,7 @@ fn worksheet_xml(
         for c in cs {
             let t = s.raw(r, c);
             let reference = ref_name(r, c);
-            let fmt = s.fmt_of(r, c);
-            let custom = if fmt.num == 16 { s.num_fmt_text.get(&(r, c)).cloned() } else { None };
-            let xi = xfs.iter().position(|k| k.0 == fmt && k.1 == custom).unwrap_or(0);
+            let xi = looks.get(&look_key(s, r, c));
             let sa = if xi > 0 { format!(" s=\"{xi}\"") } else { String::new() };
             if let (true, Some(v)) = (t.is_empty(), covered.get(&(r, c))) {
                 sb += &valued(&format!("<c r=\"{reference}\"{sa}"), "", v);
@@ -1670,9 +1459,7 @@ fn worksheet_xml(
         sb += "</row>";
     }
     sb += "</sheetData>";
-    if s.protected {
-        sb += "<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"/>";
-    }
+    sb += &crate::sheet_kept::protection(s);
     if let Some(f) = &s.filter {
         // The filter covers the header row down to the last used row; hidden rows are marked above, as Excel does.
         let last = s.rows().max(f.row + 1) - 1;
@@ -1825,6 +1612,7 @@ fn worksheet_xml(
         sb += "</dataValidations>";
     }
     sb += &s.print.xml;
+    sb += &crate::sheet_kept::before_drawing(s);
     if let Some(id) = drawing_id {
         sb += &format!("<drawing r:id=\"{id}\"/>");
     }
@@ -1920,21 +1708,20 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         z.write_all(body.as_bytes()).map_err(|e| e.to_string())
     };
     let n = wb.sheets.len();
-    let mut xfs: Vec<XfKey> = vec![(CellFmt::default(), None)];
+    let mut looks = crate::cell_look::Writer::new(crate::sheet_parts::looks(&wb.sheets));
     for s in &wb.sheets {
-        for (r, c, f) in s.fmt_entries() {
-            let custom = if f.num == 16 { s.num_fmt_text.get(&(r, c)).cloned() } else { None };
-            if !xfs.contains(&(f, custom.clone())) {
-                xfs.push((f, custom));
+        for (r, c, _) in s.fmt_entries() {
+            looks.add(look_key(s, r, c));
+        }
+        for (_, _, f, t) in s.bands.list(true).chain(s.bands.list(false)) {
+            for text in [false, true] {
+                looks.add((f, t.cloned().filter(|_| f.num == 16), text));
             }
         }
     }
-    let mut fills: Vec<u32> = Vec::new();
-    for (f, _) in &xfs {
-        if f.fill != 0 && !fills.contains(&f.fill) {
-            fills.push(f.fill);
-        }
-    }
+    let settings = crate::sheet_parts::settings(&wb.sheets);
+    // The sheet that shows first is one that can show.
+    let active = wb.sheets.iter().position(|s| s.active && !s.hidden).or_else(|| wb.sheets.iter().position(|s| !s.hidden)).unwrap_or(0);
     let mut chart_no: HashMap<(usize, usize), usize> = HashMap::new();
     let mut cn = 0;
     for (si, s) in wb.sheets.iter().enumerate() {
@@ -2002,7 +1789,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     types += "</Types>";
     put("[Content_Types].xml", &types)?;
     put("_rels/.rels", &format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\"><Relationship Id=\"rId1\" Type=\"{NS_R}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"))?;
-    let mut book = format!("{HDR}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_R}\"><sheets>");
+    let mut book = format!("{HDR}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_R}\">{}<sheets>", settings.head(active, n));
     for (i, s) in wb.sheets.iter().enumerate() {
         book += &format!(
             "<sheet name=\"{}\" sheetId=\"{}\"{} r:id=\"rId{}\"/>",
@@ -2041,7 +1828,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         }
     }
     let names = if names.is_empty() { names } else { format!("<definedNames>{names}</definedNames>") };
-    put("xl/workbook.xml", &(book + "</sheets>" + &names + "<calcPr fullCalcOnLoad=\"1\"/>" + &parts.caches + "</workbook>"))?;
+    put("xl/workbook.xml", &(book + "</sheets>" + &names + &settings.calc() + &parts.caches + "</workbook>"))?;
     let mut brels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
     for i in 1..=n {
         brels += &format!("<Relationship Id=\"rId{i}\" Type=\"{NS_R}/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>");
@@ -2051,7 +1838,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         put("xl/metadata.xml", &format!("{HDR}{METADATA}"))?;
     }
     put("xl/_rels/workbook.xml.rels", &(brels + &format!("<Relationship Id=\"rIdStyles\" Type=\"{NS_R}/styles\" Target=\"styles.xml\"/>{}</Relationships>", parts.book_rels)))?;
-    put("xl/styles.xml", &format!("{HDR}{}", styles_xml(&xfs, &fills, &dxfs, &parts)))?;
+    put("xl/styles.xml", &format!("{HDR}{}", looks.text(&dxfs_xml(&dxfs, &parts.dxfs), &parts.table_styles)))?;
     for (si, s) in wb.sheets.iter().enumerate() {
         let max_c = s.cols().max(s.fmt_entries().iter().map(|e| e.1 + 1).max().unwrap_or(0));
         let has_drawing = s.chart_count() > 0 || !s.pictures.is_empty();
@@ -2059,7 +1846,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         let legacy_id = if s.comments.is_empty() { None } else { Some("rId3") };
         put(
             &format!("xl/worksheets/sheet{}.xml", si + 1),
-            &worksheet_xml(s, &wb.sheets, &xfs, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id, &parts.sheets[si].1),
+            &worksheet_xml(s, &wb.sheets, &looks, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id, &parts.sheets[si].1, si == active),
         )?;
         if has_drawing || !s.comments.is_empty() || !parts.sheets[si].0.is_empty() {
             let mut rels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");

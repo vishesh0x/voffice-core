@@ -76,6 +76,7 @@ fn rich_workbook() -> Workbook {
             rotation: 45,
             unlocked: true,
             size: 0,
+            look: 0,
             border: [
                 Border { style: 1, color: RED },
                 Border { style: 2, color: BLUE },
@@ -177,6 +178,7 @@ fn check_rich(wb: &Workbook, sparklines: bool) {
             rotation: 45,
             unlocked: true,
             size: 0,
+            look: 0,
             border: [
                 Border { style: 1, color: RED },
                 Border { style: 2, color: BLUE },

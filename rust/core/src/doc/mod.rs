@@ -150,9 +150,9 @@ pub struct Code {
 }
 
 impl Code {
-    /// Small letters over the text of the runs, which say how it is read (ruby text of Japanese and Chinese). `xml`: how Word sets it.
-    pub fn ruby(text: &str, xml: String) -> Code {
-        Code { instr: format!("RUBY {text}"), xml, ..Default::default() }
+    /// Small letters over the text of the runs, which say how it is read (ruby text of Japanese and Chinese).
+    pub fn ruby(text: &str) -> Code {
+        Code { instr: format!("RUBY {text}"), ..Default::default() }
     }
 
     /// The small letters over the text, for ruby text.

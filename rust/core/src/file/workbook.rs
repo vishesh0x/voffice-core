@@ -21,7 +21,7 @@ impl Workbook {
             s.name = format!("Sheet{}", i + 1);
         }
         let names = sheets[0].names.as_ref().clone();
-        let current = sheets.iter().position(|s| !s.hidden).unwrap_or(0);
+        let current = sheets.iter().position(|s| s.active && !s.hidden).or_else(|| sheets.iter().position(|s| !s.hidden)).unwrap_or(0);
         let mut book = Book::new(false);
         for (i, s) in sheets.into_iter().enumerate() {
             book.put(i, s);
@@ -76,6 +76,7 @@ impl Workbook {
         // The writers store the value of each formula, so a deep chain of formulas needs the big stack here too.
         let kind = office_more::write_sheet_kind(name);
         let current = self.current.min(self.book.sheets.len().saturating_sub(1));
+        self.book.sheets.iter_mut().enumerate().for_each(|(i, s)| s.active = i == current);
         self.book
             .deep(|b| match kind {
                 0 => Ok(csv_text(b, current).into_bytes()),

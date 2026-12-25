@@ -82,6 +82,18 @@ struct BookParts {
     persons: Option<Node>,
     /// The names of all tables of the file, in small letters.
     tables: HashSet<String>,
+    looks: crate::cell_look::BookLooks,
+    settings: crate::sheet_kept::Book,
+}
+
+/// The settings of the workbook.
+pub(crate) fn settings(sheets: &[Sheet]) -> crate::sheet_kept::Book {
+    sheets.iter().find_map(|s| s.parts.book.as_ref()).map(|b| b.settings.clone()).unwrap_or_default()
+}
+
+/// What the styles part of the workbook needs besides the formats of the cells.
+pub(crate) fn looks(sheets: &[Sheet]) -> Option<&crate::cell_look::BookLooks> {
+    sheets.iter().find_map(|s| s.parts.book.as_ref()).map(|b| &b.looks)
 }
 
 #[derive(Debug)]
@@ -153,12 +165,16 @@ fn read_book(get: Get, wb: &Node, targets: &HashMap<String, String>) -> BookPart
         caches,
         persons,
         tables: HashSet::new(),
+        looks: Default::default(),
+        settings: Default::default(),
     }
 }
 
 /// Reads the parts of all sheets. `paths` has the part of each sheet.
-pub(crate) fn read(get: Get, wb: &Node, targets: &HashMap<String, String>, paths: &[Option<String>], sheets: &mut [Sheet]) {
+pub(crate) fn read(get: Get, wb: &Node, targets: &HashMap<String, String>, paths: &[Option<String>], looks: crate::cell_look::BookLooks, settings: crate::sheet_kept::Book, sheets: &mut [Sheet]) {
     let mut book = read_book(get, wb, targets);
+    book.looks = looks;
+    book.settings = settings;
     for (path, sh) in paths.iter().zip(sheets.iter_mut()) {
         let Some(path) = path else { continue };
         for (_, kind, target, out) in rels(get, path) {
@@ -597,6 +613,11 @@ fn names_of(s: &Sheet, t: &Table) -> Vec<String> {
 pub(crate) fn write(sheets: &[Sheet], first_dxf: usize) -> Out {
     let mut o = Out { sheets: vec![Default::default(); sheets.len()], ..Default::default() };
     let Some(book) = sheets.iter().find_map(|s| s.parts.book.clone()) else { return o };
+    if let Some(t) = &book.looks.theme {
+        o.files.push(("xl/theme/theme1.xml".into(), t.to_vec()));
+        o.types += "<Override PartName=\"/xl/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>";
+        o.book_rels += &format!("<Relationship Id=\"rIdTheme\" Type=\"{REL}/theme\" Target=\"theme/theme1.xml\"/>");
+    }
     if sheets.iter().any(|s| !s.parts.tables.is_empty() || !s.parts.pivots.is_empty()) {
         o.dxfs = book.dxfs.iter().map(text_of).collect();
         if let Some(mut t) = book.table_styles.clone() {

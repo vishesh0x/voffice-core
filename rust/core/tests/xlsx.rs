@@ -129,9 +129,10 @@ fn reads_a_file_written_by_another_application() {
     assert_eq!(cell(b, "B3"), "#REF!");
     assert_eq!(cell(b, "C3"), "FALSE");
     assert_eq!(cell(b, "D3"), "9"); // shared-formula dependents keep their cached value
-    assert_eq!(b.fmt_of(0, 2), CellFmt { bold: true, italic: true, align: 2, num: 16, fill: 0xFFFF0000, ..Default::default() }); // "0.0%" is a custom format
+    let plain = |r, c| CellFmt { look: 0, ..b.fmt_of(r, c) };
+    assert_eq!(plain(0, 2), CellFmt { bold: true, italic: true, align: 2, num: 16, fill: 0xFFFF0000, ..Default::default() }); // "0.0%" is a custom format
     assert_eq!(b.num_fmt_text.get(&(0, 2)).map(String::as_str), Some("0.0%"));
-    assert_eq!(b.fmt_of(1, 2), CellFmt { num: 4, ..Default::default() });
+    assert_eq!(plain(1, 2), CellFmt { num: 4, ..Default::default() });
     assert_eq!(b.shown(1, 2), "1,234.50");
     assert_eq!(cell(&wb.sheets[1], "A1"), ""); // out-of-range shared string index
 }

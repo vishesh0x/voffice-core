@@ -1243,7 +1243,7 @@ impl<'a> Reader<'a> {
                     self.inline(b, f, out);
                 }
                 let small = c.child("text:ruby-text").map(|t| t.text.clone()).filter(|t| !t.is_empty());
-                if let Some(code) = small.map(|t| std::sync::Arc::new(super::Code::ruby(&t, String::new()))) {
+                if let Some(code) = small.map(|t| std::sync::Arc::new(super::Code::ruby(&t))) {
                     out[from..].iter_mut().for_each(|r| r.code = r.code.take().or_else(|| Some(code.clone())));
                 }
             }

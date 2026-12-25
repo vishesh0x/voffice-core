@@ -106,6 +106,9 @@ pub struct CellFormat {
     pub num_fmt: String,
     /// Font size in half points (0 = the workbook's default size).
     pub size: i32,
+    /// The whole look that the file gives the cell, by its number; 0 = no more than this record says. Copy it with the format.
+    #[uniffi(default = 0)]
+    pub look: i32,
 }
 
 impl From<core::CellFmt> for CellFormat {
@@ -120,6 +123,7 @@ impl From<core::CellFmt> for CellFormat {
             border_top_style: ts, border_top_color: tc, border_bottom_style: bs, border_bottom_color: bc,
             num_fmt: String::new(),
             size: f.size as i32,
+            look: f.look as i32,
         }
     }
 }
@@ -136,6 +140,7 @@ impl From<CellFormat> for core::CellFmt {
             border: [b(f.border_left_style, f.border_left_color), b(f.border_right_style, f.border_right_color),
                      b(f.border_top_style, f.border_top_color), b(f.border_bottom_style, f.border_bottom_color)],
             size: f.size.clamp(0, 818) as u16,
+            look: f.look.max(0) as u32,
         }
     }
 }
@@ -487,7 +492,7 @@ impl SheetEngine {
     pub fn format_at(&self, row: u32, col: u32) -> CellFormat {
         self.with(|s| {
             let mut f: CellFormat = s.fmt_of(row, col).into();
-            f.num_fmt = s.num_fmt_text.get(&(row, col)).cloned().unwrap_or_default();
+            f.num_fmt = s.num_text(row, col).cloned().unwrap_or_default();
             f
         })
     }
@@ -504,7 +509,7 @@ impl SheetEngine {
         self.with(|s| {
             let mut out: Vec<FormatEntry> = s.fmt_entries().into_iter().map(|(row, col, f)| {
                 let mut format: CellFormat = f.into();
-                format.num_fmt = s.num_fmt_text.get(&(row, col)).cloned().unwrap_or_default();
+                format.num_fmt = s.num_text(row, col).cloned().unwrap_or_default();
                 FormatEntry { row, col, format }
             }).collect();
             // A custom-format text whose format is otherwise plain still has to travel.

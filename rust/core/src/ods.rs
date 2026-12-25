@@ -1559,7 +1559,7 @@ fn duration(n: f64) -> String {
 fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey, usize>, covered: bool) -> String {
     let raw = s.raw(r, c);
     let fmt = s.fmt_of(r, c);
-    let custom = if fmt.num == 16 { s.num_fmt_text.get(&(r, c)).cloned() } else { None };
+    let custom = if fmt.num == 16 { s.num_text(r, c).cloned() } else { None };
     let style = match style_of.get(&(fmt, custom)) {
         Some(i) => format!(" table:style-name=\"ce{i}\""),
         None => String::new(),
@@ -2015,7 +2015,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     let mut fmts: Vec<FmtKey> = Vec::new();
     for s in &wb.sheets {
         for (r, c, f) in s.fmt_entries() {
-            let custom = if f.num == 16 { s.num_fmt_text.get(&(r, c)).cloned() } else { None };
+            let custom = if f.num == 16 { s.num_text(r, c).cloned() } else { None };
             if !fmts.contains(&(f, custom.clone())) {
                 fmts.push((f, custom));
             }
