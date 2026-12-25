@@ -269,6 +269,11 @@ impl Run {
 }
 
 /// Run lists.
+/// The equations (m:oMath) inside a node as plain text; empty when it has none.
+pub(crate) fn math_text(n: &crate::xml::Node) -> String {
+    n.all("m:oMath").into_iter().map(docx::math_text).collect()
+}
+
 pub mod runs {
     use super::Run;
 
@@ -343,6 +348,8 @@ pub mod picture {
             Some("bmp")
         } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
             Some("webp")
+        } else if crate::office_logic::tiff_size(b).is_some() {
+            Some("tiff")
         } else {
             crate::metafile::type_of(b)
         }
@@ -359,6 +366,7 @@ pub mod picture {
             "png" => (be32(16)?, be32(20)?),
             "gif" => (le16(6)?, le16(8)?),
             "emf" | "wmf" => crate::metafile::pixels_of(b)?,
+            "tiff" => crate::office_logic::tiff_size(b)?,
             "bmp" => (le32(18)?, le32(22)?.wrapping_abs()),
             "webp" => match b.get(12..16)? {
                 b"VP8 " => (le16(26)? & 0x3FFF, le16(28)? & 0x3FFF),

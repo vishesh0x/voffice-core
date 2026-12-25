@@ -17,9 +17,30 @@ pub fn picture_type(b: &[u8]) -> Option<&'static str> {
         Some("bmp")
     } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
         Some("webp")
+    } else if tiff_size(b).is_some() {
+        Some("tiff")
     } else {
         crate::metafile::type_of(b)
     }
+}
+
+/// Width and height of a TIFF picture from its first directory.
+pub fn tiff_size(b: &[u8]) -> Option<(i32, i32)> {
+    let little = match b.get(..4)? {
+        [b'I', b'I', 42, 0] => true,
+        [b'M', b'M', 0, 42] => false,
+        _ => return None,
+    };
+    let num = |at: usize, n: usize| -> Option<usize> {
+        let s = b.get(at..at.checked_add(n)?)?;
+        let add = |v: usize, x: &u8| v << 8 | *x as usize;
+        Some(if little { s.iter().rev().fold(0, add) } else { s.iter().fold(0, add) })
+    };
+    let dir = num(4, 4)?;
+    let tag = |want: usize| -> Option<i32> {
+        (0..num(dir, 2)?).map(|i| dir + 2 + i * 12).find(|e| num(*e, 2) == Some(want)).and_then(|e| num(e + 8, if num(e + 2, 2)? == 3 { 2 } else { 4 })).and_then(|v| i32::try_from(v).ok())
+    };
+    Some((tag(256)?, tag(257)?)).filter(|s| s.0 > 0 && s.1 > 0)
 }
 
 /// Width and height in pixels from the header, or None when unknown/damaged.
@@ -33,6 +54,7 @@ pub fn picture_size(b: &[u8]) -> Option<(i32, i32)> {
         "png" => (be32(16)?, be32(20)?),
         "gif" => (le16(6)?, le16(8)?),
         "emf" | "wmf" => crate::metafile::pixels_of(b)?,
+        "tiff" => tiff_size(b)?,
         "bmp" => (le32(18)?, le32(22)?.abs()),
         "webp" => match b.get(12..16)? {
             b"VP8 " => (le16(26)? & 0x3FFF, le16(28)? & 0x3FFF),
