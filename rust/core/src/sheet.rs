@@ -356,6 +356,8 @@ pub struct Sheet {
     /// The values of areas that formulas read, by the corners (top, left, bottom, right), and how many cells they hold.
     areas: RefCell<(AreaMap, usize)>,
     evaluating: RefCell<HashSet<(u32, u32), BuildHasherDefault<CellHasher>>>,
+    /// The last values of the cells whose formulas go round in a circle, when the workbook lets them ([`crate::sheet_calc`]).
+    rounds: RefCell<CellMap<Val>>,
     warm: Cell<bool>,
     /// Whether the memoised values were computed with the workbook in reach (a sheet alone sees no other sheets).
     memo_book: Cell<bool>,
@@ -368,6 +370,8 @@ pub struct Sheet {
     pub names: std::sync::Arc<Vec<(String, String)>>,
     /// The other workbooks that formulas read, with the values that the file has of them; the same list on every sheet.
     pub linked: std::sync::Arc<crate::sheet_linked::Linked>,
+    /// How the workbook calculates; the same on every sheet.
+    pub rules: crate::sheet_calc::Shared,
     /// The names that only this sheet has; here they come before workbook names, and other sheets write "Sheet1!Name".
     pub own_names: Vec<(String, String)>,
 }
@@ -615,6 +619,7 @@ impl Sheet {
     /// Sets a cell; an empty string clears it.
     pub fn set(&mut self, r: u32, c: u32, v: &str) {
         self.changed();
+        self.rounds.get_mut().remove(&(r, c));
         self.saved_values.remove(&(r, c));
         if let Some((rows, cols)) = self.fixed.remove(&(r, c)) {
             // What the file had for the other cells of the array goes with it.
@@ -947,6 +952,11 @@ impl Sheet {
             if let Some(v) = self.memo.borrow().get(&(r, c)) {
                 return v.clone();
             }
+            if self.rules.rounds.is_some() && self.evaluating.borrow().contains(&(r, c)) {
+                // The value of the last round: at first what the file has.
+                let first = || self.saved_values.get(&(r, c)).map_or(Val::Num(0.0), |v| Val::from_value(v.clone()));
+                return self.rounds.borrow_mut().entry((r, c)).or_insert_with(first).clone();
+            }
             if d >= MAX_DEPTH || crate::stack::deep() || self.evaluating.borrow().contains(&(r, c)) {
                 return Val::Err("#CIRC!".into());
             }
@@ -1045,6 +1055,32 @@ impl Sheet {
             self.memo.borrow_mut().clear();
             *self.areas.borrow_mut() = Default::default();
         }
+        crate::sheet_calc::go_round(self, &keys, book);
+    }
+
+    /// Whether formulas of the sheet go round in a circle.
+    pub(crate) fn goes_round(&self) -> bool {
+        !self.rounds.borrow().is_empty()
+    }
+
+    /// Takes the values of this round for the next one, and says how far the last ones moved. None: no circle.
+    pub(crate) fn next_round(&self, step: fn(&Val, &Val) -> f64) -> Option<f64> {
+        let memo = self.memo.borrow();
+        let mut last = self.rounds.borrow_mut();
+        let mut moved = None;
+        for (k, old) in last.iter_mut() {
+            if let Some(new) = memo.get(k) {
+                moved = Some(step(old, new).max(moved.unwrap_or(0.0)));
+                *old = new.clone();
+            }
+        }
+        moved
+    }
+
+    /// Drops the values of a round.
+    pub(crate) fn drop_round(&self) {
+        self.memo.borrow_mut().clear();
+        *self.areas.borrow_mut() = Default::default();
     }
 
     /// Evaluated value of a cell, with the other sheets of its workbook in reach.

@@ -234,6 +234,10 @@ pub(crate) fn read_book(wb: &Node) -> Book {
 }
 
 impl Book {
+    pub(crate) fn rules(&self) -> crate::sheet_calc::CalcRules {
+        crate::sheet_calc::CalcRules::of_excel(self.calc.as_ref())
+    }
+
     /// The number of the sheet that shows when the file opens.
     pub fn active(&self) -> usize {
         self.view.as_ref().and_then(|v| v.attr("activeTab")).and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -254,12 +258,13 @@ impl Book {
     }
 
     /// How the workbook calculates. The next program calculates all of it again.
-    pub fn calc(&self) -> String {
+    pub fn calc(&self, rules: &crate::sheet_calc::CalcRules) -> String {
         let mut c = Node { name: "calcPr".into(), ..self.calc.clone().unwrap_or_default() };
         for k in ["calcId", "calcCompleted", "forceFullCalc", "concurrentManualCount"] {
             c.set_attr(k, None);
         }
         c.set_attr("fullCalcOnLoad", Some("1"));
+        rules.excel(&mut c);
         xml(&c)
     }
 }

@@ -502,7 +502,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         linked.read(&own, &get(pkg.get(&format!("{dir}/_rels/{file}.rels"))));
     }
     let linked = std::sync::Arc::new(linked);
-    sheets.iter_mut().for_each(|s| s.linked = linked.clone());
+    let rules = std::sync::Arc::new(settings.rules());
+    sheets.iter_mut().for_each(|s| (s.linked, s.rules) = (linked.clone(), rules.clone()));
     crate::sheet_parts::read(&mut |n| pkg.get(n), &wb, &rels, &paths, styles.book, settings, &mut sheets);
     if sheets.is_empty() {
         let mut sh = Sheet::named("Sheet1");
@@ -1555,7 +1556,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         linked_list = format!("<externalReferences>{linked_list}</externalReferences>");
     }
     let names = if names.is_empty() { names } else { format!("<definedNames>{names}</definedNames>") };
-    put("xl/workbook.xml", &(book + "</sheets>" + &linked_list + &names + &settings.calc() + &parts.caches + "</workbook>"))?;
+    put("xl/workbook.xml", &(book + "</sheets>" + &linked_list + &names + &settings.calc(&wb.sheets.first().map(|s| s.rules.clone()).unwrap_or_default()) + &parts.caches + "</workbook>"))?;
     let mut brels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
     for i in 1..=n {
         brels += &format!("<Relationship Id=\"rId{i}\" Type=\"{NS_R}/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>");

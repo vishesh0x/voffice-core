@@ -110,6 +110,7 @@ impl Workbook {
         s.names = self.book.sheets[0].names.clone();
         s.usual_look = self.book.sheets[0].usual_look;
         s.linked = self.book.sheets[0].linked.clone();
+        s.rules = self.book.sheets[0].rules.clone();
         let at = (self.current + 1).min(names.len());
         self.book.sheets.insert(at, s);
         self.current = at;

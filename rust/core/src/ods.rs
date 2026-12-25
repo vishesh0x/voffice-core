@@ -838,7 +838,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         sheets.push(sh);
     }
     let linked = std::sync::Arc::new(crate::sheet_linked::Linked::from_odf(&mut sheets));
-    sheets.iter_mut().for_each(|s| s.linked = linked.clone());
+    let rules = std::sync::Arc::new(crate::sheet_calc::CalcRules::of_odf(content.all("table:calculation-settings").first().copied()));
+    sheets.iter_mut().for_each(|s| (s.linked, s.rules) = (linked.clone(), rules.clone()));
     // Workbook named ranges / expressions, the same list on every sheet.
     if let Some(sp) = content.all("office:spreadsheet").first() {
         for db in sp.all("table:database-range") {
@@ -2431,7 +2432,8 @@ fn write_fitted(wb: &Workbook) -> Result<Vec<u8>, String> {
         auto += "<style:style style:name=\"ta_extref\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style>";
     }
     let content = format!(
-        "{HDR}<office:document-content {NS}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:spreadsheet>{}{body}{}{}</office:spreadsheet></office:body></office:document-content>",
+        "{HDR}<office:document-content {NS}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:spreadsheet>{}{}{body}{}{}</office:spreadsheet></office:body></office:document-content>",
+        wb.sheets.first().map(|s| s.rules.odf()).unwrap_or_default(),
         validations_xml(wb),
         named_expressions(wb),
         database_ranges(wb)
