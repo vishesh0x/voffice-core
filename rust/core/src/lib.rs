@@ -59,6 +59,7 @@ pub mod zip_salvage;
 
 mod funcs;
 mod locale_names;
+mod odf_numfmt;
 mod parser;
 mod xml;
 

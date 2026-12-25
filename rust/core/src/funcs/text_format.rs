@@ -9,7 +9,7 @@ use crate::numfmt;
 use crate::numfmt::{civil, epoch};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Dt {
+pub(crate) enum Dt {
     Y2,
     Y4,
     M1,
@@ -48,8 +48,13 @@ enum Dt {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+pub(crate) enum Tok {
     Lit(String),
+    /// _x: a blank as wide as x. *x: x fills the cell. [$€-407]: a currency symbol with its language number. These three are
+    /// only in what `parse_all` gives; `parse` makes them literal text.
+    Blank(char),
+    Fill(char),
+    Symbol(String, u32),
     Digit(char),
     Point,
     Comma,
@@ -63,13 +68,13 @@ enum Tok {
 }
 
 #[derive(Debug, Default)]
-struct Section {
-    toks: Vec<Tok>,
-    cond: Option<(String, f64)>,
+pub(crate) struct Section {
+    pub(crate) toks: Vec<Tok>,
+    pub(crate) cond: Option<(String, f64)>,
     /// The colour that the section asks for, 0xRRGGBB.
-    color: Option<u32>,
+    pub(crate) color: Option<u32>,
     /// The Windows language number of [$-407], with the calendar in bits 16 to 23.
-    lcid: u32,
+    pub(crate) lcid: u32,
 }
 
 impl Section {
@@ -78,13 +83,13 @@ impl Section {
     }
 
     /// A section that is for text: it has @ and nothing that shows a number.
-    fn is_text(&self) -> bool {
+    pub(crate) fn is_text(&self) -> bool {
         self.toks.contains(&Tok::At) && self.toks.iter().all(|t| matches!(t, Tok::At | Tok::Lit(_)))
     }
 }
 
 /// The colour of [Red] or [Color10], 0xRRGGBB (Excel's own palette).
-fn color_of(name: &str) -> Option<u32> {
+pub(crate) fn color_of(name: &str) -> Option<u32> {
     const PALETTE: [u32; 56] = [
         0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF, 0x800000, 0x008000, 0x000080, 0x808000, 0x800080, 0x008080,
         0xC0C0C0, 0x808080, 0x9999FF, 0x993366, 0xFFFFCC, 0xCCFFFF, 0x660066, 0xFF8080, 0x0066CC, 0xCCCCFF, 0x000080, 0xFF00FF, 0xFFFF00, 0x00FFFF,
@@ -108,7 +113,37 @@ fn color_of(name: &str) -> Option<u32> {
     })
 }
 
+/// The sections of a format code as the formatter uses them: blanks and currency symbols are literal text, fills are left out.
 fn parse(code: &str) -> Vec<Section> {
+    let mut out = parse_all(code);
+    for s in &mut out {
+        if !s.toks.iter().any(|t| matches!(t, Tok::Blank(_) | Tok::Fill(_) | Tok::Symbol(..))) {
+            continue;
+        }
+        let mut toks: Vec<Tok> = Vec::with_capacity(s.toks.len());
+        for t in std::mem::take(&mut s.toks) {
+            let text = match t {
+                Tok::Fill(_) => continue,
+                Tok::Blank(_) => " ".to_string(),
+                Tok::Symbol(sym, _) => sym,
+                Tok::Lit(l) => l,
+                t => {
+                    toks.push(t);
+                    continue;
+                }
+            };
+            match toks.last_mut() {
+                Some(Tok::Lit(prev)) => prev.push_str(&text),
+                _ => toks.push(Tok::Lit(text)),
+            }
+        }
+        s.toks = toks;
+    }
+    out
+}
+
+/// The sections of a format code with everything that they hold.
+pub(crate) fn parse_all(code: &str) -> Vec<Section> {
     let c: Vec<char> = code.chars().collect();
     let mut out = vec![Section::default()];
     let mut i = 0;
@@ -145,10 +180,13 @@ fn parse(code: &str) -> Vec<Section> {
                 i += 2;
             }
             '_' => {
-                lit(s, " ".into());
+                s.toks.push(Tok::Blank(c.get(i + 1).copied().unwrap_or(' ')));
                 i += 2;
             }
-            '*' => i += 2,
+            '*' => {
+                s.toks.push(Tok::Fill(c.get(i + 1).copied().unwrap_or(' ')));
+                i += 2;
+            }
             '[' => {
                 let mut j = i + 1;
                 while j < c.len() && c[j] != ']' {
@@ -158,10 +196,11 @@ fn parse(code: &str) -> Vec<Section> {
                 let low = inner.to_lowercase();
                 if let Some(cur) = inner.strip_prefix('$') {
                     let (sym, lang) = cur.rsplit_once('-').unwrap_or((cur, ""));
+                    let id = u32::from_str_radix(lang.split(',').next().unwrap_or(""), 16).unwrap_or(0);
                     if !sym.is_empty() {
-                        lit(s, sym.to_string());
+                        s.toks.push(Tok::Symbol(sym.to_string(), id));
                     }
-                    if let Ok(id) = u32::from_str_radix(lang.split(',').next().unwrap_or(""), 16) {
+                    if id != 0 {
                         s.lcid = id;
                     }
                 } else if let Some(c) = color_of(&inner) {
@@ -369,7 +408,7 @@ pub(crate) fn group3(int: &str) -> String {
 }
 
 /// The section for text: the 4th, or the last one when it has @ and nothing for numbers.
-fn text_section(secs: &[Section]) -> Option<usize> {
+pub(crate) fn text_section(secs: &[Section]) -> Option<usize> {
     if secs.len() >= 4 {
         Some(3)
     } else {

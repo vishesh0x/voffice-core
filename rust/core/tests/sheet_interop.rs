@@ -131,3 +131,23 @@ fn a_number_as_text_in_a_formula_has_fifteen_digits() {
         assert_eq!(f(v), want);
     }
 }
+
+#[test]
+fn cells_without_a_style_take_the_one_of_their_row_or_column() {
+    let styles = r##"<number:percentage-style style:name="N9"><number:number number:decimal-places="0" number:min-integer-digits="1"/><number:text>%</number:text></number:percentage-style>
+<number:number-style style:name="N8P0"><number:number number:decimal-places="1" number:min-integer-digits="1"/></number:number-style>
+<number:number-style style:name="N8"><style:text-properties fo:color="#ff0000"/><number:text>(</number:text><number:number number:decimal-places="1" number:min-integer-digits="1"/><number:text>)</number:text><style:map style:condition="value()&gt;=0" style:apply-style-name="N8P0"/></number:number-style>
+<style:style style:name="ce1" style:family="table-cell" style:data-style-name="N9"/>
+<style:style style:name="ce2" style:family="table-cell" style:data-style-name="N8"/>
+<style:style style:name="ce3" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style>"##;
+    let table = r#"<table:table table:name="S"><table:table-column table:default-cell-style-name="ce1"/><table:table-column table:number-columns-repeated="2" table:default-cell-style-name="ce2"/>
+<table:table-row><table:table-cell table:number-columns-repeated="4" office:value-type="float" office:value="-0.25"/></table:table-row>
+<table:table-row table:default-cell-style-name="ce3"><table:table-cell office:value-type="float" office:value="0.5"/><table:table-cell table:style-name="ce2" office:value-type="float" office:value="0.5"/></table:table-row>
+<table:table-row><table:table-cell office:value-type="time" office:time-value="-PT36H30M0S"/></table:table-row></table:table>"#;
+    let wb = documents_core::ods::read(&ods_file(styles, table)).unwrap();
+    let s = &wb.sheets[0];
+    let shown: Vec<String> = (0..4).map(|c| s.shown(0, c)).collect();
+    assert_eq!(shown, ["-25%", "(0.3)", "(0.3)", "-0.25"]);
+    assert!(s.fmt_of(1, 0).bold && s.shown(1, 0) == "0.5" && s.shown(1, 1) == "0.5");
+    assert_eq!(s.raw(2, 0), "-1.5208333333333333");
+}

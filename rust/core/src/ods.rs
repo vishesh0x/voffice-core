@@ -9,6 +9,7 @@
 //! written as chart sub-documents ("Object N/content.xml") that refer to the sheet's cells, as LibreOffice does.
 //! Sparklines have no standard ODF form and are not written to .ods files.
 
+use crate::odf_numfmt;
 use crate::refs::{parse_ref, ref_name};
 use crate::sheet::{CellFmt, ChartSpec, Sheet};
 use crate::value::{parse_number, Value};
@@ -314,147 +315,25 @@ fn border_of(value: &str) -> Option<crate::sheet::Border> {
     Some(crate::sheet::Border { style, color })
 }
 
-/// The most digits a format part may ask for. A file can say "min-integer-digits=4000000000";
-/// without a cap the pattern alone would take gigabytes of memory.
-const MAX_DIGITS: u32 = 30;
-
-/// A digit count from a number-style attribute, capped at MAX_DIGITS.
-fn digits(n: &Node, attr: &str) -> Option<u32> {
-    n.attr(attr).and_then(|v| v.trim().parse::<u32>().ok()).map(|d| d.min(MAX_DIGITS))
-}
-
-/// The Excel-style pattern of a <number:number> element ("#,##0.00"); "General" when it carries no precision.
-fn number_pattern(n: &Node) -> String {
-    let places: Option<u32> = digits(n, "number:decimal-places");
-    let min_places: u32 = digits(n, "number:min-decimal-places").unwrap_or_else(|| places.unwrap_or(0));
-    let group = n.attr("number:grouping") == Some("true");
-    let min_int: u32 = digits(n, "number:min-integer-digits").unwrap_or(1);
-    if places.is_none() && !group {
-        return "General".to_string();
-    }
-    let int = if group {
-        format!("#,##{}", "0".repeat(min_int.max(1) as usize))
-    } else if min_int == 0 {
-        "#".to_string()
-    } else {
-        "0".repeat(min_int as usize)
-    };
-    let places = places.unwrap_or(0);
-    if places == 0 {
-        int
-    } else {
-        format!("{int}.{}{}", "0".repeat(min_places.min(places) as usize), "#".repeat(places.saturating_sub(min_places) as usize))
-    }
-}
-
-/// A literal run of a format as Excel writes it: punctuation bare, words quoted.
-fn literal_pattern(t: &str) -> String {
-    if t.is_empty() {
-        String::new()
-    } else if t.chars().all(|c| !c.is_alphanumeric()) {
-        t.to_string()
-    } else {
-        format!("\"{}\"", t.replace('"', "\"\""))
-    }
-}
-
-/// Rebuilds the Excel-style format string of a data style from its elements (the negative section
-/// comes from a number:map to another style, as LibreOffice writes red negatives).
-fn num_format_text(def: &Node, all: &HashMap<String, &Node>, depth: u32) -> String {
-    // Our own custom styles carry the exact format text as their display name (see the writer);
-    // the structural rebuild below is the fallback for styles other applications wrote.
-    if depth == 0 {
-        if let (Some(name), Some(display)) = (def.attr("style:name"), def.attr("style:display-name")) {
-            if name.starts_with("NC") && !display.is_empty() {
-                return display.to_string();
-            }
-        }
-    }
-    let mut out = String::new();
-    let mut negative: Option<String> = None;
-    for child in &def.children {
-        match child.name.as_str() {
-            "number:text" | "number:embedded-text" => out += &literal_pattern(&child.text),
-            "number:currency-symbol" => out += child.text.trim(),
-            "number:number" => out += &number_pattern(child),
-            "number:scientific-number" => {
-                let places: u32 = digits(child, "number:decimal-places").unwrap_or(2);
-                let exp: u32 = digits(child, "number:min-exponent-digits").unwrap_or(2);
-                out += &format!("0.{}E+{}", "0".repeat(places as usize), "0".repeat(exp.max(1) as usize));
-            }
-            "number:fraction" => {
-                let num: u32 = digits(child, "number:min-numerator-digits").unwrap_or(1);
-                let den: u32 = digits(child, "number:min-denominator-digits").unwrap_or(1);
-                match child.attr("number:denominator-value") {
-                    Some(d) => out += &format!("# {}/{d}", "?".repeat(num.max(1) as usize)),
-                    None => out += &format!("# {}/{}", "?".repeat(num.max(1) as usize), "?".repeat(den.max(1) as usize)),
-                }
-            }
-            "number:year" => out += if child.attr("number:style") == Some("long") { "yyyy" } else { "yy" },
-            "number:month" => {
-                out += if child.attr("number:textual") == Some("true") {
-                    if child.attr("number:style") == Some("long") { "mmmm" } else { "mmm" }
-                } else if child.attr("number:style") == Some("long") {
-                    "mm"
-                } else {
-                    "m"
-                }
-            }
-            "number:day" => out += if child.attr("number:style") == Some("long") { "dd" } else { "d" },
-            "number:day-of-week" => out += if child.attr("number:style") == Some("long") { "dddd" } else { "ddd" },
-            "number:hours" => out += if child.attr("number:style") == Some("long") { "hh" } else { "h" },
-            "number:minutes" => out += if child.attr("number:style") == Some("long") { "mm" } else { "m" },
-            "number:seconds" => out += if child.attr("number:style") == Some("long") { "ss" } else { "s" },
-            "number:am-pm" => out += "AM/PM",
-            "number:text-content" => out += "@",
-            "number:map" if depth == 0 => {
-                let cond = child.attr("style:condition").unwrap_or("");
-                if cond.contains("<0") || cond.contains("value()<0") {
-                    if let Some(target) = child.attr("style:apply-style-name").and_then(|n| all.get(n)) {
-                        let red = target
-                            .child("style:text-properties")
-                            .and_then(|t| t.attr("fo:color"))
-                            .is_some_and(|c| c.eq_ignore_ascii_case("#ff0000"));
-                        let body = num_format_text(target, all, depth + 1);
-                        negative = Some(format!("{}{body}", if red { "[Red]" } else { "" }));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    match negative {
-        Some(neg) => format!("{out};{neg}"),
-        None => out,
-    }
-}
-
 fn num_style_of(def: &Node, all: &HashMap<String, &Node>) -> NumStyle {
-    // A style our writer named NC… keeps its exact custom text.
-    if let (Some(name), Some(display)) = (def.attr("style:name"), def.attr("style:display-name")) {
-        if name.starts_with("NC") && !display.is_empty() {
-            return NumStyle { code: 16, text: Some(display.to_string()) };
-        }
-    }
-    if def.name == "number:text-style" {
-        return NumStyle { code: 12, text: None };
-    }
-    let text = num_format_text(def, all, 0);
+    let text = odf_numfmt::code_of(def, all);
     if text.is_empty() || text == "General" {
         return NumStyle { code: 0, text: None };
     }
-    for code in 1..=15u8 {
-        if crate::numfmt::code_text(code) == Some(text.as_str()) {
-            return NumStyle { code, text: None };
-        }
+    // Voffice once wrote its fraction format this way.
+    if text == "#,##0 ??/??" {
+        return NumStyle { code: 10, text: None };
     }
-    NumStyle { code: 16, text: Some(text) }
+    match (1..=15u8).find(|code| crate::numfmt::code_text(*code) == Some(text.as_str())) {
+        Some(code) => NumStyle { code, text: None },
+        None => NumStyle { code: 16, text: Some(text) },
+    }
 }
 
 fn collect_styles(root: &Node, maps: &mut StyleMaps) {
     // Data styles first, with every definition in reach for number:map targets.
     let mut defs: HashMap<String, &Node> = HashMap::new();
-    for tag in ["number:number-style", "number:percentage-style", "number:currency-style", "number:date-style", "number:time-style", "number:text-style"] {
+    for tag in odf_numfmt::TAGS {
         for d in root.all(tag) {
             if let Some(name) = d.attr("style:name") {
                 defs.insert(name.to_string(), d);
@@ -667,7 +546,8 @@ fn cell_text(cell: &Node) -> (String, Option<Value>) {
 
 /// "PT13H30M15S" (an ODF duration) as a fraction of a day.
 fn parse_duration(t: &str) -> Option<f64> {
-    let body = t.strip_prefix("PT")?;
+    let (sign, body) = t.strip_prefix('-').map_or((1.0, t), |b| (-1.0, b));
+    let body = body.strip_prefix("PT")?;
     let (mut secs, mut num) = (0.0f64, String::new());
     for ch in body.chars() {
         match ch {
@@ -687,7 +567,7 @@ fn parse_duration(t: &str) -> Option<f64> {
             _ => return None,
         }
     }
-    Some(secs / 86400.0)
+    Some(sign * secs / 86400.0)
 }
 
 /// Rows of a table in order, with their outline depth and whether a collapsed group hides them.
@@ -768,6 +648,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         let mut col_nodes = Vec::new();
         collect_cols(t, 0, false, &mut col_nodes);
         let mut col = 0u32;
+        // The formats that columns give to their cells: (first column, column after the last, format, custom number format).
+        // LibreOffice writes no style on a cell that has the style of its column.
+        let mut col_fmts: Vec<(usize, usize, CellFmt, Option<String>)> = Vec::new();
         for (tc, depth, group_hidden) in col_nodes {
             let n = tc.attr("table:number-columns-repeated").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
             let hidden = group_hidden || matches!(tc.attr("table:visibility"), Some("collapse" | "hidden"));
@@ -783,6 +666,12 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     if depth > 0 {
                         sh.col_outline.insert(col + k, depth);
                     }
+                }
+            }
+            if let Some(name) = tc.attr("table:default-cell-style-name") {
+                let (fmt, custom) = resolve_fmt(name, &maps);
+                if !fmt.is_plain() {
+                    col_fmts.push((col as usize, col.saturating_add(n) as usize, fmt, custom));
                 }
             }
             col = col.saturating_add(n);
@@ -818,6 +707,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     }
                 }
             }
+            // A row can give a format to its cells too; it comes before the one of the column.
+            let row_fmt = row.attr("table:default-cell-style-name").map(|name| resolve_fmt(name, &maps));
             let mut cells: Vec<(usize, String, CellFmt, Option<String>, Option<Value>)> = Vec::new();
             let mut comments: Vec<(usize, String)> = Vec::new();
             let mut c = 0usize;
@@ -847,34 +738,52 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     }
                 }
                 let (text, saved) = cell_text(cell);
-                let (mut fmt, custom) = cell.attr("table:style-name").map(|n| resolve_fmt(n, &maps)).unwrap_or_default();
-                if fmt.num == 0 {
-                    // A typed value with no data style still shows in its own format.
-                    match cell.attr("office:value-type") {
-                        Some("date") if crate::numfmt::date_serial(cell.attr("office:date-value").unwrap_or("")).is_some() => fmt.num = 5,
-                        Some("time") => fmt.num = 8,
-                        Some("currency") => {
-                            fmt.num = match cell.attr("office:currency") {
-                                Some("USD") => 7,
-                                Some("INR") => 6,
-                                _ => 0,
-                            }
-                        }
-                        _ => {}
-                    }
+                let last = c.saturating_add(crep).min(16_384);
+                if !text.is_empty() {
+                    // An equal run is never cut short: the rest of the data would be lost at the next save.
+                    let filled = last.saturating_sub(c).saturating_mul(rep.min(1_048_576usize.saturating_sub(r)));
+                    room = room.checked_sub(filled).ok_or("This workbook has too many filled cells for Voffice.")?;
                 }
-                // A styled empty run of more than a screen is a column- or row-wide format, which the engine cannot represent.
-                let keep = !text.is_empty() || (!fmt.is_plain() && crep <= MAX_COL_REPEAT && rep <= MAX_ROW_REPEAT);
-                if keep {
-                    let last = c.saturating_add(crep).min(16_384);
-                    if !text.is_empty() {
-                        // An equal run is never cut short: the rest of the data would be lost at the next save.
-                        let filled = last.saturating_sub(c).saturating_mul(rep.min(1_048_576usize.saturating_sub(r)));
-                        room = room.checked_sub(filled).ok_or("This workbook has too many filled cells for Voffice.")?;
+                // The format of the cell itself, else the row's, else the columns' (a run can cross columns with different ones).
+                let own = cell.attr("table:style-name").map(|n| resolve_fmt(n, &maps)).or_else(|| row_fmt.clone());
+                let mut from = c;
+                while from < last {
+                    let (mut to, mut fmt, mut custom) = (last, CellFmt::default(), None);
+                    let mut shared = false;
+                    if let Some((f, t)) = &own {
+                        (fmt, custom) = (*f, t.clone());
+                    } else if let Some(k) = col_fmts.iter().find(|k| k.1 > from) {
+                        if k.0 <= from {
+                            (to, fmt, custom) = (k.1.min(last), k.2, k.3.clone());
+                            shared = true;
+                        } else {
+                            to = k.0.min(last);
+                        }
                     }
-                    for cc in c..last {
-                        cells.push((cc, text.clone(), fmt, custom.clone(), saved.clone()));
+                    if fmt.num == 0 {
+                        // A typed value with no data style still shows in its own format.
+                        match cell.attr("office:value-type") {
+                            Some("date") if crate::numfmt::date_serial(cell.attr("office:date-value").unwrap_or("")).is_some() => fmt.num = 5,
+                            Some("time") => fmt.num = 8,
+                            Some("currency") => {
+                                fmt.num = match cell.attr("office:currency") {
+                                    Some("USD") => 7,
+                                    Some("INR") => 6,
+                                    _ => 0,
+                                }
+                            }
+                            _ => {}
+                        }
                     }
+                    // A styled empty run of more than a screen is a column- or row-wide format, which the engine cannot
+                    // represent. From a column, an empty cell takes only what shows there.
+                    let empty = !fmt.is_plain() && crep <= MAX_COL_REPEAT && rep <= MAX_ROW_REPEAT && (!shared || fmt.fill != 0 || fmt.border != CellFmt::default().border);
+                    if !text.is_empty() || empty {
+                        for cc in from..to {
+                            cells.push((cc, text.clone(), fmt, custom.clone(), saved.clone()));
+                        }
+                    }
+                    from = to;
                 }
                 c = c.saturating_add(crep);
             }
@@ -1616,7 +1525,8 @@ const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.
 xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
 xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" \
 xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" \
-xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" office:version=\"1.2\"";
+xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" \
+xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" office:version=\"1.2\"";
 
 /// Text of one paragraph as ODF: runs of spaces and tabs are written explicitly because ODF collapses white space.
 fn paragraph(line: &str) -> String {
@@ -1655,289 +1565,6 @@ fn paragraph(line: &str) -> String {
 
 fn paragraphs(text: &str) -> String {
     text.split('\n').map(|l| paragraph(l.strip_suffix('\r').unwrap_or(l))).collect()
-}
-
-fn number_style_xml(code: u8) -> String {
-    let name = format!("N{code}");
-    let number = |places: u32, grouping: bool| {
-        format!(
-            "<number:number number:decimal-places=\"{places}\" number:min-integer-digits=\"1\"{}/>",
-            if grouping { " number:grouping=\"true\"" } else { "" }
-        )
-    };
-    match code {
-        1 => format!("<number:number-style style:name=\"{name}\">{}</number:number-style>", number(2, false)),
-        2 => format!("<number:percentage-style style:name=\"{name}\">{}<number:text>%</number:text></number:percentage-style>", number(0, false)),
-        3 => format!("<number:number-style style:name=\"{name}\">{}</number:number-style>", number(0, true)),
-        5 => format!("<number:date-style style:name=\"{name}\"><number:year number:style=\"long\"/><number:text>-</number:text><number:month number:style=\"long\"/><number:text>-</number:text><number:day number:style=\"long\"/></number:date-style>"),
-        6 | 7 => {
-            let sym = if code == 6 { "\u{20B9}" } else { "$" };
-            format!("<number:currency-style style:name=\"{name}\"><number:currency-symbol>{sym}</number:currency-symbol>{}</number:currency-style>", number(2, true))
-        }
-        8 => format!("<number:time-style style:name=\"{name}\"><number:hours number:style=\"long\"/><number:text>:</number:text><number:minutes number:style=\"long\"/><number:text>:</number:text><number:seconds number:style=\"long\"/></number:time-style>"),
-        9 => format!("<number:date-style style:name=\"{name}\"><number:year number:style=\"long\"/><number:text>-</number:text><number:month number:style=\"long\"/><number:text>-</number:text><number:day number:style=\"long\"/><number:text> </number:text><number:hours number:style=\"long\"/><number:text>:</number:text><number:minutes number:style=\"long\"/></number:date-style>"),
-        10 => format!("<number:number-style style:name=\"{name}\"><number:fraction number:min-integer-digits=\"1\" number:min-numerator-digits=\"2\" number:min-denominator-digits=\"2\" number:grouping=\"true\"/></number:number-style>"),
-        11 => format!("<number:number-style style:name=\"{name}\"><number:scientific-number number:decimal-places=\"2\" number:min-integer-digits=\"1\" number:min-exponent-digits=\"2\"/></number:number-style>"),
-        12 => format!("<number:text-style style:name=\"{name}\"><number:text-content/></number:text-style>"),
-        13 => format!("<number:percentage-style style:name=\"{name}\">{}<number:text>%</number:text></number:percentage-style>", number(2, false)),
-        14 => format!("<number:currency-style style:name=\"{name}\"><number:text>_($* </number:text>{}<number:text>_)</number:text></number:currency-style>", number(2, true)),
-        15 => format!(
-            "<number:number-style style:name=\"{name}\">{}<number:map style:condition=\"value()&lt;0\" style:apply-style-name=\"{name}n\"/></number:number-style>\
-<number:number-style style:name=\"{name}n\"><style:text-properties fo:color=\"#ff0000\"/><number:text>-</number:text>{}</number:number-style>",
-            number(2, true),
-            number(2, true)
-        ),
-        _ => format!("<number:number-style style:name=\"{name}\">{}</number:number-style>", number(2, true)),
-    }
-}
-
-/// Splits a format code at unquoted ';' (positive;negative;…).
-fn format_sections(code: &str) -> Vec<String> {
-    let mut out = vec![String::new()];
-    let (mut quoted, mut esc) = (false, false);
-    for ch in code.chars() {
-        if esc {
-            if let Some(cur) = out.last_mut() {
-                cur.push('\\');
-                cur.push(ch);
-            }
-            esc = false;
-            continue;
-        }
-        match ch {
-            '\\' if !quoted => esc = true,
-            '"' => {
-                quoted = !quoted;
-                out.last_mut().map(|s| s.push(ch));
-            }
-            ';' if !quoted => out.push(String::new()),
-            _ => {
-                out.last_mut().map(|s| s.push(ch));
-            }
-        }
-    }
-    out
-}
-
-/// One section of a custom format as ODF data-style elements, plus the style kind it needs
-/// ("number", "percentage", "currency", "date", "time", "text") and whether it is red.
-fn format_section_xml(section: &str) -> (String, String, bool) {
-    let chars: Vec<char> = section.chars().collect();
-    let mut out = String::new();
-    let mut literal = String::new();
-    let mut kind = "number";
-    let mut red = false;
-    let mut seen_hour = false;
-    let mut i = 0;
-    macro_rules! flush {
-        () => {
-            if !literal.is_empty() {
-                out += &format!("<number:text>{}</number:text>", esc(&literal));
-                literal.clear();
-            }
-        };
-    }
-    while i < chars.len() {
-        let ch = chars[i];
-        let rest: String = chars[i..].iter().collect();
-        match ch {
-            '"' => {
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    literal.push(chars[i]);
-                    i += 1;
-                }
-                i += 1;
-            }
-            '\\' => {
-                if i + 1 < chars.len() {
-                    literal.push(chars[i + 1]);
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            '_' => {
-                literal.push(' ');
-                i += 2;
-            }
-            '*' => {
-                i += 2; // fill repeat: nothing in ODF data styles
-            }
-            '[' => {
-                let inner: String = chars[i + 1..].iter().take_while(|&&c| c != ']').collect();
-                i += inner.chars().count() + 2;
-                if inner.eq_ignore_ascii_case("red") {
-                    red = true;
-                } else if let Some(sym) = inner.strip_prefix('$').and_then(|r| r.split('-').next()).filter(|s| !s.is_empty()) {
-                    flush!();
-                    kind = "currency";
-                    out += &format!("<number:currency-symbol>{}</number:currency-symbol>", esc(sym));
-                }
-            }
-            '$' | '\u{20B9}' | '\u{20AC}' | '\u{00A3}' | '\u{00A5}' => {
-                flush!();
-                kind = "currency";
-                out += &format!("<number:currency-symbol>{ch}</number:currency-symbol>");
-                i += 1;
-            }
-            '%' => {
-                literal.push('%');
-                if kind == "number" {
-                    kind = "percentage";
-                }
-                i += 1;
-            }
-            '@' => {
-                flush!();
-                if kind == "number" {
-                    kind = "text";
-                }
-                out += "<number:text-content/>";
-                i += 1;
-            }
-            'a' | 'A' if rest.to_ascii_lowercase().starts_with("am/pm") => {
-                flush!();
-                if kind == "number" {
-                    kind = "time";
-                }
-                out += "<number:am-pm/>";
-                i += 5;
-            }
-            'y' | 'Y' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' | 'm' | 'M' => {
-                flush!();
-                let n = chars[i..].iter().take_while(|c| c.eq_ignore_ascii_case(&ch)).count();
-                let long = if n >= 2 { " number:style=\"long\"" } else { "" };
-                let el = match ch.to_ascii_lowercase() {
-                    'y' => {
-                        kind = "date";
-                        format!("<number:year{}/>", if n >= 4 { " number:style=\"long\"" } else { "" })
-                    }
-                    'd' => {
-                        kind = "date";
-                        if n >= 3 {
-                            format!("<number:day-of-week{long}/>")
-                        } else {
-                            format!("<number:day{long}/>")
-                        }
-                    }
-                    'h' => {
-                        if kind == "number" {
-                            kind = "time";
-                        }
-                        seen_hour = true;
-                        format!("<number:hours{long}/>")
-                    }
-                    's' => {
-                        if kind == "number" {
-                            kind = "time";
-                        }
-                        format!("<number:seconds{long}/>")
-                    }
-                    _ => {
-                        // m is minutes after an hour (or before seconds), else the month.
-                        let next = chars.get(i + n).copied();
-                        if seen_hour || next == Some(':') {
-                            if kind == "number" {
-                                kind = "time";
-                            }
-                            format!("<number:minutes{long}/>")
-                        } else {
-                            kind = "date";
-                            if n >= 3 {
-                                format!("<number:month number:textual=\"true\"{long}/>")
-                            } else {
-                                format!("<number:month{long}/>")
-                            }
-                        }
-                    }
-                };
-                out += &el;
-                i += n;
-            }
-            '0' | '#' | '?' | '.' | ',' => {
-                flush!();
-                let start = i;
-                while i < chars.len() && matches!(chars[i], '0' | '#' | '?' | '.' | ',') {
-                    i += 1;
-                }
-                let pat: String = chars[start..i].iter().collect();
-                // A fraction: "# ??/??" or "?/8".
-                if i < chars.len() && chars[i] == '/' && chars.get(i + 1).is_some_and(|c| *c == '?' || c.is_ascii_digit()) {
-                    i += 1;
-                    let dstart = i;
-                    while i < chars.len() && (chars[i] == '?' || chars[i].is_ascii_digit()) {
-                        i += 1;
-                    }
-                    let den: String = chars[dstart..i].iter().collect();
-                    let num_digits = pat.chars().filter(|c| *c == '?').count().max(1);
-                    if den.chars().all(|c| c == '?') {
-                        out += &format!(
-                            "<number:fraction number:min-integer-digits=\"1\" number:min-numerator-digits=\"{num_digits}\" number:min-denominator-digits=\"{}\" number:grouping=\"true\"/>",
-                            den.len()
-                        );
-                    } else {
-                        out += &format!(
-                            "<number:fraction number:min-integer-digits=\"1\" number:min-numerator-digits=\"{num_digits}\" number:denominator-value=\"{den}\" number:grouping=\"true\"/>"
-                        );
-                    }
-                    continue;
-                }
-                // Scientific: "0.00E+00".
-                if i < chars.len() && (chars[i] == 'E' || chars[i] == 'e') && chars.get(i + 1).is_some_and(|c| *c == '+' || *c == '-') {
-                    let mut j = i + 2;
-                    while j < chars.len() && chars[j] == '0' {
-                        j += 1;
-                    }
-                    let places = pat.split_once('.').map(|(_, f)| f.chars().filter(|c| matches!(c, '0' | '#')).count()).unwrap_or(0);
-                    out += &format!(
-                        "<number:scientific-number number:decimal-places=\"{places}\" number:min-integer-digits=\"1\" number:min-exponent-digits=\"{}\"/>",
-                        (j - i - 2).max(1)
-                    );
-                    i = j;
-                    continue;
-                }
-                let (int_pat, frac_pat) = match pat.split_once('.') {
-                    Some((a, b)) => (a, b),
-                    None => (pat.as_str(), ""),
-                };
-                let grouping = int_pat.contains(',') && !int_pat.ends_with(',');
-                let min_int = int_pat.chars().filter(|c| *c == '0').count();
-                let places = frac_pat.chars().filter(|c| matches!(c, '0' | '#' | '?')).count();
-                let min_places = frac_pat.chars().filter(|c| *c == '0').count();
-                out += &format!(
-                    "<number:number number:decimal-places=\"{places}\"{} number:min-integer-digits=\"{min_int}\"{}/>",
-                    if min_places < places { format!(" number:min-decimal-places=\"{min_places}\"") } else { String::new() },
-                    if grouping { " number:grouping=\"true\"" } else { "" }
-                );
-            }
-            _ => {
-                literal.push(ch);
-                i += 1;
-            }
-        }
-    }
-    flush!();
-    (kind.to_string(), out, red)
-}
-
-/// A custom format code as an ODF data style. The exact text rides as the style's display name so
-/// our own reader restores it verbatim; the elements are the structural equivalent other suites use.
-fn custom_number_style_xml(name: &str, text: &str) -> String {
-    let sections = format_sections(text);
-    let (kind, body, red) = format_section_xml(sections.first().map(String::as_str).unwrap_or("General"));
-    let red_props = if red { "<style:text-properties fo:color=\"#ff0000\"/>" } else { "" };
-    let mut sb = format!("<number:{kind}-style style:name=\"{name}\" style:display-name=\"{}\">{red_props}{body}", esc(text));
-    if sections.get(1).is_some() {
-        sb += &format!("<number:map style:condition=\"value()&lt;0\" style:apply-style-name=\"{name}n\"/>");
-    }
-    sb += &format!("</number:{kind}-style>");
-    if let Some(negative) = sections.get(1) {
-        let (_, nbody, nred) = format_section_xml(negative);
-        let nred_props = if nred { "<style:text-properties fo:color=\"#ff0000\"/>" } else { "" };
-        sb += &format!("<number:{kind}-style style:name=\"{name}n\">{nred_props}{nbody}</number:{kind}-style>");
-    }
-    sb
 }
 
 fn border_value(b: &crate::sheet::Border) -> String {
@@ -2522,7 +2149,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     }
     for code in 1..=15u8 {
         if fmts.iter().any(|(f, _)| f.num == code) {
-            auto += &number_style_xml(code);
+            auto += &odf_numfmt::built_in_xml(code);
         }
     }
     // Custom formats, one data style per distinct text.
@@ -2531,7 +2158,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
         if let Some(text) = custom {
             if !custom_names.contains_key(text) {
                 let name = format!("NC{}", custom_names.len() + 1);
-                auto += &custom_number_style_xml(&name, text);
+                auto += &odf_numfmt::style_xml(&name, text);
                 custom_names.insert(text.clone(), name);
             }
         }
