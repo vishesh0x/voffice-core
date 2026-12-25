@@ -104,7 +104,7 @@ pub fn template_deck(id: String) -> DeckTemplateRec {
 /// The document as one self-contained web page (`Html.write`, byte-identical to the Kotlin writer).
 #[uniffi::export]
 pub fn html_write(doc: DocData, title: String) -> String {
-    om::html_write(&doc_in(doc), &title)
+    om::html_write(&doc_in(doc).without_hidden(), &title)
 }
 
 #[uniffi::export]

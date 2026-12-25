@@ -482,7 +482,7 @@ fn doc_plain_text(wd: &[u8], limit: usize) -> Option<(Vec<u16>, Vec<Piece>)> {
     Some((sb, vec![piece]))
 }
 
-/// Paragraphs of runs from the document text (UTF-16 units) and the bold (1), italic (2) and underline (4) flags
+/// Paragraphs of runs from the document text (UTF-16 units) and the bold (1), italic (2), underline (4) and hidden (8) flags
 /// of each unit. Field codes are left out; cell marks become tabs.
 fn doc_from_units(sb: &[u16], flags: &[u8]) -> Doc {
     let mut out: Vec<u16> = Vec::new();
@@ -533,6 +533,7 @@ fn doc_from_units(sb: &[u16], flags: &[u8]) -> Doc {
                 b: f & 1 != 0,
                 i: f & 2 != 0,
                 u: f & 4 != 0,
+                hidden: f & 8 != 0,
                 ..Run::default()
             });
             k = m;
@@ -698,6 +699,7 @@ fn read_doc6(wd: &[u8]) -> Result<Doc, String> {
                         match op {
                             85 => f = if v == 1 { f | 1 } else if v == 0 { f & !1 } else { f },
                             86 => f = if v == 1 { f | 2 } else if v == 0 { f & !2 } else { f },
+                            92 => f = if v == 1 { f | 8 } else if v == 0 { f & !8 } else { f },
                             94 => f = if v != 0 { f | 4 } else { f & !4 },
                             93 => ftc = u16_at(wd, q).map(|x| x as u16),
                             _ => {}
@@ -800,6 +802,7 @@ fn doc_char_flags(wd: &[u8], tbl: &[u8], pieces: &[Piece], total: usize) -> Opti
                 match op {
                     0x0835 => f = if v == 1 { f | 1 } else if v == 0 { f & !1 } else { f },
                     0x0836 => f = if v == 1 { f | 2 } else if v == 0 { f & !2 } else { f },
+                    0x083C => f = if v == 1 { f | 8 } else if v == 0 { f & !8 } else { f },
                     0x2A3E => f = if v != 0 { f | 4 } else { f & !4 },
                     _ => {}
                 }

@@ -60,6 +60,7 @@ pub struct Run {
     pub spacing: f32,
     pub small_caps: bool,
     pub all_caps: bool,
+    pub hidden: bool,
     /// A URL, or "#name" for a bookmark in the document.
     pub link: Option<String>,
     /// Tracked change: 0 none, 1 inserted, 2 deleted.

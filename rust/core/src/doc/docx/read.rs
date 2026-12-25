@@ -1081,6 +1081,7 @@ impl<'a> Reader<'a> {
         self.linked(p, &None, 0, &mut items, 0);
         let mut run_list: Vec<Run> = Vec::new();
         let mut break_after = false;
+        let style_hidden = self.looks.para_hidden(style_raw);
         for item in items {
             let (node, link, rev) = match item {
                 Item::Math(t, n, link, rev) => {
@@ -1168,6 +1169,7 @@ impl<'a> Reader<'a> {
                     small_caps: on(rpr.and_then(|r| r.child("w:smallCaps"))),
                     double_strike: on(rpr.and_then(|r| r.child("w:dstrike"))),
                     caps: on(rpr.and_then(|r| r.child("w:caps"))),
+                    hidden: ch.hidden.unwrap_or(style_hidden),
                 });
             }
         }
@@ -1275,6 +1277,7 @@ impl<'a> Reader<'a> {
             para.keep_next = on_opt(ppr.and_then(|x| x.child("w:keepNext")));
             para.keep_lines = on_opt(ppr.and_then(|x| x.child("w:keepLines")));
             para.widow = on_opt(ppr.and_then(|x| x.child("w:widowControl")));
+            para.hidden = on_opt(ppr.and_then(|x| x.child("w:rPr")).and_then(|r| r.child("w:vanish"))).unwrap_or(style_hidden);
             para.no_line_numbers = on(ppr.and_then(|x| x.child("w:suppressLineNumbers")));
             first_index = Some(self.out.len());
             last_index = first_index;

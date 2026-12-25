@@ -76,6 +76,7 @@ fn run_in(r: &d::Run) -> Run {
         small_caps: r.small_caps,
         double_strike: r.double_strike,
         all_caps: r.caps,
+        hidden: r.hidden,
         link: r.link.clone(),
         rev: r.rev.clamp(0, 2) as u8,
         ..Default::default()
@@ -110,6 +111,7 @@ fn run_out(r: &Run) -> d::Run {
         small_caps: r.small_caps,
         double_strike: r.double_strike,
         caps: r.all_caps,
+        hidden: r.hidden,
     }
 }
 

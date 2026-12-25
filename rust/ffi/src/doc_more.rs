@@ -64,5 +64,5 @@ pub fn text_file_to_doc(bytes: Vec<u8>, markdown: bool) -> crate::DocData {
 /// Tracked changes are accepted.
 #[uniffi::export]
 pub fn doc_to_text_file(doc: crate::DocData, markdown: bool, form: i32) -> Vec<u8> {
-    documents_core::text_doc::doc_to_text_file(&crate::doc::doc_in(doc), markdown, form)
+    documents_core::text_doc::doc_to_text_file(&crate::doc::doc_in(doc).without_hidden(), markdown, form)
 }

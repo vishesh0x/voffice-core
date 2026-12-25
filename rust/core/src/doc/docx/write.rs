@@ -239,6 +239,9 @@ pub(super) fn run_xml(r: &Run) -> String {
     if r.double_strike {
         pr.push_str("<w:dstrike/>");
     }
+    if r.hidden {
+        pr.push_str("<w:vanish/>");
+    }
     if r.color != 0 {
         pr.push_str(&format!("<w:color w:val=\"{}\"/>", hex(r.color)));
     }
@@ -403,6 +406,9 @@ pub(super) fn cell_para_xml(m: &Doc, p: &Para) -> String {
         2 => sb.push_str("<w:jc w:val=\"right\"/>"),
         3 => sb.push_str("<w:jc w:val=\"both\"/>"),
         _ => {}
+    }
+    if p.hidden {
+        sb.push_str("<w:rPr><w:vanish/></w:rPr>");
     }
     sb.push_str("</w:pPr>");
     for r in &p.runs {
@@ -1296,6 +1302,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         if p.drop_cap {
             sb.push_str("<w:framePr w:dropCap=\"drop\" w:lines=\"3\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"text\"/>");
+        }
+        if p.hidden {
+            sb.push_str("<w:rPr><w:vanish/></w:rPr>");
         }
         if p.section_break && multi_sec {
             let first_here = if first && sec_idx == 0 { first_refs } else { "" };

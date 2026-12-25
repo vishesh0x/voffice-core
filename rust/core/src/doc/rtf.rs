@@ -38,6 +38,8 @@ struct St {
     f: i32,
     cf: i32,
     strike: bool,
+    /// Hidden text (`\v`).
+    hidden: bool,
     pict: bool,
     hl: i32,
     va: i32,
@@ -51,7 +53,7 @@ struct St {
 
 impl Default for St {
     fn default() -> Self {
-        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, dstrike: false, caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, pict: false, hl: 0, va: 0, link: None, inst: false, dest: 0, alt: false }
+        St { b: false, i: false, u: false, u_style: 0, spacing: 0.0, small_caps: false, dstrike: false, caps: false, skip: false, uc: 1, fs: 0, list_text: false, f: -1, cf: 0, strike: false, hidden: false, pict: false, hl: 0, va: 0, link: None, inst: false, dest: 0, alt: false }
     }
 }
 
@@ -783,6 +785,10 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                             r.flush();
                             r.cur.caps = num != Some(0);
                         }
+                        "v" => {
+                            r.flush();
+                            r.cur.hidden = num != Some(0);
+                        }
                         "keepn" => {
                             if !lt {
                                 r.keeps.0 = Some(num != Some(0));
@@ -809,6 +815,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
                             c.small_caps = false;
                             c.dstrike = false;
                             c.caps = false;
+                            c.hidden = false;
                             c.f = r.deff;
                             c.fs = 24;
                             c.cf = 0;
@@ -1066,6 +1073,7 @@ impl Reader {
                 small_caps: c.small_caps,
                 double_strike: c.dstrike,
                 caps: c.caps,
+                hidden: c.hidden,
             };
             self.runs.push(run);
         }
@@ -1151,6 +1159,7 @@ impl Reader {
             p.indent = self.li0;
             p.first_line = self.fi0;
             (p.keep_next, p.keep_lines, p.widow) = self.keeps;
+            p.hidden = self.cur.hidden;
             if self.page_next {
                 p.page_break = true;
                 self.page_next = false;
@@ -1536,6 +1545,9 @@ pub fn write(m0: &Doc) -> Vec<u8> {
             if r.caps {
                 g.push_str("\\caps");
             }
+            if r.hidden {
+                g.push_str("\\v");
+            }
             if let Some(f) = &r.font {
                 g.push_str(&format!("\\f{}", font_list.iter().position(|x| x == f).map_or(-1, |i| i as i32)));
             }
@@ -1575,7 +1587,7 @@ pub fn write(m0: &Doc) -> Vec<u8> {
                 }
             }
         }
-        sb.push_str("\\b0\\i0\\par\n");
+        sb.push_str(if p.hidden && !p.section_break { "\\b0\\i0{\\v\\par}\n" } else { "\\b0\\i0\\par\n" });
     }
     // Endnotes whose mark is not in the text: their marks go in a paragraph at the end, so their text is kept.
     if used.iter().any(|u| !u) {

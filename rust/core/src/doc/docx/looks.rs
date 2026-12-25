@@ -183,6 +183,19 @@ impl DocxLooks {
         l
     }
 
+    /// Whether a paragraph style (or a style that it is based on) hides its text.
+    pub(super) fn para_hidden(&self, id: Option<&str>) -> bool {
+        let mut cur = id.or(self.default_id.as_deref()).and_then(|k| self.para_style(k));
+        for _ in 0..20 {
+            let Some(st) = cur else { break };
+            if let Some(h) = on_opt(st.child("w:rPr").and_then(|r| r.child("w:vanish"))) {
+                return h;
+            }
+            cur = st.child("w:basedOn").and_then(|n| n.attr("w:val")).and_then(|b| self.para_style(b));
+        }
+        false
+    }
+
     /// Effective run formatting from a character style chain and direct w:rPr.
     pub(super) fn char_look(&self, style_id: Option<&str>, direct: Option<&Node>) -> RunFmt {
         let mut chain: Vec<&Node> = Vec::new();
@@ -213,6 +226,10 @@ impl DocxLooks {
             }
             if let Some(f) = self.font(r.child("w:rFonts")) {
                 fmt.font = Some(f);
+            }
+            // Word hides text with w:vanish. (w:webHidden hides it on web pages only.)
+            if let Some(h) = on_opt(r.child("w:vanish")).or_else(|| on_opt(r.child("w:specVanish"))) {
+                fmt.hidden = Some(h);
             }
         }
         fmt
@@ -305,6 +322,7 @@ pub(super) struct RunFmt {
     pub(super) size: Option<f32>,
     pub(super) color: Option<i32>,
     pub(super) font: Option<String>,
+    pub(super) hidden: Option<bool>,
 }
 
 /// Whether a picture (`w:drawing` / `w:pict`) comes before the first text of paragraph `p`.

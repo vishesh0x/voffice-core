@@ -25,6 +25,7 @@ fn run_of(r: &DocRun) -> Run {
         small_caps: r.small_caps,
         double_strike: r.double_strike,
         caps: r.caps,
+        hidden: r.hidden,
         by: None,
         math: None,
     }
@@ -48,6 +49,7 @@ fn doc_run(r: &Run) -> DocRun {
         small_caps: r.small_caps,
         double_strike: r.double_strike,
         caps: r.caps,
+        hidden: r.hidden,
     }
 }
 fn runs_of(rs: &[DocRun]) -> Vec<Run> {

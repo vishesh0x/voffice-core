@@ -46,6 +46,14 @@ pub fn write(doc: &Doc, format: &str, form: i32, name: &str) -> Result<Vec<u8>, 
     } else {
         doc
     };
+    // Hidden text stays hidden only in a format that knows it.
+    let shown;
+    let doc = if matches!(plan.action, 0 | 1 | 4 | 5) {
+        shown = doc.without_hidden();
+        shown.as_ref()
+    } else {
+        doc
+    };
     Ok(match plan.action {
         0 => text_doc::doc_to_text_file(doc, true, form),
         1 => text_doc::doc_to_text_file(doc, false, form),

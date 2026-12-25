@@ -45,6 +45,8 @@ pub struct WordEdit {
     /// Record changes for review.
     pub track: bool,
     pub author: String,
+    /// Hidden text shows, and the caret goes into it.
+    pub show_hidden: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
     rev: u64,
@@ -106,6 +108,7 @@ impl WordEdit {
             pending: None,
             track: false,
             author,
+            show_hidden: false,
             undo: Vec::new(),
             redo: Vec::new(),
             rev: 0,
@@ -230,6 +233,36 @@ impl WordEdit {
 
     /// The place one letter or word before or after.
     pub fn step(&self, p: Pos, forward: bool, word: bool) -> Pos {
+        let mut p = self.step_in(p, forward, word);
+        // Over paragraphs that do not show, except when there is nothing behind them.
+        for _ in 0..self.doc.paras.len() {
+            if self.show_hidden || !self.para(&p.at).is_some_and(|q| q.is_hidden()) {
+                break;
+            }
+            let edge = Pos::new(p.at, if forward { self.para(&p.at).map_or(0, |q| Self::len_of(&q)) } else { 0 });
+            let next = self.step_in(edge, forward, false);
+            if next == edge {
+                break;
+            }
+            p = next;
+        }
+        p
+    }
+
+    /// The place on the other side of hidden text, when `p` is in front of some.
+    fn over_hidden(&self, p: Pos, forward: bool) -> Pos {
+        if self.show_hidden {
+            return p;
+        }
+        let Some(q) = self.para(&p.at).filter(|q| !q.is_block() && q.runs.iter().any(|r| r.hidden)) else { return p };
+        let (a, b) = split_runs(&q.runs, p.off);
+        let n = |r: &&Run| r.hidden || r.text.is_empty();
+        let off = if forward { p.off + b.iter().take_while(n).map(|r| r.text.len()).sum::<usize>() } else { p.off - a.iter().rev().take_while(n).map(|r| r.text.len()).sum::<usize>() };
+        Pos::new(p.at, off)
+    }
+
+    fn step_in(&self, p: Pos, forward: bool, word: bool) -> Pos {
+        let p = self.over_hidden(p, forward);
         let story = self.story(&p.at);
         let i = Self::index(&p.at);
         let Some(para) = story.get(i) else { return self.fit(p) };
@@ -240,14 +273,14 @@ impl WordEdit {
                 return stay(1);
             }
             let t = para.text();
-            return stay(if word { text::next_word(&t, p.off) } else { text::next(&t, p.off) });
+            return stay(self.before_hidden(para, p.off, if word { text::next_word(&t, p.off) } else { text::next(&t, p.off) }));
         }
         if !forward && p.off > 0 {
             if para.is_block() {
                 return stay(0);
             }
             let t = para.text();
-            return stay(if word { text::prev_word(&t, p.off) } else { text::prev(&t, p.off) });
+            return stay(self.before_hidden(para, p.off, if word { text::prev_word(&t, p.off) } else { text::prev(&t, p.off) }));
         }
         let to = if forward { (i + 1 < story.len()).then_some(i + 1) } else { i.checked_sub(1) };
         if let Some(k) = to {
@@ -275,6 +308,27 @@ impl WordEdit {
             }
         }
         p
+    }
+
+    /// The end of a step from `from` to `to`, or the first hidden letter on the way: a word stops there, so that hidden text
+    /// is never deleted with it unseen.
+    fn before_hidden(&self, para: &Para, from: usize, to: usize) -> usize {
+        if self.show_hidden {
+            return to;
+        }
+        let mut at = 0;
+        let mut out = to;
+        for r in &para.runs {
+            let (a, b) = (at, at + r.text.len());
+            at = b;
+            if r.hidden && from < to && a >= from && a < out {
+                out = a;
+            }
+            if r.hidden && from > to && b <= from && b > out {
+                out = b;
+            }
+        }
+        out
     }
 
     /// The cell after or before, without the ones that a merged cell covers.
@@ -507,6 +561,7 @@ impl WordEdit {
             f.link = None;
         }
         f.math = None;
+        f.hidden &= self.show_hidden;
         if f.rev == 2 {
             f.rev = 0;
             f.by = None;
@@ -763,7 +818,7 @@ impl WordEdit {
         if self.has_selection() {
             return self.delete_selection();
         }
-        let at = self.head;
+        let at = self.over_hidden(self.head, forward);
         let Some(p) = self.para(&at.at) else { return };
         let i = Self::index(&at.at);
         // Backspace at the start of an item takes its mark first, then its indent.
@@ -781,7 +836,7 @@ impl WordEdit {
                 return self.format_paras(Kind::Other, |p| p.page_break = false);
             }
         }
-        let to = self.step(at, forward, word);
+        let to = self.step_in(at, forward, word);
         if to == at {
             return;
         }
@@ -1698,7 +1753,12 @@ impl WordEdit {
     pub fn find(&self, what: &str, case: bool, whole: bool) -> Vec<(Pos, Pos)> {
         let mut out = Vec::new();
         for (i, p) in self.doc.paras.iter().enumerate() {
-            let mut add = |at: Addr, t: &str| out.extend(text::find(t, what, case, whole).into_iter().map(|(a, b)| (Pos::new(at, a), Pos::new(at, b))));
+            let mut add = |at: Addr, p: &Para| {
+                let found = text::find(&p.text(), what, case, whole).into_iter();
+                // A match in hidden text cannot be shown.
+                let seen = found.filter(|&(a, b)| self.show_hidden || !slice_runs(&p.runs, a, b).iter().any(|r| r.hidden));
+                out.extend(seen.map(|(a, b)| (Pos::new(at, a), Pos::new(at, b))));
+            };
             if let Some(t) = &p.table {
                 for r in 0..t.rows.len() {
                     for c in 0..t.rows[r].len() {
@@ -1706,12 +1766,12 @@ impl WordEdit {
                             continue;
                         }
                         for (s, q) in cell_paras(t, r, c).iter().enumerate() {
-                            add(Addr::cell(i, r, c, s), &q.text());
+                            add(Addr::cell(i, r, c, s), q);
                         }
                     }
                 }
             } else {
-                add(Addr::body(i), &p.text());
+                add(Addr::body(i), p);
             }
         }
         out
@@ -1807,7 +1867,7 @@ impl WordEdit {
     }
 
     pub fn words(&self) -> i32 {
-        let texts: Vec<String> = self.doc.paras.iter().map(|p| p.table.as_ref().map_or_else(|| p.text(), |t| crate::core_more::table_plain(&t.rows))).collect();
+        let texts: Vec<String> = self.doc.paras.iter().map(|p| p.table.as_ref().map_or_else(|| p.shown_text(), |t| crate::core_more::table_plain(&t.rows))).collect();
         crate::core_more::doc_word_count(&texts)
     }
 }
@@ -1819,6 +1879,7 @@ fn next_like(p: &Para) -> Para {
         page_break: false,
         drop_cap: false,
         section_break: false,
+        hidden: false,
         start: 0,
         joined: false,
         stand_in: false,

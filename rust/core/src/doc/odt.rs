@@ -756,6 +756,8 @@ struct F {
     small_caps: bool,
     ds: bool,
     caps: bool,
+    /// Hidden text (`text:display="none"`), when the style says it.
+    hidden: Option<bool>,
 }
 
 impl F {
@@ -780,6 +782,7 @@ impl F {
             small_caps: self.small_caps,
             double_strike: self.ds,
             caps: self.caps,
+            hidden: self.hidden == Some(true),
         }
     }
 
@@ -801,6 +804,7 @@ impl F {
             small_caps: self.small_caps || o.small_caps,
             ds: self.ds || o.ds,
             caps: self.caps || o.caps,
+            hidden: o.hidden.or(self.hidden),
         }
     }
 }
@@ -949,6 +953,8 @@ struct Reader<'a> {
     para_master: HashMap<usize, String>, // master page named by a paragraph's style, if any
     /// The page of the last master page that was named.
     page_now: Option<PageSetup>,
+    /// Inside a hidden section.
+    concealed: bool,
     section_ends: Vec<usize>,       // paras.len() at the end of each top-level text:section
     list_depth: i32,
     /// The text:start-value of the list item being read: its first numbered paragraph takes it.
@@ -1240,7 +1246,10 @@ impl<'a> Reader<'a> {
                 }
                 "table:table" => self.table(c),
                 "text:section" => {
+                    let outer = self.concealed;
+                    self.concealed |= c.attr("text:display") == Some("none") || c.attr("text:is-hidden") == Some("true");
                     self.block(c, list, false);
+                    self.concealed = outer;
                     if top {
                         self.section_ends.push(self.paras.len());
                     }
@@ -1324,7 +1333,11 @@ impl<'a> Reader<'a> {
         self.pending = Vec::new();
         self.pending_bookmarks = Vec::new();
         let mut runs = Vec::new();
-        self.inline(c, &F::default(), &mut runs); // the paragraph's own weight and slant are part of its look
+        // Hidden as a whole: by its style, by its section, or by a field whose condition was true when the file was saved.
+        let hidden = self.concealed
+            || self.lineage(sn).iter().find_map(|n| self.fmt.get(n).and_then(|f| f.hidden)) == Some(true)
+            || c.all("text:hidden-paragraph").iter().any(|h| h.attr("text:is-hidden") == Some("true"));
+        self.inline(c, &F { hidden: hidden.then_some(true), ..F::default() }, &mut runs); // the paragraph's own weight and slant are part of its look
         let here = std::mem::take(&mut self.pending);
         let marks_here = std::mem::take(&mut self.pending_bookmarks);
         let img = self.image_in(c, false);
@@ -1334,6 +1347,7 @@ impl<'a> Reader<'a> {
         let make_text_para = |reader: &Reader, runs: Vec<Run>| -> Para {
             let mut p = Para::new(style, runs::norm(runs));
             // A custom style or a caption keeps its own id, so its look and kind survive; other styles keep the file's name.
+            p.hidden = hidden;
             p.style_id = reader.custom_id_of(sn).or_else(|| {
                 if reader.lineage(sn).iter().any(|n| n == CAPTION_ID) {
                     Some(CAPTION_ID.to_string())
@@ -1631,6 +1645,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         orphan_bookmarks: Vec::new(),
         para_master: HashMap::new(),
         page_now: None,
+        concealed: false,
         section_ends: Vec::new(),
         list_depth: 0,
         item_start: None,
@@ -1682,6 +1697,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
                     small_caps: tp.attr("fo:font-variant") == Some("small-caps") || tp.attr("style:font-variant") == Some("small-caps"),
                     ds: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") == Some("double"),
                     caps: tp.attr("fo:text-transform") == Some("uppercase"),
+                    hidden: tp.attr("text:display").map(|v| v == "none"),
                 },
             );
         }
@@ -1999,7 +2015,7 @@ impl Writer {
     fn p_name(&mut self, doc: &Doc, p: &Para, para_index: Option<usize>) -> String {
         let l = doc.looks.of(p);
         let props = with_numbers(with_keeps(self.para_props(&l, p.align, p.before.unwrap_or(l.before), p.after.unwrap_or(l.after), p.line.unwrap_or(l.line), p.indent, p.first_line, p.page_break, p.drop_cap), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
-            + &self.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false);
+            + &self.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
         let parent = p
             .style_id
             .as_ref()
@@ -2017,7 +2033,7 @@ impl Writer {
     }
 
     fn t_name(&mut self, r: &Run) -> Option<String> {
-        if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps || r.double_strike || r.caps) {
+        if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps || r.double_strike || r.caps || r.hidden) {
             return None;
         }
         let props = self.text_props(
@@ -2041,6 +2057,9 @@ impl Writer {
         }
         if r.caps {
             more.push_str(" fo:text-transform=\"uppercase\"");
+        }
+        if r.hidden {
+            more.push_str(" text:display=\"none\"");
         }
         let props = if more.is_empty() { props } else { format!("{}{more}/>", props.strip_suffix("/>").unwrap_or(&props)) };
         Some(intern(&mut self.t_styles, &mut self.t_index, props, 'T'))

@@ -27,6 +27,9 @@ pub struct DocRun {
     pub double_strike: bool,
     #[uniffi(default = false)]
     pub caps: bool,
+    /// Hidden text: it stays in the file, does not show and does not print.
+    #[uniffi(default = false)]
+    pub hidden: bool,
 }
 
 /// A picture as the file holds it; `ext` is "png", "jpeg", "gif", "bmp" or "webp".
@@ -137,6 +140,9 @@ pub struct DocPara {
     pub keep_lines: Option<bool>,
     #[uniffi(default = None)]
     pub widow: Option<bool>,
+    /// The end of the paragraph is hidden text too: with only hidden text it takes no place.
+    #[uniffi(default = false)]
+    pub hidden: bool,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -260,7 +266,7 @@ fn run_out(r: d::Run) -> DocRun {
     DocRun {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
-        double_strike: r.double_strike, caps: r.caps,
+        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden,
     }
 }
 
@@ -268,7 +274,7 @@ fn run_in(r: DocRun) -> d::Run {
     d::Run {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
-        double_strike: r.double_strike, caps: r.caps, by: None, math: None,
+        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, by: None, math: None,
     }
 }
 
@@ -376,6 +382,7 @@ fn para_out(p: d::Para) -> DocPara {
         keep_next: p.keep_next,
         keep_lines: p.keep_lines,
         widow: p.widow,
+        hidden: p.hidden,
     }
 }
 
@@ -402,6 +409,7 @@ fn para_in(p: DocPara) -> d::Para {
     q.keep_next = p.keep_next;
     q.keep_lines = p.keep_lines;
     q.widow = p.widow;
+    q.hidden = p.hidden;
     q
 }
 

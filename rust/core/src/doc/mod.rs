@@ -87,6 +87,8 @@ pub struct Run {
     pub small_caps: bool,
     pub double_strike: bool,
     pub caps: bool,
+    /// Hidden text of the file: it is in the document and in a save, but does not show and does not print.
+    pub hidden: bool,
     /// Who made the tracked change and when, for a run with a `rev`. None: the document's `rev_author`, now.
     pub by: Option<std::sync::Arc<RevBy>>,
     /// The equation of the file that this text stands for. A save writes it back as long as nobody changed the text.
@@ -136,6 +138,7 @@ impl Run {
             && self.small_caps == o.small_caps
             && self.double_strike == o.double_strike
             && self.caps == o.caps
+            && self.hidden == o.hidden
     }
 }
 
@@ -413,6 +416,8 @@ pub struct Para {
     pub widow: Option<bool>,
     /// The lines of this paragraph have no line number and do not count.
     pub no_line_numbers: bool,
+    /// The end of the paragraph is hidden text too, so a paragraph with only hidden text takes no place (see [`Para::is_hidden`]).
+    pub hidden: bool,
 }
 
 impl Default for Para {
@@ -449,6 +454,7 @@ impl Para {
             keep_lines: None,
             widow: None,
             no_line_numbers: false,
+            hidden: false,
         }
     }
 
@@ -459,6 +465,16 @@ impl Para {
 
     pub fn text(&self) -> String {
         runs::plain(&self.runs)
+    }
+
+    /// Whether nothing of the paragraph shows: its end and all of its text are hidden.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden && !self.is_block() && self.mark.is_none() && self.runs.iter().all(|r| r.hidden || r.text.is_empty())
+    }
+
+    /// The text that shows: without the hidden parts.
+    pub fn shown_text(&self) -> String {
+        self.runs.iter().filter(|r| !r.hidden).map(|r| r.text.as_str()).collect()
     }
 
     pub fn is_block(&self) -> bool {
@@ -499,6 +515,10 @@ pub mod lists {
         let mut out = vec![0; ps.len()];
         let mut counters = [0i32; MAX as usize + 1];
         for (i, p) in ps.iter().enumerate() {
+            // An item that does not show has no number, and the next one does not count it.
+            if p.is_hidden() {
+                continue;
+            }
             if !is_list(p) {
                 counters = [0; MAX as usize + 1];
                 continue;
@@ -903,6 +923,49 @@ impl Doc {
         let mut d = self.clone();
         for p in &mut d.paras {
             p.runs = runs::resolve(&p.runs, true);
+        }
+        std::borrow::Cow::Owned(d)
+    }
+
+    /// The document without its hidden text, for a format that would show it (plain text, Markdown, web page, e-book).
+    pub fn without_hidden(&self) -> std::borrow::Cow<'_, Doc> {
+        fn any(ps: &[Para]) -> bool {
+            ps.iter().any(|p| p.is_hidden() || p.runs.iter().any(|r| r.hidden) || p.table.as_ref().is_some_and(|t| t.rich.iter().any(|(_, c)| any(c))))
+        }
+        fn clean(ps: &mut Vec<Para>) {
+            ps.retain(|p| !p.is_hidden());
+            for p in ps {
+                p.runs.retain(|r| !r.hidden);
+                let Some(t) = &mut p.table else { continue };
+                let kept: Vec<bool> = t.rich.iter().map(|((r, c), _)| t.rich_at(*r as usize, *c as usize).is_some()).collect();
+                for (((r, c), cell), same) in t.rich.iter_mut().zip(kept) {
+                    if same && any(cell) {
+                        clean(cell);
+                        if let Some(text) = t.rows.get_mut(*r as usize).and_then(|row| row.get_mut(*c as usize)) {
+                            *text = rich_text(cell);
+                        }
+                    }
+                }
+            }
+        }
+        if !any(&self.paras) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut d = self.clone();
+        // Bookmarks and comments name a paragraph by its place, so a hidden one leaves an empty place only at the end.
+        let mut to = Vec::with_capacity(d.paras.len());
+        let mut n = 0;
+        for p in &d.paras {
+            to.push(n);
+            n += usize::from(!p.is_hidden());
+        }
+        let last = n.saturating_sub(1);
+        let mv = |p: &mut Option<usize>| *p = p.and_then(|i| to.get(i).map(|&k| k.min(last)));
+        d.bookmarks.iter_mut().for_each(|b| mv(&mut b.para));
+        d.comments.iter_mut().for_each(|c| mv(&mut c.para));
+        clean(&mut d.paras);
+        if d.paras.is_empty() {
+            d.paras.push(Para::default());
         }
         std::borrow::Cow::Owned(d)
     }

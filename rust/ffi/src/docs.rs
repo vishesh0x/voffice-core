@@ -8,7 +8,7 @@ use documents_core::docs::{bridge, compare, epub, grammar, html, math, thesaurus
 /// The document as one HTML page (pictures inline). `xhtml` writes XML-clean markup (for EPUB chapters and XML tools).
 #[uniffi::export]
 pub fn doc_to_html(doc: DocData, xhtml: bool) -> String {
-    html::to_html(&bridge::from_doc(&doc_in(doc)), xhtml)
+    html::to_html(&bridge::from_doc(&doc_in(doc).without_hidden()), xhtml)
 }
 
 /// Reads an HTML page (headings, paragraphs, lists, tables, pictures with data URLs, links and inline formats).
@@ -28,7 +28,7 @@ pub fn doc_from_epub(bytes: Vec<u8>) -> Result<DocData, CoreError> {
 /// The document as an EPUB 3 book (chapters at each Heading 1). `modified_utc` is "YYYY-MM-DDThh:mm:ssZ".
 #[uniffi::export]
 pub fn doc_to_epub(doc: DocData, title: String, language: String, id: String, modified_utc: String) -> Result<Vec<u8>, CoreError> {
-    epub::write_epub(&bridge::from_doc(&doc_in(doc)), &title, &language, &id, &modified_utc)
+    epub::write_epub(&bridge::from_doc(&doc_in(doc).without_hidden()), &title, &language, &id, &modified_utc)
         .map_err(CoreError::new)
 }
 
