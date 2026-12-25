@@ -30,6 +30,8 @@ fn run_of(r: &DocRun) -> Run {
         math: None,
         field: None,
         object: None,
+        code: None,
+        marks: None,
         control: None,
     }
 }
