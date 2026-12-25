@@ -2025,6 +2025,8 @@ fn inside<'a>(n: &'a Node, name: &str, out: &mut Vec<&'a Node>, depth: usize) {
 
 /// Whether the document is laid out by the rules of Word 2010 and older (its compatibility mode is under 15).
 pub(super) fn old_tables(z: &HashMap<String, Vec<u8>>) -> bool {
+                // A table in a cell stays a table. One in a header, or very deep, gives its paragraphs.
+                "w:tbl" if !self.in_header && self.table_depth < 20 => self.table(k),
     let mode = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()).and_then(|s| {
         s.child("w:compat")?.kids("w:compatSetting").find(|c| c.attr("w:name") == Some("compatibilityMode"))?.attr("w:val")?.parse::<i32>().ok()
     });

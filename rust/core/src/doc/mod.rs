@@ -376,6 +376,36 @@ impl Table {
     }
 
     pub fn col_count(&self) -> usize {
+    /// Puts the paragraphs of a table in a cell into the cell itself, for an app that shows no tables in cells.
+    pub fn flatten_cells(&mut self) {
+        fn flat(ps: Vec<Para>, out: &mut Vec<Para>) {
+            for mut p in ps {
+                let Some(mut t) = p.table.take() else {
+                    out.push(p);
+                    continue;
+                };
+                let mut rich: std::collections::HashMap<(u32, u32), Vec<Para>> = std::mem::take(&mut t.rich).into_iter().collect();
+                for (r, row) in t.rows.into_iter().enumerate() {
+                    for (c, text) in row.into_iter().enumerate() {
+                        match rich.remove(&(r as u32, c as u32)) {
+                            Some(ps) => flat(ps, out),
+                            None if text.is_empty() => {}
+                            None => out.push(Para::text_para(PStyle::Body, &text)),
+                        }
+                    }
+                }
+            }
+        }
+        for ((r, c), ps) in self.rich.iter_mut().filter(|(_, ps)| ps.iter().any(|p| p.table.is_some())) {
+            let mut out = Vec::new();
+            flat(std::mem::take(ps), &mut out);
+            *ps = out;
+            if let Some(text) = self.rows.get_mut(*r as usize).and_then(|row| row.get_mut(*c as usize)) {
+                *text = rich_text(ps);
+            }
+        }
+    }
+
         self.rows.iter().map(|r| r.len()).max().unwrap_or(0)
     }
 

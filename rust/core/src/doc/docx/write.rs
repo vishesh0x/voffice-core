@@ -763,7 +763,12 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
                     Some(ps) => {
                         let header = pics.in_header();
                         let mut open = controls::Open::default();
-                        for p in ps.iter().filter(|p| p.table.is_none()) {
+                        for p in ps {
+                            if let Some(inner) = &p.table {
+                                open.go(&None, now, &mut sb);
+                                sb.push_str(&table_xml(m, nums, inner, page, pics, now));
+                                continue;
+                            }
                             if header && p.image.is_none() {
                                 sb.push_str(&hf_para_xml(m, nums, p, place.is_none(), pics));
                                 continue;
@@ -774,6 +779,10 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
                             sb.push_str(&cell_para_xml(m, nums, p, place.is_none(), page, pics, now));
                         }
                         open.go(&None, now, &mut sb);
+                        // A cell must end with a paragraph.
+                        if ps.last().is_none_or(|p| p.table.is_some()) {
+                            sb.push_str("<w:p/>");
+                        }
                     }
                     None => {
                         let text = row.get(c).map(|s| s.as_str()).unwrap_or("");
