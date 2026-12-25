@@ -29,6 +29,7 @@ fn run_of(r: &DocRun) -> Run {
         by: None,
         math: None,
         field: None,
+        object: None,
         control: None,
     }
 }

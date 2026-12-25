@@ -4,7 +4,7 @@
 //! (notes, comments, headers, page setup), so that one list of steps can undo all of them.
 
 use super::text;
-use crate::doc::{endnotes, notes, runs, Bookmark, Comment, Doc, Image, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
+use crate::doc::{endnotes, notes, object, runs, Bookmark, Comment, Doc, Image, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
 use std::time::{Duration, Instant};
 use super::place::{cell_paras, Addr, Pos};
 
@@ -540,7 +540,16 @@ impl WordEdit {
     }
 
     /// Paragraphs `lo..hi` of a story become `new`. Places in `sel` are places in the story after the change.
-    fn put(&mut self, at: &Addr, lo: usize, hi: usize, new: Vec<Para>, sel: (Pos, Pos), kind: Kind) {
+    fn put(&mut self, at: &Addr, lo: usize, hi: usize, mut new: Vec<Para>, sel: (Pos, Pos), kind: Kind) {
+        // A paragraph that became two has its floating shapes once, at the first.
+        let mut seen: Vec<std::sync::Arc<object::Object>> = Vec::new();
+        for p in new.iter_mut().filter(|p| !p.objects.is_empty()) {
+            p.objects.retain(|h| {
+                let twice = h.shown == object::Shown::Not && seen.iter().any(|o| std::sync::Arc::ptr_eq(o, &h.object));
+                seen.push(h.object.clone());
+                !twice
+            });
+        }
         let Some((r, c)) = at.cell else {
             return self.replace(lo, hi - lo, new, sel, kind);
         };
@@ -575,6 +584,7 @@ impl WordEdit {
         }
         f.math = None;
         f.field = None;
+        f.object = None;
         f.hidden &= self.show_hidden;
         if f.rev == 2 {
             f.rev = 0;
@@ -812,6 +822,7 @@ impl WordEdit {
                         section_page: q.section_page.clone(),
                         end_rev: q.end_rev,
                         end_by: q.end_by.clone(),
+                        objects: if i == k { p.objects.clone() } else { p.objects.iter().chain(&q.objects).cloned().collect() },
                         ..look
                     });
                     to = a;

@@ -15,6 +15,7 @@ pub fn join(ps: Vec<Para>, gone: &[bool]) -> (Vec<Para>, Vec<usize>) {
         let ends = !gone.get(i).copied().unwrap_or(false) || p.is_block();
         match out.last_mut().filter(|_| open) {
             Some(first) if !p.is_block() => {
+                let objects = first.objects.iter().chain(&p.objects).cloned().collect();
                 let (section_break, section_page) = (p.section_break, p.section_page.clone());
                 if runs::plain(&first.runs).is_empty() {
                     let page_break = first.page_break || p.page_break;
@@ -25,7 +26,7 @@ pub fn join(ps: Vec<Para>, gone: &[bool]) -> (Vec<Para>, Vec<usize>) {
                     first.runs = runs::norm(l);
                     (first.end_rev, first.end_by, first.hidden) = (p.end_rev, p.end_by, p.hidden);
                 }
-                (first.section_break, first.section_page) = (section_break, section_page);
+                (first.section_break, first.section_page, first.objects) = (section_break, section_page, objects);
             }
             Some(first) => {
                 // A table or a picture follows: nothing to join with, so only an empty paragraph goes.

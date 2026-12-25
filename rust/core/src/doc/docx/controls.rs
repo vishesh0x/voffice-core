@@ -367,9 +367,16 @@ pub(super) struct Now {
     pub(super) changes: std::cell::Cell<usize>,
     /// The outside links: each gets a relationship (rIdLink1...). "#name" links point at a bookmark.
     pub(super) links: Vec<String>,
+    /// The objects of the file that go back into it.
+    pub(super) keeper: super::objects::Keeper,
 }
 
 impl Now {
+    /// For a header or footer, which has no controls and links of its own.
+    pub(super) fn with(keeper: super::objects::Keeper) -> Now {
+        Now { keeper, ..Default::default() }
+    }
+
     pub(super) fn of(doc: &Doc) -> Now {
         let mut now = HashMap::new();
         if any(&doc.paras) {
@@ -387,7 +394,7 @@ impl Now {
         }
         let mut l = Vec::new();
         links(&doc.paras, &mut l);
-        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l }
+        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l, keeper: Default::default() }
     }
 
     /// Whether the controls use names of Word 2010 and later, which the main part must declare then.

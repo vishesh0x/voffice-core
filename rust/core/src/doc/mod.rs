@@ -14,6 +14,7 @@ pub mod threads;
 pub mod codepage;
 pub mod rtf;
 pub mod numerals;
+pub mod object;
 pub mod paging;
 
 /// A paragraph style of the app.
@@ -101,6 +102,8 @@ pub struct Run {
     pub field: Option<std::sync::Arc<Equation>>,
     /// The content control of the file (a form field, a date picker, a list) that the text is in.
     pub control: Option<std::sync::Arc<Control>>,
+    /// An object in the line of text, for a run of the one character [`object::MARK`].
+    pub object: Option<std::sync::Arc<object::Object>>,
 }
 
 /// A content control of a Word file. Runs or paragraphs next to each other with the same control are its content.
@@ -168,6 +171,8 @@ impl Run {
             && self.caps == o.caps
             && self.hidden == o.hidden
             && same_control(&self.control, &o.control)
+            && self.object.is_none()
+            && o.object.is_none()
             && match (&self.field, &o.field) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
@@ -437,7 +442,8 @@ impl Table {
 
 /// A cell's text made from its paragraphs (pictures and tables in cells are not kept).
 pub fn rich_text(ps: &[Para]) -> String {
-    ps.iter().filter(|p| p.image.is_none() && p.table.is_none()).map(|p| p.text()).collect::<Vec<_>>().join("\n")
+    let text = |p: &Para| p.runs.iter().filter(|r| r.object.is_none()).map(|r| r.text.as_str()).collect::<String>();
+    ps.iter().filter(|p| p.image.is_none() && p.table.is_none()).map(text).collect::<Vec<_>>().join("\n")
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -492,6 +498,8 @@ pub struct Para {
     pub control: Option<std::sync::Arc<Control>>,
     /// What else the file says about the place of the paragraph: tab stops, lines around it, its list level ([`geo::place`]).
     pub geo: Option<std::sync::Arc<geo::Geo>>,
+    /// The object of the file that the picture or text box of this paragraph is, and shapes that float near the paragraph.
+    pub objects: Vec<object::Held>,
 }
 
 impl Default for Para {
@@ -533,6 +541,7 @@ impl Para {
             end_by: None,
             control: None,
             geo: None,
+            objects: Vec::new(),
         }
     }
 
@@ -552,7 +561,7 @@ impl Para {
 
     /// The text that shows: without the hidden parts.
     pub fn shown_text(&self) -> String {
-        self.runs.iter().filter(|r| !r.hidden).map(|r| r.text.as_str()).collect()
+        self.runs.iter().filter(|r| !r.hidden && r.object.is_none()).map(|r| r.text.as_str()).collect()
     }
 
     pub fn is_block(&self) -> bool {
@@ -953,6 +962,8 @@ pub struct Doc {
     pub even_footer: String,
     /// The headers and footers with their pictures, tab stops and tables ([`geo::hf_body`]).
     pub hf_bodies: Vec<geo::HfBody>,
+    /// The theme of a Word file: charts and shapes that go back as they were take their colours and fonts from it.
+    pub theme: Option<std::sync::Arc<object::Part>>,
 }
 
 /// A font that a file carries inside it (Word's "embed fonts"): plain TrueType or OpenType bytes,
@@ -1016,6 +1027,7 @@ impl Doc {
             even_header: String::new(),
             even_footer: String::new(),
             hf_bodies: Vec::new(),
+            theme: None,
         }
     }
 

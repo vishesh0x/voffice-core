@@ -341,7 +341,7 @@ impl Writer<'_> {
         let mut ins = ins.into_iter().peekable();
         let mut at = 0;
         let mut pics = p.geo.as_ref().map_or(&[][..], |g| &g.pics[..]).iter();
-        for r in &p.runs {
+        for r in p.runs.iter().filter(|r| r.object.is_none()) {
             let mut rest = r.text.as_str();
             while let Some((k, _)) = ins.peek().filter(|(k, _)| *k < at + rest.len() || (*k == at && rest.is_empty())) {
                 let cut = k.saturating_sub(at);

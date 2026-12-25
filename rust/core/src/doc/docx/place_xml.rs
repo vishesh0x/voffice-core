@@ -92,6 +92,8 @@ pub(super) struct Numbering {
     /// The instance in use for each definition, and Word's numbers in it.
     now: HashMap<u32, (u32, [i32; lists::MAX as usize + 1])>,
     of: HashMap<usize, (u32, i32)>,
+    /// The instances of the lists in text boxes, by the address of the definition.
+    boxes: HashMap<usize, u32>,
 }
 
 impl Numbering {
@@ -104,7 +106,29 @@ impl Numbering {
         for b in &m.hf_bodies {
             n.story(&b.paras);
         }
+        for s in std::iter::once(&m.paras).chain(m.hf_bodies.iter().map(|b| &b.paras)).flat_map(|ps| lists_in(ps)) {
+            let key = Arc::as_ptr(&s) as usize;
+            if !n.boxes.contains_key(&key) {
+                let k = n.definition(&s);
+                let id = n.instances.iter().map(|i| i.0).max().unwrap_or(0) + 1;
+                n.instances.push((id, k, Vec::new()));
+                n.boxes.insert(key, id);
+            }
+        }
         n
+    }
+
+    pub(super) fn of_boxes(&self) -> HashMap<usize, u32> {
+        self.boxes.clone()
+    }
+
+    /// The number of a definition in the file.
+    fn definition(&mut self, s: &Arc<ListShape>) -> u32 {
+        let k = self.shapes.iter().position(|o| Arc::ptr_eq(o, s) || o == s).unwrap_or_else(|| {
+            self.shapes.push(s.clone());
+            self.shapes.len() - 1
+        });
+        k as u32 + 2
     }
 
     /// The numId and the level of a paragraph of the document.
@@ -124,13 +148,7 @@ impl Numbering {
             let shape = geo::shape_of(p);
             let l = shape.map_or(p.level.clamp(0, lists::MAX) as usize, |s| s.1);
             let def = match shape {
-                Some((s, _)) => {
-                    let k = self.shapes.iter().position(|o| Arc::ptr_eq(o, s) || o == s).unwrap_or_else(|| {
-                        self.shapes.push(s.clone());
-                        self.shapes.len() - 1
-                    });
-                    k as u32 + 2
-                }
+                Some((s, _)) => self.definition(s),
                 None => u32::from(p.style == PStyle::Number),
             };
             let bullet = p.style == PStyle::Bullet || shape.is_some_and(|(s, l)| s.levels[l].format == "bullet");
@@ -399,14 +417,14 @@ fn float_xml(f: &Float, pics: &Pics) -> String {
 }
 
 /// A header or footer part with everything that the file had in it.
-pub(super) fn hf_body_xml(m: &Doc, nums: &Numbering, b: &HfBody, watermark: &str, page: &PageSetup, pics: &Pics) -> String {
+pub(super) fn hf_body_xml(m: &Doc, nums: &Numbering, b: &HfBody, watermark: &str, page: &PageSetup, pics: &Pics, now: &controls::Now) -> String {
     let tag = if b.footer { "ftr" } else { "hdr" };
     let mut ps = String::new();
     for p in &b.paras {
         if let Some(t) = &p.table {
-            ps.push_str(&table_xml(m, nums, t, page, pics, &controls::Now::default()));
+            ps.push_str(&table_xml(m, nums, t, page, pics, now));
         } else {
-            ps.push_str(&hf_para_xml(m, nums, p, false, pics));
+            ps.push_str(&hf_para_xml(m, nums, p, false, pics, now));
         }
     }
     if b.paras.last().is_some_and(|p| p.table.is_some()) {
@@ -422,10 +440,11 @@ pub(super) fn hf_body_xml(m: &Doc, nums: &Numbering, b: &HfBody, watermark: &str
 }
 
 /// A paragraph with its pictures in the text and its page fields: in a header, or in a cell of it.
-pub(super) fn hf_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, pics: &Pics) -> String {
+pub(super) fn hf_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, pics: &Pics, now: &controls::Now) -> String {
     let none = Geo::default();
     let g = p.geo.as_deref().unwrap_or(&none);
-    let mut sb = format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), plain, "", &controls::Now::default()));
+    let mut sb = format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), plain, "", now));
+    sb.push_str(&now.keeper.hidden(p));
     sb.extend(g.floats.iter().map(|f| float_xml(f, pics)));
     let mut inline = g.pics.iter();
     for r in p.runs.iter().filter(|r| !r.text.is_empty()) {

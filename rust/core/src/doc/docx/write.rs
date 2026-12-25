@@ -413,6 +413,22 @@ fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
         if r.text.is_empty() {
             continue;
         }
+        if let Some(o) = r.object.as_ref().filter(|_| r.text.contains(object::MARK)) {
+            if open_link.take().is_some() {
+                sb.push_str("</w:hyperlink>");
+            }
+            if inline.changes(&r.control) {
+                inline.go(&r.control, now, sb);
+            }
+            let xml = format!("<w:r>{}</w:r>", now.keeper.xml(o, ""));
+            let attrs = |by| change_attrs(m, by, now);
+            sb.push_str(&match r.rev {
+                1 => format!("<w:ins {}>{xml}</w:ins>", attrs(r.by.as_deref())),
+                2 => format!("<w:del {}>{xml}</w:del>", attrs(r.by.as_deref())),
+                _ => xml,
+            });
+            continue;
+        }
         if inline.changes(&r.control) {
             if open_link.take().is_some() {
                 sb.push_str("</w:hyperlink>");
@@ -467,12 +483,25 @@ fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
 /// A formatted paragraph inside a table cell: its style, place and runs, or its picture.
 pub(super) fn cell_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, page: &PageSetup, pics: &Pics, now: &controls::Now) -> String {
     let ppr = ppr_xml(m, p, nums.get(p), plain, "", now);
+    let hidden = now.keeper.hidden(p);
+    match now.keeper.next(p) {
+        Whole::Own => {}
+        Whole::Object(o) => {
+            let picture = p.image.as_ref().filter(|_| o.links.iter().any(|l| l.to == object::Target::Picture)).map(|im| pics.add(im).0).unwrap_or_default();
+            return format!("<w:p><w:pPr>{ppr}</w:pPr>{hidden}<w:r>{}</w:r></w:p>", now.keeper.xml(o, &picture));
+        }
+        Whole::Written => return String::new(),
+    }
     if let Some(im) = &p.image {
         let (id, n) = pics.add(im);
         let ppr = if ppr.is_empty() { ppr } else { format!("<w:pPr>{ppr}</w:pPr>") };
-        return image_xml(im, page.text_width() * EMU_PER_PT, 5000 + n, &ppr, ("", "")).replace(&format!("rIdImg{}\"", 5000 + n), &format!("{id}\""));
+        return image_xml(im, page.text_width() * EMU_PER_PT, 5000 + n, &ppr, (&hidden, "")).replace(&format!("rIdImg{}\"", 5000 + n), &format!("{id}\""));
     }
-    let mut sb = format!("<w:p><w:pPr>{ppr}</w:pPr>");
+    if let Some(tb) = &p.text_box {
+        let n = now.keeper.number();
+        return text_box_xml(tb, n, &format!("<w:pPr>{ppr}</w:pPr>"), (&hidden, ""));
+    }
+    let mut sb = format!("<w:p><w:pPr>{ppr}</w:pPr>{hidden}");
     if let Some(im) = &p.mark {
         let (id, n) = pics.add(im);
         sb.push_str(&mark_run(im, page.text_width() * EMU_PER_PT, 5000 + n).replace(&format!("rIdImg{}\"", 5000 + n), &format!("{id}\"")));
@@ -770,7 +799,7 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
                                 continue;
                             }
                             if header && p.image.is_none() {
-                                sb.push_str(&hf_para_xml(m, nums, p, place.is_none(), pics));
+                                sb.push_str(&hf_para_xml(m, nums, p, place.is_none(), pics, now));
                                 continue;
                             }
                             if !header {
@@ -1030,9 +1059,14 @@ pub(crate) fn now_iso() -> String {
 
 /// Writes a .docx file, with the same parts and structure as the Kotlin writer.
 pub fn write(m: &Doc) -> Vec<u8> {
-    let now = controls::Now::of(m);
+    let nums = Numbering::new(m);
+    let mut now = controls::Now::of(m);
+    now.keeper = Keeper::of(KEPT, &m.paras, nums.of_boxes());
+    let now = now;
     // Marks and block pictures share one numbering, in the order the paragraphs write them.
-    let images: Vec<&Image> = m.paras.iter().flat_map(|p| p.mark.iter().chain(p.image.iter())).collect();
+    // An object of the file that has its picture itself needs none here.
+    let own_picture = |p: &Para| now.keeper.whole(p).is_none_or(|o| o.links.iter().any(|l| l.to == object::Target::Picture));
+    let images: Vec<&Image> = m.paras.iter().flat_map(|p| p.mark.iter().chain(p.image.iter().filter(|_| own_picture(p)))).collect();
     let mut sec_heads: Vec<(&str, &str)> = vec![(m.header.as_str(), m.footer.as_str())];
     sec_heads.extend(m.sections.iter().map(|s| (s.header.as_str(), s.footer.as_str())));
     let breaks = m.paras.iter().filter(|p| p.section_break).count();
@@ -1189,7 +1223,6 @@ pub fn write(m: &Doc) -> Vec<u8> {
     {
         content_types.push_str("<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
     }
-    content_types.push_str("</Types>");
 
     // word/_rels/document.xml.rels
     let mut rels = String::from(
@@ -1282,7 +1315,6 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let mut image_no = 0usize;
     let mut sec_idx = 0usize;
     let mut blocks = controls::Open::default();
-    let nums = Numbering::new(m);
     let cell_pics = Pics::new("rIdCell");
     for (pi, p) in m.paras.iter().enumerate() {
         blocks.go(&p.control, &now, &mut sb);
@@ -1313,6 +1345,23 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         for (bi, _) in &my_bookmarks {
             marker_post.push_str(&format!("<w:bookmarkEnd w:id=\"{}\"/>", 700 + bi));
+        }
+        marker_pre.push_str(&now.keeper.hidden(p));
+        let whole = now.keeper.next(p);
+        if !matches!(whole, Whole::Own) {
+            if let Whole::Object(o) = whole {
+                if p.image.is_some() && own_picture(p) {
+                    image_no += 1;
+                }
+                let run = now.keeper.xml(o, &format!("rIdImg{image_no}"));
+                sb.push_str(&format!("<w:p>{}{marker_pre}<w:r>{run}</w:r>{marker_post}</w:p>", block_ppr(sec_idx)));
+            } else if p.section_break && multi_sec || !(marker_pre.is_empty() && marker_post.is_empty()) {
+                sb.push_str(&format!("<w:p>{}{marker_pre}{marker_post}</w:p>", block_ppr(sec_idx)));
+            }
+            if p.section_break {
+                sec_idx += 1;
+            }
+            continue;
         }
         if let Some(im) = &p.image {
             image_no += 1;
@@ -1382,6 +1431,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
             entries.push(($name.to_string(), $body.into_bytes()))
         };
     }
+    // The types of the parts of objects are known only when they are written, so this part gets its end at the end.
     put!("[Content_Types].xml", content_types);
     put!(
         "_rels/.rels",
@@ -1390,6 +1440,8 @@ pub fn write(m: &Doc) -> Vec<u8> {
             .to_string()
     );
     rels.push_str(&cell_pics.rels());
+    m.theme.iter().for_each(|t| now.keeper.theme(t));
+    rels.push_str(&now.keeper.rels());
     rels.push_str("</Relationships>");
     put!("word/_rels/document.xml.rels", rels);
     for (id, im) in cell_pics.list.borrow().iter() {
@@ -1472,13 +1524,19 @@ pub fn write(m: &Doc) -> Vec<u8> {
         parts.push(("header3".into(), false, 2, 0, &m.even_header, &m.watermark));
         parts.push(("footer3".into(), true, 2, 0, &m.even_footer, ""));
     }
+    let mut object_types = now.keeper.types();
+    entries.extend(now.keeper.take_parts());
     for (name, footer, kind, section, text, mark) in parts {
         const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
         if let Some(b) = body(footer, kind, section, text) {
             let pics = Pics::new("rIdHfPic");
-            put!(&format!("word/{name}.xml"), hf_body_xml(m, &nums, b, mark, page_at(section), &pics));
-            if !pics.list.borrow().is_empty() {
-                put!(&format!("word/_rels/{name}.xml.rels"), format!("{HEAD}{}</Relationships>", pics.rels().replace("Target=\"media/", &format!("Target=\"media/{name}_"))));
+            let own = controls::Now::with(Keeper::of("rIdHfKept", &b.paras, nums.of_boxes()).in_part(&name));
+            put!(&format!("word/{name}.xml"), hf_body_xml(m, &nums, b, mark, page_at(section), &pics, &own));
+            let kept = own.keeper.rels();
+            object_types.push_str(&own.keeper.types());
+            entries.extend(own.keeper.take_parts());
+            if !pics.list.borrow().is_empty() || !kept.is_empty() {
+                put!(&format!("word/_rels/{name}.xml.rels"), format!("{HEAD}{}{kept}</Relationships>", pics.rels().replace("Target=\"media/", &format!("Target=\"media/{name}_"))));
                 for (id, im) in pics.list.borrow().iter() {
                     entries.push((format!("word/media/{name}_{}", Pics::name(id, im)), im.bytes.clone()));
                 }
@@ -1550,6 +1608,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         entries.push((format!("word/media/image{}.{}", k + 1, image_ext(im)), im.bytes.clone()));
     }
     put!("word/document.xml", sb);
+    entries[0].1.extend_from_slice(format!("{object_types}</Types>").as_bytes());
 
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);

@@ -259,6 +259,8 @@ pub(super) fn with_page_tokens(n: &Node) -> Node {
                 },
                 // The number that was there when the file was saved.
                 "w:t" | "w:tab" if field.last().is_some_and(|f| f.2) => {}
+                // A drawing goes back into the file as it is.
+                "w:drawing" | "w:pict" | "w:object" => out.children.push(c.clone()),
                 _ => out.children.push(walk(c, field, depth + 1)),
             }
         }

@@ -896,6 +896,7 @@ impl F {
             by: None,
             math: None,
         field: None,
+            object: None,
         control: None,
             u_style: self.u_style,
             spacing: self.spacing,
@@ -2615,7 +2616,7 @@ impl Writer {
     fn runs_xml(&mut self, doc: &Doc, runs: &[Run]) -> String {
         let mut sb = String::new();
         let mut after_space = true;
-        for r in runs {
+        for r in runs.iter().filter(|r| r.object.is_none()) {
             for (piece, note) in endnotes::split_all(&r.text, doc.footnotes.len(), doc.endnotes.len()) {
                 if let NoteRef::End(e) = note {
                     // an endnote mark: the endnote itself, numbered i, ii, iii as Writer numbers endnotes

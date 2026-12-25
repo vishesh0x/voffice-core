@@ -270,11 +270,16 @@ fn run_out(r: d::Run) -> DocRun {
     }
 }
 
+/// The runs that an app without objects in its text can show.
+fn runs_out(l: Vec<d::Run>) -> Vec<DocRun> {
+    l.into_iter().filter(|r| r.object.is_none()).map(run_out).collect()
+}
+
 fn run_in(r: DocRun) -> d::Run {
     d::Run {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
-        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, by: None, math: None, field: None, control: None,
+        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, by: None, math: None, field: None, control: None, object: None,
     }
 }
 
@@ -290,7 +295,7 @@ fn cell_para_out(p: d::Para) -> DocCellPara {
     DocCellPara {
         style: p.style.index(),
         style_id: p.style_id,
-        runs: p.runs.into_iter().map(run_out).collect(),
+        runs: runs_out(p.runs),
         align: p.align,
         image: p.image.map(image_out),
         before: p.before,
@@ -374,7 +379,7 @@ fn para_out(p: d::Para) -> DocPara {
     DocPara {
         style: p.style.index(),
         style_id: p.style_id,
-        runs: p.runs.into_iter().map(run_out).collect(),
+        runs: runs_out(p.runs),
         align: p.align,
         image: p.image.map(image_out),
         table: p.table.map(table_out),

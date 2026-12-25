@@ -1,6 +1,7 @@
 //! Reading a .docx package into the document model.
 use super::*;
 use crate::doc::geo::{self, Geo, HfBody, TablePlace};
+use crate::doc::object::{self, Held, Object};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ reading
@@ -306,8 +307,10 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
             }
         }
     }
+    let source = Source::of(&z, "word/document.xml", &document);
     let mut reader = Reader {
         z: &z,
+        source: &source,
         rels: &rels,
         looks: &looks,
         foot_src: &foot_src,
@@ -462,6 +465,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         }
     }
     doc.looks.page.color = page_color(&z, &document);
+    doc.theme = source.theme();
     doc.first_page = body.all("w:sectPr").iter().any(|s| {
         s.child("w:titlePg").is_some_and(|t| matches!(t.attr("w:val"), None | Some("1") | Some("true") | Some("on")))
     });
@@ -676,8 +680,10 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
         .unwrap_or_default();
     let (texts, fmt, abs, starts) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    let source = Source::of(z, &path_from("word", target), &root);
     let mut reader = Reader {
         z,
+        source: &source,
         rels: &own,
         looks,
         foot_src: &texts,
@@ -924,6 +930,8 @@ impl ZipFiles {
 
 pub(super) struct Reader<'a> {
     pub(super) z: &'a HashMap<String, Vec<u8>>,
+    /// The package, for the objects that go back into a saved file.
+    pub(super) source: &'a Source<'a>,
     pub(super) rels: &'a HashMap<String, String>,
     pub(super) looks: &'a DocxLooks,
     pub(super) foot_src: &'a HashMap<String, String>,
@@ -1218,11 +1226,12 @@ impl<'a> Reader<'a> {
         let mut items = Vec::new();
         self.linked(p, &None, 0, &mut items, 0);
         let (mut pics, mut floats) = (Vec::new(), Vec::new());
+        let mut objects: Vec<Held> = Vec::new();
         let mut run_list: Vec<Run> = Vec::new();
         let mut break_after = false;
         let style_hidden = self.looks.para_hidden(style_raw);
         for item in items {
-            let (node, link, rev, control) = match item {
+            let (node, mut link, rev, control) = match item {
                 Item::Math(t, n, link, rev, control) => {
                     if self.rev_visible(rev) {
                         let math = equation_xml(n).map(|xml| std::sync::Arc::new(Equation { text: t.clone(), xml }));
@@ -1244,7 +1253,9 @@ impl<'a> Reader<'a> {
             let rpr = node.child("w:rPr");
             let ch = self.looks.char_look(rpr.and_then(|r| r.child("w:rStyle")).and_then(|n| n.attr("w:val")), rpr);
             let mut sb = String::new();
-            for c in &node.children {
+            // An object in the line of text is a run of its own.
+            let mut parts: Vec<(String, Option<Arc<Object>>)> = Vec::new();
+            for c in run_children(node) {
                 match c.name.as_str() {
                     "w:t" | "w:delText" => sb.push_str(&c.text),
                     "w:tab" => sb.push('\t'),
@@ -1278,7 +1289,17 @@ impl<'a> Reader<'a> {
                                 sb.push(crate::doc::geo::PIC);
                             }
                             Some(Shown::Page(f)) => floats.push(f),
-                            None => {}
+                            None if is_watermark(c) => {}
+                            None => objects.extend(held(self.source.object(&Art::of(c, rev), &self.looks.lists, false, 1), object::Shown::Not)),
+                        }
+                    }
+                    "w:drawing" | "w:pict" | "w:object" => {
+                        let art = Art::of(c, rev);
+                        if art.in_text() {
+                            if let Some(o) = self.source.object(&art, &self.looks.lists, false, 1) {
+                                parts.push((std::mem::take(&mut sb), None));
+                                parts.push((object::MARK.to_string(), Some(o)));
+                            }
                         }
                     }
                     "w:sym" => {
@@ -1289,15 +1310,18 @@ impl<'a> Reader<'a> {
                     _ => {}
                 }
             }
-            if !sb.is_empty() {
+            parts.push((sb, None));
+            let has_objects = parts.len() > 1;
+            for (text, object) in parts.into_iter().filter(|p| !p.0.is_empty()) {
                 run_list.push(Run {
-                    text: sb,
+                    text,
+                    object,
                     b: ch.bold == Some(true),
                     i: ch.italic == Some(true),
                     u: on(rpr.and_then(|r| r.child("w:u"))),
                     size: ch.size.unwrap_or(0.0),
                     color: ch.color.unwrap_or(0),
-                    font: ch.font,
+                    font: ch.font.clone(),
                     // Word draws one of the two: double strikethrough wins when a file sets both.
                     strike: on(rpr.and_then(|r| r.child("w:strike"))) && !on(rpr.and_then(|r| r.child("w:dstrike"))),
                     hl: highlight_of(rpr),
@@ -1306,12 +1330,12 @@ impl<'a> Reader<'a> {
                         Some("subscript") => 2,
                         _ => 0,
                     },
-                    link,
+                    link: if has_objects { link.clone() } else { link.take() },
                     rev: self.rev_out(rev),
                     by: self.rev_by(rev),
                     math: None,
-        field: None,
-                    control,
+                    field: None,
+                    control: control.clone(),
                     u_style: match rpr.and_then(|r| r.child("w:u")).and_then(|n| n.attr("w:val")) {
                         Some("double") => 1,
                         Some("dotted") | Some("dottedHeavy") => 2,
@@ -1328,9 +1352,11 @@ impl<'a> Reader<'a> {
             }
         }
 
-        let images = if self.in_header { Vec::new() } else { self.images_of(p) };
-        let text_box = if self.in_header { None } else { self.text_box_of(p) };
-        let has_text_box = text_box.is_some();
+        let (mut images, mut boxes) = (Vec::new(), Vec::new());
+        if !self.in_header {
+            self.drawings(p, &mut images, &mut boxes, &mut objects);
+        }
+        let has_text_box = !boxes.is_empty();
         let sect_pr = ppr.and_then(|x| x.child("w:sectPr"));
         if self.table_depth == 0 {
             if let Some(s) = sect_pr {
@@ -1340,7 +1366,8 @@ impl<'a> Reader<'a> {
         // A paragraph that is only a page break: the break carries to the next paragraph.
         if run_list.is_empty()
             && images.is_empty()
-            && text_box.is_none()
+            && boxes.is_empty()
+            && objects.is_empty()
             && self.break_next
             && p.all("w:br").iter().any(|b| b.attr("w:type") == Some("page"))
         {
@@ -1349,7 +1376,7 @@ impl<'a> Reader<'a> {
         let page_break = self.break_next || on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
         let mut first_index: Option<usize> = None;
         let mut last_index: Option<usize> = None;
-        let text_emitted = !run_list.is_empty() || (images.is_empty() && text_box.is_none());
+        let text_emitted = !run_list.is_empty() || (images.is_empty() && boxes.is_empty());
         if text_emitted {
             let mut para = Para::new(style, runs::norm(run_list));
             if style == PStyle::Bullet || style == PStyle::Number {
@@ -1467,9 +1494,8 @@ impl<'a> Reader<'a> {
             last_index = first_index;
             self.out.push(para);
         }
-        if let Some(tb) = text_box {
-            let mut para = Para::default();
-            para.text_box = Some(tb);
+        for (tb, object) in boxes {
+            let mut para = Para { text_box: Some(tb), objects: object.into_iter().collect(), ..Default::default() };
             if first_index.is_none() && page_break {
                 para.page_break = true;
                 self.break_next = false;
@@ -1482,14 +1508,13 @@ impl<'a> Reader<'a> {
         }
         // A small inline picture before the text (a coloured square before "PROPOSAL") stays on the text's line as the
         // paragraph's mark, as Word shows it, and is not split off into a picture block.
-        let mut images = images;
         if images.len() == 1 && text_emitted && !has_text_box && picture_first(p) {
             if let Some(t) = first_index {
-                let im = &images[0];
+                let im = &images[0].0;
                 let cx = im.frac * self.text_emu();
                 let cy = cx / image_aspect(im).max(0.05);
                 if im.wrap == 0 && im.ready() && cx <= MARK_MAX_EMU && cy <= MARK_MAX_EMU && self.out[t].image.is_none() {
-                    self.out[t].mark = images.pop();
+                    self.out[t].mark = images.pop().map(|i| i.0);
                 }
             }
         }
@@ -1506,7 +1531,7 @@ impl<'a> Reader<'a> {
             // A picture-only paragraph that may lose its pictures on the platform gets a stand-in empty
             // paragraph (kept only when none of the pictures is shown); with text, the text paragraph
             // is what remains, as in Kotlin.
-            if !text_emitted && images.iter().any(|im| !im.ready()) {
+            if !text_emitted && images.iter().any(|im| !im.0.ready()) {
                 let mut stand = Para::new(style, Vec::new());
                 stand.stand_in = true;
                 stand.style_id = style_raw.map(|s| self.looks.remap_id(s));
@@ -1519,8 +1544,8 @@ impl<'a> Reader<'a> {
             let align = ppr.and_then(|x| x.child("w:jc")).and_then(|n| n.attr("w:val")).map(jc).or((look.align >= 0).then_some(look.align)).unwrap_or(0);
             let space = |a: &str| f32_of(ppr.and_then(|x| x.child("w:spacing")).and_then(|s| s.attr(a))).map(|v| v / 20.0);
             let count = images.len();
-            for (k, im) in images.into_iter().enumerate() {
-                let mut para = Para::default();
+            for (k, (im, object)) in images.into_iter().enumerate() {
+                let mut para = Para { objects: object.into_iter().collect(), ..Default::default() };
                 // The space of the paragraph goes over its first and under its last part.
                 para.before = Some(if k == 0 && !text_emitted { space("w:before").unwrap_or(look.before) } else { 0.0 });
                 para.after = Some(if k + 1 == count && !text_emitted { space("w:after").unwrap_or(look.after) } else { 0.0 });
@@ -1536,6 +1561,10 @@ impl<'a> Reader<'a> {
                 last_index = Some(self.out.len());
                 self.out.push(para);
             }
+        }
+        // The shapes that do not show go with the first paragraph that there is.
+        if let Some(i) = first_index.filter(|_| !objects.is_empty()) {
+            self.out[i].objects.append(&mut objects);
         }
         if let (Some(t), true) = (first_index.filter(|_| text_emitted && !has_text_box), picture_first(p)) {
             let n = self.out.len() - t - 1;
@@ -1564,151 +1593,64 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The pictures of a paragraph (each `a:blip`), with crop, rotation and wrap.
-    pub(super) fn images_of(&self, p: &'a Node) -> Vec<Image> {
-        struct Cand<'a> {
-            embed: &'a str,
-            rev: i32,
-            container: Option<&'a Node>,
-        }
-        fn collect<'a>(n: &'a Node, rev: i32, container: Option<&'a Node>, out: &mut Vec<Cand<'a>>, depth: usize) {
-            if depth > 500 {
-                return;
-            }
-            for c in &n.children {
-                match c.name.as_str() {
-                    "mc:Fallback" | "w:txbxContent" | "w:pPr" => {}
-                    "w:ins" | "w:moveTo" => collect(c, 1, container, out, depth + 1),
-                    "w:del" | "w:moveFrom" => collect(c, 2, container, out, depth + 1),
-                    "wp:inline" | "wp:anchor" => collect(c, rev, Some(c), out, depth + 1),
-                    "a:blip" => {
-                        if let Some(embed) = c.attr("r:embed") {
-                            out.push(Cand { embed, rev, container });
-                        }
-                        collect(c, rev, container, out, depth + 1);
-                    }
-                    _ => collect(c, rev, container, out, depth + 1),
-                }
-            }
-        }
-        let mut cands = Vec::new();
-        collect(p, 0, None, &mut cands, 0);
-        let mut images = Vec::new();
-        for cand in cands {
-            if !self.rev_visible(cand.rev) {
+    /// The pictures and the text boxes of a paragraph, and the shapes that the app does not show, each with what the file has of
+    /// it. Objects in the line of text are runs.
+    fn drawings(&self, p: &'a Node, images: &mut Vec<(Image, Option<Held>)>, boxes: &mut Vec<(TextBox, Option<Held>)>, objects: &mut Vec<Held>) {
+        for art in arts(p) {
+            if !self.rev_visible(art.rev) || art.in_text() {
                 continue;
             }
-            let Some(target) = self.rels.get(cand.embed) else { continue };
-            let Some(bytes) = part_bytes(self.z, target) else { continue };
-            let cx = cand
-                .container
-                .and_then(|c| c.child("wp:extent"))
-                .or_else(|| p.all("wp:extent").into_iter().next())
-                .and_then(|e| e.attr("cx"))
-                .and_then(|v| v.parse::<f32>().ok());
-            // A small mark or icon keeps its own size: only a picture wider than the text is made smaller.
-            let frac = cx.map(|cx| (cx / self.text_emu()).clamp(0.01, 1.0)).unwrap_or(0.6);
-            let mut im = match Image::from_raw(bytes.to_vec(), frac) {
-                Some(im) => im,
-                None => Image {
-                    bytes: bytes.to_vec(),
-                    ext: String::new(),
-                    w: 0,
-                    h: 0,
-                    frac,
-                    crop_l: 0.0,
-                    crop_t: 0.0,
-                    crop_r: 0.0,
-                    crop_b: 0.0,
-                    rotation: 0,
-                    wrap: 0,
-                },
-            };
-            let scope = cand.container.unwrap_or(p);
-            if let Some(sr) = scope.all("a:srcRect").into_iter().next() {
-                let f = |a: &str| (f32_of(sr.attr(a)).unwrap_or(0.0) / 100_000.0).clamp(0.0, 0.9);
-                im.crop_l = f("l");
-                im.crop_t = f("t");
-                im.crop_r = f("r");
-                im.crop_b = f("b");
+            let text = art.text();
+            let pics: Vec<Image> = art.pictures().iter().filter_map(|id| self.picture(&art, id)).collect();
+            let pieces = pics.len() + usize::from(!text.is_empty());
+            let own = art.kind == object::ObjectKind::Picture && pieces == 1 && text.is_empty();
+            let o = self.source.object(&art, &self.looks.lists, own, pieces.max(1));
+            if pieces == 0 {
+                objects.extend(held(o, object::Shown::Not));
+                continue;
             }
-            if let Some(rot) = scope.all("a:xfrm").into_iter().next().and_then(|x| x.attr("rot")).and_then(|v| v.parse::<i64>().ok()) {
-                im.rotation = (((rot / 60_000) % 360 + 360) % 360) as i32;
+            if !text.is_empty() {
+                let (shape, fill) = art.look();
+                let tb = TextBox { text, shape, fill };
+                let h = held(o.clone(), object::Shown::Text(tb.clone()));
+                boxes.push((tb, h));
             }
-            if let Some(anchor) = cand.container.filter(|c| c.name == "wp:anchor") {
-                im.wrap = if anchor.attr("behindDoc") == Some("1") {
-                    3
-                } else if anchor.child("wp:wrapNone").is_some() {
-                    4
-                } else if anchor.child("wp:wrapSquare").and_then(|w| w.attr("wrapText")) == Some("right") {
-                    1
-                } else if anchor.child("wp:wrapSquare").and_then(|w| w.attr("wrapText")) == Some("left") {
-                    2
-                } else {
-                    1
-                };
+            for im in pics {
+                let h = held(o.clone(), object::Shown::picture(&im));
+                images.push((im, h));
             }
-            images.push(im);
         }
-        images
     }
 
-    /// A text box / shape in a paragraph: its text (paragraphs joined) and shape kind.
-    pub(super) fn text_box_of(&self, p: &'a Node) -> Option<TextBox> {
-        fn find<'a>(n: &'a Node, rev: i32, container: Option<&'a Node>, depth: usize) -> Option<(&'a Node, i32, Option<&'a Node>)> {
-            if depth > 500 {
-                return None;
-            }
-            for c in &n.children {
-                let found = match c.name.as_str() {
-                    "mc:Fallback" | "w:pPr" => None,
-                    "w:txbxContent" => Some((c, rev, container)),
-                    "w:ins" | "w:moveTo" => find(c, 1, container, depth + 1),
-                    "w:del" | "w:moveFrom" => find(c, 2, container, depth + 1),
-                    "wp:inline" | "wp:anchor" => find(c, rev, Some(c), depth + 1),
-                    _ => find(c, rev, container, depth + 1),
-                };
-                if found.is_some() {
-                    return found;
-                }
-            }
-            None
+    /// One picture of a drawing, with crop, rotation and wrap.
+    fn picture(&self, art: &Art, id: &str) -> Option<Image> {
+        let bytes = part_bytes(self.z, self.rels.get(id)?)?;
+        // A small mark or icon keeps its own size: only a picture wider than the text is made smaller.
+        let frac = art.size.map_or(0.6, |(w, _)| (w * EMU_PER_PT / self.text_emu()).clamp(0.01, 1.0));
+        let mut im = Image::from_raw(bytes.to_vec(), frac).unwrap_or_else(|| Image {
+            bytes: bytes.to_vec(),
+            ext: String::new(),
+            w: 0,
+            h: 0,
+            frac,
+            crop_l: 0.0,
+            crop_t: 0.0,
+            crop_r: 0.0,
+            crop_b: 0.0,
+            rotation: 0,
+            wrap: 0,
+        });
+        if let Some(sr) = art.node.all("a:srcRect").into_iter().next() {
+            let f = |a: &str| (f32_of(sr.attr(a)).unwrap_or(0.0) / 100_000.0).clamp(0.0, 0.9);
+            (im.crop_l, im.crop_t, im.crop_r, im.crop_b) = (f("l"), f("t"), f("r"), f("b"));
         }
-        let (tx, rev, container) = find(p, 0, None, 0)?;
-        if !self.rev_visible(rev) {
-            return None;
+        if let Some(rot) = art.node.all("a:xfrm").into_iter().next().and_then(|x| x.attr("rot")).and_then(|v| v.parse::<i64>().ok()) {
+            im.rotation = (((rot / 60_000) % 360 + 360) % 360) as i32;
         }
-        let text = tx
-            .all("w:p")
-            .iter()
-            .map(|q| q.all("w:t").iter().map(|t| t.text.as_str()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let text = trim(&text).to_string();
-        let scope = container.unwrap_or(p);
-        let geom = scope.all("a:prstGeom").into_iter().next().and_then(|g| g.attr("prst")).unwrap_or("");
-        let shape = if geom.contains("ellipse") || geom.contains("oval") {
-            2
-        } else if geom.contains("round") {
-            1
-        } else if geom == "line" {
-            3
-        } else {
-            0
-        };
-        let fill = scope
-            .all("a:solidFill")
-            .into_iter()
-            .next()
-            .and_then(|f| f.child("a:srgbClr"))
-            .and_then(|c| c.attr("val"))
-            .map(hex_color)
-            .unwrap_or(0);
-        if text.is_empty() && shape != 3 {
-            None
-        } else {
-            Some(TextBox { text, shape, fill })
+        if art.floating {
+            im.wrap = art.wrap();
         }
+        Some(im)
     }
 
     pub(super) fn table(&mut self, t: &'a Node) {
@@ -2048,6 +1990,18 @@ pub(super) struct WordCounts {
     lists: HashMap<String, [Option<i32>; lists::MAX as usize + 1]>,
     used: std::collections::HashSet<(String, i32)>,
     seen: geo::States,
+}
+
+/// The children of a run, with those of the branch of an mc:AlternateContent that the reader keeps.
+fn run_children(r: &Node) -> Vec<&Node> {
+    fn go<'a>(n: &'a Node, out: &mut Vec<&'a Node>, depth: usize) {
+        for c in &n.children {
+            if matches!(c.name.as_str(), "mc:AlternateContent" | "mc:Choice") && depth < 20 { go(c, out, depth + 1) } else { out.push(c) }
+        }
+    }
+    let mut out = Vec::new();
+    go(r, &mut out, 0);
+    out
 }
 
 /// The rows of a table and the cells of a row, also those in content controls and tracked rows.
