@@ -326,6 +326,128 @@ pub fn offset(formula: &str, dr: i64, dc: i64) -> String {
     })
 }
 
+/// The parts of a reference that go with the cell: (rows, columns).
+fn loose(t: &Token) -> (bool, bool) {
+    match t {
+        Token::Cells(a, b) => (!a.row_abs || b.as_ref().is_some_and(|b| !b.row_abs), !a.col_abs || b.as_ref().is_some_and(|b| !b.col_abs)),
+        Token::Cols(c) => (false, !c[0].0 || !c[1].0),
+        Token::Rows(r) => (!r[0].0 || !r[1].0, false),
+    }
+}
+
+/// Whether a name of the workbook holds a reference without "$". Such a reference is a distance: the file has it as it is for cell A1.
+pub fn goes_with_cell(formula: &str) -> bool {
+    let mut any = false;
+    walk(formula, |_, t| {
+        let l = loose(t);
+        any |= l.0 || l.1;
+        None
+    });
+    any
+}
+
+/// The formula of a name as the cell (`row`, `col`) has it. The references without "$" are for cell A1 in the file, and go round
+/// the edge of the sheet: "XFD1" is the cell at the left. "!B2" is B2 of the sheet of the cell.
+pub fn name_at(formula: &str, row: u32, col: u32) -> String {
+    let own;
+    let formula = if formula.contains('!') {
+        own = own_sheet(formula);
+        own.as_str()
+    } else {
+        formula
+    };
+    if (row, col) == (0, 0) || !goes_with_cell(formula) {
+        return formula.to_string();
+    }
+    let go = |abs: bool, v: u32, d: u32, n: u32| if abs { v } else { ((u64::from(v) + u64::from(d)) % u64::from(n)) as u32 };
+    let one = |a: &Found| (go(a.row_abs, a.row, row, ROWS), go(a.col_abs, a.col, col, COLS));
+    let order = |a: u32, b: u32| (a.min(b), a.max(b));
+    walk(formula, |_, t| {
+        Some(match t {
+            Token::Cells(a, None) => {
+                let (r, c) = one(a);
+                ref_text(a, r, c)
+            }
+            Token::Cells(a, Some(b)) => {
+                let ((r1, c1), (r2, c2)) = (one(a), one(b));
+                let ((r1, r2), (c1, c2)) = (order(r1, r2), order(c1, c2));
+                format!("{}:{}", ref_text(a, r1, c1), ref_text(b, r2, c2))
+            }
+            Token::Cols(c) => {
+                let (a, b) = order(go(c[0].0, c[0].1, col, COLS), go(c[1].0, c[1].1, col, COLS));
+                cols_text(*c, a, b)
+            }
+            Token::Rows(r) => {
+                let (a, b) = order(go(r[0].0, r[0].1, row, ROWS), go(r[1].0, r[1].1, row, ROWS));
+                rows_text(*r, a, b)
+            }
+        })
+    })
+}
+
+/// A cell from which no reference of a name goes over the edge of the sheet, and the content of the name for that cell.
+pub(crate) fn based(formula: &str) -> (u32, u32, String) {
+    let (mut row, mut col) = (0, 0);
+    let mut see = |r: Option<u32>, c: Option<u32>| {
+        // More than half the sheet away is a distance to the left or up.
+        row = row.max(r.filter(|r| *r > ROWS / 2).map_or(0, |r| ROWS - r));
+        col = col.max(c.filter(|c| *c > COLS / 2).map_or(0, |c| COLS - c));
+    };
+    walk(formula, |_, t| {
+        match t {
+            Token::Cells(a, b) => [Some(a), b.as_ref()].into_iter().flatten().for_each(|a| see((!a.row_abs).then_some(a.row), (!a.col_abs).then_some(a.col))),
+            Token::Cols(c) => c.iter().for_each(|c| see(None, (!c.0).then_some(c.1))),
+            Token::Rows(r) => r.iter().for_each(|r| see((!r.0).then_some(r.1), None)),
+        }
+        None
+    });
+    (row, col, name_at(formula, row, col))
+}
+
+/// The content of a name that was written for the cell (`row`, `col`), as a file has it for cell A1.
+pub(crate) fn unbased(formula: &str, row: u32, col: u32) -> String {
+    name_at(formula, (ROWS - row % ROWS) % ROWS, (COLS - col % COLS) % COLS)
+}
+
+/// "!B2" is "B2": the "!" with no sheet before it goes.
+fn own_sheet(f: &str) -> String {
+    let mut out = String::with_capacity(f.len());
+    let (mut quote, mut last) = (None, ' ');
+    for ch in f.chars() {
+        match quote {
+            Some(q) => quote = (ch != q).then_some(q),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == '!' && !(last.is_alphanumeric() || matches!(last, '\'' | '_' | '.' | ']' | '?' | '\\')) => continue,
+            None => {}
+        }
+        out.push(ch);
+        last = ch;
+    }
+    out
+}
+
+/// Every reference with "$": what a person types as the content of a name is a place and no distance.
+pub fn fixed(formula: &str) -> String {
+    let at = |a: &Found| format!("${}${}", col_name(a.col), a.row + 1);
+    walk(formula, |_, t| {
+        Some(match t {
+            Token::Cells(a, None) => at(a),
+            Token::Cells(a, Some(b)) => format!("{}:{}", at(a), at(b)),
+            Token::Cols(c) => cols_text([(true, c[0].1), (true, c[1].1)], c[0].1, c[1].1),
+            Token::Rows(r) => rows_text([(true, r[0].1), (true, r[1].1)], r[0].1, r[1].1),
+        })
+    })
+}
+
+/// Like [`rewrite_sheet_refs`], for the content of a name when rows (`by_row`) or columns come or go: a distance stays.
+pub fn rewrite_name_refs(formula: &str, name: &str, by_row: bool, mut f: impl FnMut(u32, u32, u32, u32) -> Option<[u32; 4]>) -> String {
+    let low = name.to_lowercase();
+    walk(formula, |sheet, t| {
+        let l = loose(t);
+        (sheet.is_some_and(|s| s.to_lowercase() == low) && !(if by_row { l.0 } else { l.1 })).then(|| rewrite(t, &mut f))
+    })
+}
+
 /// How a sheet name is written in a formula: bare when it is a plain word that is not also a cell reference, otherwise in single
 /// quotes with `'` doubled.
 pub fn sheet_ref_name(name: &str) -> String {

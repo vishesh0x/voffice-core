@@ -427,42 +427,19 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             if let Some(af) = doc.all("autoFilter").first() {
                 if let Some((a, b)) = af.attr("ref").and_then(|r| r.split_once(':')).and_then(|(a, b)| Some((parse_ref(a)?, parse_ref(b)?))) {
                     filter_last = Some(a.0.max(b.0));
-                    let mut f = crate::sheet::AutoFilter { row: a.0, c1: a.1.min(b.1), c2: a.1.max(b.1), cols: Vec::new(), color_cols: Vec::new() };
-                    for fc in af.all("filterColumn") {
-                        let Some(id) = fc.attr("colId").and_then(|v| v.parse::<u32>().ok()) else { continue };
-                        if let Some(filters) = fc.all("filters").first().copied() {
-                            let mut vals: Vec<String> = filters.all("filter").iter().filter_map(|v| v.attr("val").map(str::to_string)).collect();
-                            if filters.attr("blank") == Some("1") {
-                                vals.push(String::new());
-                            }
-                            f.cols.push((f.c1 + id, vals));
-                        }
-                        if let Some(cf) = fc.all("colorFilter").first().copied() {
-                            if let Some((fill, color, _)) = cf.attr("dxfId").and_then(|d| d.parse::<usize>().ok()).and_then(|d| basics.get(d).copied()) {
-                                // cellColor="0" filters by font colour; otherwise by cell fill.
-                                if matches!(cf.attr("cellColor"), Some("0" | "false")) {
-                                    f.color_cols.push((f.c1 + id, color, true));
-                                } else {
-                                    f.color_cols.push((f.c1 + id, fill, false));
-                                }
-                            }
-                        }
-                    }
+                    let mut f = crate::sheet::AutoFilter::read(af, [a.0, a.1, b.0, b.1], &|cf| {
+                        let (fill, color, _) = cf.attr("dxfId").and_then(|d| d.parse::<usize>().ok()).and_then(|d| basics.get(d).copied())?;
+                        // cellColor="0" filters by the colour of the letters.
+                        let font = matches!(cf.attr("cellColor"), Some("0" | "false"));
+                        Some((if font { color } else { fill }, font))
+                    });
+                    f.settle(&sh);
                     sh.filter = Some(f);
                 }
             }
             // A hidden row that the filter already hides is not a manually hidden row.
             for r in hidden_row_attrs {
-                let filter_hides = match (&sh.filter, filter_last) {
-                    (Some(f), Some(last)) if r > f.row && r <= last => {
-                        !(f.cols.iter().all(|(c, allowed)| allowed.iter().any(|v| *v == sh.shown(r, *c)))
-                            && f.color_cols.iter().all(|&(c, colour, font)| {
-                                let fmt = sh.fmt_of(r, c);
-                                (if font { fmt.color } else { fmt.fill }) == colour
-                            }))
-                    }
-                    _ => false,
-                };
+                let filter_hides = sh.filter.as_ref().zip(filter_last).is_some_and(|(f, last)| r > f.row && r <= last && !f.passes(&sh, r));
                 if !filter_hides {
                     sh.hidden_rows.insert(r);
                 }
@@ -1251,7 +1228,8 @@ fn worksheet_xml(
             let t = s.raw(r, c);
             let reference = ref_name(r, c);
             let xi = looks.get(&look_key(s, r, c));
-            let sa = if xi > 0 { format!(" s=\"{xi}\"") } else { String::new() };
+            // A cell with the usual format in a row or column that has another one says so: some programs give it that one.
+            let sa = if xi > 0 || s.bands.covers(r, c) { format!(" s=\"{xi}\"") } else { String::new() };
             if let Some(x) = s.rich_xml(r, c) {
                 sb += &format!("<c r=\"{reference}\"{sa} t=\"inlineStr\"><is>{x}</is></c>");
             } else if let (true, Some(v)) = (t.is_empty(), covered.get(&(r, c))) {
@@ -1283,34 +1261,8 @@ fn worksheet_xml(
     sb += "</sheetData>";
     sb += &crate::sheet_kept::protection(s);
     if let Some(f) = &s.filter {
-        // The filter covers the header row down to the last used row; hidden rows are marked above, as Excel does.
-        let last = s.rows().max(f.row + 1) - 1;
-        sb += &format!("<autoFilter ref=\"{}:{}\">", ref_name(f.row, f.c1), ref_name(last, f.c2));
-        // One filterColumn per column, holding its value list and/or its colour filter.
-        let mut by_col: std::collections::BTreeMap<u32, (Option<&Vec<String>>, Vec<usize>)> = std::collections::BTreeMap::new();
-        for (c, vals) in &f.cols {
-            by_col.entry(*c).or_default().0 = Some(vals);
-        }
-        for (i, (c, _, _)) in f.color_cols.iter().enumerate() {
-            by_col.entry(*c).or_default().1.push(i);
-        }
-        for (c, (vals, colors)) in by_col {
-            sb += &format!("<filterColumn colId=\"{}\">", c.saturating_sub(f.c1));
-            if let Some(vals) = vals {
-                let blank = vals.iter().any(|v| v.is_empty());
-                sb += &format!("<filters{}>", if blank { " blank=\"1\"" } else { "" });
-                for v in vals.iter().filter(|v| !v.is_empty()) {
-                    sb += &format!("<filter val=\"{}\"/>", esc(v));
-                }
-                sb += "</filters>";
-            }
-            for i in colors {
-                let (_, _, font) = f.color_cols[i];
-                sb += &format!("<colorFilter dxfId=\"{}\" cellColor=\"{}\"/>", color_dxfs.get(i).copied().unwrap_or(0), if font { 0 } else { 1 });
-            }
-            sb += "</filterColumn>";
-        }
-        sb += "</autoFilter>";
+        // Hidden rows are marked above, as Excel does.
+        sb += &f.xml(s, &|i| color_dxfs.get(i).copied().unwrap_or(0));
     }
     if !s.merges.is_empty() {
         // Schema order: sheetData, sheetProtection, autoFilter, mergeCells, ..., drawing.
@@ -1540,7 +1492,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     }
     for (i, s) in wb.sheets.iter().enumerate() {
         if let Some(f) = &s.filter {
-            let last = s.rows().max(f.row + 1) - 1;
+            let last = f.end(s);
             names += &format!("<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"{i}\" hidden=\"1\">{}!${}${}:${}${}</definedName>",
                 esc(&quote_sheet(&sheet_title(&s.name))), col_name(f.c1), f.row + 1, col_name(f.c2), last + 1);
         }

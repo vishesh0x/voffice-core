@@ -11,7 +11,7 @@ fn main() {
         s.set(r as u32, 0, a);
         s.set(r as u32, 1, b);
     }
-    s.filter = Some(AutoFilter { row: 0, c1: 0, c2: 1, cols: vec![(0, vec!["North".into(), "East".into(), "West".into()]), (1, vec!["3".into(), "2".into()])], color_cols: vec![] });
+    s.filter = Some(AutoFilter { row: 0, c1: 0, c2: 1, cols: vec![(0, vec!["North".into(), "East".into(), "West".into()]), (1, vec!["3".into(), "2".into()])], color_cols: vec![], ..Default::default() });
     std::fs::write(format!("{out}/filter.xlsx"), documents_core::xlsx::write(&wb).unwrap()).unwrap();
     std::fs::write(format!("{out}/filter.ods"), documents_core::ods::write(&wb).unwrap()).unwrap();
     for f in &args[1..] {

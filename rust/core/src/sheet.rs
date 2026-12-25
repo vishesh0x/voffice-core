@@ -78,6 +78,11 @@ impl Bands {
         list.range(..=i).next_back().map(|b| b.1).filter(|b| b.last >= i)
     }
 
+    /// Whether the row or the column of a cell has a format.
+    pub(crate) fn covers(&self, r: u32, c: u32) -> bool {
+        self.of(r, c).is_some()
+    }
+
     fn of(&self, r: u32, c: u32) -> Option<&Band> {
         Self::at(&self.rows, r).or_else(|| Self::at(&self.cols, c))
     }
@@ -111,6 +116,14 @@ pub struct AutoFilter {
     pub cols: Vec<(u32, Vec<String>)>,
     /// Filter-by-colour columns: (column, ARGB colour, true = font colour, false = fill colour).
     pub color_cols: Vec<(u32, u32, bool)>,
+    /// Columns with another kind of filter.
+    pub more: Vec<(u32, std::sync::Arc<crate::sheet_filter::Test>)>,
+    /// Columns that show no button.
+    pub no_button: std::collections::BTreeSet<u32>,
+    /// The last row of the area; None: all rows with content.
+    pub last: Option<u32>,
+    /// The order that the rows were put in, as an Excel file has it.
+    pub sort: String,
 }
 
 /// A conditional format: cells in r1..=r2 × c1..=c2 whose value meets the condition are drawn with `fill`, `color` (ARGB, 0 = unchanged)
@@ -651,6 +664,11 @@ impl Sheet {
         self.own_names.iter().chain(self.names.iter()).find(|(n, _)| n.eq_ignore_ascii_case(word)).map(|(_, t)| t.clone())
     }
 
+    /// The formula of the name `word` as the cell (`r`, `c`) has it.
+    pub(crate) fn name_for(&self, word: &str, r: u32, c: u32) -> Option<String> {
+        self.name_text(word).map(|t| crate::refs::name_at(&t, r, c))
+    }
+
     /// A cell as a formula reads it: Blank when it is empty and no array covers it.
     pub(crate) fn cell_val(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
         if !self.has(r, c) && !self.spills.borrow().contains_key(&(r, c)) && !self.saved_values.contains_key(&(r, c)) {
@@ -1022,22 +1040,7 @@ impl Sheet {
         self.bands.shift(by_row, at, insert);
         self.kept.shift(by_row, at, insert);
         // The filter moves with its header row / columns; deleting its header row or all its columns removes it.
-        if let Some(mut f) = self.filter.take() {
-            let mv1 = |v: u32| -> Option<u32> { if insert { Some(if v >= at { v + 1 } else { v }) } else if v == at { None } else { Some(if v > at { v - 1 } else { v }) } };
-            let keep = if by_row {
-                mv1(f.row).map(|r| f.row = r).is_some()
-            } else {
-                f.cols = f.cols.into_iter().filter_map(|(c, v)| mv1(c).map(|nc| (nc, v))).collect();
-                f.color_cols = f.color_cols.into_iter().filter_map(|(c, colour, font)| mv1(c).map(|nc| (nc, colour, font))).collect();
-                match (mv1(f.c1).or(if f.c1 < f.c2 { Some(f.c1) } else { None }), mv1(f.c2).or(if f.c2 > f.c1 { Some(f.c2 - 1) } else { None })) {
-                    (Some(a), Some(b)) if a <= b => { f.c1 = a; f.c2 = b; true }
-                    _ => false,
-                }
-            };
-            if keep {
-                self.filter = Some(f);
-            }
-        }
+        self.filter = self.filter.take().and_then(|f| f.shifted(by_row, at, insert));
         if !by_row {
             // Column widths move with their columns; a deleted column's width goes.
             let old = std::mem::take(&mut self.col_widths);
@@ -1167,12 +1170,7 @@ impl Sheet {
         }
         let Some(f) = &self.filter else { return true };
         // Rows below the used range stay shown (new rows can be typed in), as in Excel.
-        r <= f.row || r >= self.rows()
-            || (f.cols.iter().all(|(c, allowed)| allowed.iter().any(|v| *v == self.shown(r, *c)))
-                && f.color_cols.iter().all(|&(c, colour, font)| {
-                    let fmt = self.fmt_of(r, c);
-                    (if font { fmt.color } else { fmt.fill }) == colour
-                }))
+        r >= self.rows() || f.passes(self, r)
     }
 
     /// Width of column `c` in characters, when it is not the default.

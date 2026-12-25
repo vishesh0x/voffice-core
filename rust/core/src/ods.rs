@@ -793,12 +793,17 @@ fn read_names(nodes: &[&Node]) -> Vec<(String, String)> {
         }
     };
     for node in nodes {
+        let (r0, c0) = node.attr("table:base-cell-address").and_then(odf_cell).unwrap_or_default();
         if node.name == "table:named-range" {
             let (Some(name), Some(addr)) = (node.attr("table:name"), node.attr("table:cell-range-address")) else { continue };
             let Some((r1, c1, r2, c2)) = odf_range(addr) else { continue };
             let sheet = odf_address_sheet(addr.split(':').next().unwrap_or(addr)).unwrap_or_default();
             let abs = |r: u32, c: u32| format!("${}${}", crate::refs::col_name(c), r + 1);
-            let text = if addr.contains(':') {
+            // A part without "$" is a distance from the base cell.
+            let cells = addr.replace(|c| c == '$' || c == '.', "") != addr.replace('.', "") && addr.rsplit('.').next().is_some_and(|c| c.matches('$').count() == 2);
+            let text = if !cells {
+                crate::refs::unbased(from_odf_formula(&format!("of:=[{addr}]")).trim_start_matches('='), r0, c0)
+            } else if addr.contains(':') {
                 format!("{}!{}:{}", crate::refs::sheet_ref_name(&sheet), abs(r1, c1), abs(r2, c2))
             } else {
                 format!("{}!{}", crate::refs::sheet_ref_name(&sheet), abs(r1, c1))
@@ -807,7 +812,7 @@ fn read_names(nodes: &[&Node]) -> Vec<(String, String)> {
         } else {
             let (Some(name), Some(expr)) = (node.attr("table:name"), node.attr("table:expression")) else { continue };
             let text = from_odf_formula(expr);
-            push(name, text.strip_prefix('=').unwrap_or(&text).to_string());
+            push(name, crate::refs::unbased(text.strip_prefix('=').unwrap_or(&text), r0, c0));
         }
     }
     names
@@ -1305,10 +1310,10 @@ fn read_filter(db: &Node, sheets: &mut [Sheet]) {
         return;
     }
     let Some(addr) = db.attr("table:target-range-address") else { return };
-    let Some((r1, c1, _, c2)) = odf_range(addr) else { return };
+    let Some((r1, c1, r2, c2)) = odf_range(addr) else { return };
     let first = addr.split(':').next().unwrap_or(addr);
     let Some(sh) = odf_address_sheet(first).and_then(|n| sheets.iter_mut().find(|s| s.name == n)) else { return };
-    let mut f = crate::sheet::AutoFilter { row: r1, c1, c2, cols: Vec::new(), color_cols: Vec::new() };
+    let mut f = crate::sheet::AutoFilter { row: r1, c1, c2, last: Some(r2), ..Default::default() };
     for cond in db.all("table:filter-condition") {
         let Some(field) = cond.attr("table:field-number").and_then(|v| v.parse::<u32>().ok()) else { continue };
         let col = c1 + field;
@@ -1326,9 +1331,22 @@ fn read_filter(db: &Node, sheets: &mut [Sheet]) {
                     f.color_cols.push((col, colour, cond.attr("table:operator") == Some("text-color")));
                 }
             }
-            _ => continue,
+            op => {
+                let Some(t) = crate::sheet_filter::from_odf(op, cond.attr("table:value").unwrap_or("")) else { continue };
+                use crate::sheet_filter::Test::Custom;
+                // Two conditions of one column are one filter. "Or" between them stands around them.
+                let any = db.all("table:filter-or").iter().any(|o| o.kids("table:filter-condition").filter(|c| c.attr("table:field-number") == cond.attr("table:field-number")).count() > 1);
+                match (f.more.iter_mut().find(|e| e.0 == col).map(|e| std::sync::Arc::make_mut(&mut e.1)), t) {
+                    (Some(Custom { all, list }), Custom { list: new, .. }) => {
+                        *all = !any;
+                        list.extend(new);
+                    }
+                    (_, t) => f.more.push((col, std::sync::Arc::new(t))),
+                }
+            }
         }
     }
+    f.settle(sh);
     sh.filter = Some(f);
 }
 
@@ -1337,13 +1355,14 @@ fn database_ranges(wb: &Workbook) -> String {
     let mut sb = String::new();
     for (i, s) in wb.sheets.iter().enumerate() {
         let Some(f) = &s.filter else { continue };
-        let last = s.rows().max(f.row + 1) - 1;
+        let last = f.end(s);
         let n = odf_sheet_name(&s.name);
         sb += &format!(
             "<table:database-range table:name=\"__Anonymous_Sheet_DB__{i}\" table:target-range-address=\"{n}.{}:{n}.{}\" table:display-filter-buttons=\"true\">",
             esc(&ref_name(f.row, f.c1)), esc(&ref_name(last, f.c2))
         );
-        let total = f.cols.len() + f.color_cols.len();
+        let more = f.odf();
+        let total = f.cols.len() + f.color_cols.len() + more.iter().map(|m| if m.1 { m.2.len() } else { 1 }).sum::<usize>();
         if total > 0 {
             sb += "<table:filter>";
             if total > 1 {
@@ -1367,6 +1386,18 @@ fn database_ranges(wb: &Workbook) -> String {
                     colour & 0xFF_FFFF,
                     if *font { "text-color" } else { "cell-color" }
                 );
+            }
+            for (c, all, list) in &more {
+                if !all {
+                    sb += "<table:filter-or>";
+                }
+                for (op, v) in list {
+                    let number = if v.parse::<f64>().is_ok() { " table:data-type=\"number\"" } else { "" };
+                    sb += &format!("<table:filter-condition table:field-number=\"{}\" table:value=\"{}\" table:operator=\"{}\"{number}/>", c.saturating_sub(f.c1), esc(v), esc(op));
+                }
+                if !all {
+                    sb += "</table:filter-or>";
+                }
             }
             if total > 1 {
                 sb += "</table:filter-and>";
@@ -1396,7 +1427,7 @@ fn named_list<'a>(names: impl Iterator<Item = &'a (String, String)>, first_sheet
         }
         seen.push(name.clone());
         let body = text.trim().strip_prefix('=').unwrap_or(text.trim());
-        match parse_named_range(body) {
+        match parse_named_range(body).filter(|_| !crate::refs::goes_with_cell(body)) {
             Some((sheet, r1, c1, r2, c2)) => {
                 let sheet = if sheet.is_empty() { first_sheet.to_string() } else { sheet };
                 let sn = odf_sheet_name(&sheet);
@@ -1414,8 +1445,10 @@ fn named_list<'a>(names: impl Iterator<Item = &'a (String, String)>, first_sheet
             }
             None => {
                 let sn = odf_sheet_name(first_sheet);
+                let (r, c, body) = crate::refs::based(body);
+                let base = crate::ref_name(r, c);
                 sb += &format!(
-                    "<table:named-expression table:name=\"{}\" table:base-cell-address=\"{sn}.A1\" table:expression=\"{}\"/>",
+                    "<table:named-expression table:name=\"{}\" table:base-cell-address=\"{sn}.{base}\" table:expression=\"{}\"/>",
                     esc(name),
                     esc(&to_odf_formula(&format!("={body}")))
                 );

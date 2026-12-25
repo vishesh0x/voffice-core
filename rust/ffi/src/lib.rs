@@ -154,6 +154,11 @@ pub struct FormatEntry {
 }
 
 /// A chart over a cell range. `kind`: 0 column, 1 line, 2 pie, 3 bar, 4 area, 5 doughnut.
+/// The content of a name as the workbook keeps it. A new content is a place, also without "$"; one of the file can be a distance.
+fn typed_name(old: &[(String, String)], name: String, formula: String) -> String {
+    if old.iter().any(|(n, f)| n.eq_ignore_ascii_case(&name) && *f == formula) { formula } else { core::refs::fixed(&formula) }
+}
+
 /// An AutoFilter: header row, columns, and the shown texts allowed in each filtered column ("" allows empty cells).
 #[derive(uniffi::Record)]
 pub struct FilterRec {
@@ -163,6 +168,9 @@ pub struct FilterRec {
     pub cols: Vec<FilterColumn>,
     /// Filter-by-colour columns (see `FilterColorColumn`).
     pub color_cols: Vec<FilterColorColumn>,
+    /// Columns with another kind of filter: dates, conditions, the highest values. A filter that is set keeps the ones it names.
+    #[uniffi(default = [])]
+    pub other_cols: Vec<u32>,
 }
 
 /// One filter-by-colour column: rows show when the cell's fill (or font colour, when `font`) is `color` (ARGB).
@@ -538,13 +546,31 @@ impl SheetEngine {
     pub fn filter(&self) -> Option<FilterRec> {
         self.with(|s| s.filter.as_ref().map(|f| FilterRec { row: f.row, c1: f.c1, c2: f.c2,
             cols: f.cols.iter().map(|(c, v)| FilterColumn { col: *c, values: v.clone() }).collect(),
-            color_cols: f.color_cols.iter().map(|&(col, color, font)| FilterColorColumn { col, color, font }).collect() }))
+            color_cols: f.color_cols.iter().map(|&(col, color, font)| FilterColorColumn { col, color, font }).collect(),
+            other_cols: f.more.iter().map(|m| m.0).collect() }))
     }
 
     pub fn set_filter(&self, filter: Option<FilterRec>) {
-        self.with(|s| s.filter = filter.map(|f| core::AutoFilter { row: f.row, c1: f.c1.min(f.c2), c2: f.c1.max(f.c2),
-            cols: f.cols.into_iter().map(|c| (c.col, c.values)).collect(),
-            color_cols: f.color_cols.into_iter().map(|c| (c.col, c.color, c.font)).collect() }))
+        self.with(|s| {
+            let old = s.filter.take();
+            s.filter = filter.map(|f| {
+                let mut new = core::AutoFilter {
+                    row: f.row,
+                    c1: f.c1.min(f.c2),
+                    c2: f.c1.max(f.c2),
+                    cols: f.cols.into_iter().map(|c| (c.col, c.values)).collect(),
+                    color_cols: f.color_cols.into_iter().map(|c| (c.col, c.color, c.font)).collect(),
+                    ..Default::default()
+                };
+                // The same area keeps what this record does not say.
+                if let Some(o) = old.filter(|o| (o.row, o.c1, o.c2) == (new.row, new.c1, new.c2)) {
+                    (new.last, new.no_button) = (o.last, o.no_button);
+                    new.more = o.more.into_iter().filter(|m| f.other_cols.contains(&m.0) && !new.cols.iter().any(|c| c.0 == m.0)).collect();
+                    new.grow(s);
+                }
+                new
+            });
+        })
     }
 
     /// Conditional formats, first match wins.
@@ -761,7 +787,10 @@ impl SheetEngine {
         self.with(|s| s.names.iter().map(|(name, formula)| NameRec { name: name.clone(), formula: formula.clone() }).collect())
     }
     pub fn set_names(&self, names: Vec<NameRec>) {
-        self.with(|s| s.names = std::sync::Arc::new(names.into_iter().map(|n| (n.name, n.formula)).collect()))
+        self.with(|s| {
+            let list = names.into_iter().map(|n| (n.name.clone(), typed_name(&s.names, n.name, n.formula))).collect();
+            s.names = std::sync::Arc::new(list)
+        })
     }
 
     /// CSV text of the displayed values.
@@ -827,7 +856,10 @@ impl BookEngine {
     /// Sets the workbook names (named ranges, constants, LAMBDAs): `names[k]` stands for the formula text `formulas[k]`
     /// ("Sheet1!$A$1:$A$9", "=0.18").
     pub fn set_names(&self, names: Vec<String>, formulas: Vec<String>) {
-        self.with(|b| b.set_names(names.into_iter().zip(formulas).collect()))
+        self.with(|b| {
+            let list = names.into_iter().zip(formulas).map(|(n, f)| (n.clone(), typed_name(b.names(), n, f))).collect();
+            b.set_names(list)
+        })
     }
 
     pub fn sheet_count(&self) -> u32 {
@@ -1620,7 +1652,7 @@ mod tests {
             fill: 0xFF0000FF, color: 0, bold: false, kind: 2, color2: 0xFFFFFF00, color3: 0xFFFF0000 }]);
         assert_eq!((e.cond()[0].kind, e.cond()[0].color2, e.cond()[0].color3), (2, 0xFFFFFF00, 0xFFFF0000));
         e.set_filter(Some(FilterRec { row: 0, c1: 0, c2: 1, cols: vec![],
-            color_cols: vec![FilterColorColumn { col: 0, color: 0xFFFFFF00, font: true }] }));
+            color_cols: vec![FilterColorColumn { col: 0, color: 0xFFFFFF00, font: true }], other_cols: vec![] }));
         let flt = e.filter().unwrap();
         assert_eq!((flt.color_cols[0].col, flt.color_cols[0].color, flt.color_cols[0].font), (0, 0xFFFFFF00, true));
         e.set_names(vec![NameRec { name: "Rate".into(), formula: "=0.18".into() }]);

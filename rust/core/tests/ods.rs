@@ -316,7 +316,7 @@ fn autofilter_round_trips_in_xlsx() {
         s.set(r as u32, 0, a);
         s.set(r as u32, 1, b);
     }
-    s.filter = Some(documents_core::AutoFilter { row: 0, c1: 0, c2: 1, cols: vec![(0, vec!["Pune".into(), String::new()])], color_cols: Vec::new() });
+    s.filter = Some(documents_core::AutoFilter { row: 0, c1: 0, c2: 1, cols: vec![(0, vec!["Pune".into(), String::new()])], color_cols: Vec::new(), last: Some(4), ..Default::default() });
     assert_eq!((1..=4).map(|r| s.row_visible(r)).collect::<Vec<_>>(), vec![true, false, true, true]);
     let bytes = documents_core::xlsx::write(&wb).unwrap();
     std::fs::write(std::env::temp_dir().join("voffice-filter.xlsx"), &bytes).unwrap();
@@ -335,7 +335,7 @@ fn filters_round_trip_in_ods() {
         s.set(r as u32, 0, a);
         s.set(r as u32, 1, b);
     }
-    s.filter = Some(documents_core::sheet::AutoFilter { row: 0, c1: 0, c2: 1, cols: vec![(0, vec!["North".into(), "East".into()]), (1, vec!["3".into(), "2".into(), "5".into()])], color_cols: Vec::new() });
+    s.filter = Some(documents_core::sheet::AutoFilter { row: 0, c1: 0, c2: 1, cols: vec![(0, vec!["North".into(), "East".into()]), (1, vec!["3".into(), "2".into(), "5".into()])], color_cols: Vec::new(), ..Default::default() });
     let bytes = ods::write(&wb).unwrap();
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
     let mut content = String::new();

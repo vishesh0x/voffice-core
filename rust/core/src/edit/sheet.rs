@@ -1227,19 +1227,27 @@ impl SheetEdit {
             return;
         }
         let (g, _) = self.table();
-        self.book(0, |e| e.sheet_mut().filter = Some(AutoFilter { row: g.r1, c1: g.c1, c2: g.c2, ..Default::default() }));
+        self.book(0, |e| e.sheet_mut().filter = Some(AutoFilter { row: g.r1, c1: g.c1, c2: g.c2, last: Some(g.r2), ..Default::default() }));
     }
 
     /// The texts of a filtered column, with how many rows have each, and whether they show now.
     pub fn filter_values(&self, c: u32) -> Vec<(String, usize, bool)> {
         let s = self.sheet();
         let Some(f) = &s.filter else { return Vec::new() };
-        let allowed = f.cols.iter().find(|x| x.0 == c).map(|x| &x.1);
-        let mut m: BTreeMap<String, usize> = BTreeMap::new();
-        for r in f.row + 1..s.rows() {
-            *m.entry(s.shown_in(r, c, &self.wb.book.sheets)).or_default() += 1;
+        let mut f = f.clone();
+        f.grow(s);
+        let end = f.last.map_or(s.rows(), |l| (l + 1).min(s.rows()));
+        // Only the filter of this column says which of its texts show.
+        f.cols.retain(|x| x.0 == c);
+        f.more.retain(|x| x.0 == c);
+        f.color_cols.retain(|x| x.0 == c);
+        let mut m: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+        for r in f.row + 1..end {
+            let e = m.entry(s.shown_in(r, c, &self.wb.book.sheets)).or_default();
+            e.0 += 1;
+            e.1 |= f.passes(s, r);
         }
-        let mut v: Vec<(String, usize, bool)> = m.into_iter().map(|(t, n)| (t.clone(), n, allowed.is_none_or(|a| a.contains(&t)))).collect();
+        let mut v: Vec<(String, usize, bool)> = m.into_iter().map(|(t, (n, on))| (t, n, on)).collect();
         v.sort_by(|a, b| match (a.0.replace(',', "").parse::<f64>(), b.0.replace(',', "").parse::<f64>()) {
             (Ok(x), Ok(y)) => x.total_cmp(&y),
             _ => a.0.to_lowercase().cmp(&b.0.to_lowercase()),
@@ -1250,13 +1258,15 @@ impl SheetEdit {
     /// Shows only rows with these texts in a column; None shows all.
     pub fn set_filter(&mut self, c: u32, texts: Option<Vec<String>>) {
         self.book(0, |e| {
-            if let Some(f) = &mut e.sheet_mut().filter {
-                f.cols.retain(|x| x.0 != c);
-                f.color_cols.retain(|x| x.0 != c);
+            let s = e.sheet_mut();
+            if let Some(mut f) = s.filter.take() {
+                f.grow(s);
+                f.clear(c);
                 if let Some(t) = texts {
                     f.cols.push((c, t));
                     f.cols.sort_by_key(|x| x.0);
                 }
+                s.filter = Some(f);
             }
         });
     }

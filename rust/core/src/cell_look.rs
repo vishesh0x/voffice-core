@@ -425,7 +425,8 @@ fn parts(f: &CellFmt, custom: &Option<String>, own: Option<&Look>, normal: Optio
     }
     let same_num = f.num == was.num && *custom == was_custom;
     let num = match start.filter(|_| same_num) {
-        Some(Look { num: (id, Some(code)), .. }) if *id >= 164 => Err(code.clone()),
+        // A file may give a number of Excel (below 164) a text of its own.
+        Some(Look { num: (_, Some(code)), .. }) => Err(code.clone()),
         Some(l) => Ok(l.num.0),
         None => match f.num {
             0 => Ok(0),

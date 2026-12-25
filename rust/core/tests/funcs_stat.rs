@@ -633,7 +633,7 @@ fn ranks_ifs_and_spills() {
 fn subtotal_and_aggregate() {
     let mut s = Sheet::new();
     // A filter on column A that shows only "x" rows; row 1 is the header.
-    s.filter = Some(documents_core::AutoFilter { row: 0, c1: 0, c2: 1, cols: vec![(0, vec!["x".into()])], color_cols: vec![] });
+    s.filter = Some(documents_core::AutoFilter { row: 0, c1: 0, c2: 1, cols: vec![(0, vec!["x".into()])], color_cols: vec![], ..Default::default() });
     for (a, v) in [
         ("A1", "kind"), ("B1", "n"), ("A2", "x"), ("B2", "10"), ("A3", "y"), ("B3", "20"), ("A4", "x"), ("B4", "30"),
         ("A5", "x"), ("B5", "=SUBTOTAL(9,B2:B4)"), ("A6", "x"), ("B6", "=1/0"), ("A7", "x"), ("B7", "5"),

@@ -39,8 +39,7 @@ fn rich_workbook() -> Workbook {
         c1: 0,
         c2: 1,
         cols: vec![(0, vec!["Pune".to_string()])],
-        color_cols: vec![(1, RED, false)],
-    });
+        color_cols: vec![(1, RED, false)], ..Default::default() });
     // Sheet state.
     s.tab_color = BLUE;
     s.protected = true;

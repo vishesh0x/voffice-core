@@ -321,3 +321,74 @@ fn links_formatted_text_and_authors_of_notes_stay() {
     let o = documents_core::ods::read(&wb.write("a.ods").unwrap()).unwrap();
     assert_eq!((o.sheets[0].link_at(2, 0, &o.sheets).unwrap().place, o.sheets[0].link_at(1, 1, &o.sheets).unwrap().address), ("Data!C3".to_string(), "https://a.example/?x=1&y=2".to_string()));
 }
+
+#[test]
+fn a_name_without_dollars_goes_with_the_cell() {
+    // In the file such a name is for cell A1, and goes round the edge: XFD1 is the cell at the left, row 1048576 the row above.
+    let sheet = r#"<worksheet xmlns="m"><sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>5</v></c><c r="B2"><f>left*10</f></c><c r="C2"><f>above+1</f></c></row>
+<row r="3"><c r="A3"><v>7</v></c><c r="B3"><f>left*10</f></c><c r="C3"><f>above+1</f></c><c r="D3"><f>SUM(both)</f></c></row></sheetData></worksheet>"#;
+    let names = r#"<definedNames><definedName name="left">S!XFD1</definedName><definedName name="above">S!$A1048576</definedName><definedName name="both">!XFB1:XFC1</definedName></definedNames>"#;
+    let file = package(&[
+        ("[Content_Types].xml", "<Types/>"),
+        ("xl/workbook.xml", &format!(r#"<workbook xmlns:r="r"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets>{names}</workbook>"#)),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/worksheets/sheet1.xml", sheet),
+    ]);
+    let mut wb = xlsx::read(&file).unwrap();
+    let see = |wb: &documents_core::xlsx::Workbook| ["B2", "B3", "C2", "C3", "D3"].map(|a| { let (r, c) = documents_core::parse_ref(a).unwrap(); wb.sheets[0].shown_in(r, c, &wb.sheets) });
+    let want = ["50", "70", "2", "6", "77"].map(String::from);
+    assert_eq!(see(&wb), want);
+    // The two kinds of files say it back.
+    assert_eq!(see(&xlsx::read(&xlsx::write(&wb).unwrap()).unwrap()), want);
+    let ods = documents_core::ods::write(&wb).unwrap();
+    assert_eq!(see(&documents_core::ods::read(&ods).unwrap()), want, "{}", part(&ods, "content.xml"));
+    // A new row does not change a distance.
+    let sheets = std::mem::take(&mut wb.sheets);
+    let mut book = documents_core::Book::new(true);
+    let names = sheets[0].names.as_ref().clone();
+    book.sheets = sheets;
+    book.set_names(names);
+    book.insert_row(0, 0);
+    assert_eq!((book.sheets[0].shown_in(2, 1, &book.sheets), book.sheets[0].shown_in(3, 2, &book.sheets)), ("50".into(), "6".into()));
+}
+
+#[test]
+fn filters_of_every_kind_hide_their_rows_and_stay() {
+    let rows = |vals: &[&str]| -> String { vals.iter().enumerate().map(|(i, v)| format!("<row r=\"{}\"><c r=\"A{}\"{}</row>", i + 2, i + 2, if v.parse::<f64>().is_ok() { format!("><v>{v}</v></c>") } else { format!(" t=\"inlineStr\"><is><t>{v}</t></is></c>") })).collect() };
+    let shown = |filter: &str, vals: &[&str]| -> (Vec<u32>, String) {
+        let sheet = format!("<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>H</t></is></c></row>{}</sheetData><autoFilter ref=\"A1:A{}\"><filterColumn colId=\"0\">{filter}</filterColumn></autoFilter>", rows(vals), vals.len() + 1);
+        let wb = xlsx::read(&book(&sheet)).unwrap();
+        let s = &wb.sheets[0];
+        let saved = part(&xlsx::write(&wb).unwrap(), "xl/worksheets/sheet1.xml");
+        ((1..=vals.len() as u32).filter(|r| s.row_visible(*r)).collect(), saved)
+    };
+    let days = ["45657", "45658", "45689", "text"];
+    for (f, want) in [
+        (r#"<filters><filter val="TEXT"/><dateGroupItem year="2024" month="12" day="31" dateTimeGrouping="day"/></filters>"#, vec![1, 4]),
+        (r#"<filters><dateGroupItem year="2025" dateTimeGrouping="year"/></filters>"#, vec![2, 3]),
+        (r#"<customFilters and="1"><customFilter operator="greaterThan" val="45657"/><customFilter operator="lessThanOrEqual" val="45658"/></customFilters>"#, vec![2]),
+        (r#"<customFilters><customFilter val="t*t"/><customFilter operator="lessThan" val="45658"/></customFilters>"#, vec![1, 4]),
+        (r#"<customFilters><customFilter operator="notEqual" val="*ex*"/></customFilters>"#, vec![1, 2, 3]),
+        (r#"<top10 val="2" filterVal="45658"/>"#, vec![2, 3]),
+        (r#"<top10 top="0" percent="1" val="34"/>"#, vec![1]),
+        (r#"<dynamicFilter type="aboveAverage" val="45668"/>"#, vec![3]),
+        (r#"<dynamicFilter type="M1"/>"#, vec![2]),
+        (r#"<dynamicFilter type="Q1"/>"#, vec![2, 3]),
+    ] {
+        let (rows, saved) = shown(f, &days);
+        assert_eq!(rows, want, "{f}");
+        let start = f.split_whitespace().next().unwrap();
+        assert!(saved.contains(start.trim_end_matches('>')), "{f}: {saved}");
+        if !f.starts_with("<top10 top=\"0\"") && !f.contains("TEXT") {
+            assert!(saved.contains(f), "{f}: {saved}");
+        }
+    }
+    // Rows below the area of the filter are no part of it.
+    let sheet = r#"<sheetData><row r="1"><c r="A1"><v>0</v></c></row><row r="2"><c r="A2"><v>1</v></c></row><row r="3" hidden="1"><c r="A3"><v>2</v></c></row><row r="4"><c r="A4"><v>3</v></c></row><row r="5"><c r="A5"><v>4</v></c></row></sheetData><autoFilter ref="A1:A3"><filterColumn colId="0" hiddenButton="1"><filters><filter val="1"/></filters></filterColumn></autoFilter>"#;
+    let wb = xlsx::read(&book(sheet)).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!((1..5).map(|r| s.row_visible(r)).collect::<Vec<_>>(), [true, false, true, true]);
+    assert!(!s.filter.as_ref().unwrap().has_button(0));
+    let ods = documents_core::ods::read(&documents_core::ods::write(&wb).unwrap()).unwrap();
+    assert_eq!((1..5).map(|r| ods.sheets[0].row_visible(r)).collect::<Vec<_>>(), [true, false, true, true]);
+}

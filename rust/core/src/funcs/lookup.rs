@@ -474,7 +474,7 @@ fn indirect(args: &[Val], cx: &Ctx) -> R<Val> {
         Some(a) => a,
         None => {
             // A workbook name: its formula text, when that is a reference (in A1 style).
-            let Some(f) = cx.sheet().name_text(&t) else { return err("#REF!") };
+            let Some(f) = cx.sheet().name_for(&t, cx.row(), cx.col()) else { return err("#REF!") };
             ref_area(f.strip_prefix('=').unwrap_or(&f).trim(), true, cx).ok_or_else(|| "#REF!".to_string())?
         }
     };

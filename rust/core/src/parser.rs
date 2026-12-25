@@ -934,7 +934,7 @@ impl<'a> Parser<'a> {
         if let Some((_, v)) = self.vars.iter().rev().find(|(n, _)| n.eq_ignore_ascii_case(word)) {
             return Some(v.clone());
         }
-        let text = self.sheet.name_text(word)?;
+        let text = self.sheet.name_for(word, self.row, self.col)?;
         if self.enter().is_err() {
             return Some(Val::Err("#ERR!".into()));
         }

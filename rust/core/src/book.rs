@@ -95,9 +95,12 @@ impl Book {
         let fix = |f: &str| {
             crate::refs::rewrite_sheet_refs(f, &name, |r1, c1, r2, c2| crate::sheet::moved_range(by_row, at, insert, [r1, c1, r2, c2]))
         };
+        let fix_name = |f: &str| {
+            crate::refs::rewrite_name_refs(f, &name, by_row, |r1, c1, r2, c2| crate::sheet::moved_range(by_row, at, insert, [r1, c1, r2, c2]))
+        };
         for (k, s) in self.sheets.iter_mut().enumerate() {
             for (_, f) in s.print.names.iter_mut().chain(&mut s.own_names) {
-                *f = fix(f);
+                *f = fix_name(f);
             }
             // The charts of the sheet itself moved with it.
             if k != i {
@@ -119,7 +122,7 @@ impl Book {
             s.rename_links(&fix);
         }
         if !self.names.is_empty() {
-            let names = self.names.iter().map(|(n, f)| (n.clone(), fix(f))).collect();
+            let names = self.names.iter().map(|(n, f)| (n.clone(), fix_name(f))).collect();
             self.set_names(names);
         }
         self.changed();
@@ -148,6 +151,11 @@ impl Book {
         }
         out.sort_by_key(|e| (e.0, e.1));
         out
+    }
+
+    /// The workbook names with their formula texts.
+    pub fn names(&self) -> &[(String, String)] {
+        &self.names
     }
 
     /// Sets the workbook names (named ranges, constants, LAMBDAs) as (name, formula text), on every sheet.
