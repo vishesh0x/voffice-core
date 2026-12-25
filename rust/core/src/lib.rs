@@ -56,7 +56,7 @@ pub mod sheet_tools;
 pub mod slides;
 pub mod spreadsheetml;
 mod table_formula;
-mod value;
+pub mod value;
 mod xls_look;
 pub mod xlsx;
 pub mod zip_salvage;
