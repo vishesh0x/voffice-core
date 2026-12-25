@@ -1509,7 +1509,9 @@ impl<'a> Reader<'a> {
         // A picture that is alone in its line is a paragraph of its own, which the editor can change.
         let alone = self.objects && !self.in_header && self.table_depth == 0 && self.art_depth == 0 && floats.is_empty() && {
             let mut arts = run_list.iter().filter(|r| r.is_object());
-            matches!((arts.next().map(|r| r.art.as_ref().map(|a| &a.art)), arts.next()), (Some(Some(crate::doc::geo::Art::Picture(_))), None)) && run_list.iter().all(|r| r.is_object() || trim(&r.text).is_empty())
+            // A picture paragraph has the shape of its picture and is no wider than the text.
+            let fits = |i: &Inline| i.art.picture().is_some_and(|p| (image_aspect(p) * i.h / i.w - 1.0).abs() < 0.03) && i.w * EMU_PER_PT <= self.text_emu() * 1.01;
+            matches!((arts.next().map(|r| r.art.as_ref().is_some_and(|a| fits(a))), arts.next()), (Some(true), None)) && run_list.iter().all(|r| r.is_object() || trim(&r.text).is_empty())
         };
         let (mut images, mut boxes) = (Vec::new(), Vec::new());
         if !self.objects {

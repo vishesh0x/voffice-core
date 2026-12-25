@@ -150,7 +150,7 @@ fn a_newer_chart_shows_its_picture_and_a_save_keeps_both() {
     let one = |g: &str| drawing(true, g).replace("<w:r>", "").replace("</w:r>", "");
     let body = format!("<w:r><mc:AlternateContent><mc:Choice Requires=\"cx1\">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent></w:r>", one(newer), one(PICTURE));
     for d in thrice(&p(&body)) {
-        assert!(d.paras[0].image.is_some());
+        assert!(object(&d.paras[0], 0).picture().is_some());
         let out = all(&docx::write(&d));
         let x = String::from_utf8(out.iter().find(|e| e.0 == "word/document.xml").unwrap().1.clone()).unwrap();
         assert!(x.contains("Requires=\"cx1\"") && x.contains("xmlns:cx1=") && x.contains("mc:Fallback"), "{x}");
