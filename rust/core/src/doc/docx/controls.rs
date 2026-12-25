@@ -359,9 +359,15 @@ pub(super) struct Open {
     stack: Vec<Arc<Control>>,
 }
 
-/// The text in each control at the time of the save.
+/// What a save needs all over the document: the text in each control now, and the date and the count of recorded changes.
 #[derive(Default)]
-pub(super) struct Now(HashMap<Key, String>);
+pub(super) struct Now {
+    texts: HashMap<Key, String>,
+    pub(super) date: String,
+    pub(super) changes: std::cell::Cell<usize>,
+    /// The outside links: each gets a relationship (rIdLink1...). "#name" links point at a bookmark.
+    pub(super) links: Vec<String>,
+}
 
 impl Now {
     pub(super) fn of(doc: &Doc) -> Now {
@@ -369,7 +375,19 @@ impl Now {
         if any(&doc.paras) {
             texts(&doc.paras, &[], &mut now);
         }
-        Now(now)
+        fn links(paras: &[Para], out: &mut Vec<String>) {
+            for p in paras {
+                for l in p.runs.iter().filter_map(|r| r.link.as_ref()).filter(|l| !l.starts_with('#')) {
+                    if !out.contains(l) {
+                        out.push(l.clone());
+                    }
+                }
+                p.table.iter().flat_map(|t| &t.rich).for_each(|(_, ps)| links(ps, out));
+            }
+        }
+        let mut l = Vec::new();
+        links(&doc.paras, &mut l);
+        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l }
     }
 
     /// Whether the controls use names of Word 2010 and later, which the main part must declare then.
@@ -378,12 +396,12 @@ impl Now {
             let has = |c: &Option<Arc<Control>>| std::iter::successors(c.as_ref(), |c| c.parent.as_ref()).any(|c| c.xml.contains("w14:") || c.xml.contains("w15:"));
             paras.iter().any(|p| has(&p.control) || p.runs.iter().any(|r| has(&r.control)) || p.table.as_ref().is_some_and(|t| t.rich.iter().any(|(_, ps)| go(ps))))
         }
-        !self.0.is_empty() && go(&doc.paras)
+        !self.texts.is_empty() && go(&doc.paras)
     }
 
     /// The properties of a control for the save.
     fn xml(&self, c: &Arc<Control>) -> String {
-        let text = self.0.get(&Arc::as_ptr(c)).map_or("", String::as_str);
+        let text = self.texts.get(&Arc::as_ptr(c)).map_or("", String::as_str);
         if text == c.text {
             return c.xml.clone();
         }

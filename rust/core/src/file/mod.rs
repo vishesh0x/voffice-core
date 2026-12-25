@@ -313,6 +313,7 @@ pub fn loss_name(id: &str) -> String {
         "content_controls" => "Content controls",
         "fields" => "Fields",
         "headers_footers" => "Headers and footers for first or even pages",
+        "format_changes" => "Recorded changes of formats, table rows, notes and text boxes",
         "database_ranges" => "Database ranges",
         "sections" => "Sections",
         "sheets" => "Other sheets",

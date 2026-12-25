@@ -377,9 +377,96 @@ pub(super) fn keeps_xml(p: &Para) -> (String, String) {
     (format!("{}{}", tag("keepNext", p.keep_next), tag("keepLines", p.keep_lines)), tag("widowControl", p.widow))
 }
 
+/// The number, the author and the date of a recorded change.
+fn change_attrs(m: &Doc, by: Option<&RevBy>, now: &controls::Now) -> String {
+    let (who, when) = by.map_or((&m.rev_author, &now.date), |b| (&b.author, &b.date));
+    let when = if when.is_empty() { String::new() } else { format!(" w:date=\"{}\"", esc(when)) };
+    now.changes.set(now.changes.get() + 1);
+    format!("w:id=\"{}\" w:author=\"{}\"{when}", 1000 + now.changes.get(), esc(who))
+}
+
+/// A run in Word's w:ins or w:del, when it is a recorded change (deleted text is in w:delText).
+fn change_xml(m: &Doc, rev: i32, by: Option<&RevBy>, run: String, now: &controls::Now) -> String {
+    match rev {
+        1 => format!("<w:ins {}>{run}</w:ins>", change_attrs(m, by, now)),
+        2 => format!("<w:del {}>{}</w:del>", change_attrs(m, by, now), run.replace("<w:t ", "<w:delText ").replace("</w:t>", "</w:delText>")),
+        _ => run,
+    }
+}
+
+/// The end of a paragraph as a recorded change, for its run properties.
+pub(super) fn end_xml(m: &Doc, p: &Para, now: &controls::Now) -> String {
+    match p.end_rev {
+        1 => format!("<w:ins {}/>", change_attrs(m, p.end_by.as_deref(), now)),
+        2 => format!("<w:del {}/>", change_attrs(m, p.end_by.as_deref(), now)),
+        _ => String::new(),
+    }
+}
+
+/// The runs of a paragraph, with its links, content controls, notes and recorded changes.
+fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
+    let mut open_link: Option<String> = None;
+    let mut inline = controls::Open::default();
+    // A header has no relationships for links, so its links are plain text.
+    let link_of = |r: &Run| r.link.clone().filter(|l| l.starts_with('#') || now.links.contains(l));
+    for r in runs {
+        if r.text.is_empty() {
+            continue;
+        }
+        if inline.changes(&r.control) {
+            if open_link.take().is_some() {
+                sb.push_str("</w:hyperlink>");
+            }
+            inline.go(&r.control, now, sb);
+        }
+        for (t, note) in endnotes::split_all(&r.text, m.footnotes.len(), m.endnotes.len()) {
+            if let NoteRef::End(e) = note {
+                if open_link.is_some() {
+                    sb.push_str("</w:hyperlink>");
+                    open_link = None;
+                }
+                sb.push_str(&change_xml(m, r.rev, r.by.as_deref(), end_ref_xml(e), now));
+                continue;
+            }
+            let n = if let NoteRef::Foot(f) = note { f } else { 0 };
+            let want_link = if n == 0 { link_of(r) } else { None };
+            if want_link != open_link {
+                if open_link.is_some() {
+                    sb.push_str("</w:hyperlink>");
+                }
+                if let Some(l) = &want_link {
+                    if let Some(anchor) = l.strip_prefix('#') {
+                        sb.push_str(&format!("<w:hyperlink w:anchor=\"{}\">", esc(anchor)));
+                    } else {
+                        let k = now.links.iter().position(|x| x == l).map(|k| k + 1).unwrap_or(1);
+                        sb.push_str(&format!("<w:hyperlink r:id=\"rIdLink{k}\" w:history=\"1\">"));
+                    }
+                }
+                open_link = want_link;
+            }
+            if n == 0 && r.rev != 0 && !t.is_empty() {
+                // A tracked change: Word's w:ins / w:del around the run, deleted text as w:delText.
+                let run = run_xml(&Run { text: t.clone(), ..r.clone() });
+                sb.push_str(&change_xml(m, r.rev, r.by.as_deref(), run, now));
+            } else if n == 0 {
+                if !t.is_empty() {
+                    sb.push_str(&field_runs_xml(&Run { text: t, ..r.clone() }));
+                }
+            } else {
+                let mark = format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{n}\"/></w:r>");
+                sb.push_str(&change_xml(m, r.rev, r.by.as_deref(), mark, now));
+            }
+        }
+    }
+    if open_link.is_some() {
+        sb.push_str("</w:hyperlink>");
+    }
+    inline.go(&None, now, sb);
+}
+
 /// A formatted paragraph inside a table cell: its style, place and runs, or its picture.
 pub(super) fn cell_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, page: &PageSetup, pics: &Pics, now: &controls::Now) -> String {
-    let ppr = ppr_xml(m, p, nums.get(p), plain, "");
+    let ppr = ppr_xml(m, p, nums.get(p), plain, "", now);
     if let Some(im) = &p.image {
         let (id, n) = pics.add(im);
         let ppr = if ppr.is_empty() { ppr } else { format!("<w:pPr>{ppr}</w:pPr>") };
@@ -390,14 +477,7 @@ pub(super) fn cell_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, p
         let (id, n) = pics.add(im);
         sb.push_str(&mark_run(im, page.text_width() * EMU_PER_PT, 5000 + n).replace(&format!("rIdImg{}\"", 5000 + n), &format!("{id}\"")));
     }
-    let mut open = controls::Open::default();
-    for r in &p.runs {
-        if !r.text.is_empty() {
-            open.go(&r.control, now, &mut sb);
-            sb.push_str(&marked_runs_xml(&Run { link: None, rev: 0, ..r.clone() }, m.footnotes.len(), m.endnotes.len()));
-        }
-    }
-    open.go(&None, now, &mut sb);
+    runs_into(m, &p.runs, now, &mut sb);
     sb.push_str("</w:p>");
     sb
 }
@@ -941,19 +1021,9 @@ pub(crate) fn now_iso() -> String {
 
 /// Writes a .docx file, with the same parts and structure as the Kotlin writer.
 pub fn write(m: &Doc) -> Vec<u8> {
+    let now = controls::Now::of(m);
     // Marks and block pictures share one numbering, in the order the paragraphs write them.
     let images: Vec<&Image> = m.paras.iter().flat_map(|p| p.mark.iter().chain(p.image.iter())).collect();
-    // External links get a relationship each (rIdLink1...); "#name" links point at a bookmark.
-    let mut links: Vec<&str> = Vec::new();
-    for p in &m.paras {
-        for r in &p.runs {
-            if let Some(l) = &r.link {
-                if !l.starts_with('#') && !links.contains(&l.as_str()) {
-                    links.push(l.as_str());
-                }
-            }
-        }
-    }
     let mut sec_heads: Vec<(&str, &str)> = vec![(m.header.as_str(), m.footer.as_str())];
     sec_heads.extend(m.sections.iter().map(|s| (s.header.as_str(), s.footer.as_str())));
     let breaks = m.paras.iter().filter(|p| p.section_break).count();
@@ -1159,7 +1229,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if !comments.is_empty() {
         rels.push_str("<Relationship Id=\"rIdComments\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/>");
     }
-    for (k, l) in links.iter().enumerate() {
+    for (k, l) in now.links.iter().enumerate() {
         rels.push_str(&format!(
             "<Relationship Id=\"rIdLink{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>",
             k + 1,
@@ -1188,7 +1258,6 @@ pub fn write(m: &Doc) -> Vec<u8> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
          xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"",
     );
-    let now = controls::Now::of(m);
     if now.newer(m) {
         sb.push_str(
             " xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" \
@@ -1201,8 +1270,6 @@ pub fn write(m: &Doc) -> Vec<u8> {
         sb.push_str(&format!("<w:background w:color=\"{}\"/>", hex(page_color)));
     }
     sb.push_str("<w:body>");
-    let rev_date = now_iso();
-    let mut rev_id = 0usize;
     let mut image_no = 0usize;
     let mut sec_idx = 0usize;
     let mut blocks = controls::Open::default();
@@ -1214,7 +1281,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         // paragraph with the sectPr, the only place Word allows it after a table).
         let block_ppr = |sec_idx: usize| -> String {
             let sect = if p.section_break && multi_sec { format!("<w:sectPr>{}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx))) } else { String::new() };
-            let inner = ppr_xml(m, p, None, false, &sect);
+            let inner = ppr_xml(m, p, None, false, &sect, &now);
             if inner.is_empty() {
                 String::new()
             } else {
@@ -1273,79 +1340,13 @@ pub fn write(m: &Doc) -> Vec<u8> {
         } else {
             String::new()
         };
-        sb.push_str(&format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), false, &sect)));
+        sb.push_str(&format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), false, &sect, &now)));
         sb.push_str(&marker_pre);
         if let Some(im) = &p.mark {
             image_no += 1;
             sb.push_str(&mark_run(im, page_at(sec_idx).text_width() * EMU_PER_PT, image_no));
         }
-        let mut open_link: Option<String> = None;
-        let mut inline = controls::Open::default();
-        for r in &p.runs {
-            if r.text.is_empty() {
-                continue;
-            }
-            if inline.changes(&r.control) {
-                if open_link.take().is_some() {
-                    sb.push_str("</w:hyperlink>");
-                }
-                inline.go(&r.control, &now, &mut sb);
-            }
-            for (t, note) in endnotes::split_all(&r.text, m.footnotes.len(), m.endnotes.len()) {
-                if let NoteRef::End(e) = note {
-                    if open_link.is_some() {
-                        sb.push_str("</w:hyperlink>");
-                        open_link = None;
-                    }
-                    sb.push_str(&end_ref_xml(e));
-                    continue;
-                }
-                let n = if let NoteRef::Foot(f) = note { f } else { 0 };
-                let want_link = if n == 0 { r.link.clone() } else { None };
-                if want_link != open_link {
-                    if open_link.is_some() {
-                        sb.push_str("</w:hyperlink>");
-                    }
-                    if let Some(l) = &want_link {
-                        if let Some(anchor) = l.strip_prefix('#') {
-                            sb.push_str(&format!("<w:hyperlink w:anchor=\"{}\">", esc(anchor)));
-                        } else {
-                            let k = links.iter().position(|x| *x == l.as_str()).map(|k| k + 1).unwrap_or(1);
-                            sb.push_str(&format!("<w:hyperlink r:id=\"rIdLink{k}\" w:history=\"1\">"));
-                        }
-                    }
-                    open_link = want_link;
-                }
-                if n == 0 && r.rev != 0 && !t.is_empty() {
-                    // A tracked change: Word's w:ins / w:del around the run, deleted text as w:delText.
-                    rev_id += 1;
-                    let (who, when) = r.by.as_deref().map_or((&m.rev_author, &rev_date), |b| (&b.author, &b.date));
-                    let when = if when.is_empty() { String::new() } else { format!(" w:date=\"{}\"", esc(when)) };
-                    let attrs = format!("w:id=\"{}\" w:author=\"{}\"{when}", 1000 + rev_id, esc(who));
-                    let run = run_xml(&Run { text: t.clone(), ..r.clone() });
-                    if r.rev == 1 {
-                        sb.push_str(&format!("<w:ins {attrs}>{run}</w:ins>"));
-                    } else {
-                        sb.push_str(&format!(
-                            "<w:del {attrs}>{}</w:del>",
-                            run.replace("<w:t ", "<w:delText ").replace("</w:t>", "</w:delText>")
-                        ));
-                    }
-                } else if n == 0 {
-                    if !t.is_empty() {
-                        sb.push_str(&field_runs_xml(&Run { text: t, ..r.clone() }));
-                    }
-                } else {
-                    sb.push_str(&format!(
-                        "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{n}\"/></w:r>"
-                    ));
-                }
-            }
-        }
-        if open_link.is_some() {
-            sb.push_str("</w:hyperlink>");
-        }
-        inline.go(&None, &now, &mut sb);
+        runs_into(m, &p.runs, &now, &mut sb);
         sb.push_str(&marker_post);
         sb.push_str("</w:p>");
         if p.section_break {

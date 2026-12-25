@@ -390,7 +390,14 @@ impl Writer {
     pub(super) fn story(&mut self, m: &Doc, ps: &[Para], plain: bool) {
         let outer = (self.open.take(), std::mem::replace(&mut self.depth, -1), std::mem::take(&mut self.item_open), std::mem::replace(&mut self.plain, plain));
         let counts = geo::counts(ps);
-        for (p, c) in ps.iter().zip(&counts) {
+        let mut next = 0;
+        for i in 0..ps.len() {
+            if i < next {
+                continue;
+            }
+            let (end, p) = joined(ps, i);
+            let p = &p;
+            next = end + 1;
             if let Some(t) = &p.table {
                 self.close_list();
                 write_table(self, m, None, t);
@@ -398,12 +405,13 @@ impl Writer {
                 self.close_list();
                 write_image(self, m, None, p, im);
             } else if p.text_box.is_none() {
-                self.list_to(p, c.as_ref());
+                self.list_to(p, counts[i].as_ref());
                 let level = p.style.outline();
                 let (tag, outline) = if level > 0 { ("text:h", format!(" text:outline-level=\"{level}\"")) } else { ("text:p", String::new()) };
                 let name = self.p_name(m, p, None);
                 let mark = self.mark_xml(p);
-                let runs = self.runs_xml(m, p);
+                let group: Vec<&Para> = ps[i..=end].iter().collect();
+                let runs = self.changed_xml(m, &group, ps.get(end + 1).is_none_or(|q| q.is_block()));
                 let runs = self.with_pictures(p, runs);
                 self.body.push_str(&format!("<{tag} text:style-name=\"{name}\"{outline}>{mark}{runs}</{tag}>"));
             }

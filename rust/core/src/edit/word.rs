@@ -394,7 +394,12 @@ impl WordEdit {
     }
 
     /// Body paragraphs `at..at + n` become `new`, and the selection goes to `sel`. The only way to change the text.
-    pub fn replace(&mut self, at: usize, n: usize, mut new: Vec<Para>, sel: (Pos, Pos), kind: Kind) {
+    pub fn replace(&mut self, at: usize, n: usize, new: Vec<Para>, sel: (Pos, Pos), kind: Kind) {
+        self.replace_to(at, n, new, None, sel, kind);
+    }
+
+    /// [Self::replace], where `places` gives the place among the new paragraphs for each of the `n` old ones.
+    fn replace_to(&mut self, at: usize, n: usize, mut new: Vec<Para>, places: Option<&[usize]>, sel: (Pos, Pos), kind: Kind) {
         if new.is_empty() && n == self.doc.paras.len() {
             new.push(Para::default());
         }
@@ -405,7 +410,8 @@ impl WordEdit {
             let last = self.doc.paras.len() - 1;
             let place = |p: Option<usize>| {
                 p.map(|p| {
-                    let q = if p >= at + n { p - n + new.len() } else if p > at { p.min(at + new.len().max(1) - 1) } else { p };
+                    let known = p.checked_sub(at).and_then(|k| places?.get(k));
+                    let q = if let Some(k) = known { at + k } else if p >= at + n { p - n + new.len() } else if p > at { p.min(at + new.len().max(1) - 1) } else { p };
                     q.min(last)
                 })
             };
@@ -616,6 +622,7 @@ impl WordEdit {
             let line: String = line.chars().filter(|c| *c == '\t' || *c == '\u{b}' || !c.is_control()).map(|c| if c == '\u{b}' { '\n' } else { c }).collect();
             let runs = if line.is_empty() { Vec::new() } else { vec![Run { text: line, ..f.clone() }] };
             let mut p = if i == 0 || base.is_block() { Para::default() } else { next_like(&base) };
+            (p.end_rev, p.end_by) = (0, None);
             p.runs = runs;
             ps.push(p);
         }
@@ -680,9 +687,14 @@ impl WordEdit {
             out[0].section_break = false;
         }
         let first_block = out[0].is_block();
+        // The ends of the new paragraphs are new; the last one has the end that was there.
+        for q in out.iter_mut().filter(|q| !q.is_block()) {
+            (q.end_rev, q.end_by) = self.tracked();
+        }
         let end_off;
         if first_block && !a.is_empty() {
-            out.insert(0, Para { runs: a, section_break: false, ..p.clone() });
+            let (end_rev, end_by) = self.tracked();
+            out.insert(0, Para { runs: a, section_break: false, end_rev, end_by, ..p.clone() });
         } else if !first_block {
             let own = std::mem::take(&mut out[0].runs);
             out[0].runs = runs::norm(a.into_iter().chain(own).collect());
@@ -701,6 +713,7 @@ impl WordEdit {
             let own = std::mem::take(&mut out[last].runs);
             out[last].runs = runs::norm(own.into_iter().chain(b).collect());
             (out[last].section_break, out[last].section_page) = (p.section_break, p.section_page.clone());
+            (out[last].end_rev, out[last].end_by) = (p.end_rev, p.end_by.clone());
         }
         debug_assert!(out.len() >= n);
         let to = Pos::new(Self::addr(&at.at, i + out.len() - 1), end_off);
@@ -761,11 +774,13 @@ impl WordEdit {
         let mut out: Vec<Para> = Vec::new();
         let to;
         if self.track {
-            // The marked text stays in its own paragraphs; only objects and new text go.
+            // The marked text stays in its own paragraphs, with their ends marked too; only objects and new text go.
+            let mut gone = Vec::new();
             for (j, m) in story.iter().enumerate().take(k + 1).skip(i) {
                 if m.is_block() {
                     if (j == i && keep_first) || (j == k && keep_last) {
                         out.push(m.clone());
+                        gone.push(false);
                     }
                     continue;
                 }
@@ -775,8 +790,14 @@ impl WordEdit {
                 if was_new && j != k && j != i {
                     continue;
                 }
-                out.push(Para { runs: runs::norm(x.into_iter().chain(kept).chain(y).collect()), ..m.clone() });
+                let mut n = Para { runs: runs::norm(x.into_iter().chain(kept).chain(y).collect()), ..m.clone() };
+                gone.push(j != k && m.end_rev == 1);
+                if j != k && m.end_rev == 0 {
+                    (n.end_rev, n.end_by) = (2, self.mine());
+                }
+                out.push(n);
             }
+            out = crate::doc::changes::join(out, &gone).0;
             to = a;
         } else {
             let head = if p.is_block() { None } else { Some(split_runs(&p.runs, a.off).0) };
@@ -785,7 +806,14 @@ impl WordEdit {
                 (Some(x), Some(y)) => {
                     // An empty start takes the look of the text that comes up to it.
                     let look = if x.is_empty() && !y.is_empty() { Para { page_break: p.page_break, ..q.clone() } } else { p.clone() };
-                    out.push(Para { runs: runs::norm(x.into_iter().chain(y).collect()), section_break: q.section_break, section_page: q.section_page.clone(), ..look });
+                    out.push(Para {
+                        runs: runs::norm(x.into_iter().chain(y).collect()),
+                        section_break: q.section_break,
+                        section_page: q.section_page.clone(),
+                        end_rev: q.end_rev,
+                        end_by: q.end_by.clone(),
+                        ..look
+                    });
                     to = a;
                 }
                 (Some(x), None) => {
@@ -877,10 +905,16 @@ impl WordEdit {
             return;
         }
         drop(story);
-        // Letters that are already marked as deleted: only step over them.
-        if self.track && same {
-            let (a, b) = if forward { (at.off, to.off) } else { (to.off, at.off) };
-            if slice_runs(&p.runs, a, b).iter().all(|r| r.rev == 2) {
+        // Letters, or the end of a paragraph, that are already marked as deleted: only step over them.
+        if self.track {
+            let marked = if same {
+                let (a, b) = if forward { (at.off, to.off) } else { (to.off, at.off) };
+                slice_runs(&p.runs, a, b).iter().all(|r| r.rev == 2)
+            } else {
+                let first = if forward { at } else { to };
+                (forward || to.off == Self::len_of(&self.para(&to.at).unwrap_or_default())) && self.para(&first.at).is_some_and(|q| q.end_rev == 2)
+            };
+            if marked {
                 self.anchor = to;
                 self.head = to;
                 return;
@@ -907,8 +941,8 @@ impl WordEdit {
                 }
             });
         }
-        if self.track && forward {
-            self.anchor = Pos::new(self.head.at, b.off);
+        if self.track && forward && (same || self.para(&a.at).is_some_and(|q| q.end_rev == 2)) {
+            self.anchor = b;
             self.head = self.anchor;
             if let Some(s) = self.undo.last_mut() {
                 s.after = (self.anchor, self.head);
@@ -946,7 +980,8 @@ impl WordEdit {
         let keep = self.typing_format();
         if at.off == 0 && !p.runs.is_empty() {
             // At the start: an empty paragraph over the text, which keeps everything.
-            let mut over = Para { runs: Vec::new(), section_break: false, ..p.clone() };
+            let (end_rev, end_by) = self.tracked();
+            let mut over = Para { runs: Vec::new(), section_break: false, end_rev, end_by, ..p.clone() };
             if p.style.is_heading() {
                 over.style = PStyle::Body;
                 over.style_id = None;
@@ -958,9 +993,11 @@ impl WordEdit {
             return self.put(&at.at, i, i + 1, vec![over, p], (to, to), Kind::Other);
         }
         (next.section_break, next.section_page) = (p.section_break, p.section_page.clone());
+        (next.end_rev, next.end_by) = (p.end_rev, p.end_by.clone());
         let plain = b.is_empty();
         next.runs = b;
-        let first = Para { runs: a, section_break: false, ..p };
+        let (end_rev, end_by) = self.tracked();
+        let first = Para { runs: a, section_break: false, end_rev, end_by, ..p };
         let same_look = next.style == first.style && next.style_id == first.style_id;
         let to = Pos::new(Self::addr(&at.at, i + 1), 0);
         self.put(&at.at, i, i + 1, vec![first, next], (to, to), Kind::Other);
@@ -1222,6 +1259,7 @@ impl WordEdit {
                     p.runs = runs::resolve(&slice_runs(&p.runs, x, y), true);
                 }
                 p.section_break = false;
+                (p.end_rev, p.end_by) = (0, None);
                 p
             })
             .collect()
@@ -1666,34 +1704,38 @@ impl WordEdit {
 
     /// The next tracked change from the caret, as a selection.
     pub fn next_change(&mut self, forward: bool) -> bool {
-        let mut all: Vec<(Pos, Pos)> = Vec::new();
-        for (i, p) in self.doc.paras.iter().enumerate() {
-            let mut add = |at: Addr, p: &Para| {
+        fn add(ps: &[Para], at: impl Fn(usize) -> Addr, all: &mut Vec<(Pos, Pos)>) {
+            let mut put = |a: Pos, b: Pos| match all.last_mut() {
+                Some((_, end)) if *end == a => *end = b,
+                _ => all.push((a, b)),
+            };
+            for (i, p) in ps.iter().enumerate() {
                 let mut o = 0;
                 for r in &p.runs {
                     let e = o + r.text.len();
                     if r.rev != 0 {
-                        match all.last_mut() {
-                            Some((_, b)) if *b == Pos::new(at, o) && o > 0 => b.off = e,
-                            _ => all.push((Pos::new(at, o), Pos::new(at, e))),
-                        }
+                        put(Pos::new(at(i), o), Pos::new(at(i), e));
                     }
                     o = e;
                 }
-            };
-            if let Some(t) = &p.table {
-                for r in 0..t.rows.len() {
-                    for c in 0..t.col_count() {
-                        for (s, q) in cell_paras(t, r, c).iter().enumerate() {
-                            add(Addr::cell(i, r, c, s), q);
-                        }
-                    }
+                // The end of a paragraph: up to the start of the next one.
+                if p.end_rev != 0 && i + 1 < ps.len() {
+                    put(Pos::new(at(i), o), Pos::new(at(i + 1), 0));
                 }
-            } else {
-                add(Addr::body(i), p);
+            }
+        }
+        let mut all: Vec<(Pos, Pos)> = Vec::new();
+        add(&self.doc.paras, Addr::body, &mut all);
+        for (i, p) in self.doc.paras.iter().enumerate() {
+            let Some(t) = &p.table else { continue };
+            for r in 0..t.rows.len() {
+                for c in 0..t.col_count() {
+                    add(&cell_paras(t, r, c), |s| Addr::cell(i, r, c, s), &mut all);
+                }
             }
         }
         let key = |p: &Pos| (p.at.para, p.at.cell, p.at.sub, p.off);
+        all.sort_by_key(|x| key(&x.0));
         let (a, b) = self.range();
         let hit = if forward {
             all.iter().find(|x| key(&x.0) >= key(&b) && (*x != &(a, b))).or(all.first())
@@ -1707,56 +1749,63 @@ impl WordEdit {
 
     /// Accepts or rejects the changes in the selection, or all of them.
     pub fn resolve(&mut self, accept: bool, all: bool) {
-        let one = |l: &[Run]| runs::resolve(l, accept);
+        use crate::doc::changes;
+        let drop = if accept { 2 } else { 1 };
         if !all && self.has_selection() {
-            let (a, _) = self.range();
+            let (a, b) = self.range();
             let story = self.story(&a.at).into_owned();
             let parts = self.touched();
+            let mut gone = Vec::new();
             let new: Vec<Para> = parts
                 .iter()
                 .map(|(j, x, y)| {
                     let mut p = story[*j].clone();
-                    if let Some(t) = &mut p.table {
-                        each_cell(t, |ps| ps.iter_mut().for_each(|p| p.runs = one(&p.runs)));
-                    } else if !p.is_block() {
+                    let with_end = *j < Self::index(&b.at);
+                    gone.push(with_end && p.end_rev == drop);
+                    if with_end {
+                        (p.end_rev, p.end_by) = (0, None);
+                    }
+                    if p.table.is_some() {
+                        return changes::settle(vec![p], accept).0.remove(0);
+                    }
+                    if !p.is_block() {
                         let (h, rest) = split_runs(&p.runs, *x);
                         let (m, t) = split_runs(&rest, y - x);
-                        p.runs = runs::norm(h.into_iter().chain(one(&m)).chain(t).collect());
+                        p.runs = runs::norm(h.into_iter().chain(runs::resolve(&m, accept)).chain(t).collect());
                     }
                     p
                 })
                 .collect();
-            self.put(&a.at, parts[0].0, parts[parts.len() - 1].0 + 1, new, (a, a), Kind::Other);
+            let (new, places) = changes::join(new, &gone);
+            let (lo, hi) = (parts[0].0, parts[parts.len() - 1].0 + 1);
+            if a.at.cell.is_some() {
+                self.put(&a.at, lo, hi, new, (a, a), Kind::Other);
+            } else {
+                self.replace_to(lo, hi - lo, new, Some(&places), (a, a), Kind::Other);
+            }
             return;
         }
         if !all || !self.any_changes() {
             return;
         }
-        let mut new = self.doc.paras.clone();
-        let mut gone = Vec::new();
-        for (i, p) in new.iter_mut().enumerate() {
-            if let Some(t) = &mut p.table {
-                each_cell(t, |ps| ps.iter_mut().for_each(|p| p.runs = one(&p.runs)));
-            } else if p.runs.iter().any(|r| r.rev != 0) {
-                p.runs = one(&p.runs);
-                // A paragraph that was only the change goes with it.
-                if p.runs.is_empty() && !p.is_block() {
-                    gone.push(i);
-                }
+        let mut ps = self.doc.paras.clone();
+        if ps.iter().all(|p| p.end_rev == 0) {
+            // No ends are marked: a paragraph that was only the change goes with it.
+            for p in ps.iter_mut().filter(|p| !p.is_block() && !p.runs.is_empty() && p.runs.iter().all(|r| r.rev == drop)) {
+                p.end_rev = drop;
             }
         }
-        for i in gone.into_iter().rev() {
-            if new.len() > 1 {
-                new.remove(i);
-            }
-        }
-        let sel = (self.anchor, self.head);
+        let (new, places) = changes::settle(ps, accept);
+        let sel = [self.anchor, self.head].map(|mut p| {
+            p.at.para = places.get(p.at.para).copied().unwrap_or(p.at.para);
+            p
+        });
         let n = self.doc.paras.len();
-        self.replace(0, n, new, sel, Kind::Other);
+        self.replace_to(0, n, new, Some(&places), (sel[0], sel[1]), Kind::Other);
     }
 
     pub fn any_changes(&self) -> bool {
-        self.doc.has_revisions() || self.doc.paras.iter().filter_map(|p| p.table.as_ref()).flat_map(|t| &t.rich).any(|(_, ps)| ps.iter().any(|p| p.runs.iter().any(|r| r.rev != 0)))
+        self.doc.has_revisions()
     }
 
     // ---------------------------------------------------------------- find
@@ -1892,6 +1941,8 @@ fn next_like(p: &Para) -> Para {
         drop_cap: false,
         section_break: false,
         hidden: false,
+        end_rev: 0,
+        end_by: None,
         start: 0,
         joined: false,
         stand_in: false,

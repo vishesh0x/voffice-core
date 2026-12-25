@@ -42,8 +42,8 @@ fn every_fixture_opens_or_gives_a_sentence_and_saves_again() {
                     let (again, _) = open_bytes(&format!("x.{ext}"), out.bytes, None).unwrap_or_else(|e| panic!("{name} as {ext} does not open: {e}"));
                     assert_eq!(again.family(), family, "{name} as {ext}");
                     if let (Content::Word(a), Content::Word(b), "docx" | "odt") = (&c, &again, *ext) {
-                        // docx keeps the marks of tracked changes; odt accepts them.
-                        let a = if *ext == "docx" { text(a) } else { text(&a.accepted()) };
+                        // Both keep the marks of tracked changes.
+                        let a = text(a);
                         let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
                         assert_eq!(count(&a), count(&text(b)), "{name} as {ext} lost text");
                     }

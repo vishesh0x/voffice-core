@@ -3,6 +3,7 @@
 //! A port of the Kotlin document codecs (`Docx.kt`, `Odf.kt`, `Rtf.kt`, `DocLook.kt`). The model is plain data; the Android app
 //! copies it into its editable Compose model. Pictures are kept as the file holds them: the app re-encodes ones it cannot show.
 
+pub mod changes;
 pub mod docx;
 pub mod endnotes;
 pub mod geo;
@@ -452,6 +453,9 @@ pub struct Para {
     pub no_line_numbers: bool,
     /// The end of the paragraph is hidden text too, so a paragraph with only hidden text takes no place (see [`Para::is_hidden`]).
     pub hidden: bool,
+    /// The end of the paragraph is a recorded change: 1 put in, 2 taken out (accepting that joins the next paragraph to this one).
+    pub end_rev: i32,
+    pub end_by: Option<std::sync::Arc<RevBy>>,
     /// The content control of the file that the paragraph, table or picture stands in.
     pub control: Option<std::sync::Arc<Control>>,
     /// What else the file says about the place of the paragraph: tab stops, lines around it, its list level ([`geo::place`]).
@@ -493,6 +497,8 @@ impl Para {
             widow: None,
             no_line_numbers: false,
             hidden: false,
+            end_rev: 0,
+            end_by: None,
             control: None,
             geo: None,
         }
@@ -984,7 +990,24 @@ impl Doc {
     }
 
     pub fn has_revisions(&self) -> bool {
-        self.paras.iter().any(|p| p.runs.iter().any(|r| r.rev != 0))
+        changes::any(&self.paras)
+    }
+
+    /// Puts other paragraphs in; bookmarks and comments go to the new place of theirs (`place`).
+    fn moved(&mut self, paras: Vec<Para>, place: &[usize]) {
+        let last = paras.len().saturating_sub(1);
+        let mv = |p: &mut Option<usize>| *p = p.and_then(|i| place.get(i).map(|&k| k.min(last)));
+        self.bookmarks.iter_mut().for_each(|b| mv(&mut b.para));
+        self.comments.iter_mut().for_each(|c| mv(&mut c.para));
+        self.paras = paras;
+    }
+
+    /// Accepts or rejects every recorded change.
+    pub fn settle_changes(&mut self, accept: bool) {
+        if self.has_revisions() {
+            let (paras, place) = changes::settle(std::mem::take(&mut self.paras), accept);
+            self.moved(paras, &place);
+        }
     }
 
     /// A copy with every tracked change accepted, for formats that cannot hold them.
@@ -993,9 +1016,7 @@ impl Doc {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut d = self.clone();
-        for p in &mut d.paras {
-            p.runs = runs::resolve(&p.runs, true);
-        }
+        d.settle_changes(true);
         std::borrow::Cow::Owned(d)
     }
 

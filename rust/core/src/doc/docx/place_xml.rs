@@ -235,7 +235,7 @@ fn level_xml(l: i32, v: &ListLevel) -> String {
 pub(super) type Plain = bool;
 
 /// Everything inside the w:pPr of a paragraph, in the order of the schema. `tail` goes last (w:sectPr).
-pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, tail: &str) -> String {
+pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, tail: &str, now: &controls::Now) -> String {
     let none = Geo::default();
     let g = p.geo.as_deref().unwrap_or(&none);
     let look = m.looks.of(p);
@@ -293,9 +293,9 @@ pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, 
         _ => {}
     }
     let sized = g.end_size > 0.0 && p.runs.is_empty();
-    if sized || p.hidden {
-        // The end mark of the paragraph: hidden, or the height of a paragraph without text.
-        sb.push_str(if p.hidden { "<w:rPr><w:vanish/>" } else { "<w:rPr>" });
+    if sized || p.hidden || p.end_rev != 0 {
+        // The end mark of the paragraph: a recorded change, hidden, or the height of a paragraph without text.
+        sb.push_str(&format!("<w:rPr>{}{}", end_xml(m, p, now), if p.hidden { "<w:vanish/>" } else { "" }));
         if sized {
             sb.push_str(&format!("<w:sz w:val=\"{0}\"/><w:szCs w:val=\"{0}\"/>", round(g.end_size * 2.0)));
         }
@@ -415,7 +415,7 @@ pub(super) fn hf_body_xml(m: &Doc, nums: &Numbering, b: &HfBody, watermark: &str
 pub(super) fn hf_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, pics: &Pics) -> String {
     let none = Geo::default();
     let g = p.geo.as_deref().unwrap_or(&none);
-    let mut sb = format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), plain, ""));
+    let mut sb = format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), plain, "", &controls::Now::default()));
     sb.extend(g.floats.iter().map(|f| float_xml(f, pics)));
     let mut inline = g.pics.iter();
     for r in p.runs.iter().filter(|r| !r.text.is_empty()) {

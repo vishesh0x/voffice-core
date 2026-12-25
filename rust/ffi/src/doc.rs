@@ -555,7 +555,12 @@ pub fn write_rtf(doc: DocData) -> Vec<u8> {
 /// Reads a .docx/.docm/.dotx file. `reject_changes`: drop tracked insertions; `keep_changes`: keep revisions in runs.
 #[uniffi::export]
 pub fn read_docx(data: Vec<u8>, reject_changes: bool, keep_changes: bool) -> Result<DocData, CoreError> {
-    d::docx::read(&data, reject_changes, keep_changes).map(doc_out).map_err(err)
+    let mut doc = d::docx::read(&data, reject_changes, keep_changes).map_err(err)?;
+    // The callers show no changes inside tables.
+    for p in doc.paras.iter_mut().filter(|p| p.table.is_some()) {
+        *p = d::changes::settle(vec![std::mem::take(p)], !reject_changes).0.remove(0);
+    }
+    Ok(doc_out(doc))
 }
 
 /// Writes a .docx file.

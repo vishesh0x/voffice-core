@@ -111,6 +111,31 @@ fn is_xml_in(n: &str, dir: &str, stem: &str) -> bool {
         && !n[dir.len()..].contains('/')
 }
 
+/// Rows of tables that are put in or taken out as a recorded change.
+fn changed_rows(e: &Entries) -> u32 {
+    let Some(b) = get(e, "word/document.xml") else { return 0 };
+    let x = text(b);
+    x.split("<w:trPr>").skip(1).filter(|t| t.split("</w:trPr>").next().is_some_and(|t| t.contains("<w:ins ") || t.contains("<w:del "))).count() as u32
+}
+
+/// Recorded changes of text in text boxes, notes, headers and footers: these are read with their changes accepted.
+fn changed_boxes(e: &Entries) -> u32 {
+    let count = |x: &str| (x.matches("<w:ins ").count() + x.matches("<w:del ").count()) as u32;
+    let parts = e.iter().filter(|(n, _)| {
+        let n = lower(n);
+        matches!(n.as_str(), "word/footnotes.xml" | "word/endnotes.xml") || is_xml_in(&n, "word/", "header") || is_xml_in(&n, "word/", "footer")
+    });
+    let mut all: u32 = parts.map(|(_, b)| count(&text(b))).sum();
+    if let Some(b) = get(e, "word/document.xml") {
+        // Word writes a box two times: the older form in mc:Fallback is the same text.
+        let x = text(b);
+        for part in x.split("<mc:Fallback").enumerate().map(|(i, p)| if i == 0 { p } else { p.split_once("</mc:Fallback>").map_or("", |t| t.1) }) {
+            all += part.split("<w:txbxContent>").skip(1).map(|b| count(b.split("</w:txbxContent>").next().unwrap_or(""))).sum::<u32>();
+        }
+    }
+    all
+}
+
 /// The amount of each kind of content that some writers drop.
 pub fn features(kind: PkgKind, e: &Entries) -> BTreeMap<&'static str, u32> {
     let mut f: BTreeMap<&'static str, u32> = BTreeMap::new();
@@ -257,6 +282,11 @@ pub fn features(kind: PkgKind, e: &Entries) -> BTreeMap<&'static str, u32> {
                 "fields",
                 count_in(e, doc, &["w:fldCharType=\"begin\"", "<w:fldSimple "]),
             );
+            // Changes of a format, of the borders of a table or of whole rows and cells; changes of text are kept.
+            put(
+                "format_changes",
+                count_in(e, doc, &["PrChange ", "<w:cellIns ", "<w:cellDel ", "<w:cellMerge "]) + changed_rows(e) + changed_boxes(e),
+            );
             put(
                 "headers_footers",
                 count_parts(e, |n| {
@@ -313,6 +343,7 @@ pub fn features(kind: PkgKind, e: &Entries) -> BTreeMap<&'static str, u32> {
                 );
             }
             if kind == PkgKind::Odt {
+                put("format_changes", count_in(e, content, &["<text:format-change", "<table:table-row-deletion", "<table:table-row-insertion"]));
                 put("sections", count_in(e, content, &["<text:section "]));
                 put(
                     "indexes",

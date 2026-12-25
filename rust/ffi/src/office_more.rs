@@ -292,7 +292,8 @@ pub struct WriteDocPlanRec {
 #[uniffi::export]
 pub fn write_doc_plan(name: String) -> WriteDocPlanRec {
     let p = om::write_doc_plan(&name);
-    WriteDocPlanRec { action: p.action, accept: p.accept, title: p.title, epub_title: p.epub_title }
+    WriteDocPlanRec { action: p.action, accept: p.accept || p.action == 2, // the app that asks this reads .odt files with their changes accepted
+        title: p.title, epub_title: p.epub_title }
 }
 
 #[uniffi::export]

@@ -24,7 +24,7 @@ pub fn read(bytes: &[u8], format: &str) -> Result<Doc, Problem> {
     match office_more::read_doc_kind(format) {
         // Tracked changes stay marked, so that the person decides about them.
         0 => docx::read(bytes, false, true).map_err(e),
-        1 => odt::read(&odf_package(bytes)?, false).map_err(e),
+        1 => odt::read_kept(&odf_package(bytes)?).map_err(e),
         2 => rtf::read(bytes).map_err(e),
         3 => legacy::read_doc(bytes).map_err(Problem::core),
         4 => Ok(bridge::to_doc(&html::from_html(&office_logic::decode_html(bytes)), None)),

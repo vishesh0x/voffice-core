@@ -86,7 +86,7 @@ pub(super) enum Mode {
 }
 
 /// Reads a .docx; tracked changes are accepted, or rejected with `reject` (the document as it was before
-/// them), or kept marked in the runs with `keep` (in tables they are accepted, as in Kotlin).
+/// them), or kept marked in the runs with `keep`.
 pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     // A .docx with a password is not a zip: Word keeps it encrypted inside an OLE file (EncryptedPackage).
     if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
@@ -361,6 +361,9 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     doc.tracked_changes = tracked;
     if let Some(a) = author {
         doc.rev_author = a;
+    }
+    if mode != Mode::Keep {
+        doc.settle_changes(mode == Mode::Accept);
     }
     for (id, c) in &comment_src {
         let para = anchor_of.get(id).and_then(|p| para_of.get(p)).copied().or_else(|| doc.paras.len().checked_sub(1));
@@ -971,13 +974,8 @@ pub(super) enum Item<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// Kept changes stay marked in the body; in tables they are accepted.
     pub(super) fn eff_mode(&self) -> Mode {
-        if self.table_depth > 0 && self.mode == Mode::Keep {
-            Mode::Accept
-        } else {
-            self.mode
-        }
+        self.mode
     }
 
     /// The mark that the runs inside a change carry through the reader: 1 inserted or 2 deleted in the two lowest bits, and
@@ -1427,6 +1425,13 @@ impl<'a> Reader<'a> {
             para.keep_lines = on_opt(ppr.and_then(|x| x.child("w:keepLines")));
             para.widow = on_opt(ppr.and_then(|x| x.child("w:widowControl")));
             para.hidden = on_opt(ppr.and_then(|x| x.child("w:rPr")).and_then(|r| r.child("w:vanish"))).unwrap_or(style_hidden);
+            // The end of the paragraph itself can be a change.
+            for (tag, kind) in [("w:ins", 1), ("w:moveTo", 1), ("w:del", 2), ("w:moveFrom", 2)] {
+                if let Some(n) = ppr.and_then(|x| x.child("w:rPr")).and_then(|r| r.child(tag)) {
+                    let rev = self.change(n, kind);
+                    (para.end_rev, para.end_by) = (kind, self.rev_by(rev));
+                }
+            }
             para.no_line_numbers = on(ppr.and_then(|x| x.child("w:suppressLineNumbers")));
             first_index = Some(self.out.len());
             last_index = first_index;

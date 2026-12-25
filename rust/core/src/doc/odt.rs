@@ -19,7 +19,7 @@
 //! with an unreadable header leaves the same empty paragraph the Kotlin reader leaves when the codec fails,
 //! marked as a stand-in.
 
-use super::{DocFont, endnotes, endnotes::NoteRef, kt, lists, notes, runs, threads, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
+use super::{DocFont, endnotes, endnotes::NoteRef, kt, lists, notes, runs, threads, Bookmark, Comment, RevBy, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
 use crate::xml::{esc, Item, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -116,6 +116,46 @@ fn ptext(n: &Node) -> String {
         }
     }
     sb
+}
+
+/// A recorded change of the file: who and when, and the paragraphs that a deletion took out.
+struct Change {
+    by: std::sync::Arc<RevBy>,
+    /// As in [Run::rev]: 1 inserted, 2 deleted.
+    rev: i32,
+    /// The text of a deletion, when it is not in its place in the document (Writer writes it here or there).
+    gone: Vec<Gone>,
+}
+
+/// A paragraph of a deletion, with the list that it stood in and the level there.
+struct Gone {
+    node: Node,
+    list: Option<String>,
+    level: i32,
+}
+
+fn change_of(n: &Node) -> Option<(String, Change)> {
+    let id = n.attr("text:id").or_else(|| n.attr("xml:id"))?.to_string();
+    let kind = n.child("text:insertion").or_else(|| n.child("text:deletion"))?;
+    let info = kind.child("office:change-info");
+    let get = |k: &str| info.and_then(|i| i.child(k)).map(ptext).unwrap_or_default();
+    let by = std::sync::Arc::new(RevBy { author: get("dc:creator"), date: get("dc:date") });
+    let mut paras = Vec::new();
+    fn walk(n: &Node, list: Option<&str>, level: i32, out: &mut Vec<Gone>) {
+        for c in &n.children {
+            match c.name.as_str() {
+                "text:p" | "text:h" => out.push(Gone { node: c.clone(), list: list.map(str::to_string), level }),
+                "office:change-info" => {}
+                "text:list" => walk(c, Some(c.attr("text:style-name").or(list).unwrap_or("")), level + i32::from(list.is_some()), out),
+                _ => walk(c, list, level, out),
+            }
+        }
+    }
+    let rev = if kind.name == "text:deletion" { 2 } else { 1 };
+    if rev == 2 {
+        walk(kind, None, 0, &mut paras);
+    }
+    Some((id, Change { by, rev, gone: paras }))
 }
 
 /// Hidden text of a field whose condition was true when the file was saved.
@@ -889,66 +929,6 @@ impl F {
     }
 }
 
-/// Rejects tracked changes in the body: text between the change-start and change-end of an insertion goes, and
-/// the text of a deletion comes back where its text:change mark is. `regions` is (id, is-deletion, deleted text).
-fn reject_regions(root: &mut Node, regions: &[(String, bool, String)]) {
-    let kind: HashMap<&str, bool> = regions.iter().map(|(id, del, _)| (id.as_str(), *del)).collect();
-    let deleted: HashMap<&str, &str> = regions.iter().filter(|(_, del, _)| *del).map(|(id, _, t)| (id.as_str(), t.as_str())).collect();
-    fn walk(n: &mut Node, skipping: &mut Option<String>, kind: &HashMap<&str, bool>, deleted: &HashMap<&str, &str>) {
-        let order = std::mem::take(&mut n.order);
-        let mut children: Vec<Option<Node>> = std::mem::take(&mut n.children).into_iter().map(Some).collect();
-        let mut out_children: Vec<Node> = Vec::new();
-        let mut out_order: Vec<Item> = Vec::new();
-        for item in order {
-            match item {
-                Item::Text(t) => {
-                    if skipping.is_none() {
-                        out_order.push(Item::Text(t));
-                    }
-                }
-                Item::Child(i) => {
-                    let Some(mut c) = children.get_mut(i).and_then(Option::take) else { continue };
-                    let id = c.attr("text:change-id").map(|v| v.to_string());
-                    match (c.name.as_str(), id.as_deref()) {
-                        ("text:change-start", Some(id)) if kind.get(id) == Some(&false) => *skipping = Some(id.to_string()),
-                        ("text:change-end", Some(id)) if skipping.as_deref() == Some(id) => *skipping = None,
-                        ("text:change", Some(id)) if kind.get(id) == Some(&true) => {
-                            if skipping.is_none() {
-                                out_order.push(Item::Text(deleted.get(id).copied().unwrap_or("").to_string()));
-                            }
-                        }
-                        ("text:tracked-changes", _) => {}
-                        _ => {
-                            walk(&mut c, skipping, kind, deleted);
-                            out_order.push(Item::Child(out_children.len()));
-                            out_children.push(c);
-                        }
-                    }
-                }
-            }
-        }
-        // n.text is the concatenation of its direct text; rebuild it from what is left.
-        n.text = out_order.iter().filter_map(|it| if let Item::Text(t) = it { Some(t.as_str()) } else { None }).collect();
-        n.children = out_children;
-        n.order = out_order;
-    }
-    fn find_text<'a>(n: &'a mut Node) -> Option<&'a mut Node> {
-        for c in &mut n.children {
-            if c.name == "office:text" {
-                return Some(c);
-            }
-            if let Some(found) = find_text(c) {
-                return Some(found);
-            }
-        }
-        None
-    }
-    let mut skipping: Option<String> = None;
-    if let Some(body) = find_text(root) {
-        walk(body, &mut skipping, &kind, &deleted);
-    }
-}
-
 /// Text between an annotation named `name` and its office:annotation-end in paragraph `p` (the commented words).
 fn quote_of(p: &Node, name: &str) -> String {
     fn walk(n: &Node, name: &str, on: &mut bool, sb: &mut String) {
@@ -1009,6 +989,21 @@ enum Img {
     Unreadable,
 }
 
+/// The end of a deleted paragraph in a text: the place, the change, that paragraph and the one after it (without their text).
+struct Cut {
+    at: usize,
+    by: std::sync::Arc<RevBy>,
+    this: Gone,
+    next: Gone,
+}
+
+impl Gone {
+    fn bare(&self) -> Gone {
+        let node = Node { name: self.node.name.clone(), attrs: self.node.attrs.clone(), children: Vec::new(), text: String::new(), order: Vec::new() };
+        Gone { node, list: self.list.clone(), level: self.level }
+    }
+}
+
 struct Reader<'a> {
     z: &'a HashMap<String, Vec<u8>>,
     fmt: HashMap<String, F>,
@@ -1058,6 +1053,14 @@ struct Reader<'a> {
     hides: HashMap<String, bool>,
     /// The paragraphs that start a page because their style names a page style.
     master_breaks: Vec<usize>,
+    /// The recorded changes of the file by their id, when they are kept.
+    changes: HashMap<String, Change>,
+    /// The insertions and deletions that go on at this place of the text.
+    within: Vec<String>,
+    /// For the paragraph that is read now: the runs where a change starts (true) or ends, and where the end of a deleted
+    /// paragraph stood.
+    flips: Vec<(usize, String, bool)>,
+    cuts: Vec<Cut>,
     section_ends: Vec<usize>,       // paras.len() at the end of each top-level text:section
     list_depth: i32,
     endnotes: Vec<String>,
@@ -1108,6 +1111,39 @@ impl<'a> Reader<'a> {
                 self.bookmarks.push(Bookmark { name: n.clone(), para: Some(para) });
             }
         }
+    }
+
+    /// A recorded change starts (`on`) or ends here.
+    fn flip(&mut self, id: String, on: bool) {
+        self.within.retain(|k| *k != id);
+        if on && self.changes.contains_key(&id) {
+            self.within.push(id);
+        }
+    }
+
+    /// The change that holds for the text here: a deletion before an insertion, the last one that started.
+    fn now(&self) -> Option<(i32, std::sync::Arc<RevBy>)> {
+        self.within.iter().filter_map(|k| self.changes.get(k)).max_by_key(|c| c.rev).map(|c| (c.rev, c.by.clone()))
+    }
+
+    /// The text that a deletion took out here, marked as deleted. Its paragraph ends are in `cuts`.
+    #[inline(never)]
+    fn deleted(&mut self, id: &str, out: &mut Vec<Run>) {
+        let Some(ch) = self.changes.get_mut(id) else { return };
+        let (gone, by) = (std::mem::take(&mut ch.gone), ch.by.clone());
+        let flips = std::mem::take(&mut self.flips);
+        let marks = (self.pending.len(), self.pending_bookmarks.len());
+        for (i, p) in gone.iter().enumerate() {
+            if i > 0 {
+                self.cuts.push(Cut { at: out.len(), by: by.clone(), this: gone[i - 1].bare(), next: p.bare() });
+            }
+            let from = out.len();
+            self.inline(&p.node, &F::default(), out);
+            out[from..].iter_mut().for_each(|r| (r.rev, r.by) = (2, Some(by.clone())));
+        }
+        self.pending.truncate(marks.0);
+        self.pending_bookmarks.truncate(marks.1);
+        self.flips = flips;
     }
 
     /// A footnote or endnote: its mark in the text, its body in the notes. Kept out of `inline`, which calls itself once for each
@@ -1180,6 +1216,16 @@ impl<'a> Reader<'a> {
             "text:page-number" if self.in_header => out.push(f.run(notes::PAGE.into())),
             "text:page-count" if self.in_header => out.push(f.run(notes::PAGES.into())),
             "draw:frame" if self.in_header => self.header_frame(c, f, out),
+            k @ ("text:change-start" | "text:change-end") => {
+                if let Some(id) = c.attr("text:change-id") {
+                    self.flips.push((out.len(), id.to_string(), k == "text:change-start"));
+                }
+            }
+            "text:change" => {
+                if let Some(id) = c.attr("text:change-id") {
+                    self.deleted(id, out);
+                }
+            }
             // The text under ruby letters (small letters over Japanese and Chinese text).
             "text:ruby-text" | "text:script" | "text:tracked-changes" => {}
             _ if unseen(c) => {}
@@ -1385,6 +1431,10 @@ impl<'a> Reader<'a> {
             concealed: false,
             hides: HashMap::new(),
             master_breaks: Vec::new(),
+            changes: HashMap::new(),
+            within: Vec::new(),
+            flips: Vec::new(),
+            cuts: Vec::new(),
             section_ends: Vec::new(),
             list_depth: 0,
             endnotes: Vec::new(),
@@ -1542,6 +1592,7 @@ impl<'a> Reader<'a> {
         for c in &n.children {
             match c.name.as_str() {
                 "text:h" | "text:p" => self.paragraph(c, list),
+                k @ ("text:change-start" | "text:change-end") => self.flip(c.attr("text:change-id").unwrap_or_default().to_string(), k == "text:change-start"),
                 "text:bookmark" | "text:bookmark-start" => {
                     if let Some(name) = c.attr("text:name") {
                         if !self.orphan_bookmarks.iter().any(|b| b == name) {
@@ -1611,16 +1662,12 @@ impl<'a> Reader<'a> {
         self.attach_bookmarks(&orphans, first);
     }
 
-    fn paragraph(&mut self, c: &Node, list: Option<&str>) {
+    /// The kind of a paragraph, from its element, its styles and its list.
+    fn kind_of(&self, c: &Node, list: Option<&str>) -> PStyle {
         let sn = c.attr("text:style-name").unwrap_or("");
-        // A paragraph that names a master page starts a page of that kind.
-        let master = self.lineage(sn).iter().find_map(|n| self.style_master.get(n).cloned());
-        if let Some(p) = master.as_ref().and_then(|m| self.looks.masters.get(m)) {
-            self.page_now = Some(p.clone());
-        }
         let names: Vec<String> = self.lineage(sn).iter().map(|n| n.replace("_20_", " ").to_lowercase()).collect();
         let any = |pred: &dyn Fn(&str) -> bool| names.iter().any(|n| pred(n));
-        let style = if c.name == "text:h" {
+        if c.name == "text:h" {
             match c.attr("text:outline-level").and_then(|v| v.parse::<i32>().ok()).unwrap_or(1).clamp(1, 6) {
                 1 => PStyle::H1,
                 2 => PStyle::H2,
@@ -1659,7 +1706,16 @@ impl<'a> Reader<'a> {
             }
         } else {
             PStyle::Body
-        };
+        }
+    }
+
+    fn paragraph(&mut self, c: &Node, list: Option<&str>) {
+        let sn = c.attr("text:style-name").unwrap_or("");
+        // A paragraph that names a master page starts a page of that kind.
+        let master = self.lineage(sn).iter().find_map(|n| self.style_master.get(n).cloned());
+        if let Some(p) = master.as_ref().and_then(|m| self.looks.masters.get(m)) {
+            self.page_now = Some(p.clone());
+        }
         self.pending = Vec::new();
         self.pending_bookmarks = Vec::new();
         let mut runs = Vec::new();
@@ -1668,13 +1724,41 @@ impl<'a> Reader<'a> {
             || self.lineage(sn).iter().find_map(|n| self.hides.get(n).copied()) == Some(true)
             || c.all("text:hidden-paragraph").iter().any(|h| h.attr("text:is-hidden") == Some("true"));
         self.inline(c, &F { hidden: hidden.then_some(true), ..F::default() }, &mut runs); // the paragraph's own weight and slant are part of its look
+        // Recorded changes: the insertion that goes on from the paragraph before, and those that start and end here.
+        let mut flips = std::mem::take(&mut self.flips).into_iter().peekable();
+        for k in 0..=runs.len() {
+            while let Some((_, id, on)) = flips.next_if(|f| f.0 <= k) {
+                self.flip(id, on);
+            }
+            if let (Some(r), Some((rev, by))) = (runs.get_mut(k).filter(|r| r.rev == 0), self.now()) {
+                (r.rev, r.by) = (rev, Some(by));
+            }
+        }
+        // The parts of the text that end with the end of a deleted paragraph; the rest stays in `runs`.
+        // The first paragraph has the look of this one, unless nothing of it is left: then this look is the last one's.
+        let host = Gone { node: c.clone(), list: list.map(str::to_string), level: self.list_depth }.bare();
+        let cuts = std::mem::take(&mut self.cuts);
+        let first_stays = cuts.first().is_none_or(|k| runs[..k.at.min(runs.len())].iter().any(|r| r.rev != 2 && !r.text.is_empty()));
+        let (mut parts, mut from) = (Vec::new(), 0);
+        let mut last = host.bare();
+        for (i, k) in cuts.into_iter().enumerate() {
+            let tail = runs.split_off(k.at.saturating_sub(from).min(runs.len()));
+            let look = if i == 0 && first_stays { host.bare() } else { k.this };
+            parts.push((std::mem::replace(&mut runs, tail), k.by, look));
+            from = k.at;
+            if first_stays {
+                last = k.next;
+            }
+        }
         let here = std::mem::take(&mut self.pending);
         let marks_here = std::mem::take(&mut self.pending_bookmarks);
         let mut imgs = self.images_in(c, false);
         let boxes = if self.in_header { Vec::new() } else { self.text_boxes_in(c, false) };
         let text_blank = !runs.iter().any(|r| !kt::blank(&r.text));
         let mut created: Vec<Para> = Vec::new();
-        let make_text_para = |reader: &Reader, runs: Vec<Run>| -> Para {
+        let para_of = |reader: &Reader, runs: Vec<Run>, look: &Gone| -> Para {
+            let sn = look.node.attr("text:style-name").unwrap_or("");
+            let style = reader.kind_of(&look.node, look.list.as_deref());
             let mut p = Para::new(style, runs::norm(runs));
             // A custom style or a caption keeps its own id, so its look and kind survive; other styles keep the file's name.
             p.hidden = hidden;
@@ -1707,8 +1791,12 @@ impl<'a> Reader<'a> {
                 p.drop_cap = true;
             }
             (p.indent, p.first_line) = reader.looks.indents(if sn.is_empty() { None } else { Some(sn) });
+            if look.list.is_some() {
+                p.level = look.level.clamp(0, lists::MAX);
+            }
             p
         };
+        let make_text_para = |reader: &Reader, runs: Vec<Run>| para_of(reader, runs, &last);
         // A small picture before the text (a coloured square before a title) stays on the line of the text.
         let mut mark = None;
         if !text_blank && boxes.is_empty() && place::picture_first(c) == Some(true) {
@@ -1734,9 +1822,14 @@ impl<'a> Reader<'a> {
                 (g.pics, g.floats) = (pics, floats);
                 p.geo = g.packed();
             }
-            match list {
-                Some(l) => self.into_list(&mut p, sn, l),
-                None if c.name == "text:h" => self.number_heading(&mut p, c, sn),
+            let sn = last.node.attr("text:style-name").unwrap_or("");
+            match &last.list {
+                Some(l) => {
+                    let depth = std::mem::replace(&mut self.list_depth, last.level);
+                    self.into_list(&mut p, sn, l);
+                    self.list_depth = depth;
+                }
+                None if last.node.name == "text:h" => self.number_heading(&mut p, &last.node, sn),
                 None => {}
             }
             created.push(p);
@@ -1757,6 +1850,16 @@ impl<'a> Reader<'a> {
             let mut p = Para::default();
             p.text_box = Some(tb);
             created.push(p);
+        }
+        if let Some(p) = created.iter_mut().rfind(|p| !p.is_block()) {
+            if let Some((rev, by)) = self.now() {
+                (p.end_rev, p.end_by) = (rev, Some(by));
+            }
+        }
+        for (runs, by, look) in parts.into_iter().rev() {
+            let mut p = para_of(self, runs, &look);
+            (p.end_rev, p.end_by) = (2, Some(by));
+            created.insert(0, p);
         }
         let first = self.paras.len();
         if master.is_some() {
@@ -1961,6 +2064,15 @@ pub const ENCRYPTED: &str = "This file is protected with a password. Voffice can
 /// Reads an .odt (or flat .fodt); tracked changes are accepted, or rejected with `reject` (the document as it
 /// was before them).
 pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
+    read_as(data, reject, false)
+}
+
+/// Reads an .odt (or flat .fodt) with its recorded changes kept, marked in the runs and at the ends of paragraphs.
+pub fn read_kept(data: &[u8]) -> Result<Doc, DocError> {
+    read_as(data, false, true)
+}
+
+fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let z = package(data)?;
     let Some(content) = z.get("content.xml") else {
         let zip = data.starts_with(b"PK");
@@ -1975,24 +2087,12 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         return Err(DocError(ENCRYPTED.into()));
     }
     // The main part is read even when it is damaged: the text up to the fault is shown, and the document is marked damaged.
-    let (mut root, bad_xml) = crate::xml::parse_marked(content).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
+    let (root, bad_xml) = crate::xml::parse_marked(content).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
     let damaged = bad_xml || z.contains_key(&format!("{DAMAGED_MARK}content.xml"));
     let styles_root = z.get("styles.xml").and_then(|b| crate::xml::parse(b).ok());
-    let region_nodes = root.all("text:changed-region");
-    let tracked_changes = region_nodes.len() as i32;
-    let mut regions: Vec<(String, bool, String)> = Vec::new();
-    for r in &region_nodes {
-        let Some(id) = r.attr("text:id").or_else(|| r.attr("xml:id")) else { continue };
-        if r.child("text:insertion").is_some() {
-            regions.push((id.to_string(), false, String::new()));
-        } else if let Some(del) = r.child("text:deletion") {
-            let text = del.kids("text:p").map(ptext).collect::<Vec<_>>().join(" ");
-            regions.push((id.to_string(), true, text));
-        }
-    }
-    if reject && tracked_changes > 0 {
-        reject_regions(&mut root, &regions);
-    }
+    let tracked_changes = root.all("text:changed-region").len() as i32;
+    let changes: HashMap<String, Change> = root.all("text:changed-region").into_iter().filter_map(change_of).collect();
+    let author = changes.values().map(|c| &c.by).min_by(|a, b| a.date.cmp(&b.date)).map(|b| b.author.clone()).unwrap_or_default();
     let relative_tabs = setting(&z, "TabsRelativeToIndent") != Some(false);
     let (named, auto) = (styles_root.as_ref().and_then(|s| s.child("office:styles")), styles_root.as_ref().and_then(|s| s.child("office:automatic-styles")));
     let faces = styles_root.as_ref().and_then(|s| s.child("office:font-face-decls"));
@@ -2001,6 +2101,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     // The automatic styles of the two parts can have the same names. Those of its own part count for a text.
     let roots: Vec<&Node> = [faces, auto, masters_node, named].into_iter().flatten().chain(own.iter().copied()).collect();
     let mut reader = Reader::new(&z, &roots, own.iter().find(|n| n.name == "office:automatic-styles").copied(), relative_tabs);
+    reader.changes = changes;
     let style_roots: Vec<&Node> = [Some(&root), styles_root.as_ref()].into_iter().flatten().collect();
     if let Some(body) = root.all("office:text").first() {
         reader.block(body, None, true);
@@ -2196,6 +2297,11 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     }
     doc.hf_bodies = bodies;
     doc.damaged = damaged;
+    if !keep {
+        doc.settle_changes(!reject);
+    } else if !author.is_empty() {
+        doc.rev_author = author;
+    }
     doc.field_decls = field_decls;
     doc.fonts = crate::font_file::in_package(&|n| z.get(n).cloned());
     Ok(doc)
@@ -2254,6 +2360,10 @@ struct Writer {
     /// Which of keep with next, keep together and widow control some style of the document turns on: a style that has
     /// one of those off then writes it off, so it does not take it from its parent.
     keeps_used: [bool; 3],
+    /// The regions of recorded changes, and the insertion that is open.
+    regions: Vec<String>,
+    inserting: Option<(String, RevBy)>,
+    now: String,
 }
 
 impl Writer {
@@ -2401,9 +2511,111 @@ impl Writer {
             .collect()
     }
 
-    fn runs_xml(&mut self, doc: &Doc, p: &Para) -> String {
+    /// The number of a recorded change, for one more region.
+    fn region(&mut self, doc: &Doc, by: &RevBy, what: &str) -> String {
+        let id = format!("ct{}", self.regions.len() + 1);
+        let who = if by.author.is_empty() { &doc.rev_author } else { &by.author };
+        let when = if by.date.is_empty() { &self.now } else { &by.date };
+        self.regions.push(format!(
+            "<text:changed-region xml:id=\"{id}\" text:id=\"{id}\">{}</text:changed-region>",
+            what.replacen("<?>", &format!("<office:change-info><dc:creator>{}</dc:creator><dc:date>{}</dc:date></office:change-info>", esc(who), esc(when)), 1)
+        ));
+        id
+    }
+
+    /// Ends the insertion that is open, unless it goes on with `by`.
+    fn end_insertion(&mut self, by: Option<&RevBy>, sb: &mut String) {
+        if self.inserting.as_ref().is_some_and(|(_, b)| Some(b) != by) {
+            if let Some((id, _)) = self.inserting.take() {
+                sb.push_str(&format!("<text:change-end text:change-id=\"{id}\"/>"));
+            }
+        }
+    }
+
+    /// The content of a paragraph with its recorded changes. `ps`: a paragraph, and those that join it when the deletion of
+    /// its end is accepted (the file has them as one paragraph, with the deleted text in a region at the start). `last`:
+    /// nothing follows in this story that an insertion can go on in.
+    fn changed_xml(&mut self, doc: &Doc, ps: &[&Para], last: bool) -> String {
         let mut sb = String::new();
-        for r in &p.runs {
+        let mut gone: Option<(RevBy, String)> = None;
+        let levels = |p: &Para| match p.style {
+            PStyle::Bullet | PStyle::Number => p.level.clamp(0, lists::MAX) as usize + 1,
+            _ => 0,
+        };
+        let close = |p: &Para| format!("</{}>{}", if p.style.outline() > 0 { "text:h" } else { "text:p" }, "</text:list-item></text:list>".repeat(levels(p)));
+        for (i, p) in ps.iter().enumerate() {
+            let open = |w: &mut Writer| {
+                let list = if p.style == PStyle::Bullet { "LB" } else { "LN" };
+                let list = format!("<text:list text:style-name=\"{list}\"><text:list-item>").repeat(levels(p));
+                let (tag, outline) = match p.style.outline() {
+                    0 => ("text:p", String::new()),
+                    n => ("text:h", format!(" text:outline-level=\"{n}\"")),
+                };
+                format!("{list}<{tag} text:style-name=\"{}\"{outline}>", w.p_name(doc, p, None))
+            };
+            if i > 0 {
+                if let Some((_, x)) = &mut gone {
+                    x.push_str(&open(self));
+                }
+            }
+            for r in p.runs.iter().filter(|r| !r.text.is_empty()) {
+                let by = r.by.as_deref().cloned().unwrap_or_default();
+                if gone.as_ref().is_some_and(|g| r.rev != 2 || g.0 != by) {
+                    self.put_deleted(doc, gone.take(), &close(p), &mut sb);
+                }
+                self.end_insertion((r.rev == 1).then_some(&by), &mut sb);
+                if r.rev == 2 {
+                    let x = self.runs_xml(doc, std::slice::from_ref(r));
+                    if gone.is_none() {
+                        gone = Some((by, open(self)));
+                    }
+                    if let Some((_, g)) = &mut gone {
+                        g.push_str(&x);
+                    }
+                    continue;
+                }
+                if r.rev == 1 && self.inserting.is_none() {
+                    let id = self.region(doc, &by, "<text:insertion><?></text:insertion>");
+                    sb.push_str(&format!("<text:change-start text:change-id=\"{id}\"/>"));
+                    self.inserting = Some((id, by));
+                }
+                let x = self.runs_xml(doc, std::slice::from_ref(r));
+                sb.push_str(&x);
+            }
+            if i + 1 < ps.len() {
+                // The end of this paragraph is deleted too.
+                let by = p.end_by.as_deref().cloned().unwrap_or_default();
+                self.end_insertion(None, &mut sb);
+                if gone.as_ref().is_some_and(|g| g.0 != by) {
+                    self.put_deleted(doc, gone.take(), &close(p), &mut sb);
+                }
+                let start = if gone.is_none() { open(self) } else { String::new() };
+                let g = gone.get_or_insert_with(|| (by, start));
+                g.1.push_str(&close(p));
+            }
+        }
+        let end = ps.last().map(|p| close(p)).unwrap_or_default();
+        self.put_deleted(doc, gone.take(), &end, &mut sb);
+        let ending = ps.last().filter(|p| p.end_rev == 1 && !last).map(|p| p.end_by.as_deref().cloned().unwrap_or_default());
+        self.end_insertion(ending.as_ref(), &mut sb);
+        if let (Some(by), None) = (ending, &self.inserting) {
+            let id = self.region(doc, &by, "<text:insertion><?></text:insertion>");
+            sb.push_str(&format!("<text:change-start text:change-id=\"{id}\"/>"));
+            self.inserting = Some((id, by));
+        }
+        sb
+    }
+
+    fn put_deleted(&mut self, doc: &Doc, gone: Option<(RevBy, String)>, end: &str, sb: &mut String) {
+        if let Some((by, x)) = gone {
+            let id = self.region(doc, &by, &format!("<text:deletion><?>{x}{end}</text:deletion>"));
+            sb.push_str(&format!("<text:change text:change-id=\"{id}\"/>"));
+        }
+    }
+
+    fn runs_xml(&mut self, doc: &Doc, runs: &[Run]) -> String {
+        let mut sb = String::new();
+        for r in runs {
             for (piece, note) in endnotes::split_all(&r.text, doc.footnotes.len(), doc.endnotes.len()) {
                 if let NoteRef::End(e) = note {
                     // an endnote mark: the endnote itself, numbered i, ii, iii as Writer numbers endnotes
@@ -2701,14 +2913,13 @@ fn without_stand_ins(doc: &Doc) -> Doc {
 
 /// Writes an .odt that looks like the document: named styles with the document's looks and its page in
 /// styles.xml, one automatic paragraph style per distinct look / alignment / spacing / page break, text styles
-/// for run formatting, tables and pictures. Tracked changes are accepted first (only .docx keeps them).
+/// for run formatting, tables and pictures. Recorded changes go into the regions of the file.
 pub fn write(doc: &Doc) -> Vec<u8> {
-    let accepted = doc.accepted();
-    let m = without_stand_ins(&accepted);
+    let m = without_stand_ins(doc);
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let pages = m.section_pages();
-    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), ..Writer::default() };
+    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), now: crate::doc::docx::now_iso(), ..Writer::default() };
     for l in lk.by_style.iter().map(|(_, l)| l).chain(lk.by_id.iter().map(|(_, l)| l)) {
         w.keeps_used = [w.keeps_used[0] || l.keep_next, w.keeps_used[1] || l.keep_lines, w.keeps_used[2] || l.widow];
     }
@@ -2801,8 +3012,13 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         w.body.push_str("<text:section text:name=\"Section1\" text:style-name=\"Sect1\">");
     }
     let counts = super::geo::counts(&m.paras);
+    let mut next = 0;
     for pi in 0..m.paras.len() {
-        let p = m.paras[pi].clone();
+        if pi < next {
+            continue;
+        }
+        let (ge, p) = joined(&m.paras, pi);
+        next = ge + 1;
         if p.is_block() {
             w.close_list();
         }
@@ -2818,7 +3034,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             let tag = if level > 0 { "text:h" } else { "text:p" };
             let mut anns = String::new();
             let mut ann_ends = String::new();
-            for (k, c) in m.comments.iter().enumerate().filter(|(_, c)| c.para == Some(pi)) {
+            for (k, c) in m.comments.iter().enumerate().filter(|(_, c)| c.para.is_some_and(|k| (pi..=ge).contains(&k))) {
                 // A comment in a thread (a reply, one that has replies, or a resolved one) is named, so that a reply can name
                 // it as Writer does (loext:parent-name), and covers its paragraph; other comments are written as before.
                 if threaded[k] {
@@ -2843,8 +3059,10 @@ pub fn write(doc: &Doc) -> Vec<u8> {
                 anns.push_str("</office:annotation>");
             }
             let style_name = w.p_name(&m, &p, Some(pi));
-            let bookmarks = w.bookmarks_xml(&m, pi);
-            let runs = w.mark_xml(&p) + &w.runs_xml(&m, &p);
+            let bookmarks: String = (pi..=ge).map(|k| w.bookmarks_xml(&m, k)).collect();
+            let group: Vec<&Para> = m.paras[pi..=ge].iter().collect();
+            let last = p.section_break || m.paras.get(ge + 1).is_none_or(|q| q.is_block());
+            let runs = w.mark_xml(&p) + &w.changed_xml(&m, &group, last);
             let outline = if level > 0 { format!(" text:outline-level=\"{level}\"") } else { String::new() };
             let x = format!("<{tag} text:style-name=\"{style_name}\"{outline}>{bookmarks}{anns}{runs}{ann_ends}</{tag}>");
             w.body.push_str(&x);
@@ -2852,7 +3070,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         if p.section_break && section_count > 1 {
             w.close_list();
             w.body.push_str("</text:section>");
-            if pi < m.paras.len() - 1 {
+            if ge < m.paras.len() - 1 {
                 w.page = pages.get(sect_no).unwrap_or(&lk.page).clone();
                 sect_no += 1;
                 w.body.push_str(&format!("<text:section text:name=\"Section{sect_no}\" text:style-name=\"Sect{sect_no}\">"));
@@ -3050,7 +3268,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         w.text_props(Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
     );
     let xml = format!(
-        "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}</office:text></office:body></office:document-content>",
+        "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}{}</office:text></office:body></office:document-content>",
+        if w.regions.is_empty() { String::new() } else { format!("<text:tracked-changes>{}</text:tracked-changes>", w.regions.concat()) },
         m.field_decls,
         w.body
     );
@@ -3087,6 +3306,23 @@ fn intern<K: Clone + Eq + std::hash::Hash>(list: &mut Vec<(K, String)>, index: &
     index.insert(key.clone(), list.len());
     list.push((key, name.clone()));
     name
+}
+
+/// The paragraph at `at` as the file has it, and the last one that it holds: paragraphs that become one when the deletion of
+/// their ends is accepted are one paragraph in an OpenDocument file.
+fn joined(ps: &[Para], at: usize) -> (usize, Para) {
+    let mut end = at;
+    while ps[end].end_rev == 2 && !ps[end].is_block() && !ps[end].section_break && ps.get(end + 1).is_some_and(|q| !q.is_block()) {
+        end += 1;
+    }
+    let kept = |q: &Para| q.runs.iter().any(|r| r.rev != 2 && !r.text.is_empty());
+    if end == at {
+        return (at, ps[at].clone());
+    }
+    let mut p = if kept(&ps[at]) { ps[at].clone() } else { ps[end].clone() };
+    p.page_break |= ps[at].page_break;
+    p.section_break = ps[end].section_break;
+    (end, p)
 }
 
 fn write_table(w: &mut Writer, m: &Doc, pi: Option<usize>, t: &Table) {
@@ -3173,7 +3409,7 @@ fn write_table(w: &mut Writer, m: &Doc, pi: Option<usize>, t: &Table) {
                 }
                 None => {
                     let cell_para = Para::text_para(PStyle::Body, row.get(k).map(|s| s.as_str()).unwrap_or(""));
-                    let runs = w.runs_xml(m, &cell_para);
+                    let runs = w.runs_xml(m, &cell_para.runs);
                     // The cell of a file follows the styles; one of the app has no space between its paragraphs.
                     let name = if t.place.is_some() { "Standard" } else { "CellP" };
                     w.body.push_str(&format!("<text:p text:style-name=\"{name}\">{runs}</text:p>"));
