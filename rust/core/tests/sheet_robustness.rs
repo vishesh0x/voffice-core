@@ -784,10 +784,11 @@ fn fuzz_text_timeout_file_saves_quickly() {
 #[test]
 fn recalculation_has_a_cell_limit() {
     let mut s = Sheet::new();
-    s.set(0, 1, "x");
-    // B1:CW20000 is 100 x 20,000 = 2 million cells: five of them use the whole limit.
+    s.set(20, 1, "x");
+    // B1:CW20000 is 100 x 20,000 = 2 million cells: five such ranges use the whole limit. Each formula has a range of its
+    // own, because the cells of one range are read once and kept.
     for r in 1..=7u32 {
-        s.set(r, 0, "=COUNTA(B1:CW20000)");
+        s.set(r, 0, &format!("=COUNTA(B{r}:CW{})", 19_999 + r));
     }
     s.set(8, 0, "=1+1");
     s.set(9, 0, "=COUNTA(B1:B60000)");
@@ -807,7 +808,7 @@ fn recalculation_has_a_cell_limit() {
     // A formula that refers to one that was past the limit is not known either.
     let mut s = Sheet::new();
     for r in 0..6u32 {
-        s.set(r, 0, "=COUNTA(B1:CW20000)");
+        s.set(r, 0, &format!("=COUNTA(B{}:CW{})", r + 1, 20_000 + r));
     }
     s.set(6, 0, "=A6+1");
     assert_eq!(s.value(5, 0), Value::Error("#CALC!".into()));
