@@ -94,6 +94,9 @@ pub struct Run {
     pub by: Option<std::sync::Arc<RevBy>>,
     /// The equation of the file that this text stands for. A save writes it back as long as nobody changed the text.
     pub math: Option<std::sync::Arc<Equation>>,
+    /// A field of an OpenDocument file (a date, a number of a figure, a document property) that this text is the value of.
+    /// A save writes the field back as long as nobody changed the text.
+    pub field: Option<std::sync::Arc<Equation>>,
     /// The content control of the file (a form field, a date picker, a list) that the text is in.
     pub control: Option<std::sync::Arc<Control>>,
 }
@@ -163,6 +166,11 @@ impl Run {
             && self.caps == o.caps
             && self.hidden == o.hidden
             && same_control(&self.control, &o.control)
+            && match (&self.field, &o.field) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            }
     }
 }
 
@@ -892,6 +900,8 @@ pub struct Doc {
     /// The file was damaged: what is here is what could be read, and some of the document may be missing. The app opens such a
     /// file as a copy, so that a save does not write the part that was read over the whole file.
     pub damaged: bool,
+    /// The variables that the fields of an OpenDocument file use, as its XML.
+    pub field_decls: String,
     /// Endnote texts; endnote k is marked in the text as `endnotes::sup(k)` (superscript Roman numerals: ⁱ, ⁱⁱ, ⁱⁱⁱ...).
     pub endnotes: Vec<String>,
     /// Different odd and even pages: even pages show `even_header` and `even_footer` (Word's w:evenAndOddHeaders).
@@ -957,6 +967,7 @@ impl Doc {
             footer_art: HfArt::default(),
             fonts: Vec::new(),
             damaged: false,
+            field_decls: String::new(),
             endnotes: Vec::new(),
             even_odd: false,
             even_header: String::new(),

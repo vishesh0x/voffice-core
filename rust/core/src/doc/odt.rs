@@ -29,7 +29,7 @@ mod place_xml;
 use place_xml::{cell_props, clip_of, para_props, settings_xml, with_kern, Margins, Used};
 use place::{Cells, Counting, List, ListItem, LEVELS};
 
-const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
+const NS: &str = "xmlns:ooow=\"http://openoffice.org/2004/writer\" xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
 xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
 xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
 xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"";
@@ -108,13 +108,67 @@ fn ptext(n: &Node) -> String {
                     "text:s" => sb.push_str(&" ".repeat(spaces(c))),
                     "text:tab" => sb.push('\t'),
                     "text:line-break" => sb.push(' '),
-                    "text:note" | "office:annotation" | "svg:desc" | "svg:title" => {}
+                    "text:note" | "office:annotation" | "svg:desc" | "svg:title" | "text:ruby-text" => {}
+                    _ if unseen(c) => {}
                     _ => sb.push_str(&ptext(c)),
                 }
             }
         }
     }
     sb
+}
+
+/// Hidden text of a field whose condition was true when the file was saved.
+fn unseen(n: &Node) -> bool {
+    n.name == "text:hidden-text" && n.attr("text:is-hidden") == Some("true")
+}
+
+/// A field as XML that can go back into a file: the kinds that need nothing else from the file than their own values. A
+/// reference to a mark that a save does not keep would show an error in LibreOffice, so those stay plain text.
+fn field_xml(n: &Node) -> Option<String> {
+    const KINDS: [&str; 47] = [
+        "date", "time", "page-number", "page-count", "page-continuation", "chapter", "file-name", "template-name", "sheet-name", "sequence",
+        "sequence-ref", "bookmark-ref", "variable-set", "variable-get", "variable-input", "user-field-get", "user-field-input", "expression",
+        "text-input", "placeholder", "conditional-text", "title", "subject", "keywords", "description", "initial-creator", "creation-date",
+        "creation-time", "creator", "modification-date", "modification-time", "editing-duration", "editing-cycles", "printed-by", "print-date",
+        "print-time", "user-defined", "author-name", "author-initials", "sender-firstname", "sender-lastname", "sender-initials", "sender-email",
+        "sender-company", "word-count", "character-count", "paragraph-count",
+    ];
+    let kind = n.name.strip_prefix("text:")?;
+    if !KINDS.contains(&kind) || !n.children.is_empty() {
+        return None;
+    }
+    let mut n = n.clone();
+    // The data styles of the file have other names after a save.
+    n.attrs.retain(|(k, _)| k.starts_with("text:") || (k.starts_with("office:") && k != "office:data-style-name"));
+    let mut out = String::new();
+    n.to_mixed_xml(&mut out);
+    Some(out)
+}
+
+/// The variables that fields use (`text:sequence-decls` and the like), as XML.
+fn decls_of(body: &Node) -> String {
+    let mut out = String::new();
+    for c in &body.children {
+        if matches!(c.name.as_str(), "text:sequence-decls" | "text:variable-decls" | "text:user-field-decls") {
+            let mut c = c.clone();
+            for d in &mut c.children {
+                d.attrs.retain(|(k, _)| k.starts_with("text:") || k.starts_with("office:"));
+                d.children.clear();
+                d.order.clear();
+            }
+            c.to_mixed_xml(&mut out);
+        }
+    }
+    out
+}
+
+/// A drawn shape or a frame.
+fn is_shape(name: &str) -> bool {
+    matches!(
+        name,
+        "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:circle" | "draw:line" | "draw:custom-shape" | "draw:polygon" | "draw:polyline" | "draw:path" | "draw:regular-polygon" | "draw:connector" | "draw:caption" | "draw:measure"
+    )
 }
 
 /// Text of a header / footer paragraph with its page fields as {PAGE} / {PAGES}.
@@ -801,6 +855,7 @@ impl F {
             rev: 0,
             by: None,
             math: None,
+        field: None,
         control: None,
             u_style: self.u_style,
             spacing: self.spacing,
@@ -1119,8 +1174,20 @@ impl<'a> Reader<'a> {
             "text:page-number" if self.in_header => out.push(f.run(notes::PAGE.into())),
             "text:page-count" if self.in_header => out.push(f.run(notes::PAGES.into())),
             "draw:frame" if self.in_header => self.header_frame(c, f, out),
+            // The text under ruby letters (small letters over Japanese and Chinese text).
             "text:script" | "text:ruby-text" | "text:tracked-changes" | "text:change" | "text:soft-page-break" => {}
-            n if n.starts_with("text:") => self.inline(c, f, out),
+            _ if unseen(c) => {}
+            "text:hidden-text" if c.text.is_empty() => out.push(f.run(c.attr("text:string-value").unwrap_or_default().to_string())),
+            // The label of a list that a person chooses from.
+            "text:drop-down" | "text:dropdown" if c.text.trim().is_empty() => {
+                let chosen = c.children.iter().find(|l| l.attr("text:current-selected") == Some("true"));
+                out.push(f.run(chosen.and_then(|l| l.attr("text:value")).unwrap_or_default().to_string()));
+            }
+            // Fields show the value that they had when the file was saved.
+            k if k.starts_with("text:") || k.starts_with("loext:") || k.starts_with("office:") => match field_xml(c).filter(|_| !c.text.is_empty()) {
+                Some(xml) => out.push(Run { field: Some(std::sync::Arc::new(super::Equation { text: c.text.clone(), xml })), ..f.run(c.text.clone()) }),
+                None => self.inline(c, f, out),
+            },
             _ => {}
         }
     }
@@ -1222,7 +1289,7 @@ impl<'a> Reader<'a> {
         descendants(p, &mut all);
         let mut out = Vec::new();
         for sh in all {
-            if !matches!(sh.name.as_str(), "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:line" | "draw:custom-shape") {
+            if !is_shape(&sh.name) {
                 continue;
             }
             if sh.child("draw:image").is_some() {
@@ -1234,9 +1301,9 @@ impl<'a> Reader<'a> {
             }
             let gs = sh.attr("draw:style-name");
             let geom = sh.child("draw:enhanced-geometry").and_then(|g| g.attr("draw:type"));
-            let shape = if sh.name == "draw:line" || geom == Some("line") {
+            let shape = if matches!(sh.name.as_str(), "draw:line" | "draw:polyline" | "draw:connector") || geom == Some("line") {
                 3
-            } else if sh.name == "draw:ellipse" || geom == Some("ellipse") {
+            } else if matches!(sh.name.as_str(), "draw:ellipse" | "draw:circle") || geom == Some("ellipse") {
                 2
             } else if pt(self.graphic_attr(gs, "draw:corner-radius").as_deref()).unwrap_or(0.0) > 0.0 || geom == Some("round-rectangle") {
                 1
@@ -1475,7 +1542,7 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:line" | "draw:custom-shape" => self.shape_block(c),
+                k if is_shape(k) || k == "draw:g" || k == "draw:a" => self.shape_block(c),
                 "text:list" => {
                     let nested = list.is_some();
                     if nested {
@@ -1506,7 +1573,9 @@ impl<'a> Reader<'a> {
                         self.section_ends.push(self.paras.len());
                     }
                 }
-                "text:index-body" | "text:table-of-content" => self.block(c, list, false),
+                // The indexes of the document, with their titles and the lines of the last update.
+                "text:index-body" | "text:index-title" | "text:table-of-content" | "text:illustration-index" | "text:table-index" | "text:object-index"
+                | "text:user-index" | "text:alphabetical-index" | "text:bibliography" | "text:numbered-paragraph" => self.block(c, list, false),
                 _ => {}
             }
         }
@@ -1795,9 +1864,8 @@ impl<'a> Reader<'a> {
                 }
                 let (n0, c0, b0) = (self.paras.len(), self.comments.len(), self.bookmarks.len());
                 self.cell_block(cell);
-                let mut ps: Vec<Para> = self.paras[n0..].iter().filter(|p| p.text_box.is_none()).cloned().collect();
+                let mut ps = plain_cell(self.paras.split_off(n0));
                 lists::drop_needless_starts(&mut ps);
-                self.paras.truncate(n0);
                 self.comments.truncate(c0);
                 self.bookmarks.truncate(b0); // cell bookmarks have no body paragraph
                 self.para_master.retain(|&idx, _| idx < n0);
@@ -1867,6 +1935,19 @@ fn setting(z: &HashMap<String, Vec<u8>>, name: &str) -> Option<bool> {
     Some(value == "true")
 }
 
+/// The paragraphs of a cell. The model has no text boxes inside a cell, so their text stands as paragraphs there.
+fn plain_cell(ps: Vec<Para>) -> Vec<Para> {
+    let mut out = Vec::new();
+    for mut p in ps {
+        if let Some(b) = p.text_box.take() {
+            out.extend(b.text.split('\n').filter(|l| !l.trim().is_empty()).map(|l| Para::text_para(PStyle::Body, l)));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// The message for a file that has a password.
 pub const ENCRYPTED: &str = "This file is protected with a password. Voffice cannot open files with a password yet";
 
@@ -1917,6 +1998,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     if let Some(body) = root.all("office:text").first() {
         reader.block(body, None, true);
     }
+    let field_decls = root.all("office:text").first().map(|b| decls_of(b)).unwrap_or_default();
     let orphans = std::mem::take(&mut reader.orphan_bookmarks);
     let last = if reader.paras.is_empty() { None } else { Some(reader.paras.len() - 1) };
     reader.attach_bookmarks(&orphans, last);
@@ -2107,6 +2189,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     }
     doc.hf_bodies = bodies;
     doc.damaged = damaged;
+    doc.field_decls = field_decls;
     doc.fonts = crate::font_file::in_package(&|n| z.get(n).cloned());
     Ok(doc)
 }
@@ -2337,9 +2420,11 @@ impl Writer {
                 if piece.is_empty() {
                     continue;
                 }
+                let kept = r.field.as_ref().filter(|f| f.text == r.text && (!f.xml.starts_with("<text:bookmark-ref") || doc.bookmarks.iter().any(|b| f.xml.contains(&format!("\"{}\"", esc(&b.name))))));
                 let t = esc(&piece).replace('\t', "<text:tab/>").replace('\n', "<text:line-break/>");
                 let t = collapse_spaces(&t);
                 let t = if self.prefix.is_empty() { t } else { t.replace(notes::PAGE, "<text:page-number text:select-page=\"current\">1</text:page-number>").replace(notes::PAGES, "<text:page-count>1</text:page-count>") };
+                let t = kept.map_or(t, |f| f.xml.clone());
                 let inner = match self.t_name(r) {
                     Some(tn) => format!("<text:span text:style-name=\"{tn}\">{t}</text:span>"),
                     None => t,
@@ -2958,7 +3043,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         w.text_props(Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
     );
     let xml = format!(
-        "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}</office:text></office:body></office:document-content>",
+        "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}</office:text></office:body></office:document-content>",
+        m.field_decls,
         w.body
     );
     zip_odf("application/vnd.oasis.opendocument.text", &xml, Some(&styles_xml), Some(&settings_xml(lk)), &w.pictures, &m.fonts)

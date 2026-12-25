@@ -1285,6 +1285,7 @@ impl<'a> Reader<'a> {
                     rev: self.rev_out(rev),
                     by: self.rev_by(rev),
                     math: None,
+        field: None,
                     control,
                     u_style: match rpr.and_then(|r| r.child("w:u")).and_then(|n| n.attr("w:val")) {
                         Some("double") => 1,

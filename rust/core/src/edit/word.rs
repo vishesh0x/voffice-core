@@ -568,6 +568,7 @@ impl WordEdit {
             f.link = None;
         }
         f.math = None;
+        f.field = None;
         f.hidden &= self.show_hidden;
         if f.rev == 2 {
             f.rev = 0;
