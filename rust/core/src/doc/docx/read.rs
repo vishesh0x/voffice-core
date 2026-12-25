@@ -1465,6 +1465,13 @@ impl<'a> Reader<'a> {
                                 }
                                 Some(Shown::Page(f)) => floats.push(crate::doc::geo::Float { kept: keep(own(&f.art)), ..f }),
                                 None if is_watermark(c) => {}
+                                // Something in the line that this program cannot draw keeps its place there.
+                                None if art.in_text() && art.size.is_some_and(|s| s.0 > 0.0 && s.1 > 0.0) => {
+                                    if let Some(o) = keep(false) {
+                                        pieces.push(self.piece(&mut sb));
+                                        pieces.push(Piece { object: Some(o), ..self.piece(&mut object::MARK.to_string()) });
+                                    }
+                                }
                                 None => objects.extend(held(keep(false), object::Shown::Not)),
                             }
                         } else if art.in_text() {

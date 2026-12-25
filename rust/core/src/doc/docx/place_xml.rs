@@ -349,6 +349,8 @@ pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, 
         1 => sb.push_str("<w:jc w:val=\"center\"/>"),
         2 => sb.push_str("<w:jc w:val=\"right\"/>"),
         3 => sb.push_str("<w:jc w:val=\"both\"/>"),
+        // The style has another side.
+        _ if look.align > 0 && !p.is_block() => sb.push_str("<w:jc w:val=\"left\"/>"),
         _ => {}
     }
     let sized = g.end_size > 0.0 && p.runs.is_empty();

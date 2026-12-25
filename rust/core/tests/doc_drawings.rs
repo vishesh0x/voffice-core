@@ -27,7 +27,7 @@ fn file(body: &str) -> Vec<u8> {
             "word/styles.xml",
             format!(
                 "{head}<w:styles {NS}><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>\
-                 <w:style w:type=\"paragraph\" w:styleId=\"Loud\"><w:name w:val=\"Loud\"/><w:pPr><w:framePr w:w=\"2000\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"margin\" w:y=\"100\"/></w:pPr>\
+                 <w:style w:type=\"paragraph\" w:styleId=\"Mid\"><w:name w:val=\"Mid\"/><w:pPr><w:jc w:val=\"center\"/></w:pPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Loud\"><w:name w:val=\"Loud\"/><w:pPr><w:framePr w:w=\"2000\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"margin\" w:y=\"100\"/></w:pPr>\
                  <w:rPr><w:caps/><w:spacing w:val=\"40\"/><w:u w:val=\"double\"/></w:rPr></w:style></w:styles>"
             )
             .into(),
@@ -233,4 +233,21 @@ fn an_object_goes_back_with_all_that_the_file_says_about_it() {
         assert_eq!(x.matches("<a:grayscl/>").count(), 2, "{x}");
         assert!(d.paras[1].floats()[0].kept.is_some());
     }
+}
+
+#[test]
+fn text_at_the_left_in_a_style_with_text_in_the_middle_stays_at_the_left() {
+    use documents_core::edit::word::WordEdit;
+    let para = |jc: &str, text: &str| format!("<w:p><w:pPr><w:pStyle w:val=\"Mid\"/>{jc}</w:pPr>{}</w:p>", t(text));
+    let sides = |d: &Doc| d.paras.iter().map(|p| p.align).collect::<Vec<_>>();
+    let [a, b, c] = thrice(&(para("", "One") + &para("<w:jc w:val=\"left\"/>", "Two") + &p(&t("Three"))));
+    for d in [&a, &b, &c] {
+        assert_eq!(sides(d), [1, 0, 0]);
+    }
+    // A new style brings its side, and a side that a person picked stays.
+    let mid = a.paras[0].clone();
+    let mut e = WordEdit::new(a);
+    e.select_all();
+    e.set_style(mid.style, mid.style_id.as_deref());
+    assert_eq!(sides(&e.doc)[2], 1);
 }

@@ -1193,10 +1193,12 @@ impl WordEdit {
     }
 
     pub fn set_style(&mut self, s: PStyle, id: Option<&str>) {
+        let looks = self.doc.looks.clone();
         self.format_paras(Kind::Other, |p| {
             if p.is_block() {
                 return;
             }
+            let old = looks.of(p).align.max(0);
             let list = matches!(s, PStyle::Bullet | PStyle::Number);
             if !list {
                 p.level = 0;
@@ -1210,6 +1212,10 @@ impl WordEdit {
             }
             p.style = s;
             p.style_id = id.map(Into::into);
+            // The side of the old style goes with it; a side that a person picked stays.
+            if p.align == old {
+                p.align = looks.of(p).align.max(0);
+            }
             // A style sets its own look; sizes and colours that were set by hand on the whole paragraph go.
             if !list {
                 p.before = None;
