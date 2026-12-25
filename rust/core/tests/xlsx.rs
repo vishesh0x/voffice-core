@@ -77,14 +77,14 @@ fn round_trip_charts() {
     for (r, v) in [("A1", "Month"), ("B1", "Sales"), ("C1", "Cost"), ("A2", "Jan"), ("B2", "10"), ("C2", "4"), ("A3", "Feb"), ("B3", "20"), ("C3", "5")] {
         put(&mut s, r, v);
     }
-    s.charts.push(ChartSpec { kind: 0, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: "Q1 & more".into() });
-    s.charts.push(ChartSpec { kind: 1, r1: 1, c1: 1, r2: 2, c2: 1, header: false, title: String::new() });
-    s.charts.push(ChartSpec { kind: 2, r1: 0, c1: 0, r2: 2, c2: 1, header: true, title: "Share".into() });
+    s.charts.push(ChartSpec { kind: 0, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: "Q1 & more".into(), ..Default::default() });
+    s.charts.push(ChartSpec { kind: 1, r1: 1, c1: 1, r2: 2, c2: 1, header: false, title: String::new(), ..Default::default() });
+    s.charts.push(ChartSpec { kind: 2, r1: 0, c1: 0, r2: 2, c2: 1, header: true, title: "Share".into(), ..Default::default() });
     let wb = xlsx::read(&xlsx::write(&Workbook { sheets: vec![s] }).unwrap()).unwrap();
-    assert_eq!(wb.sheets[0].charts, vec![
-        ChartSpec { kind: 0, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: "Q1 & more".into() },
-        ChartSpec { kind: 1, r1: 1, c1: 1, r2: 2, c2: 1, header: false, title: String::new() },
-        ChartSpec { kind: 2, r1: 0, c1: 0, r2: 2, c2: 1, header: true, title: "Share".into() },
+    assert_eq!(bare(&wb.sheets[0].charts), vec![
+        ChartSpec { kind: 0, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: "Q1 & more".into(), ..Default::default() },
+        ChartSpec { kind: 1, r1: 1, c1: 1, r2: 2, c2: 1, header: false, title: String::new(), ..Default::default() },
+        ChartSpec { kind: 2, r1: 0, c1: 0, r2: 2, c2: 1, header: true, title: "Share".into(), ..Default::default() },
     ]);
     let d = wb.sheets[0].chart_data(&wb.sheets[0].charts[0]);
     assert_eq!(d.categories, vec!["Jan", "Feb"]);
@@ -93,11 +93,11 @@ fn round_trip_charts() {
 
 #[test]
 fn chart_xml_points_at_cells() {
-    let x = xlsx::chart_xml("Data", &ChartSpec { kind: 0, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: "Q1".into() });
+    let x = xlsx::chart_xml("Data", &ChartSpec { kind: 0, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: "Q1".into(), ..Default::default() });
     assert!(x.contains("<c:barChart>") && x.contains("!$B$2:$B$3") && x.contains("!$C$2:$C$3") && x.contains("!$A$2:$A$3") && x.contains("<a:t>Q1</a:t>"));
-    let pie = xlsx::chart_xml("Data", &ChartSpec { kind: 2, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: String::new() });
+    let pie = xlsx::chart_xml("Data", &ChartSpec { kind: 2, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: String::new(), ..Default::default() });
     assert_eq!(pie.matches("<c:ser>").count(), 1);
-    let line = xlsx::chart_xml("Data", &ChartSpec { kind: 1, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: String::new() });
+    let line = xlsx::chart_xml("Data", &ChartSpec { kind: 1, r1: 0, c1: 0, r2: 2, c2: 2, header: true, title: String::new(), ..Default::default() });
     assert_eq!(line.matches("<c:ser>").count(), 2);
 }
 
@@ -249,7 +249,7 @@ fn two_cell_picture_and_chart_share_a_drawing() {
     put(&mut s, "B1", "Sales");
     put(&mut s, "A2", "Jan");
     put(&mut s, "B2", "5");
-    s.charts.push(ChartSpec { kind: 0, r1: 0, c1: 0, r2: 1, c2: 1, header: true, title: "T".into() });
+    s.charts.push(ChartSpec { kind: 0, r1: 0, c1: 0, r2: 1, c2: 1, header: true, title: "T".into(), ..Default::default() });
     s.pictures.push(documents_core::SheetPic { row: 3, col: 2, dx: 9525, dy: 0, cx: 914400, cy: 457200, data: vec![1, 2, 3], ext: "jpg".into() });
     let wb = xlsx::read(&xlsx::write(&Workbook { sheets: vec![s] }).unwrap()).unwrap();
     assert_eq!(wb.sheets[0].charts.len(), 1);
@@ -257,4 +257,9 @@ fn two_cell_picture_and_chart_share_a_drawing() {
     assert_eq!(p.len(), 1);
     assert_eq!((p[0].row, p[0].col, p[0].dx, p[0].cx, p[0].cy), (3, 2, 9525, 914400, 457200));
     assert_eq!(p[0].ext, "jpeg");
+}
+
+/// The charts without their places, and without what the file says about them.
+fn bare(l: &[ChartSpec]) -> Vec<ChartSpec> {
+    l.iter().map(|c| ChartSpec { place: None, colors: Vec::new(), part: None, ..c.clone() }).collect()
 }

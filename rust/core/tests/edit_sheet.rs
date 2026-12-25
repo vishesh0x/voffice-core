@@ -283,7 +283,7 @@ fn a_printed_sheet_covers_every_cell_once() {
     e.freeze(2, 1);
     let s = e.sheet();
     let g = Grid::plain(s);
-    let v = View { x: 300.0, y: 900.0, w: 800.0, h: 600.0, zoom: 1.5, headers: true };
+    let v = View { x: 200.0, y: 900.0, w: 800.0, h: 600.0, zoom: 1.5, headers: true };
     for (r, c) in [(0, 0), (1, 5), (60, 0), (60, 9)] {
         let b = v.rect(&g, s, r, c, r, c);
         assert_eq!(v.cell_at(&g, s, b.0 + b.2 / 2.0, b.1 + b.3 / 2.0), (r, c));

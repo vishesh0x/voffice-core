@@ -144,3 +144,16 @@ fn slides_come_go_and_move() {
         assert_eq!((e.deck().slides.len(), e.slide()), (2, 0), "{kind}");
     }
 }
+
+#[test]
+fn text_in_a_dark_shape_is_white() {
+    for (mut e, kind) in both() {
+        for (fill, white) in [(0xFF44_72C4, true), (0xFFFF_F2CC, false)] {
+            let id = e.add_shape("rect", fill, None).unwrap();
+            e.start_text(id);
+            e.insert("Sun", TYPING);
+            let c = e.this().shapes.iter().rev().flat_map(|s| &s.lines).find(|l| l.words() == "Sun").map(|l| l.runs.first().map_or(l.color, |r| r.color)).unwrap();
+            assert_eq!(c == Some(-1), white, "{kind} {fill:08X}: {c:?}");
+        }
+    }
+}

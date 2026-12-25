@@ -2,7 +2,7 @@
 
 use crate::core_more::{self, CellWrite};
 use crate::sheet_analysis::{self, Agg, PivotSpec};
-use crate::{numfmt, refs, AutoFilter, Border, CellFmt, ChartSpec, CondRule, Sheet, SheetPic, Validation};
+use crate::{numfmt, refs, AutoFilter, Border, CellFmt, ChartSpec, CondRule, Place, Sheet, SheetPic, Validation};
 use std::collections::BTreeMap;
 use crate::sheet_grid::{self, Grid, Measure, COLS, ROWS};
 use crate::file::workbook::Workbook;
@@ -1199,9 +1199,10 @@ impl SheetEdit {
         });
     }
 
-    pub fn add_chart(&mut self, kind: u8, title: &str) {
+    /// A chart of the table around the active cell.
+    pub fn add_chart(&mut self, kind: u8, title: &str, place: Option<Place>) {
         let (g, head) = self.table();
-        self.book(0, |e| e.sheet_mut().charts.push(ChartSpec { kind, r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2, header: head, title: title.into() }));
+        self.book(0, |e| e.sheet_mut().charts.push(ChartSpec { kind, r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2, header: head, title: title.into(), place, ..Default::default() }));
     }
 
     pub fn change_chart(&mut self, k: usize, f: impl FnOnce(&mut ChartSpec)) {
@@ -1212,11 +1213,35 @@ impl SheetEdit {
         });
     }
 
+    pub fn title_chart(&mut self, k: usize, title: &str) {
+        self.book(0, |e| {
+            if let Some(c) = e.sheet_mut().charts.get_mut(k) {
+                c.retitle(title);
+            }
+        });
+    }
+
+    /// Moves chart `k` or gives it another size. `now`: where it is, for a chart that has no place yet.
+    pub fn place_chart(&mut self, k: usize, live: u32, now: Place, f: impl FnOnce(&mut Place)) {
+        self.book(live, |e| {
+            let s = e.sheet_mut();
+            let n = s.charts.len();
+            if let Some(c) = s.charts.get_mut(k) {
+                f(c.place.get_or_insert(now));
+            } else if let Some(c) = s.kept_charts.get_mut(k - n) {
+                f(&mut c.place);
+            }
+        });
+    }
+
     pub fn delete_chart(&mut self, k: usize) {
         self.book(0, |e| {
-            let l = &mut e.sheet_mut().charts;
-            if k < l.len() {
-                l.remove(k);
+            let s = e.sheet_mut();
+            let n = s.charts.len();
+            if k < n {
+                s.charts.remove(k);
+            } else if k < s.chart_count() {
+                s.kept_charts.remove(k - n);
             }
         });
     }

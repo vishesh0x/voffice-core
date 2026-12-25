@@ -125,7 +125,7 @@ pub struct Validation {
 }
 
 /// A chart over a cell range. `kind`: 0 column, 1 line, 2 pie, 3 bar, 4 area, 5 doughnut. With several columns the first one holds the category labels.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChartSpec {
     pub kind: u8,
     pub r1: u32,
@@ -134,6 +134,36 @@ pub struct ChartSpec {
     pub c2: u32,
     pub header: bool,
     pub title: String,
+    /// 0: the series stand side by side; 1: on each other; 2: on each other, as parts of 100 %.
+    pub stack: u8,
+    /// Where it floats. Without a place it is on the right of the cells.
+    pub place: Option<Place>,
+    /// The colours of its series (of its parts, for a pie); 0 or none is the usual colour.
+    pub colors: Vec<u32>,
+    /// The chart as it is in the file.
+    pub part: Option<std::sync::Arc<crate::charts::ChartPart>>,
+}
+
+/// The print setup of a sheet from an xlsx file. It stays with the sheet, also when the sheet moves or gets another name.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PrintSetup {
+    /// Print options, margins, page setup, header and footer and page breaks, as they are in the sheet part.
+    pub xml: String,
+    /// The page setup says how many pages the sheet has.
+    pub fit: bool,
+    /// The print area and the rows and columns that each page has: the built-in names with their references.
+    pub names: Vec<(String, String)>,
+}
+
+/// Where a chart is on the sheet, as [`SheetPic`] has it: a cell, the distance from its corner, and the size (EMU).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Place {
+    pub row: u32,
+    pub col: u32,
+    pub dx: i64,
+    pub dy: i64,
+    pub cx: i64,
+    pub cy: i64,
 }
 
 impl ChartSpec {
@@ -169,6 +199,13 @@ pub struct Sheet {
     cells: CellMap<String>,
     fmts: CellMap<CellFmt>,
     pub charts: Vec<ChartSpec>,
+    /// Charts of the file that have no [`ChartSpec`].
+    pub kept_charts: Vec<crate::charts::KeptChart>,
+    /// The width (characters) and the height (points) of columns and rows without a size of their own, when the file gives them.
+    pub usual_col: Option<f32>,
+    pub usual_row: Option<f32>,
+    /// How the sheet is printed, as the file says it.
+    pub print: PrintSetup,
     /// Pictures over the grid (a logo and the like).
     pub pictures: Vec<SheetPic>,
     /// Column widths that differ from the default, in characters of the default font (Excel's unit).
@@ -806,9 +843,28 @@ impl Sheet {
             }
         }
         let old = std::mem::take(&mut self.charts);
+        let place = |r: &mut u32, c: &mut u32| {
+            let v = if by_row { r } else { c };
+            if insert && *v >= at { *v += 1 } else if !insert && *v > at { *v -= 1 }
+        };
+        for p in &mut self.pictures {
+            place(&mut p.row, &mut p.col);
+        }
+        // The references inside the parts of the file have the name of the sheet.
+        let own = self.name.clone();
+        let part = |f: &str| crate::refs::rewrite_sheet_refs(f, &own, |r1, c1, r2, c2| moved_range(by_row, at, insert, [r1, c1, r2, c2]));
+        for k in &mut self.kept_charts {
+            place(&mut k.place.row, &mut k.place.col);
+            k.xml = std::sync::Arc::new(crate::charts::moved(&k.xml, part));
+        }
         for mut ch in old {
+            if let Some(p) = &mut ch.place {
+                place(&mut p.row, &mut p.col);
+            }
+            let was = ch.clone();
             let moved = if by_row { span(ch.r1, ch.r2).map(|(a, b)| { ch.r1 = a; ch.r2 = b; }) } else { span(ch.c1, ch.c2).map(|(a, b)| { ch.c1 = a; ch.c2 = b; }) };
             if moved.is_some() {
+                ch.follow(&was, part);
                 self.charts.push(ch);
             }
         }

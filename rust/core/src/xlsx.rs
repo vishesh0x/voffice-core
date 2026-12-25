@@ -6,7 +6,7 @@
 //! Everything else in a loaded file (other chart kinds, images, threaded comments…) is not kept when saved again.
 
 use crate::refs::{col_name, parse_ref, ref_name};
-use crate::sheet::{Border, CellFmt, ChartSpec, Sheet, SheetPic};
+use crate::sheet::{Border, CellFmt, ChartSpec, Place, Sheet, SheetPic};
 use crate::value::{parse_number, Value};
 use crate::xml::{self, esc, Node};
 use std::collections::HashMap;
@@ -140,8 +140,12 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     // _xlnm.* names (print titles, _FilterDatabase, …) are not workbook names in the model; the filter
     // itself is read from the worksheet's autoFilter element.
     let mut names: Vec<(String, String)> = Vec::new();
+    let mut print_names: Vec<(usize, String, String)> = Vec::new();
     for dn in wb.all("definedName") {
         let Some(name) = dn.attr("name") else { continue };
+        if let ("_xlnm.Print_Area" | "_xlnm.Print_Titles", Some(i)) = (name, dn.attr("localSheetId").and_then(|i| i.parse().ok())) {
+            print_names.push((i, name.to_string(), dn.text.trim().to_string()));
+        }
         if dn.attr("localSheetId").is_some() || name.to_ascii_lowercase().starts_with("_xlnm.") {
             continue;
         }
@@ -154,7 +158,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     // Old Mac Excel counts dates from 1904-01-01.
     let date1904 = wb.all("workbookPr").first().is_some_and(|p| matches!(p.attr("date1904").map(str::trim), Some("1" | "true")));
     let mut sheets: Vec<Sheet> = Vec::new();
-    for s in wb.all("sheet") {
+    for (at, s) in wb.all("sheet").into_iter().enumerate() {
         let Some(target) = s.attr("r:id").and_then(|id| rels.get(id)) else { continue };
         let target = if let Some(t) = target.strip_prefix('/') { t.to_string() } else { format!("xl/{target}") };
         let mut sh = Sheet::named(s.attr("name").unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
@@ -165,6 +169,13 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             let theme = pkg.xml("xl/theme/theme1.xml").map(|t| theme_colors(&t)).unwrap_or_default();
             if let Some(tc) = doc.all("tabColor").first() {
                 sh.tab_color = color_of(tc, &theme);
+            }
+            sh.print.fit = doc.all("pageSetUpPr").first().is_some_and(|p| matches!(p.attr("fitToPage"), Some("1" | "true")));
+            sh.print.names = print_names.iter().filter(|n| n.0 == at).map(|n| (n.1.clone(), n.2.clone())).collect();
+            for name in crate::save_loss::ORDER {
+                if let Some(el) = doc.children.iter().find(|c| c.name == name) {
+                    crate::save_loss::plain(el.clone()).to_xml(&mut sh.print.xml);
+                }
             }
             if let Some(sv) = doc.all("sheetView").first() {
                 sh.hide_gridlines = matches!(sv.attr("showGridLines"), Some("0" | "false"));
@@ -246,6 +257,11 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                         }
                     }
                 }
+            }
+            if let Some(p) = doc.all("sheetFormatPr").first() {
+                let size = |k: &str, most: f32| p.attr(k).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0 && *v <= most);
+                sh.usual_col = size("defaultColWidth", 255.0);
+                sh.usual_row = size("defaultRowHeight", 409.0).filter(|h| *h != 15.0);
             }
             // Columns (<cols><col min max width hidden outlineLevel>) and a frozen pane.
             for col in doc.all("col") {
@@ -353,7 +369,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             read_validations(&doc, &mut sh);
             read_comments(&mut pkg, &target, &mut sh);
             read_sparklines(&doc, &theme, &mut sh);
-            read_charts(&mut pkg, &target, &mut sh);
+            read_charts(&mut pkg, &target, &theme, &mut sh);
             read_pictures(&mut pkg, &target, &mut sh);
         }
         if date1904 {
@@ -966,73 +982,99 @@ fn rels_of(pkg: &mut Pkg, part: &str) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
-/// "'Sheet 1'!$B$2:$B$6" -> (column, first row, last row), all 0-based.
-fn range_of(f: &str) -> Option<(u32, u32, u32)> {
-    let part = f.rsplit('!').next()?;
-    let (a, b) = part.split_once(':').unwrap_or((part, part));
-    let (r1, c1) = parse_ref(a)?;
-    let (r2, _) = parse_ref(b)?;
-    Some((c1, r1, r2))
-}
-
-/// Re-reads simple column / line / pie charts that point at cell ranges. Other chart kinds are skipped.
+/// Reads the charts of a sheet's drawing, with their places. A chart that has no [`ChartSpec`] is kept as it is.
 /// Element names are matched without their namespace prefix, because some writers (for example openpyxl) use a default namespace.
-fn read_charts(pkg: &mut Pkg, sheet_path: &str, sh: &mut Sheet) {
+fn read_charts(pkg: &mut Pkg, sheet_path: &str, theme: &[u32], sh: &mut Sheet) {
     let Some(sheet_xml) = pkg.xml(sheet_path) else { return };
     let Some(draw_id) = sheet_xml.all_local("drawing").first().and_then(|d| d.attr_local("id")).map(str::to_string) else { return };
     let Some(draw_path) = rels_of(pkg, sheet_path).get(&draw_id).cloned() else { return };
     let Some(drawing) = pkg.xml(&draw_path) else { return };
     let drels = rels_of(pkg, &draw_path);
-    for ch in drawing.all_local("chart") {
-        let Some(path) = ch.attr_local("id").and_then(|id| drels.get(id)) else { continue };
-        let Some(xml) = pkg.xml(path) else { continue };
-        let bar = xml.all_local("barChart");
-        let kind = if !xml.all_local("pieChart").is_empty() {
-            2
-        } else if !xml.all_local("doughnutChart").is_empty() {
-            5
-        } else if !xml.all_local("lineChart").is_empty() {
-            1
-        } else if !xml.all_local("areaChart").is_empty() {
-            4
-        } else if let Some(b) = bar.first() {
-            if b.all_local("barDir").first().and_then(|d| d.attr_local("val")) == Some("bar") { 3 } else { 0 }
-        } else {
-            continue;
-        };
-        let sers = xml.all_local("ser");
-        let f_of = |s: &Node, tag: &str| s.all_local(tag).first().and_then(|n| n.all_local("f").first().map(|f| f.text.clone()));
-        let vals: Vec<(u32, u32, u32)> = sers.iter().filter_map(|s| f_of(s, "val").and_then(|f| range_of(&f))).collect();
-        let Some(first) = vals.first().copied() else { continue };
-        let cat = sers.first().and_then(|s| f_of(s, "cat")).and_then(|f| range_of(&f));
-        let header = sers.first().and_then(|s| s.all_local("tx").first().map(|t| !t.all_local("f").is_empty())).unwrap_or(false);
-        sh.charts.push(ChartSpec {
-            kind,
-            r1: if header { first.1.saturating_sub(1) } else { first.1 },
-            c1: cat.map(|c| c.0).unwrap_or(first.0),
-            r2: first.2,
-            c2: vals.last().map(|v| v.0).unwrap_or(first.0),
-            header,
-            title: xml.all_local("title").first().and_then(|t| t.all_local("t").first().map(|t| t.text.clone())).unwrap_or_default(),
-        });
+    for anchor in &drawing.children {
+        for ch in anchor.all_local("chart") {
+            let Some(path) = ch.attr_local("id").and_then(|id| drels.get(id)) else { continue };
+            let Some(place) = anchor_place(anchor, None, sh) else { continue };
+            let (Some(xml), Some(bytes)) = (pkg.xml(path), pkg.get(path)) else { continue };
+            match crate::charts::read(&bytes, &xml, &sh.name, theme, place) {
+                Some(Ok(c)) => sh.charts.push(c),
+                Some(Err(k)) => sh.kept_charts.push(k),
+                None => {}
+            }
+        }
     }
 }
 
 /// Column width in EMU (Excel's default column is 8.43 characters, about 64 px).
-fn col_emu(sh: &Sheet, c: u32) -> i64 {
-    let chars = sh.col_width(c).unwrap_or(8.43);
+pub(crate) fn col_emu(sh: &Sheet, c: u32) -> i64 {
+    let chars = sh.col_width(c).or(sh.usual_col).unwrap_or(8.43);
     ((chars * 7.0 + 5.0).round() as i64) * 9525
 }
 
 /// Row height in EMU (the default row is 15 pt).
-fn row_emu(sh: &Sheet, r: u32) -> i64 {
-    (sh.row_heights.get(&r).copied().unwrap_or(15.0) * 12700.0) as i64
+pub(crate) fn row_emu(sh: &Sheet, r: u32) -> i64 {
+    (sh.row_heights.get(&r).copied().or(sh.usual_row).unwrap_or(15.0) * 12700.0) as i64
 }
 
 /// (col, colOff, row, rowOff) of an anchor's `from` or `to` element.
 fn anchor_cell(n: &Node) -> (u32, i64, u32, i64) {
     let num = |tag: &str| n.all_local(tag).first().map(|v| v.text.trim().to_string()).unwrap_or_default();
     (num("col").parse().unwrap_or(0), num("colOff").parse().unwrap_or(0), num("row").parse().unwrap_or(0), num("rowOff").parse().unwrap_or(0))
+}
+
+/// The cell at a distance from the corner of the sheet, and the rest: (column, dx, row, dy).
+pub(crate) fn walk_to(sh: &Sheet, x: i64, y: i64) -> (u32, i64, u32, i64) {
+    let (mut c, mut rx) = (0u32, x);
+    while c < 16384 && rx >= col_emu(sh, c) {
+        rx -= col_emu(sh, c);
+        c += 1;
+    }
+    let (mut r, mut ry) = (0u32, y);
+    while r < 1_048_576 && ry >= row_emu(sh, r) {
+        ry -= row_emu(sh, r);
+        r += 1;
+    }
+    (c, rx, r, ry)
+}
+
+/// Where an anchor puts its object. `xfrm`: the size that the object itself has.
+fn anchor_place(anchor: &Node, xfrm: Option<&Node>, sh: &Sheet) -> Option<Place> {
+    let local = |n: &Node| n.name.rsplit(':').next().unwrap_or("").to_string();
+    let kind = local(anchor);
+    if !matches!(kind.as_str(), "oneCellAnchor" | "twoCellAnchor" | "absoluteAnchor") {
+        return None;
+    }
+    let ext_node = anchor.children.iter().find(|c| local(c) == "ext");
+    let size = |n: Option<&Node>| n.map(|e| (e.attr("cx").and_then(|v| v.parse().ok()).unwrap_or(0i64), e.attr("cy").and_then(|v| v.parse().ok()).unwrap_or(0i64)));
+    let xfrm = size(xfrm).filter(|s| s.0 > 0 && s.1 > 0);
+    let from = anchor.children.iter().find(|c| local(c) == "from").map(anchor_cell);
+    let (col, dx, row, dy) = match (kind.as_str(), from) {
+        ("absoluteAnchor", _) | (_, None) => {
+            let pos = anchor.children.iter().find(|c| local(c) == "pos");
+            let x: i64 = pos.and_then(|p| p.attr("x")).and_then(|v| v.parse().ok()).unwrap_or(0);
+            let y: i64 = pos.and_then(|p| p.attr("y")).and_then(|v| v.parse().ok()).unwrap_or(0);
+            walk_to(sh, x, y)
+        }
+        (_, Some(f)) => f,
+    };
+    let (cx, cy) = match kind.as_str() {
+        "twoCellAnchor" => {
+            let to = anchor.children.iter().find(|c| local(c) == "to").map(anchor_cell);
+            match (to, xfrm) {
+                (Some((c2, dx2, r2, dy2)), _) if c2 >= col && r2 >= row => {
+                    let w: i64 = (col..c2.min(16_384)).map(|c| col_emu(sh, c)).sum::<i64>() - dx + dx2;
+                    let h: i64 = (row..r2.min(1_048_576)).map(|r| row_emu(sh, r)).sum::<i64>() - dy + dy2;
+                    (w.max(1), h.max(1))
+                }
+                (_, Some(x)) => x,
+                _ => return None,
+            }
+        }
+        _ => match size(ext_node).filter(|s| s.0 > 0 && s.1 > 0).or(xfrm) {
+            Some(s) => s,
+            None => return None,
+        },
+    };
+    Some(Place { row, col, dx, dy, cx, cy })
 }
 
 /// Reads the pictures of a sheet's drawing (one-cell, two-cell and absolute anchors). Charts are read by `read_charts`.
@@ -1044,56 +1086,13 @@ fn read_pictures(pkg: &mut Pkg, sheet_path: &str, sh: &mut Sheet) {
     let drels = rels_of(pkg, &draw_path);
     let local = |n: &Node| n.name.rsplit(':').next().unwrap_or("").to_string();
     for anchor in &drawing.children {
-        let kind = local(anchor);
-        if !matches!(kind.as_str(), "oneCellAnchor" | "twoCellAnchor" | "absoluteAnchor") {
-            continue;
-        }
         let Some(pic) = anchor.children.iter().find(|c| local(c) == "pic") else { continue };
         let Some(path) = pic.all_local("blip").first().and_then(|b| b.attr_local("embed")).and_then(|id| drels.get(id)).cloned() else { continue };
         let Some(data) = pkg.get(&path) else { continue };
         let ext = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
-        let ext_node = anchor.children.iter().find(|c| local(c) == "ext");
-        let size = |n: Option<&Node>| n.map(|e| (e.attr("cx").and_then(|v| v.parse().ok()).unwrap_or(0i64), e.attr("cy").and_then(|v| v.parse().ok()).unwrap_or(0i64)));
-        let xfrm = pic.all_local("xfrm").first().and_then(|x| x.all_local("ext").first().copied()).and_then(|e| size(Some(e))).filter(|s| s.0 > 0 && s.1 > 0);
-        let from = anchor.children.iter().find(|c| local(c) == "from").map(anchor_cell);
-        let (col, dx, row, dy) = match (kind.as_str(), from) {
-            ("absoluteAnchor", _) | (_, None) => {
-                let pos = anchor.children.iter().find(|c| local(c) == "pos");
-                let x: i64 = pos.and_then(|p| p.attr("x")).and_then(|v| v.parse().ok()).unwrap_or(0);
-                let y: i64 = pos.and_then(|p| p.attr("y")).and_then(|v| v.parse().ok()).unwrap_or(0);
-                let (mut c, mut rx) = (0u32, x);
-                while c < 16384 && rx >= col_emu(sh, c) {
-                    rx -= col_emu(sh, c);
-                    c += 1;
-                }
-                let (mut r, mut ry) = (0u32, y);
-                while r < 1_048_576 && ry >= row_emu(sh, r) {
-                    ry -= row_emu(sh, r);
-                    r += 1;
-                }
-                (c, rx, r, ry)
-            }
-            (_, Some(f)) => f,
-        };
-        let (cx, cy) = match kind.as_str() {
-            "twoCellAnchor" => {
-                let to = anchor.children.iter().find(|c| local(c) == "to").map(anchor_cell);
-                match (to, xfrm) {
-                    (Some((c2, dx2, r2, dy2)), _) if c2 >= col && r2 >= row => {
-                        let w: i64 = (col..c2).map(|c| col_emu(sh, c)).sum::<i64>() - dx + dx2;
-                        let h: i64 = (row..r2).map(|r| row_emu(sh, r)).sum::<i64>() - dy + dy2;
-                        (w.max(1), h.max(1))
-                    }
-                    (_, Some(x)) => x,
-                    _ => continue,
-                }
-            }
-            _ => match size(ext_node).filter(|s| s.0 > 0 && s.1 > 0).or(xfrm) {
-                Some(s) => s,
-                None => continue,
-            },
-        };
-        sh.pictures.push(SheetPic { row, col, dx, dy, cx, cy, data, ext });
+        let xfrm = pic.all_local("xfrm").first().and_then(|x| x.all_local("ext").first().copied()).cloned();
+        let Some(p) = anchor_place(anchor, xfrm.as_ref(), sh) else { continue };
+        sh.pictures.push(SheetPic { row: p.row, col: p.col, dx: p.dx, dy: p.dy, cx: p.cx, cy: p.cy, data, ext });
     }
 }
 
@@ -1273,6 +1272,20 @@ fn range_ref(sheet: &str, c: u32, r1: u32, r2: u32) -> String {
 
 /// DrawingML chart part: formulas refer to the cells, so Excel and LibreOffice draw it from the sheet data.
 pub fn chart_xml(sheet_name: &str, spec: &ChartSpec) -> String {
+    chart_part(sheet_name, spec, None)
+}
+
+/// The same, with the values that the cells have now (`book`: all sheets, and the one of the chart), for programs that do not
+/// calculate.
+fn chart_part(sheet_name: &str, spec: &ChartSpec, book: Option<(&[Sheet], usize)>) -> String {
+    let stored = |at: [u32; 4], number: bool| book.map(|(s, i)| crate::charts::stored(s, i, at, number)).unwrap_or_default();
+    // Colours are written: a file has no theme here, and some programs then draw nothing.
+    let color = |k: usize| {
+        const USUAL: [u32; 6] = [0x44_72C4, 0xED_7D31, 0xA5_A5A5, 0xFF_C000, 0x5B_9BD5, 0x70_AD47];
+        let c = spec.colors.get(k).copied().filter(|c| *c != 0).unwrap_or(USUAL[k % USUAL.len()]);
+        format!("<a:solidFill><a:srgbClr val=\"{:06X}\"/></a:solidFill>", c & 0xFF_FFFF)
+    };
+    let round = spec.kind == 2 || spec.kind == 5;
     let first = spec.r1 + u32::from(spec.header);
     let multi = spec.c2 > spec.c1;
     let ser_cols: Vec<u32> = if multi { (spec.c1 + 1..=spec.c2).collect() } else { vec![spec.c1] };
@@ -1280,33 +1293,44 @@ pub fn chart_xml(sheet_name: &str, spec: &ChartSpec) -> String {
     for (k, &c) in ser_cols.iter().enumerate() {
         ser += &format!("<c:ser><c:idx val=\"{k}\"/><c:order val=\"{k}\"/>");
         if spec.header {
-            ser += &format!("<c:tx><c:strRef><c:f>{}</c:f></c:strRef></c:tx>", esc(&format!("{}!{}", quote_sheet(sheet_name), abs_ref(spec.r1, c))));
+            ser += &format!("<c:tx><c:strRef><c:f>{}</c:f>{}</c:strRef></c:tx>", esc(&format!("{}!{}", quote_sheet(sheet_name), abs_ref(spec.r1, c))), stored([spec.r1, c, spec.r1, c], false));
         } else {
             ser += &format!("<c:tx><c:v>Series {}</c:v></c:tx>", k + 1);
         }
-        if multi {
-            ser += &format!("<c:cat><c:strRef><c:f>{}</c:f></c:strRef></c:cat>", esc(&range_ref(sheet_name, spec.c1, first, spec.r2)));
+        if round {
+            for p in 0..spec.r2.saturating_sub(first).min(199) as usize + 1 {
+                ser += &format!("<c:dPt><c:idx val=\"{p}\"/><c:bubble3D val=\"0\"/><c:spPr>{}<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill></a:ln></c:spPr></c:dPt>", color(p));
+            }
+        } else if spec.kind == 1 {
+            ser += &format!("<c:spPr><a:ln w=\"28575\" cap=\"rnd\">{}<a:round/></a:ln></c:spPr><c:marker><c:symbol val=\"none\"/></c:marker>", color(k));
+        } else {
+            ser += &format!("<c:spPr>{}</c:spPr>{}", color(k), if spec.kind == 4 { "" } else { "<c:invertIfNegative val=\"0\"/>" });
         }
-        ser += &format!("<c:val><c:numRef><c:f>{}</c:f></c:numRef></c:val></c:ser>", esc(&range_ref(sheet_name, c, first, spec.r2)));
-        if spec.kind == 2 || spec.kind == 5 {
+        if multi {
+            ser += &format!("<c:cat><c:strRef><c:f>{}</c:f>{}</c:strRef></c:cat>", esc(&range_ref(sheet_name, spec.c1, first, spec.r2)), stored([first, spec.c1, spec.r2.max(first), spec.c1], false));
+        }
+        ser += &format!("<c:val><c:numRef><c:f>{}</c:f>{}</c:numRef></c:val>{}</c:ser>", esc(&range_ref(sheet_name, c, first, spec.r2)), stored([first, c, spec.r2.max(first), c], true), if spec.kind == 1 { "<c:smooth val=\"0\"/>" } else { "" });
+        if round {
             break; // a pie or doughnut shows one series
         }
     }
     let axes = "<c:axId val=\"111\"/><c:axId val=\"222\"/>";
+    let group = |usual: &'static str| match spec.stack { 1 => "stacked", 2 => "percentStacked", _ => usual };
+    let bars = format!("<c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{ser}<c:gapWidth val=\"60\"/>{}{axes}", group("clustered"), if spec.stack > 0 { "<c:overlap val=\"100\"/>" } else { "" });
     let plot = match spec.kind {
         1 => format!("<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{ser}<c:marker val=\"1\"/>{axes}</c:lineChart>"),
         2 => format!("<c:pieChart><c:varyColors val=\"1\"/>{ser}<c:firstSliceAng val=\"0\"/></c:pieChart>"),
-        3 => format!("<c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{ser}{axes}</c:barChart>"),
-        4 => format!("<c:areaChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{ser}{axes}</c:areaChart>"),
+        3 => format!("<c:barChart><c:barDir val=\"bar\"/>{bars}</c:barChart>"),
+        4 => format!("<c:areaChart><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{ser}{axes}</c:areaChart>", group("standard")),
         5 => format!("<c:doughnutChart><c:varyColors val=\"1\"/>{ser}<c:firstSliceAng val=\"0\"/><c:holeSize val=\"50\"/></c:doughnutChart>"),
-        _ => format!("<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{ser}{axes}</c:barChart>"),
+        _ => format!("<c:barChart><c:barDir val=\"col\"/>{bars}</c:barChart>"),
     };
-    let ax = if spec.kind == 2 || spec.kind == 5 {
+    let ax = if round {
         String::new()
     } else {
         // A horizontal bar chart has its categories on the left and its values along the bottom.
         let (cat_pos, val_pos) = if spec.kind == 3 { ("l", "b") } else { ("b", "l") };
-        format!("<c:catAx><c:axId val=\"111\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{cat_pos}\"/><c:crossAx val=\"222\"/></c:catAx><c:valAx><c:axId val=\"222\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{val_pos}\"/><c:crossAx val=\"111\"/></c:valAx>")
+        format!("<c:catAx><c:axId val=\"111\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{cat_pos}\"/><c:crossAx val=\"222\"/></c:catAx><c:valAx><c:axId val=\"222\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{val_pos}\"/><c:majorGridlines><c:spPr><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"D9D9D9\"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:crossAx val=\"111\"/></c:valAx>")
     };
     let title = if spec.title.is_empty() {
         "<c:autoTitleDeleted val=\"1\"/>".to_string()
@@ -1316,13 +1340,21 @@ pub fn chart_xml(sheet_name: &str, spec: &ChartSpec) -> String {
     format!("{HDR}<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"{NS_R}\"><c:chart>{title}<c:plotArea><c:layout/>{plot}{ax}</c:plotArea><c:legend><c:legendPos val=\"b\"/></c:legend><c:plotVisOnly val=\"1\"/></c:chart></c:chartSpace>")
 }
 
-fn drawing_xml(count: usize, first_row: u32, col: u32, pics: &[SheetPic]) -> String {
+fn drawing_xml(places: &[Option<Place>], first_row: u32, col: u32, pics: &[SheetPic]) -> String {
     let mut s = format!("{HDR}<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"{NS_R}\">");
-    for k in 0..count as u32 {
+    let count = places.len();
+    for (k, place) in places.iter().enumerate() {
+        let k = k as u32;
         let r0 = first_row + k * 17;
-        s += &format!("<xdr:twoCellAnchor><xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{r0}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>", col + 8, r0 + 16);
+        let end = if let Some(p) = place {
+            s += &format!("<xdr:oneCellAnchor><xdr:from><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:from><xdr:ext cx=\"{}\" cy=\"{}\"/>", p.col, p.dx, p.row, p.dy, p.cx, p.cy);
+            "oneCellAnchor"
+        } else {
+            s += &format!("<xdr:twoCellAnchor><xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{r0}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>", col + 8, r0 + 16);
+            "twoCellAnchor"
+        };
         s += &format!("<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm>", k + 2, k + 1);
-        s += &format!("<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart r:id=\"rId{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>", k + 1);
+        s += &format!("<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart r:id=\"rId{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:{end}>", k + 1);
     }
     // Pictures come after the charts; their relationship ids follow the charts' ids.
     for (k, p) in pics.iter().enumerate() {
@@ -1369,8 +1401,9 @@ fn worksheet_xml(
     let mut sb = format!(
         "{HDR}<worksheet xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_R}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:x14ac=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac\" mc:Ignorable=\"x14ac\">"
     );
-    if s.tab_color != 0 {
-        sb += &format!("<sheetPr><tabColor rgb=\"{:08X}\"/></sheetPr>", s.tab_color);
+    if s.tab_color != 0 || s.print.fit {
+        let color = if s.tab_color != 0 { format!("<tabColor rgb=\"{:08X}\"/>", s.tab_color) } else { String::new() };
+        sb += &format!("<sheetPr>{color}{}</sheetPr>", if s.print.fit { "<pageSetUpPr fitToPage=\"1\"/>" } else { "" });
     }
     if s.freeze_rows > 0 || s.freeze_cols > 0 || s.hide_gridlines {
         let (fr, fc) = (s.freeze_rows, s.freeze_cols);
@@ -1386,6 +1419,13 @@ fn worksheet_xml(
         }
         sb += "</sheetView></sheetViews>";
     }
+    // Without the usual height, some programs take a lower one.
+    sb += &format!(
+        "<sheetFormatPr{} defaultRowHeight=\"{}\"{}/>",
+        s.usual_col.map(|w| format!(" defaultColWidth=\"{w}\"")).unwrap_or_default(),
+        s.usual_row.unwrap_or(15.0),
+        if s.usual_row.is_some() { " customHeight=\"1\"" } else { "" }
+    );
     // Columns: widths, hidden and outline columns, plus collapsed summary columns.
     let collapsed_cols = collapsed_after(&s.col_outline, &s.hidden_cols);
     let mut col_keys: std::collections::BTreeSet<u32> = s.col_width_entries().iter().map(|e| e.0).collect();
@@ -1631,6 +1671,7 @@ fn worksheet_xml(
         }
         sb += "</dataValidations>";
     }
+    sb += &s.print.xml;
     if let Some(id) = drawing_id {
         sb += &format!("<drawing r:id=\"{id}\"/>");
     }
@@ -1725,7 +1766,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     let mut chart_no: HashMap<(usize, usize), usize> = HashMap::new();
     let mut cn = 0;
     for (si, s) in wb.sheets.iter().enumerate() {
-        for k in 0..s.charts.len() {
+        for k in 0..s.chart_count() {
             cn += 1;
             chart_no.insert((si, k), cn);
         }
@@ -1738,7 +1779,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     }
     types += &ct("/xl/styles.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
     for (si, s) in wb.sheets.iter().enumerate() {
-        if !s.charts.is_empty() || !s.pictures.is_empty() {
+        if s.chart_count() > 0 || !s.pictures.is_empty() {
             types += &ct(&format!("/xl/drawings/drawing{}.xml", si + 1), "application/vnd.openxmlformats-officedocument.drawing+xml");
         }
         if !s.comments.is_empty() {
@@ -1787,6 +1828,11 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
                 esc(&quote_sheet(&sheet_title(&s.name))), col_name(f.c1), f.row + 1, col_name(f.c2), last + 1);
         }
     }
+    for (i, s) in wb.sheets.iter().enumerate() {
+        for (name, f) in s.print.names.iter().filter(|n| !n.1.contains('#')) {
+            names += &format!("<definedName name=\"{}\" localSheetId=\"{i}\">{}</definedName>", esc(name), esc(f));
+        }
+    }
     let names = if names.is_empty() { names } else { format!("<definedNames>{names}</definedNames>") };
     put("xl/workbook.xml", &(book + "</sheets>" + &names + "<calcPr fullCalcOnLoad=\"1\"/></workbook>"))?;
     let mut brels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
@@ -1822,7 +1868,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     put("xl/styles.xml", &format!("{HDR}{}", styles_xml(&xfs, &fills, &dxfs)))?;
     for (si, s) in wb.sheets.iter().enumerate() {
         let max_c = s.cols().max(s.fmt_entries().iter().map(|e| e.1 + 1).max().unwrap_or(0));
-        let has_drawing = !s.charts.is_empty() || !s.pictures.is_empty();
+        let has_drawing = s.chart_count() > 0 || !s.pictures.is_empty();
         let drawing_id = if has_drawing { Some("rId1") } else { None };
         let legacy_id = if s.comments.is_empty() { None } else { Some("rId3") };
         put(
@@ -1845,17 +1891,26 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
             put(&format!("xl/drawings/vmlDrawing{}.vml", si + 1), &vml_xml(s))?;
         }
         if has_drawing {
-            put(&format!("xl/drawings/drawing{}.xml", si + 1), &drawing_xml(s.charts.len(), 1, max_c + 1, &s.pictures))?;
+            let places: Vec<Option<Place>> = s.charts.iter().map(|c| c.place).chain(s.kept_charts.iter().map(|k| Some(k.place))).collect();
+            put(&format!("xl/drawings/drawing{}.xml", si + 1), &drawing_xml(&places, 1, max_c + 1, &s.pictures))?;
             let mut drels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
-            for k in 0..s.charts.len() {
+            for k in 0..s.chart_count() {
                 drels += &format!("<Relationship Id=\"rId{}\" Type=\"{NS_R}/chart\" Target=\"../charts/chart{}.xml\"/>", k + 1, chart_no[&(si, k)]);
             }
             for (k, p) in s.pictures.iter().enumerate() {
-                drels += &format!("<Relationship Id=\"rId{}\" Type=\"{NS_R}/image\" Target=\"../media/s{}p{}.{}\"/>", s.charts.len() + k + 1, si + 1, k + 1, pic_ext(&p.ext));
+                drels += &format!("<Relationship Id=\"rId{}\" Type=\"{NS_R}/image\" Target=\"../media/s{}p{}.{}\"/>", s.chart_count() + k + 1, si + 1, k + 1, pic_ext(&p.ext));
             }
             put(&format!("xl/drawings/_rels/drawing{}.xml.rels", si + 1), &(drels + "</Relationships>"))?;
+            let same_name = sheet_title(&s.name) == s.name;
             for (k, spec) in s.charts.iter().enumerate() {
-                put(&format!("xl/charts/chart{}.xml", chart_no[&(si, k)]), &chart_xml(&sheet_title(&s.name), spec))?;
+                let xml = match spec.own_part().filter(|_| same_name) {
+                    Some(p) => crate::charts::fresh(&p.xml, &wb.sheets, si),
+                    None => chart_part(&sheet_title(&s.name), spec, Some((&wb.sheets, si))),
+                };
+                put(&format!("xl/charts/chart{}.xml", chart_no[&(si, k)]), &xml)?;
+            }
+            for (k, c) in s.kept_charts.iter().enumerate() {
+                put(&format!("xl/charts/chart{}.xml", chart_no[&(si, s.charts.len() + k)]), &crate::charts::fresh(&c.xml, &wb.sheets, si))?;
             }
         }
     }

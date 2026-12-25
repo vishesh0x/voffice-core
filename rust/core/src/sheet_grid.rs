@@ -5,12 +5,12 @@
 
 use crate::core_more::cond_meets;
 use crate::sheet_analysis as an;
-use crate::{Book, CellFmt, CondRule, Sheet, SheetPic, Value};
+use crate::{Book, CellFmt, CondRule, Place, Sheet, SheetPic, Value};
 use std::collections::HashMap;
 
 pub const ROWS: u32 = 1_048_576;
 pub const COLS: u32 = 16_384;
-const COL_W: f64 = 72.0;
+const COL_W: f64 = 64.0;
 const ROW_H: f64 = 20.0;
 
 /// The sizes of the rows or columns: a default, and the ones that differ.
@@ -114,7 +114,8 @@ impl Grid {
     pub fn of(s: &Sheet, measure: Measure) -> Grid {
         let mut cw: HashMap<u32, f64> = s.col_width_entries().into_iter().map(|(c, w)| (c, col_px(w))).collect();
         s.hidden_cols.iter().for_each(|c| _ = cw.insert(*c, 0.0));
-        let cols = Axis::new(COL_W, COLS, cw);
+        let cols = Axis::new(s.usual_col.map_or(COL_W, col_px), COLS, cw);
+        let row_h = s.usual_row.map_or(ROW_H, |h| f64::from(h) * 4.0 / 3.0);
         let mut rh: HashMap<u32, f64> = s.row_heights.iter().map(|(r, h)| (*r, f64::from(*h) * 4.0 / 3.0)).collect();
         // Rows without a height of their own grow with their text, as in Excel.
         let mut need: HashMap<u32, f64> = HashMap::new();
@@ -133,12 +134,12 @@ impl Grid {
             let e = need.entry(r).or_insert(0.0);
             *e = e.max(h);
         }
-        rh.extend(need.into_iter().filter(|(_, h)| *h > ROW_H).map(|(r, h)| (r, h.min(546.0))));
+        rh.extend(need.into_iter().filter(|(_, h)| *h > row_h).map(|(r, h)| (r, h.min(546.0))));
         s.hidden_rows.iter().for_each(|r| _ = rh.insert(*r, 0.0));
         if let Some(f) = &s.filter {
             (f.row + 1..s.rows()).filter(|r| !s.row_visible(*r)).for_each(|r| _ = rh.insert(r, 0.0));
         }
-        Grid { cols, rows: Axis::new(ROW_H, ROWS, rh) }
+        Grid { cols, rows: Axis::new(row_h, ROWS, rh) }
     }
 }
 
@@ -205,8 +206,43 @@ pub fn picture_box(g: &Grid, p: &SheetPic) -> (f64, f64, f64, f64) {
     (g.cols.pos(p.col) + px(p.dx), g.rows.pos(p.row) + px(p.dy), px(p.cx).max(1.0), px(p.cy).max(1.0))
 }
 
-/// Where chart `k` floats. The core keeps no place for a chart, so it is on the right of its cells, and the next ones under it.
+/// Where an object is on the sheet: (x, y, width, height).
+pub fn place_box(g: &Grid, p: &Place) -> (f64, f64, f64, f64) {
+    let px = |emu: i64| emu as f64 / 9525.0;
+    (g.cols.pos(p.col) + px(p.dx), g.rows.pos(p.row) + px(p.dy), px(p.cx).max(1.0), px(p.cy).max(1.0))
+}
+
+/// The place that has this box.
+pub fn box_place(g: &Grid, (x, y, w, h): (f64, f64, f64, f64)) -> Place {
+    let emu = |v: f64| (v * 9525.0).round() as i64;
+    let (x, y) = (x.max(0.0), y.max(0.0));
+    let (row, col) = (g.rows.at(y), g.cols.at(x));
+    Place { row, col, dx: emu(x - g.cols.pos(col)), dy: emu(y - g.rows.pos(row)), cx: emu(w), cy: emu(h) }
+}
+
+/// Where chart `k` floats (see [`Sheet::chart_count`]). A chart without a place is on the right of the cells, and the next ones
+/// under it.
 pub fn chart_box(g: &Grid, s: &Sheet, k: usize) -> (f64, f64, f64, f64) {
+    let place = s.charts.get(k).map_or_else(|| s.kept_charts.get(k.wrapping_sub(s.charts.len())).map(|c| c.place), |c| c.place);
+    if let Some(p) = place {
+        return place_box(g, &p);
+    }
+    usual_box(g, s, k)
+}
+
+/// Where a new chart goes: on the right of the cells, under the charts that are there.
+pub fn new_chart_box(g: &Grid, s: &Sheet) -> (f64, f64, f64, f64) {
+    let mut b = usual_box(g, s, 0);
+    for k in 0..s.chart_count() {
+        let o = chart_box(g, s, k);
+        if o.0 < b.0 + b.2 && b.0 < o.0 + o.2 {
+            b.1 = b.1.max(o.1 + o.3 + 20.0);
+        }
+    }
+    b
+}
+
+fn usual_box(g: &Grid, s: &Sheet, k: usize) -> (f64, f64, f64, f64) {
     let (w, h) = (460.0, 280.0);
     let right = s.cols().min(COLS - 1);
     (g.cols.pos(right) + g.cols.default, 20.0 + k as f64 * (h + 20.0), w, h)
@@ -365,7 +401,7 @@ pub struct Paper {
 /// How many rows and columns have something on them. Pictures and charts count too.
 pub fn extent(s: &Sheet, g: &Grid) -> (u32, u32) {
     let (mut rows, mut cols) = (s.rows().max(1), s.cols().max(1));
-    for b in s.pictures.iter().map(|p| picture_box(g, p)).chain((0..s.charts.len()).map(|k| chart_box(g, s, k))) {
+    for b in s.pictures.iter().map(|p| picture_box(g, p)).chain((0..s.chart_count()).map(|k| chart_box(g, s, k))) {
         rows = rows.max(g.rows.at(b.1 + b.3) + 1);
         cols = cols.max(g.cols.at(b.0 + b.2) + 1);
     }
@@ -379,7 +415,7 @@ pub fn paper(book: &Book, sheets: &[usize], portrait: (f64, f64), landscape: (f6
     let made: Vec<(usize, Grid, u32, u32)> = sheets
         .iter()
         .filter_map(|&i| book.sheets.get(i).map(|s| (i, s)))
-        .filter(|(_, s)| s.rows() > 0 || !s.charts.is_empty() || !s.pictures.is_empty())
+        .filter(|(_, s)| s.rows() > 0 || s.chart_count() > 0 || !s.pictures.is_empty())
         .map(|(i, s)| {
             let g = Grid::of(s, &mut *measure);
             let (r, c) = extent(s, &g);

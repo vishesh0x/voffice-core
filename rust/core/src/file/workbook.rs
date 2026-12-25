@@ -60,7 +60,7 @@ impl Workbook {
         s.charts = t
             .charts
             .iter()
-            .map(|c| ChartSpec { kind: c.chart_type as u8, r1: c.r1 as u32, c1: c.c1 as u32, r2: c.r2 as u32, c2: c.c2 as u32, header: c.header, title: c.title.clone() })
+            .map(|c| ChartSpec { kind: c.chart_type as u8, r1: c.r1 as u32, c1: c.c1 as u32, r2: c.r2 as u32, c2: c.c2 as u32, header: c.header, title: c.title.clone(), ..Default::default() })
             .collect();
         Workbook::from_sheets(vec![s])
     }
@@ -111,6 +111,8 @@ impl Workbook {
         let Some(s) = self.book.sheets.get(i) else { return };
         let mut copy = s.clone();
         copy.name = core_more::duplicate_sheet_name(&s.name, &names);
+        let (old, new) = (s.name.clone(), copy.name.clone());
+        copy.charts_rename(&old, &new);
         self.book.sheets.insert(i + 1, copy);
         self.current = i + 1;
         self.book.changed();
@@ -156,6 +158,7 @@ impl Workbook {
         }
         let old = std::mem::replace(&mut self.book.sheets[i].name, name.to_string());
         for s in &mut self.book.sheets {
+            s.charts_rename(&old, name);
             for (r, c, raw) in s.entries() {
                 if raw.starts_with('=') {
                     let new = refs::rename_sheet_refs(&raw, &old, name);

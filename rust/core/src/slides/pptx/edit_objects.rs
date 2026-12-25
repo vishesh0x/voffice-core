@@ -173,10 +173,16 @@ impl PptxDoc {
         let xml_text = format!(
             "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Voffice shape {id}\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}\
              <a:prstGeom prst=\"{}\"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val=\"{}\"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>\
-             <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang=\"en-US\"/></a:p></p:txBody></p:sp>",
+             <p:txBody><a:bodyPr/>{}<a:p><a:endParaRPr lang=\"en-US\"/></a:p></p:txBody></p:sp>",
             xfrm_xml(((self.w_e - cx) / 2.0) as i64, ((self.h_e - cy) / 2.0) as i64, cx as i64, cy as i64),
             esc(kind),
-            hex(color)
+            hex(color),
+            // The text of a dark shape is white, as in PowerPoint.
+            if theme::white_on(color as u32) {
+                "<a:lstStyle><a:lvl1pPr><a:defRPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>"
+            } else {
+                "<a:lstStyle/>"
+            }
         );
         self.add_xml(slide, &xml_text)
     }

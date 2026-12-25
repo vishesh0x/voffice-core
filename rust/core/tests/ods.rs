@@ -284,7 +284,7 @@ fn every_chart_kind_round_trips_in_xlsx() {
         s.set(r as u32, 1, b);
     }
     for kind in 0..=5u8 {
-        s.charts.push(documents_core::ChartSpec { kind, r1: 0, c1: 0, r2: 3, c2: 1, header: true, title: format!("K{kind}") });
+        s.charts.push(documents_core::ChartSpec { kind, r1: 0, c1: 0, r2: 3, c2: 1, header: true, title: format!("K{kind}"), ..Default::default() });
     }
     let back = documents_core::xlsx::read(&documents_core::xlsx::write(&wb).unwrap()).unwrap();
     assert_eq!(back.sheets[0].charts.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5]);
@@ -300,12 +300,12 @@ fn charts_round_trip_in_ods() {
         s.set(r as u32, 2, c);
     }
     for kind in 0..=5u8 {
-        s.charts.push(documents_core::ChartSpec { kind, r1: 0, c1: 0, r2: 3, c2: if kind == 2 || kind == 5 { 1 } else { 2 }, header: true, title: format!("K{kind}") });
+        s.charts.push(documents_core::ChartSpec { kind, r1: 0, c1: 0, r2: 3, c2: if kind == 2 || kind == 5 { 1 } else { 2 }, header: true, title: format!("K{kind}"), ..Default::default() });
     }
     let bytes = ods::write(&wb).unwrap();
     std::fs::write(std::env::temp_dir().join("voffice-ods-charts.ods"), &bytes).unwrap();
     let back = ods::read(&bytes).unwrap();
-    assert_eq!(back.sheets[0].charts, wb.sheets[0].charts);
+    assert_eq!(bare(&back.sheets[0].charts), bare(&wb.sheets[0].charts));
 }
 
 #[test]
@@ -397,4 +397,9 @@ fn huge_digit_counts_are_capped() {
         assert!(text.len() < 200, "format of column {c} is {} bytes long", text.len());
         assert!(sh.display(0, c).len() < 200);
     }
+}
+
+/// The charts without their places, and without what the file says about them.
+fn bare(l: &[documents_core::ChartSpec]) -> Vec<documents_core::ChartSpec> {
+    l.iter().map(|c| documents_core::ChartSpec { place: None, colors: Vec::new(), part: None, ..c.clone() }).collect()
 }

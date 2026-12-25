@@ -172,8 +172,10 @@ impl OdpDoc {
         let id = self.next_id();
         let (w, h) = (self.page_w * 0.3, self.page_h * 0.3);
         self.add_style(&format!(
-            "<style:style style:name=\"DocShape{id}\" style:family=\"graphic\"><style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"{}\" draw:stroke=\"none\"/></style:style>",
-            hex(color)
+            "<style:style style:name=\"DocShape{id}\" style:family=\"graphic\"><style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"{}\" draw:stroke=\"none\"/>{}</style:style>",
+            hex(color),
+            // The text of a dark shape is white.
+            if crate::slides::theme::white_on(color as u32) { "<style:text-properties fo:color=\"#FFFFFF\"/>" } else { "" }
         ));
         let xml = format!(
             "<draw:custom-shape draw:name=\"Voffice shape {id}\" draw:style-name=\"DocShape{id}\" draw:layer=\"layout\" svg:width=\"{}\" svg:height=\"{}\" svg:x=\"{}\" svg:y=\"{}\">{}</draw:custom-shape>",

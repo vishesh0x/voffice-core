@@ -342,6 +342,13 @@ pub fn adjust(color: u32, lum_mod: Option<i32>, lum_off: Option<i32>, tint: Opti
     c
 }
 
+/// White when a text is easier to read in white than in black on this colour.
+pub fn white_on(color: u32) -> bool {
+    let ch = |sh: u32| to_linear((color >> sh) & 255);
+    // At 0.3 the contrast with white is 3 to 1, the least for large text.
+    0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0) < 0.3
+}
+
 /// The colour picker grid: 6 rows of 10, row by row. Columns are lt1, dk1, lt2, dk2, accent1..6; row 0 is the
 /// theme colour, rows 1-3 lighter and rows 4-5 darker variants like PowerPoint's picker (80/60/40% lighter,
 /// 25/50% darker; black, white, very dark and very light colours get the other percentages PowerPoint uses).
@@ -514,6 +521,13 @@ mod tests {
         let t = adjust(a1, None, None, Some(50_000), None, None);
         assert!(to_hsl(t).2 > to_hsl(a1).2);
         assert_eq!(adjust(a1, None, None, None, None, None), a1);
+    }
+
+    #[test]
+    fn text_on_a_colour_can_be_read() {
+        for (c, white) in [(0xFF4472C4, true), (0xFFC4421A, true), (0xFF000000, true), (0xFFFFFFFF, false), (0xFFFFC000, false), (0xFFD9EAD3, false)] {
+            assert_eq!(white_on(c), white, "{c:08X}");
+        }
     }
 
     #[test]

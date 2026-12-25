@@ -627,6 +627,17 @@ fn keep_ooxml_package_parts(
         );
         kept.push("custom_xml");
     }
+    // The theme: charts that go back as they were take their colours from it.
+    let dir = main.split('/').next().unwrap_or("");
+    let theme = format!("{dir}/theme/theme1.xml");
+    if kind == PkgKind::Xlsx && !saved.iter().any(|(n, _)| lower(n).contains("/theme/")) {
+        if let Some(b) = get(original, &theme) {
+            saved.push((theme.clone(), b.clone()));
+            add_override(saved, &theme, "application/vnd.openxmlformats-officedocument.theme+xml");
+            add_rel(saved, main_rels, &format!("{REL_NS}/theme"), "theme/theme1.xml");
+            kept.push("theme");
+        }
+    }
     // Title, author, subject, keywords and the date of the first save. Only the date of the last change is new.
     if let Some(b) = get(original, "docProps/core.xml").filter(|_| !has(saved, "docProps/core.xml"))
     {
@@ -717,7 +728,7 @@ fn sheet_parts(e: &Entries) -> Vec<String> {
 
 /// The element without namespace prefixes (the saved sheets use the default namespace) and without the r:id of a
 /// printer-settings part that is not kept.
-fn plain(mut n: Node) -> Node {
+pub(crate) fn plain(mut n: Node) -> Node {
     if let Some((_, local)) = n.name.split_once(':') {
         n.name = local.to_string();
     }
@@ -727,17 +738,12 @@ fn plain(mut n: Node) -> Node {
     n
 }
 
+/// The elements of a sheet part for printing, in the order of the schema.
+pub(crate) const ORDER: [&str; 6] = ["printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks"];
+
 /// Print setup of each sheet (print options, margins, page setup, header and footer, page breaks): the XLSX model
 /// does not hold it, so it goes back into the saved sheet of the same name, at its place in the schema order.
 fn keep_xlsx_print_setup(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'static str>) {
-    const ORDER: [&str; 6] = [
-        "printOptions",
-        "pageMargins",
-        "pageSetup",
-        "headerFooter",
-        "rowBreaks",
-        "colBreaks",
-    ];
     // Elements of the saved sheet that come after the print setup in the schema order.
     const AFTER: [&str; 9] = [
         "<customProperties",
@@ -751,14 +757,14 @@ fn keep_xlsx_print_setup(original: &Entries, saved: &mut Entries, kept: &mut Vec
         "<extLst",
     ];
     let (from, to) = (sheet_parts(original), sheet_parts(saved));
+    let (old, new) = (sheet_names(original), sheet_names(saved));
     let mut any = false;
-    for (src, dst) in from.iter().zip(to.iter()) {
-        let Some(src_node) = get(original, src).and_then(|b| xml::parse_lenient(b).ok()) else {
-            continue;
-        };
-        let Some(dst_text) = get(saved, dst).map(|b| text(b).into_owned()) else {
-            continue;
-        };
+    for (i, dst) in to.iter().enumerate() {
+        // The sheet of the same name. A sheet with a new name is found by its place, when no sheet came or went.
+        let same = new.get(i).and_then(|n| old.iter().position(|o| o == n));
+        let Some(src) = same.or((old.len() == new.len() && new.get(i).is_some_and(|n| !old.contains(n))).then_some(i)).and_then(|k| from.get(k)) else { continue };
+        let Some(src_node) = get(original, src).and_then(|b| xml::parse_lenient(b).ok()) else { continue };
+        let Some(dst_text) = get(saved, dst).map(|b| text(b).into_owned()) else { continue };
         let mut add = String::new();
         for name in ORDER {
             if dst_text.contains(&format!("<{name}")) {

@@ -296,7 +296,7 @@ impl From<core::ChartSpec> for ChartInfo {
 
 impl From<ChartInfo> for core::ChartSpec {
     fn from(c: ChartInfo) -> Self {
-        core::ChartSpec { kind: c.kind.clamp(0, 5) as u8, r1: c.r1.min(c.r2), c1: c.c1.min(c.c2), r2: c.r1.max(c.r2), c2: c.c1.max(c.c2), header: c.header, title: c.title }
+        core::ChartSpec { kind: c.kind.clamp(0, 5) as u8, r1: c.r1.min(c.r2), c1: c.c1.min(c.c2), r2: c.r1.max(c.r2), c2: c.c1.max(c.c2), header: c.header, title: c.title, ..Default::default() }
     }
 }
 

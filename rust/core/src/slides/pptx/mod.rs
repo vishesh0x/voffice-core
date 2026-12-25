@@ -408,13 +408,6 @@ fn hsl_to_color(h: f32, s: f32, l: f32) -> i32 {
     let ch = |v: f32| ((v * 255.0).round() as i32).clamp(0, 255);
     (0xFF << 24) | (ch(r) << 16) | (ch(g) << 8) | ch(b)
 }
-fn mix_color(a: i32, b: i32, t: f32) -> i32 {
-    let ch = |x: i32, sh: i32| (x >> sh) & 255;
-    let m = |sh: i32| (ch(a, sh) as f32 + (ch(b, sh) - ch(a, sh)) as f32 * t) as i32;
-    let m = |sh: i32| m(sh).clamp(0, 255);
-    (0xFF << 24) | (m(16) << 16) | (m(8) << 8) | m(0)
-}
-
 /// A colour element (srgbClr, schemeClr, sysClr, prstClr) with its lumMod / lumOff / tint / shade
 /// modifiers applied.
 fn color_el(e: &Node, th: &ThemeInfo, ph: Option<i32>) -> Option<i32> {
@@ -442,8 +435,13 @@ fn color_el(e: &Node, th: &ThemeInfo, ph: Option<i32>) -> Option<i32> {
                 let (h, s, l) = hsl_from_color(c);
                 hsl_to_color(h, s, (l + v).min(1.0))
             }
-            "a:tint" => mix_color(c, -1, 1.0 - v),
-            "a:shade" => mix_color(c, 0xFF00_0000u32 as i32, 1.0 - v),
+            // PowerPoint mixes with white and with black in linear light, not in the numbers of the colour.
+            "a:tint" => theme::adjust(c as u32, None, None, Some((v * 100_000.0) as i32), None, None) as i32,
+            "a:shade" => theme::adjust(c as u32, None, None, None, Some((v * 100_000.0) as i32), None) as i32,
+            "a:satMod" => {
+                let (h, s, l) = hsl_from_color(c);
+                hsl_to_color(h, (s * v).clamp(0.0, 1.0), l)
+            }
             _ => c,
         };
     }

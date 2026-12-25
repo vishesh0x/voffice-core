@@ -904,10 +904,34 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             }
         }
         // Charts: frames whose object is a chart sub-document ("./Object 1").
-        for fr in t.all("draw:frame") {
+        let frames = t.all("draw:frame");
+        // A frame in a cell has its place from the corner of that cell; the others from the corner of the sheet.
+        let mut cell_of: Vec<(*const Node, u32, u32)> = Vec::new();
+        if !frames.is_empty() {
+            let mut rows = Vec::new();
+            collect_rows(t, 0, false, &mut rows);
+            let mut r = 0u32;
+            for (row, _, _) in rows {
+                let mut c = 0u32;
+                for cell in row.children.iter().filter(|n| matches!(n.name.as_str(), "table:table-cell" | "table:covered-table-cell")) {
+                    cell_of.extend(cell.all("draw:frame").into_iter().map(|f| (f as *const Node, r, c)));
+                    c = c.saturating_add(attr_count(cell, "table:number-columns-repeated") as u32);
+                }
+                r = r.saturating_add(attr_count(row, "table:number-rows-repeated") as u32);
+            }
+        }
+        for fr in frames {
             let Some(href) = fr.child("draw:object").and_then(|o| o.attr("xlink:href")) else { continue };
             let obj = href.trim_start_matches("./").trim_end_matches('/');
-            if let Some(chart) = part(&format!("{obj}/content.xml")).and_then(|c| chart_spec(&c)) {
+            if let Some(mut chart) = part(&format!("{obj}/content.xml")).and_then(|c| chart_spec(&c)) {
+                let emu = |k: &str| fr.attr(k).and_then(length_pt).map(|v| (f64::from(v) * 12700.0) as i64);
+                if let (Some(cx), Some(cy)) = (emu("svg:width"), emu("svg:height")) {
+                    let (x, y) = (emu("svg:x").unwrap_or(0), emu("svg:y").unwrap_or(0));
+                    let at = cell_of.iter().find(|f| std::ptr::eq(f.0, fr));
+                    let (x0, y0) = at.map_or((0, 0), |f| (sum(f.2.min(16_384), |c| crate::xlsx::col_emu(&sh, c)), sum(f.1.min(1_048_576), |r| crate::xlsx::row_emu(&sh, r))));
+                    let (col, dx, row, dy) = crate::xlsx::walk_to(&sh, x0 + x, y0 + y);
+                    chart.place = Some(crate::Place { row, col, dx, dy, cx, cy });
+                }
                 sh.charts.push(chart);
             }
         }
@@ -2121,7 +2145,7 @@ fn table_xml(
         sb += " table:protected=\"true\"";
     }
     sb += ">";
-    sb += &chart_frames(&s.name, &s.charts, first_object, max_c);
+    sb += &chart_frames(s, first_object, max_c);
     // Columns up to the last one with a width, hidden flag or outline level, grouped by outline.
     let mut last_col: Option<u32> = None;
     for (c, _) in s.col_width_entries() {
@@ -2299,6 +2323,7 @@ fn chart_spec(doc: &Node) -> Option<ChartSpec> {
         c2: vals.iter().map(|v| v.3).max().unwrap_or(first.3),
         header,
         title,
+        ..Default::default()
     })
 }
 
@@ -2344,8 +2369,13 @@ xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:xli
     )
 }
 
+fn sum(n: u32, f: impl Fn(u32) -> i64) -> i64 {
+    (0..n).map(f).sum()
+}
+
 /// The frames of a sheet's charts (objects [first] onwards), side by side to the right of the data, as table:shapes.
-fn chart_frames(name: &str, charts: &[ChartSpec], first: usize, data_cols: u32) -> String {
+fn chart_frames(sheet: &Sheet, first: usize, data_cols: u32) -> String {
+    let (name, charts) = (&sheet.name, &sheet.charts);
     if charts.is_empty() {
         return String::new();
     }
@@ -2354,9 +2384,13 @@ fn chart_frames(name: &str, charts: &[ChartSpec], first: usize, data_cols: u32) 
     for (k, ch) in charts.iter().enumerate() {
         let sn = odf_sheet_name(name);
         let ranges = format!("{sn}.{}:{sn}.{}", ref_name(ch.r1, ch.c1), ref_name(ch.r2, ch.c2));
-        s += &format!("<draw:frame draw:name=\"Chart {}\" svg:width=\"13cm\" svg:height=\"7.5cm\" svg:x=\"{:.2}cm\" svg:y=\"{:.2}cm\" draw:z-index=\"{k}\">\
+        let cm = |emu: i64| emu as f32 / 360_000.0;
+        let (x, y, w, h) = ch.place.map_or((x0, 0.5 + k as f32 * 8.0, 13.0, 7.5), |p| {
+            (cm(sum(p.col, |c| crate::xlsx::col_emu(sheet, c)) + p.dx), cm(sum(p.row, |r| crate::xlsx::row_emu(sheet, r)) + p.dy), cm(p.cx), cm(p.cy))
+        });
+        s += &format!("<draw:frame draw:name=\"Chart {}\" svg:width=\"{w:.3}cm\" svg:height=\"{h:.3}cm\" svg:x=\"{:.3}cm\" svg:y=\"{:.3}cm\" draw:z-index=\"{k}\">\
 <draw:object draw:notify-on-update-of-ranges=\"{ranges}\" xlink:href=\"./Object {}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>",
-            first + k, x0, 0.5 + k as f32 * 8.0, first + k);
+            first + k, x, y, first + k);
     }
     s + "</table:shapes>"
 }

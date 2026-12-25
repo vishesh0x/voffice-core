@@ -44,6 +44,7 @@ pub mod pdf_text;
 pub mod refs;
 pub mod save_loss;
 pub mod scan_export;
+pub mod charts;
 pub mod sheet;
 pub mod sheet_analysis;
 pub mod sheet_grid;
@@ -60,5 +61,5 @@ mod xml;
 
 pub use book::Book;
 pub use refs::{col_index, col_name, parse_ref, ref_name, rename_sheet_refs, sheet_ref_name};
-pub use sheet::{AutoFilter, Border, CellFmt, ChartData, ChartSpec, CondRule, Sheet, SheetPic, Sparkline, Validation};
+pub use sheet::{AutoFilter, Border, CellFmt, ChartData, ChartSpec, CondRule, Place, Sheet, SheetPic, Sparkline, Validation};
 pub use value::Value;

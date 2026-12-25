@@ -10,7 +10,7 @@ fn main() {
         s.set(r as u32, 1, b);
     }
     for kind in 0..=5u8 {
-        s.charts.push(ChartSpec { kind, r1: 0, c1: 0, r2: 3, c2: 1, header: true, title: format!("K{kind}") });
+        s.charts.push(ChartSpec { kind, r1: 0, c1: 0, r2: 3, c2: 1, header: true, title: format!("K{kind}"), ..Default::default() });
     }
     std::fs::write(format!("{out}/charts.xlsx"), documents_core::xlsx::write(&wb).unwrap()).unwrap();
 }
