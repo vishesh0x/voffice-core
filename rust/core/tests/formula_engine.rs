@@ -132,3 +132,61 @@ fn text_numbers_near_equal_numbers_and_week_days() {
         assert_eq!(v(f), want, "{f}");
     }
 }
+
+/// A workbook with the table Sales in A1:C4: a header, two rows and a row of totals.
+fn sales(formula: &str) -> documents_core::xlsx::Workbook {
+    use documents_core::platform_logic::{zip_read, zip_write};
+    let mut s = sheet(&[("A1", "Item"), ("B1", "Unit price"), ("C1", "Count"), ("A2", "Pen"), ("B2", "2"), ("C2", "10"), ("A3", "Ink"), ("B3", "5"), ("C3", "4"), ("A4", "Total"), ("C4", "14")]);
+    s.name = "Data".into();
+    let mut t = sheet(&[("A1", formula), ("A2", "x")]);
+    t.name = "Out".into();
+    let mut z = zip_read(&documents_core::xlsx::write(&documents_core::xlsx::Workbook { sheets: vec![s, t] }).unwrap()).unwrap();
+    let table = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Sales" displayName="Sales" ref="A1:C4" totalsRowCount="1"><autoFilter ref="A1:C3"/><tableColumns count="3"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Unit price"/><tableColumn id="3" name="Count"/></tableColumns></table>"#;
+    for (n, b) in &mut z {
+        let mut x = String::from_utf8_lossy(b).into_owned();
+        if n == "xl/worksheets/sheet1.xml" {
+            x = x.replace("</worksheet>", r#"<tableParts count="1"><tablePart xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rT"/></tableParts></worksheet>"#);
+        } else if n == "[Content_Types].xml" {
+            x = x.replace("</Types>", r#"<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>"#);
+        } else {
+            continue;
+        }
+        *b = x.into_bytes();
+    }
+    z.push(("xl/tables/table1.xml".into(), table.as_bytes().to_vec()));
+    z.push(("xl/worksheets/_rels/sheet1.xml.rels".into(), br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rT" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#.to_vec()));
+    let (names, parts): (Vec<_>, Vec<_>) = z.into_iter().unzip();
+    documents_core::xlsx::read(&zip_write(&names, &parts).unwrap().0).unwrap()
+}
+
+#[test]
+fn excel_tables_in_formulas() {
+    for (f, want) in [
+        ("=SUM(Sales[Count])", "14"),
+        ("=SUM(sales[count])", "14"),
+        ("=SUM(Sales[[Unit price]:[Count]])", "21"),
+        ("=Sales[[#Totals],[Count]]", "14"),
+        ("=Sales[[#Headers],[Unit price]]", "Unit price"),
+        ("=ROWS(Sales[#All])", "4"),
+        ("=ROWS(Sales)", "2"),
+        ("=ROW(Sales[[#Totals],[Count]])", "4"),
+        ("=SUMIF(Sales[Item],\"Ink\",Sales[Count])", "4"),
+        ("=SUMPRODUCT(Sales[Unit price]*Sales[Count])", "40"),
+        ("=INDEX(Sales[Item],MATCH(5,Sales[Unit price],0))", "Ink"),
+        ("=SUM(Sales[Gone])", "#REF!"),
+        ("=Sales[@Count]", "#VALUE!"),
+    ] {
+        let mut wb = sales("=1");
+        wb.sheets[1].set(0, 0, f);
+        assert_eq!(wb.sheets[1].shown_in(0, 0, &wb.sheets), want, "{f}");
+    }
+    // In the table itself, with the names as a person types them and as a file has them.
+    for f in ["=[@[Unit price]]*[@Count]", "=Sales[[#This Row],[Unit price]]*Sales[@Count]", "=PRODUCT(Sales[@[Unit price]:[Count]])"] {
+        let mut wb = sales("=1");
+        wb.sheets[0].set(2, 0, f);
+        assert_eq!(wb.sheets[0].shown_in(2, 0, &wb.sheets), "20", "{f}");
+        let z = documents_core::platform_logic::zip_read(&documents_core::xlsx::write(&wb).unwrap()).unwrap();
+        let x = String::from_utf8(z.into_iter().find(|p| p.0 == "xl/worksheets/sheet1.xml").unwrap().1).unwrap();
+        assert!(!x.contains("[@"), "{x}");
+    }
+}

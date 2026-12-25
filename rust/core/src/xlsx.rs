@@ -1629,7 +1629,7 @@ fn worksheet_xml(
             } else if t.starts_with('=') {
                 let whole = |size: (u32, u32)| format!("{reference}:{}", ref_name(r + size.0 - 1, c + size.1 - 1));
                 let (cm, f) = match s.stored(r, c, &t, Some(book)) {
-                    crate::sheet::Stored::Plain(p) => ("", format!("<f>{}</f>", esc(&formula_text::to_xlsx(&p)))),
+                    crate::sheet::Stored::Plain(p) => ("", format!("<f>{}</f>", esc(&formula_text::to_xlsx(&crate::sheet_parts::in_file(s, r, c, &p))))),
                     crate::sheet::Stored::Array(size) => ("", format!("<f t=\"array\" ref=\"{}\">{}</f>", whole(size), esc(&formula_text::to_xlsx(&t)))),
                     crate::sheet::Stored::Spill(size) => (" cm=\"1\"", format!("<f t=\"array\" ref=\"{}\">{}</f>", whole(size), esc(&formula_text::to_xlsx(&t)))),
                 };

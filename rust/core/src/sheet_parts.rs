@@ -262,6 +262,20 @@ impl Table {
         self.xml.attr("displayName").or(self.xml.attr("name")).unwrap_or("")
     }
 
+    /// The cells that a reference to this table means. `row`: that of the formula, when it is on this sheet.
+    fn cells(&self, s: &Sheet, spec: &crate::table_formula::Spec, row: Option<u32>) -> Result<Area, &'static str> {
+        let a = self.area;
+        let (r1, r2) = spec.rows(a[0], a[2], self.header, self.totals, row)?;
+        let Some((first, last)) = &spec.cols else { return Ok([r1, a[1], r2, a[3]]) };
+        let names: Vec<String> = names_of(s, self).iter().map(|n| column_name(n).to_lowercase()).collect();
+        let at = |c: &str| {
+            let c = column_name(c).to_lowercase();
+            names.iter().position(|n| *n == c).or_else(|| names.iter().position(|n| n.trim() == c.trim())).map(|k| a[1] + k as u32).ok_or("#REF!")
+        };
+        let (x, y) = (at(first)?, at(last)?);
+        Ok([r1, x.min(y), r2, x.max(y)])
+    }
+
     fn formulas(&mut self, fix: &dyn Fn(&str) -> String) {
         for n in self.columns.iter_mut().filter_map(|c| c.node.as_mut()).flat_map(|n| n.children.iter_mut()).filter(|n| n.name.ends_with("Formula")) {
             n.text = fix(&n.text);
@@ -536,6 +550,27 @@ pub(crate) fn settled(sheets: &[Sheet]) -> Option<Vec<Sheet>> {
         s.parts.formulas(&|f| table_refs(f, &fix));
     }
     out
+}
+
+/// The sheet and the cells of a reference to the table `name`; with an empty name, to the table around the cell (`row`, `col`) of
+/// `own`. None: there is no such table.
+pub(crate) fn table_cells<'a>(sheets: &'a [Sheet], own: &'a Sheet, (row, col): (u32, u32), name: &str, spec: &crate::table_formula::Spec) -> Option<Result<(&'a Sheet, Area), &'static str>> {
+    let here = |s: &Sheet| std::ptr::eq(s, own) || s.name == own.name;
+    let (s, t) = if name.is_empty() {
+        (own, own.parts.tables.iter().find(|t| (t.area[0]..=t.area[2]).contains(&row) && (t.area[1]..=t.area[3]).contains(&col))?)
+    } else {
+        std::iter::once(own).chain(sheets).find_map(|s| s.parts.tables.iter().find(|t| t.name().eq_ignore_ascii_case(name)).map(|t| (s, t)))?
+    };
+    Some(t.cells(s, spec, here(s).then_some(row)).map(|a| (s, a)))
+}
+
+/// A formula of a cell in a table as the file has it: `[@Price]` with the name of the table.
+pub(crate) fn in_file(s: &Sheet, r: u32, c: u32, formula: &str) -> String {
+    if !formula.contains('[') {
+        return formula.to_string();
+    }
+    let around = s.parts.tables.iter().find(|t| (t.area[0]..=t.area[2]).contains(&r) && (t.area[1]..=t.area[3]).contains(&c));
+    crate::table_formula::with_table(formula, around.map(Table::name))
 }
 
 /// The names of the columns of a table: the texts of its header row, made different where two are the same.

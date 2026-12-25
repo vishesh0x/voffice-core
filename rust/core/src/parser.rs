@@ -685,6 +685,9 @@ impl<'a> Parser<'a> {
         if ch == '{' {
             return self.array();
         }
+        if ch == '[' {
+            return self.table_ref("", start);
+        }
         if ch == '"' {
             // "" inside text is one quote mark.
             let mut t = String::new();
@@ -767,6 +770,9 @@ impl<'a> Parser<'a> {
                 self.i += 1;
             }
             let word: String = self.s[st..self.i].iter().collect();
+            if self.s.get(self.i) == Some(&'[') {
+                return self.table_ref(&word, start);
+            }
             if self.s.get(self.i) == Some(&'!') {
                 self.i += 1;
                 return self.sheet_ref(&word, start);
@@ -822,10 +828,41 @@ impl<'a> Parser<'a> {
                     body: if up == "PERCENTOF" { "PERCENTOF(_x,_y)".into() } else { format!("{up}(_x)") },
                     vars: Vec::new(),
                 }))),
-                None => err("#NAME?"),
+                None => match self.table_area(&word, &Default::default()) {
+                    // The name of a table alone is its data.
+                    Some(a) => {
+                        let area = a?;
+                        self.last_ref = Some((area.clone(), start, self.i));
+                        self.area_val(&area)
+                    }
+                    None => err("#NAME?"),
+                },
             };
         }
         err("#ERR!")
+    }
+
+    /// The area of a reference to a table; None when there is no such table.
+    fn table_area(&self, table: &str, spec: &crate::table_formula::Spec) -> Option<R<Area>> {
+        let found = crate::sheet_parts::table_cells(self.book.unwrap_or(&[]), self.sheet, (self.row, self.col), table, spec)?;
+        Some(found.map_err(str::to_string).map(|(s, a)| {
+            let sheet = (!std::ptr::eq(s, self.sheet) && s.name != self.sheet.name).then(|| s.name.clone());
+            Area { sheet, r1: a[0], c1: a[1], r2: a[2], c2: a[3] }
+        }))
+    }
+
+    /// A reference to an Excel table, from the bracket after its name: Sales[Amount], or [@Amount] in the table itself.
+    fn table_ref(&mut self, table: &str, start: usize) -> R<Val> {
+        let Some(end) = crate::table_formula::close(&self.s, self.i) else { return err("#ERR!") };
+        // [1]Sheet1!A1 is a cell of another workbook.
+        if table.is_empty() && self.s.get(end).is_some_and(|c| c.is_alphanumeric()) {
+            return err("#ERR!");
+        }
+        let Some(spec) = crate::table_formula::Spec::read(&self.s[self.i + 1..end - 1]) else { return err("#ERR!") };
+        self.i = end;
+        let area = self.table_area(table, &spec).unwrap_or_else(|| err(if table.is_empty() { "#ERR!" } else { "#REF!" }))?;
+        self.last_ref = Some((area.clone(), start, self.i));
+        self.area_val(&area)
     }
 
     /// The value of a LET name, a LAMBDA parameter or a workbook name (any case); None when there is none.
