@@ -361,6 +361,38 @@ pub fn losses(kind: PkgKind, original: &Entries, saved: &Entries) -> Vec<Loss> {
         .collect()
 }
 
+/// What a file loses when it becomes a file of another format (`from` and `to` are names or endings). Only content that a person put
+/// into the file counts, not how one format stores what the other stores in its own way.
+pub fn losses_in_format(from: &str, original: &[u8], to: &str, saved: &[u8]) -> Vec<Loss> {
+    // The name of a kind in the one format, and in the other.
+    const COUNTED: [(&str, &str); 14] = [
+        ("macros", "macros"),
+        ("embedded_objects", "embedded_objects"),
+        ("smartart", "smartart"),
+        ("form_controls", "forms"),
+        ("forms", "form_controls"),
+        ("digital_signatures", "digital_signatures"),
+        ("pivot_tables", "pivot_tables"),
+        ("excel_tables", "database_ranges"),
+        ("threaded_comments", "threaded_comments"),
+        ("external_links", "external_links"),
+        ("slicers", "slicers"),
+        ("data_connections", "data_connections"),
+        ("glossary", "glossary"),
+        ("content_controls", "content_controls"),
+    ];
+    let Some(kind) = PkgKind::from_name(from) else { return Vec::new() };
+    let count = |kind: Option<PkgKind>, bytes: &[u8]| kind.and_then(|k| Some(features(k, &zip_read(bytes).ok()?))).unwrap_or_default();
+    let (had, has) = (count(Some(kind), original), count(PkgKind::from_name(to), saved));
+    COUNTED
+        .iter()
+        .filter_map(|(id, there)| {
+            let (before, after) = (*had.get(id)?, has.get(there).or(has.get(id)).copied().unwrap_or(0));
+            (after < before).then_some(Loss { id, before, after })
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------------------------------------- keep
 
 fn get<'a>(e: &'a Entries, name: &str) -> Option<&'a Vec<u8>> {

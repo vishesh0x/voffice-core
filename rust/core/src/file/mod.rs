@@ -2,7 +2,9 @@
 //! file that was opened, what a save drops, and the formats that Save As offers. Reading and writing on the disk is the
 //! part of the app, because each system has its own way (paths, permissions, content providers, sandboxes).
 
+pub mod convert;
 pub mod deck;
+pub mod lock;
 pub mod pdf;
 pub mod word;
 pub mod workbook;
@@ -152,7 +154,8 @@ impl Origin {
 
 /// Reads a file from its bytes; `name` is only a hint for the format.
 pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<(Content, Origin), Problem> {
-    if bytes.is_empty() {
+    // An empty text file or table is a file without words. Every other format has something in it.
+    if bytes.is_empty() && !is_plain_text(&office_logic::format_ext(name)) {
         return Err(Problem::new("This file is empty."));
     }
     let mut used = None;
@@ -210,6 +213,11 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     Ok((content, origin))
 }
 
+/// The formats whose file can be empty.
+fn is_plain_text(ext: &str) -> bool {
+    matches!(ext, "txt" | "md" | "csv")
+}
+
 /// The bytes for a save, and what they do not keep from the file that was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
@@ -238,7 +246,7 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
         },
         Content::Picture(b) => b.clone(),
     };
-    if saved.is_empty() {
+    if saved.is_empty() && !is_plain_text(&ext) {
         // A writer that fails gives no bytes. An empty file must never go over a good one.
         return Err(Problem::new("Voffice could not make the file. Your changes are still open and nothing was written."));
     }
@@ -249,6 +257,15 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
         let first: &[u8] = if same { &origin.original } else { &[] };
         let r = save_loss::report(name, first, out.bytes);
         out = Prepared { bytes: r.bytes, plain: None, losses: r.losses };
+    }
+    if !same {
+        out.losses = save_loss::losses_in_format(&origin.format, &origin.original, name, &out.bytes);
+        if let (Content::Sheet(w), "csv") = (&*content, ext.as_str()) {
+            let before = w.book.sheets.len() as u32;
+            if before > 1 {
+                out.losses.push(save_loss::Loss { id: "sheets", before, after: 1 });
+            }
+        }
     }
     if let (Some(p), true) = (&origin.password, holds_office_password(&ext)) {
         let locked = office_crypto::encrypt(&out.bytes, p).map_err(Problem::core)?;
@@ -298,6 +315,7 @@ pub fn loss_name(id: &str) -> String {
         "headers_footers" => "Headers and footers for first or even pages",
         "database_ranges" => "Database ranges",
         "sections" => "Sections",
+        "sheets" => "Other sheets",
         "indexes" => "Indexes and bibliographies",
         other => return other.replace('_', " "),
     }
