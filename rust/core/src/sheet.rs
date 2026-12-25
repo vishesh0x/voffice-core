@@ -248,6 +248,11 @@ pub struct Sheet {
     /// The value that the program that saved the file stored for a formula. Shown in place of the error when this engine
     /// cannot calculate the formula (a link to another file, a function it does not know). Changing the cell removes it.
     pub saved_values: std::collections::BTreeMap<(u32, u32), Value>,
+    /// Formulas of a file that fill a fixed number of cells, as (rows, columns): array formulas typed with Ctrl+Shift+Enter
+    /// ("{=TRANSPOSE(A1:B3)}"). (0, 0): the formula gives one value, whatever it calculates, as each plain formula in a file
+    /// does. Other formulas spill as far as their result goes. The covered cells are empty here; `saved_values` can hold what
+    /// the file has for them. Changing the cell of the formula removes the entry.
+    pub fixed: std::collections::BTreeMap<(u32, u32), (u32, u32)>,
     // Evaluation cache (see `eval`): memoised formula values, cells being evaluated (cycle detection), warm-up flag and the
     // current nesting depth. Cleared by every change to the cells.
     memo: RefCell<CellMap<Val>>,
@@ -459,6 +464,13 @@ impl Sheet {
     pub fn set(&mut self, r: u32, c: u32, v: &str) {
         self.changed();
         self.saved_values.remove(&(r, c));
+        if let Some((rows, cols)) = self.fixed.remove(&(r, c)) {
+            // What the file had for the other cells of the array goes with it.
+            let gone: Vec<(u32, u32)> = self.saved_values.range((r, c)..(r.saturating_add(rows), 0)).map(|(k, _)| *k).filter(|k| k.1 >= c && k.1 - c < cols && !self.cells.contains_key(k)).collect();
+            for k in gone {
+                self.saved_values.remove(&k);
+            }
+        }
         if v.is_empty() {
             self.cells.remove(&(r, c));
         } else {
@@ -519,7 +531,7 @@ impl Sheet {
 
     /// A cell as a formula reads it: Blank when it is empty and no array covers it.
     pub(crate) fn cell_val(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
-        if !self.has(r, c) && !self.spills.borrow().contains_key(&(r, c)) {
+        if !self.has(r, c) && !self.spills.borrow().contains_key(&(r, c)) && !self.saved_values.contains_key(&(r, c)) {
             return Val::Blank;
         }
         self.eval_in(r, c, book)
@@ -604,6 +616,62 @@ impl Sheet {
         self.spills.borrow().keys().copied().collect()
     }
 
+    /// The cells (rows, columns) that the formula in (r, c) fills now: the size that the file gives, else the array it spilled.
+    pub(crate) fn extent(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Option<(u32, u32)> {
+        self.eval_in(r, c, book);
+        match self.fixed.get(&(r, c)) {
+            Some((0, _)) => None,
+            Some(size) => Some(*size),
+            None => self.arrays.borrow().get(&(r, c)).map(|g| (g.rows as u32, g.cols as u32)),
+        }
+    }
+
+    /// True when an array formula with a fixed size covers the cell.
+    fn in_fixed(&self, r: u32, c: u32) -> bool {
+        self.fixed.range(..=(r, c)).rev().any(|(a, size)| r - a.0 < size.0 && c >= a.1 && c - a.1 < size.1)
+    }
+
+    /// The empty cells that arrays cover, with the value that shows in each.
+    pub(crate) fn array_cells(&self, book: Option<&[Sheet]>) -> std::collections::BTreeMap<(u32, u32), Value> {
+        // The first evaluation finds every array.
+        if let Some((r, c)) = self.cells.iter().find(|(_, v)| v.starts_with('=')).map(|(k, _)| *k) {
+            self.eval_in(r, c, book);
+        }
+        let mut at: Vec<(u32, u32)> = self.spilled_cells();
+        at.extend(self.saved_values.keys().filter(|k| !self.cells.contains_key(k) && self.in_fixed(k.0, k.1)));
+        at.into_iter().filter(|k| !self.has(k.0, k.1)).map(|k| (k, self.eval_in(k.0, k.1, book).into_value())).collect()
+    }
+
+    /// How a file stores the formula `f` (with "=") of the cell (r, c).
+    pub(crate) fn stored(&self, r: u32, c: u32, f: &str, book: Option<&[Sheet]>) -> Stored {
+        let range_name = |n: &str| self.name_text(n).is_some_and(|t| crate::formula_text::is_range(&t));
+        let size = self.extent(r, c, book);
+        match (self.fixed.get(&(r, c)), crate::formula_text::store(f, &range_name)) {
+            (Some((1.., _)), _) => Stored::Array(size.unwrap_or((1, 1))),
+            (Some(_), crate::formula_text::Store::Plain(p)) => Stored::Plain(p),
+            (Some(_), _) => Stored::Plain(f.to_string()),
+            (None, crate::formula_text::Store::Plain(p)) if size.is_none() => Stored::Plain(p),
+            (None, _) => Stored::Spill(size.unwrap_or((1, 1))),
+        }
+    }
+
+    /// A formula of a file that is not marked as an array formula: it gives one value (see `formula_text::plain`).
+    pub(crate) fn set_plain_formula(&mut self, r: u32, c: u32, f: &str) {
+        let names = self.names.clone();
+        let range_name = |n: &str| names.iter().find(|x| x.0.eq_ignore_ascii_case(n)).is_some_and(|x| crate::formula_text::is_range(&x.1));
+        let (f, several) = crate::formula_text::plain(f, &range_name);
+        self.set(r, c, &f);
+        if several {
+            self.fixed.insert((r, c), (0, 0));
+        }
+    }
+
+    /// An array formula of a file that fills `rows` x `cols` cells.
+    pub(crate) fn set_array_formula(&mut self, r: u32, c: u32, f: &str, rows: u32, cols: u32) {
+        self.set(r, c, f);
+        self.fixed.insert((r, c), (rows.clamp(1, 1_048_576u32.saturating_sub(r).max(1)), cols.clamp(1, 16_384u32.saturating_sub(c).max(1))));
+    }
+
     /// Drops the cached formula values without a change to this sheet: a formula here may read another sheet that changed.
     /// Runs `f`, and runs it once more with a much bigger stack when a formula was too deep for the caller's stack (see `stack`).
     pub fn deep<T: Send>(&mut self, f: impl Fn(&mut Sheet) -> T + Sync) -> T {
@@ -651,8 +719,16 @@ impl Sheet {
             self.evaluating.borrow_mut().remove(&(r, c));
             let v = match out {
                 Ok(Val::Num(n)) if !n.is_finite() => Val::Err("#NUM!".into()),
-                Ok(Val::Grid(g)) => self.spill(r, c, g),
-                Ok(v) => v,
+                Ok(v) => match (v, self.fixed.get(&(r, c))) {
+                    (Val::Grid(g), Some((0, _))) => match g.get(0, 0) {
+                        Val::Blank => Val::Num(0.0),
+                        v => v,
+                    },
+                    (v, Some(&(rows, cols))) if rows > 0 && (rows, cols) != (1, 1) => self.spill(r, c, stretch(&v, rows as usize, cols as usize)),
+                    (Val::Grid(g), Some(_)) => g.get(0, 0),
+                    (Val::Grid(g), None) => self.spill(r, c, g),
+                    (v, _) => v,
+                },
                 Err(code) => Val::Err(code),
             };
             let v = match (&v, self.saved_values.get(&(r, c))) {
@@ -663,8 +739,16 @@ impl Sheet {
             return v;
         }
         if t.is_empty() {
+            // An array of a formula that was not calculated yet can cover this cell.
+            if !self.warm.get() && DEPTH.with(Cell::get) == 0 {
+                self.warm_up(book);
+            }
             if let Some(v) = self.spilled(r, c, book) {
                 return v;
+            }
+            // A cell of an array whose formula cannot be calculated here: what the file has for it.
+            if let Some(v) = self.saved_values.get(&(r, c)).filter(|_| self.in_fixed(r, c)) {
+                return Val::from_value(v.clone());
             }
         }
         // A leading apostrophe marks text that would otherwise read as a number, TRUE/FALSE or a formula ("'00123").
@@ -857,6 +941,10 @@ impl Sheet {
             for ((r, c), v) in old {
                 if let Some(k) = mv(r, c) { self.saved_values.insert(k, v); }
             }
+            let old = std::mem::take(&mut self.fixed);
+            for ((r, c), v) in old {
+                if let Some(k) = mv(r, c) { self.fixed.insert(k, v); }
+            }
             let old = std::mem::take(&mut self.sparklines);
             for mut sp in old {
                 let anchor = mv(sp.r, sp.c);
@@ -966,12 +1054,12 @@ impl Sheet {
             return;
         }
         let cols = self.cols();
-        struct RowData { r: u32, key: Value, raw: Vec<String>, fmt: Vec<Option<CellFmt>>, notes: Vec<Option<String>>, numfmts: Vec<Option<String>>, saved: Vec<Option<Value>> }
+        struct RowData { r: u32, key: Value, raw: Vec<String>, fmt: Vec<Option<CellFmt>>, notes: Vec<Option<String>>, numfmts: Vec<Option<String>>, saved: Vec<Option<Value>>, fixed: Vec<Option<(u32, u32)>> }
         let mut data: Vec<RowData> = (start..n)
             .zip(keys)
             .map(|(r, key)| RowData { r, key, raw: (0..cols).map(|c| self.raw(r, c)).collect(), fmt: (0..cols).map(|c| self.fmts.get(&(r, c)).copied()).collect(),
                 notes: (0..cols).map(|c| self.comments.get(&(r, c)).cloned()).collect(), numfmts: (0..cols).map(|c| self.num_fmt_text.get(&(r, c)).cloned()).collect(),
-                saved: (0..cols).map(|c| self.saved_values.get(&(r, c)).cloned()).collect() })
+                saved: (0..cols).map(|c| self.saved_values.get(&(r, c)).cloned()).collect(), fixed: (0..cols).map(|c| self.fixed.get(&(r, c)).copied()).collect() })
             .collect();
         fn blank(v: &Value) -> bool { matches!(v, Value::Text(t) if t.is_empty()) }
         data.sort_by(|a, b| {
@@ -1000,10 +1088,40 @@ impl Sheet {
                 match &row.notes[c as usize] { Some(n) => { self.comments.insert((target, c), n.clone()); } None => { self.comments.remove(&(target, c)); } }
                 match &row.numfmts[c as usize] { Some(n) => { self.num_fmt_text.insert((target, c), n.clone()); } None => { self.num_fmt_text.remove(&(target, c)); } }
                 match &row.saved[c as usize] { Some(v) => { self.saved_values.insert((target, c), v.clone()); } None => { self.saved_values.remove(&(target, c)); } }
+                match row.fixed[c as usize] { Some(v) => { self.fixed.insert((target, c), v); } None => { self.fixed.remove(&(target, c)); } }
             }
         }
     }
 
+}
+
+/// How a file stores a formula; see [`Sheet::stored`].
+pub(crate) enum Stored {
+    /// As this text.
+    Plain(String),
+    /// As an array formula with a fixed size (rows, columns).
+    Array((u32, u32)),
+    /// As a formula that spills, now over this size.
+    Spill((u32, u32)),
+}
+
+/// The result of an array formula in the cells that the formula fills: one value, row or column repeats; cells past the result
+/// are #N/A, and results past the cells do not show.
+fn stretch(v: &Val, rows: usize, cols: usize) -> Grid {
+    Grid::build(rows, cols, |r, c| match v {
+        Val::Grid(g) => {
+            let (r, c) = (if g.rows == 1 { 0 } else { r }, if g.cols == 1 { 0 } else { c });
+            if r < g.rows && c < g.cols {
+                match g.get(r, c) {
+                    Val::Blank => Val::Num(0.0),
+                    v => v,
+                }
+            } else {
+                Val::Err("#N/A".into())
+            }
+        }
+        v => v.clone(),
+    })
 }
 
 /// Where rows or columns `a..=b` are after an insert or a delete at `at`; None when they are gone.

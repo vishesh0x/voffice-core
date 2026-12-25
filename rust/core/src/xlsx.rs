@@ -189,9 +189,12 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             // Shared formulas: the first cell holds the text (with si and ref), the others only si; their formula is the first one
             // moved by the distance between the cells.
             let mut masters: HashMap<String, (u32, u32, String)> = HashMap::new();
+            // The array formulas whose cells can still come: first row and column, last row and column, and whether the size is fixed.
+            let mut arrays: Vec<([u32; 4], bool)> = Vec::new();
             // Rows and cells may leave out their reference ("r"): then each follows the one before it.
             let rows = sheet_rows(&doc);
             for (r, row) in &rows {
+                arrays.retain(|(a, _)| a[2] >= *r);
                 let mut next_col = 0u32;
                 for c in row.kids("c") {
                     let (r, col) = match c.attr("r") {
@@ -218,9 +221,49 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                             }
                         }
                     }
+                    if let Some((fmt, custom)) = c.attr("s").and_then(|i| i.trim().parse::<usize>().ok()).and_then(|i| xfs.get(i)) {
+                        sh.set_fmt(r, col, *fmt);
+                        if let Some(text) = custom {
+                            sh.num_fmt_text.insert((r, col), text.clone());
+                        }
+                    }
+                    let array = fnode.filter(|n| n.attr("t") == Some("array")).map(|n| {
+                        let (a, b) = n.attr("ref").map_or(("", ""), |a| a.split_once(':').unwrap_or((a, a)));
+                        match (parse_ref(a), parse_ref(b)) {
+                            (Some(a), Some(b)) if a == (r, col) && b.0 >= a.0 && b.1 >= a.1 => [a.0, a.1, b.0, b.1],
+                            _ => [r, col, r, col],
+                        }
+                    });
+                    if let Some(a) = array.filter(|a| a[0] != a[2] || a[1] != a[3]) {
+                        arrays.push((a, c.attr("cm").is_none()));
+                    }
+                    // The other cells of an array have only their value; it comes from the formula again.
+                    if let (true, Some((_, fixed))) = (f.is_none(), arrays.iter().find(|(a, _)| r >= a[0] && r <= a[2] && col >= a[1] && col <= a[3])) {
+                        if !fixed {
+                            continue;
+                        }
+                        let value = match t {
+                            Some("s") => v.trim().parse::<usize>().ok().and_then(|i| shared.get(i)).map(|t| Value::Text(t.clone())),
+                            Some("inlineStr") => Some(Value::Text(rich_text(c.child("is")))),
+                            Some("str") => Some(Value::Text(v.to_string())),
+                            Some("b") => Some(Value::Bool(v.trim() == "1")),
+                            Some("e") => Some(Value::Error(v.trim().to_string())),
+                            _ => parse_number(v).map(Value::Number),
+                        };
+                        if let Some(value) = value {
+                            sh.saved_values.insert((r, col), value);
+                        }
+                        continue;
+                    }
                     match f.as_deref() {
                         Some(f) if !f.trim().is_empty() => {
-                            sh.set(r, col, &format!("={}", formula_text::from_xlsx(f)));
+                            let text = format!("={}", formula_text::from_xlsx(f));
+                            match array {
+                                // cm: the formula spills by itself. Without it, the array has the size of the file.
+                                Some(_) if c.attr("cm").is_some() => sh.set(r, col, &text),
+                                Some([r1, c1, r2, c2]) => sh.set_array_formula(r, col, &text, r2 - r1 + 1, c2 - c1 + 1),
+                                None => sh.set_plain_formula(r, col, &text),
+                            }
                             // The value that the saving program calculated, for formulas this engine cannot calculate.
                             let saved = match t {
                                 Some("str" | "inlineStr") => Some(Value::Text(if t == Some("str") { v.to_string() } else { rich_text(c.child("is")) })),
@@ -251,12 +294,6 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                                 _ => sh.set_text(r, col, v.trim()),
                             },
                         },
-                    }
-                    if let Some((fmt, custom)) = c.attr("s").and_then(|i| i.trim().parse::<usize>().ok()).and_then(|i| xfs.get(i)) {
-                        sh.set_fmt(r, col, *fmt);
-                        if let Some(text) = custom {
-                            sh.num_fmt_text.insert((r, col), text.clone());
-                        }
                     }
                 }
             }
@@ -554,6 +591,23 @@ fn excel_code(code: &str) -> String {
     }
     out
 }
+
+/// A cell with a formula element and its value: `open` is the start tag without its ">".
+fn valued(open: &str, f: &str, v: &Value) -> String {
+    match v {
+        Value::Number(n) if n.is_finite() => format!("{open}>{f}<v>{n}</v></c>"),
+        Value::Number(_) => format!("{open} t=\"e\">{f}<v>#NUM!</v></c>"),
+        Value::Bool(b) => format!("{open} t=\"b\">{f}<v>{}</v></c>", u8::from(*b)),
+        Value::Error(e) => format!("{open} t=\"e\">{f}<v>{}</v></c>", esc(e)),
+        Value::Text(v) => format!("{open} t=\"str\">{f}<v>{}</v></c>", esc(v)),
+    }
+}
+
+/// The part that says which formulas spill by themselves (cells with cm="1"), as Excel 365 writes it.
+const METADATA: &str = "<metadata xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\">\
+<metadataTypes count=\"1\"><metadataType name=\"XLDAPR\" minSupportedVersion=\"120000\" copy=\"1\" pasteAll=\"1\" pasteValues=\"1\" merge=\"1\" splitFirst=\"1\" rowColShift=\"1\" clearFormats=\"1\" clearComments=\"1\" assign=\"1\" coerce=\"1\" cellMeta=\"1\"/></metadataTypes>\
+<futureMetadata name=\"XLDAPR\" count=\"1\"><bk><extLst><ext uri=\"{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}\"><xda:dynamicArrayProperties fDynamic=\"1\" fCollapsed=\"0\"/></ext></extLst></bk></futureMetadata>\
+<cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata></metadata>";
 
 /// A custom number format that shows a date: a y or d (or an m next to them) outside quoted text, escapes and [..] sections.
 #[allow(dead_code)]
@@ -1519,7 +1573,14 @@ fn worksheet_xml(
     }
     sb += "<sheetData>";
     let fmt_keys: std::collections::HashSet<(u32, u32)> = s.fmt_entries().iter().map(|e| (e.0, e.1)).collect();
-    let used = s.used_cells();
+    let mut used = s.used_cells();
+    let covered = s.array_cells(Some(book));
+    for (r, c) in covered.keys().filter(|k| k.1 < max_c.max(16_384)) {
+        let cols = used.entry(*r).or_default();
+        if let Err(at) = cols.binary_search(c) {
+            cols.insert(at, *c);
+        }
+    }
     // Rows with cells, plus hidden / sized / outlined / collapsed rows that hold nothing.
     let collapsed_rows = collapsed_after(&s.row_outline, &s.hidden_rows);
     let mut row_keys: std::collections::BTreeSet<u32> = used.keys().copied().collect();
@@ -1530,7 +1591,7 @@ fn worksheet_xml(
     for r in row_keys {
         let cs: Vec<u32> = used
             .get(&r)
-            .map(|cols| cols.iter().copied().filter(|&c| c < max_c && (!s.raw(r, c).is_empty() || fmt_keys.contains(&(r, c)))).collect())
+            .map(|cols| cols.iter().copied().filter(|&c| covered.contains_key(&(r, c)) || c < max_c && (!s.raw(r, c).is_empty() || fmt_keys.contains(&(r, c)))).collect())
             .unwrap_or_default();
         sb += &format!("<row r=\"{}\"", r + 1);
         if !s.row_visible(r) {
@@ -1557,17 +1618,18 @@ fn worksheet_xml(
             let custom = if fmt.num == 16 { s.num_fmt_text.get(&(r, c)).cloned() } else { None };
             let xi = xfs.iter().position(|k| k.0 == fmt && k.1 == custom).unwrap_or(0);
             let sa = if xi > 0 { format!(" s=\"{xi}\"") } else { String::new() };
-            if t.is_empty() {
+            if let (true, Some(v)) = (t.is_empty(), covered.get(&(r, c))) {
+                sb += &valued(&format!("<c r=\"{reference}\"{sa}"), "", v);
+            } else if t.is_empty() {
                 sb += &format!("<c r=\"{reference}\"{sa}/>");
-            } else if let Some(f) = t.strip_prefix('=') {
-                let f = esc(&formula_text::to_xlsx(f));
-                match s.value_in(r, c, book) {
-                    Value::Number(n) if n.is_finite() => sb += &format!("<c r=\"{reference}\"{sa}><f>{f}</f><v>{n}</v></c>"),
-                    Value::Number(_) => sb += &format!("<c r=\"{reference}\"{sa} t=\"e\"><f>{f}</f><v>#NUM!</v></c>"),
-                    Value::Bool(b) => sb += &format!("<c r=\"{reference}\"{sa} t=\"b\"><f>{f}</f><v>{}</v></c>", u8::from(b)),
-                    Value::Error(e) => sb += &format!("<c r=\"{reference}\"{sa} t=\"e\"><f>{f}</f><v>{}</v></c>", esc(&e)),
-                    Value::Text(v) => sb += &format!("<c r=\"{reference}\"{sa} t=\"str\"><f>{f}</f><v>{}</v></c>", esc(&v)),
-                }
+            } else if t.starts_with('=') {
+                let whole = |size: (u32, u32)| format!("{reference}:{}", ref_name(r + size.0 - 1, c + size.1 - 1));
+                let (cm, f) = match s.stored(r, c, &t, Some(book)) {
+                    crate::sheet::Stored::Plain(p) => ("", format!("<f>{}</f>", esc(&formula_text::to_xlsx(&p)))),
+                    crate::sheet::Stored::Array(size) => ("", format!("<f t=\"array\" ref=\"{}\">{}</f>", whole(size), esc(&formula_text::to_xlsx(&t)))),
+                    crate::sheet::Stored::Spill(size) => (" cm=\"1\"", format!("<f t=\"array\" ref=\"{}\">{}</f>", whole(size), esc(&formula_text::to_xlsx(&t)))),
+                };
+                sb += &valued(&format!("<c r=\"{reference}\"{sa}{cm}"), &f, &s.value_in(r, c, book));
             } else if let Some(text) = t.strip_prefix('\'') {
                 sb += &format!("<c r=\"{reference}\"{sa} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>", esc(text));
             } else if parse_number(&t).is_some_and(|n| n.is_finite()) {
@@ -1886,6 +1948,11 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     for i in 1..=n {
         types += &ct(&format!("/xl/worksheets/sheet{i}.xml"), "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
     }
+    // Does a formula spill by itself in some sheet?
+    let spills = wb.sheets.iter().any(|s| s.formula_cells().iter().any(|&(r, c)| matches!(s.stored(r, c, &s.raw(r, c), Some(&wb.sheets)), crate::sheet::Stored::Spill(_))));
+    if spills {
+        types += &ct("/xl/metadata.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml");
+    }
     types += &ct("/xl/styles.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
     for (si, s) in wb.sheets.iter().enumerate() {
         if s.chart_count() > 0 || !s.pictures.is_empty() {
@@ -1948,6 +2015,10 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     let mut brels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
     for i in 1..=n {
         brels += &format!("<Relationship Id=\"rId{i}\" Type=\"{NS_R}/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>");
+    }
+    if spills {
+        brels += &format!("<Relationship Id=\"rIdMetadata\" Type=\"{NS_R}/sheetMetadata\" Target=\"metadata.xml\"/>");
+        put("xl/metadata.xml", &format!("{HDR}{METADATA}"))?;
     }
     put("xl/_rels/workbook.xml.rels", &(brels + &format!("<Relationship Id=\"rIdStyles\" Type=\"{NS_R}/styles\" Target=\"styles.xml\"/>{}</Relationships>", parts.book_rels)))?;
     put("xl/styles.xml", &format!("{HDR}{}", styles_xml(&xfs, &fills, &dxfs, &parts)))?;

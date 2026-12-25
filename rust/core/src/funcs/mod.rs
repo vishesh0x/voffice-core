@@ -68,7 +68,7 @@ const GROUPS: &[Group] = &[math::call, stat::call, text::call, date::call, fin::
 
 /// Functions that work on single values and so are applied cell by cell when an argument is a range (=ABS(A1:A3) gives three values,
 /// as in Excel 365). Each group lists its own in its `ELEMENTWISE`.
-fn elementwise(name: &str) -> bool {
+pub(crate) fn elementwise(name: &str) -> bool {
     let name = name.strip_prefix("_XLFN.").or_else(|| name.strip_prefix("_XLWS.")).unwrap_or(name);
     const BASE: &[&str] = &[
         "ABS", "SQRT", "ROUND", "ROUNDUP", "ROUNDDOWN", "TRUNC", "INT", "CEILING", "FLOOR", "SIGN", "EXP", "LN", "LOG10", "LOG",

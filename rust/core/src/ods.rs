@@ -339,18 +339,8 @@ fn attr_count(n: &Node, key: &str) -> usize {
 fn cell_text(cell: &Node) -> (String, Option<Value>) {
     let paragraphs = || cell.kids("text:p").map(ptext).collect::<Vec<_>>().join("\n");
     let number = |n: f64| if n.is_finite() { n.to_string() } else { String::new() };
-    let value = || -> Option<Value> {
-        match cell.attr("office:value-type") {
-            Some("float" | "percentage" | "currency") => cell.attr("office:value").and_then(parse_number).map(Value::Number),
-            Some("boolean") => Some(Value::Bool(cell.attr("office:boolean-value") == Some("true"))),
-            Some("date") => cell.attr("office:date-value").and_then(crate::numfmt::date_serial).map(Value::Number),
-            Some("time") => cell.attr("office:time-value").and_then(parse_duration).map(Value::Number),
-            Some("string") => Some(Value::Text(cell.attr("office:string-value").map(str::to_string).unwrap_or_else(paragraphs))),
-            _ => None,
-        }
-    };
     if let Some(f) = cell.attr("table:formula") {
-        return (from_odf_formula(f), value());
+        return (from_odf_formula(f), typed_value(cell));
     }
     let raw = match cell.attr("office:value-type") {
         Some("float" | "percentage" | "currency") => cell.attr("office:value").unwrap_or("").trim().to_string(),
@@ -370,6 +360,21 @@ fn cell_text(cell: &Node) -> (String, Option<Value>) {
         _ => crate::sheet::text_raw(&paragraphs()).into_owned(),
     };
     (raw, None)
+}
+
+/// The value that a cell has in the file.
+fn typed_value(cell: &Node) -> Option<Value> {
+    let paragraphs = || cell.kids("text:p").map(ptext).collect::<Vec<_>>().join("\n");
+    match cell.attr("office:value-type") {
+        // LibreOffice writes an error as text and says so in an attribute of its own.
+        _ if cell.attr("calcext:value-type") == Some("error") => Some(Value::Error(paragraphs())),
+        Some("float" | "percentage" | "currency") => cell.attr("office:value").and_then(parse_number).map(Value::Number),
+        Some("boolean") => Some(Value::Bool(cell.attr("office:boolean-value") == Some("true"))),
+        Some("date") => cell.attr("office:date-value").and_then(crate::numfmt::date_serial).map(Value::Number),
+        Some("time") => cell.attr("office:time-value").and_then(parse_duration).map(Value::Number),
+        Some("string") => Some(Value::Text(cell.attr("office:string-value").map(str::to_string).unwrap_or_else(paragraphs))),
+        _ => None,
+    }
 }
 
 /// "PT13H30M15S" (an ODF duration) as a fraction of a day.
@@ -463,9 +468,11 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         None => content.all("table:table"),
     };
     let mut sheets: Vec<Sheet> = Vec::new();
+    let names = std::sync::Arc::new(read_names(&content));
     let mut room = MAX_FILLED;
     for t in tables {
         let mut sh = Sheet::named(t.attr("table:name").unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
+        sh.names = names.clone();
         // Sheet state: hidden/tab colour ride on the table style, protection on the table itself.
         if let Some((hidden, tab)) = t.attr("table:style-name").and_then(|n| maps.tables.get(n)) {
             sh.hidden = *hidden;
@@ -510,6 +517,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         let mut row_nodes = Vec::new();
         collect_rows(t, 0, false, &mut row_nodes);
         let mut r = 0usize;
+        // The array formulas whose cells can still come: first row and column, last row and column.
+        let mut arrays: Vec<[u32; 4]> = Vec::new();
         // Cells that carry a validation, as (name, row, last row, column, last column).
         let mut vspans: Vec<(String, u32, u32, u32, u32)> = Vec::new();
         for (row, depth, group_hidden) in row_nodes {
@@ -540,6 +549,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             let mut cells: Vec<(usize, String, CellFmt, Option<String>, Option<Value>)> = Vec::new();
             let mut comments: Vec<(usize, String)> = Vec::new();
             let mut c = 0usize;
+            arrays.retain(|a| a[2] >= r as u32);
+            let mut array_values: Vec<((u32, u32), Value)> = Vec::new();
             for cell in row.children.iter().filter(|n| n.name == "table:table-cell" || n.name == "table:covered-table-cell") {
                 let crep = attr_count(cell, "table:number-columns-repeated");
                 if let Some(vn) = cell.attr("table:content-validation-name") {
@@ -565,7 +576,22 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                         }
                     }
                 }
-                let (text, saved) = cell_text(cell);
+                let (mut text, saved) = cell_text(cell);
+                // An array formula and the cells that it fills; the values of those come from the formula again.
+                let spans = |k: &str| cell.attr(k).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+                let (ar, ac) = (spans("table:number-matrix-rows-spanned"), spans("table:number-matrix-columns-spanned"));
+                if text.starts_with('=') && (ar > 0 || ac > 0) && r < 1_048_576 && c < 16_384 {
+                    let a = [r as u32, c as u32, (r as u32).saturating_add(ar.max(1) - 1), (c as u32).saturating_add(ac.max(1) - 1)];
+                    arrays.push(a);
+                } else if !text.is_empty() && !text.starts_with('=') {
+                    if let Some(a) = arrays.iter().find(|a| r as u32 >= a[0] && c as u32 >= a[1] && c as u32 <= a[3]) {
+                        let v = typed_value(cell).unwrap_or_else(|| Value::Text(text.clone()));
+                        for rr in r..r.saturating_add(rep).min(a[2] as usize + 1) {
+                            array_values.extend((c..c.saturating_add(crep).min(a[3] as usize + 1)).map(|cc| ((rr as u32, cc as u32), v.clone())));
+                        }
+                        text.clear();
+                    }
+                }
                 let last = c.saturating_add(crep).min(16_384);
                 if !text.is_empty() {
                     // An equal run is never cut short: the rest of the data would be lost at the next save.
@@ -620,7 +646,12 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     break;
                 }
                 for (cc, v, f, custom, saved) in &cells {
-                    sh.set((r + k) as u32, *cc as u32, v);
+                    let at = ((r + k) as u32, *cc as u32);
+                    match arrays.iter().find(|a| (a[0], a[1]) == at) {
+                        Some(a) if v.starts_with('=') => sh.set_array_formula(at.0, at.1, v, a[2] - a[0] + 1, a[3] - a[1] + 1),
+                        None if v.starts_with('=') => sh.set_plain_formula(at.0, at.1, v),
+                        _ => sh.set(at.0, at.1, v),
+                    }
                     if let Some(saved) = saved.clone().filter(|_| v.starts_with('=')) {
                         sh.saved_values.insert(((r + k) as u32, *cc as u32), saved);
                     }
@@ -640,6 +671,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     break;
                 }
             }
+            sh.saved_values.extend(array_values);
             r = r.saturating_add(rep);
         }
         read_cond(t, &maps, &mut sh);
@@ -688,10 +720,6 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         sheets.push(sh);
     }
     // Workbook named ranges / expressions, the same list on every sheet.
-    let names = std::sync::Arc::new(read_names(&content));
-    for sh in &mut sheets {
-        sh.names = names.clone();
-    }
     if let Some(sp) = content.all("office:spreadsheet").first() {
         for db in sp.all("table:database-range") {
             read_filter(db, &mut sheets);
@@ -1482,7 +1510,26 @@ fn repeated(tag: &str, n: u32) -> String {
 /// A cell format plus its custom number-format text: the key of a cell style.
 type FmtKey = (CellFmt, Option<String>);
 
-fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey, usize>) -> String {
+/// A day number as "2024-03-05T13:30:00.5": all of its digits that a file can hold.
+fn date_time(n: f64) -> String {
+    // A thousandth of a second is finer than a day number of our time can hold.
+    let ms = (n * 86_400_000.0).round() as i64;
+    let (day, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+    let date = crate::numfmt::date_text(day as f64).unwrap_or_else(|| "9999-12-31".into());
+    let fraction = if rest % 1000 == 0 { String::new() } else { format!(".{:03}", rest % 1000) };
+    format!("{date}T{:02}:{:02}:{:02}{fraction}", rest / 3_600_000, rest / 60_000 % 60, rest / 1000 % 60)
+}
+
+/// A number of days as an ODF duration: "PT36H30M0S", "-PT1H0M0.25S".
+fn duration(n: f64) -> String {
+    let us = (n.abs() * 86_400_000_000.0).round() as i128;
+    let secs = us / 1_000_000;
+    let fraction = if us % 1_000_000 == 0 { String::new() } else { format!(".{:06}", us % 1_000_000).trim_end_matches('0').to_string() };
+    format!("{}PT{}H{}M{}{fraction}S", if n < 0.0 { "-" } else { "" }, secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// `covered`: the cell is empty, and an array shows a value in it.
+fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey, usize>, covered: bool) -> String {
     let raw = s.raw(r, c);
     let fmt = s.fmt_of(r, c);
     let custom = if fmt.num == 16 { s.num_fmt_text.get(&(r, c)).cloned() } else { None };
@@ -1494,32 +1541,36 @@ fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey
         Some(text) => format!("<office:annotation>{}</office:annotation>", paragraphs(text)),
         None => String::new(),
     };
-    if raw.is_empty() {
+    if raw.is_empty() && !covered {
         return if note.is_empty() {
             format!("<table:table-cell{style}/>")
         } else {
             format!("<table:table-cell{style}>{note}</table:table-cell>")
         };
     }
-    let formula = if raw.starts_with('=') { format!(" table:formula=\"{}\"", esc(&to_odf_formula(&raw))) } else { String::new() };
+    let formula = if raw.starts_with('=') {
+        let (text, size) = match s.stored(r, c, &raw, Some(book)) {
+            crate::sheet::Stored::Plain(p) => (p, None),
+            crate::sheet::Stored::Array(size) | crate::sheet::Stored::Spill(size) => (raw.clone(), Some(size)),
+        };
+        let size = size.map(|(rows, cols)| format!(" table:number-matrix-columns-spanned=\"{cols}\" table:number-matrix-rows-spanned=\"{rows}\"")).unwrap_or_default();
+        format!("{size} table:formula=\"{}\"", esc(&to_odf_formula(&text)))
+    } else {
+        String::new()
+    };
     let (attrs, inner) = match s.value_in(r, c, book) {
         Value::Number(n) if n.is_finite() => {
             if fmt.num == 5 || fmt.num == 9 {
                 if let Some(d) = crate::numfmt::date_text(n) {
-                    let value = if fmt.num == 9 {
-                        format!("{d}T{}:00", &crate::numfmt::time_text(n)[..5])
-                    } else {
-                        d.clone()
-                    };
+                    // The time of the day stays, also when the format does not show it.
+                    let value = if fmt.num == 9 || n.fract() != 0.0 { date_time(n) } else { d.clone() };
                     (format!(" office:value-type=\"date\" office:date-value=\"{value}\""), paragraph(&s.shown_in(r, c, book)))
                 } else {
                     (format!(" office:value-type=\"float\" office:value=\"{n}\""), paragraph(&s.shown_in(r, c, book)))
                 }
             } else if fmt.num == 8 {
-                let secs = ((n - n.floor()) * 86400.0).round() as i64;
-                let secs = secs.rem_euclid(86400);
                 (
-                    format!(" office:value-type=\"time\" office:time-value=\"PT{}H{}M{}S\"", secs / 3600, (secs / 60) % 60, secs % 60),
+                    format!(" office:value-type=\"time\" office:time-value=\"{}\"", duration(n)),
                     paragraph(&s.shown_in(r, c, book)),
                 )
             } else if matches!(fmt.num, 6 | 7 | 14) {
@@ -1537,13 +1588,8 @@ fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey
             format!(" office:value-type=\"boolean\" office:boolean-value=\"{b}\""),
             paragraph(if b { "TRUE" } else { "FALSE" }),
         ),
-        v => {
-            let text = match v {
-                Value::Text(t) => t,
-                other => other.display(),
-            };
-            (" office:value-type=\"string\"".to_string(), paragraphs(&text))
-        }
+        Value::Text(t) => (" office:value-type=\"string\"".to_string(), paragraphs(&t)),
+        v => (" office:value-type=\"string\" calcext:value-type=\"error\"".to_string(), paragraphs(&v.display())),
     };
     format!("<table:table-cell{style}{formula}{attrs}>{inner}{note}</table:table-cell>")
 }
@@ -1646,7 +1692,15 @@ fn table_xml(
     max_r = max_r.max(vals.iter().map(|v| v.1[2] + 1).max().unwrap_or(0));
     let val_at = |r: u32, c: u32| vals.iter().find(|v| r >= v.1[0] && r <= v.1[2] && c >= v.1[1] && c <= v.1[3]).map(|v| v.0);
     let covered = |r: u32, c: u32| s.merges.iter().any(|m| r >= m[0] && r <= m[2] && c >= m[1] && c <= m[3] && (r, c) != (m[0], m[1]));
-    let used = s.used_cells();
+    let mut used = s.used_cells();
+    let arrays = s.array_cells(Some(book));
+    for (r, c) in arrays.keys() {
+        max_r = max_r.max(r + 1);
+        let cols = used.entry(*r).or_default();
+        if let Err(at) = cols.binary_search(c) {
+            cols.insert(at, *c);
+        }
+    }
     let mut segs: Vec<Seg> = Vec::new();
     for r in 0..max_r {
         // Last column that holds something (or ends a merged range / carries a note), so empty tails are not written.
@@ -1655,7 +1709,7 @@ fn table_xml(
             .chain(s.comments.keys().filter(|k| k.0 == r).map(|k| k.1))
             .max();
         let row_cols: &[u32] = used.get(&r).map(|v| v.as_slice()).unwrap_or(&[]);
-        let last = row_cols.iter().rev().copied().find(|&c| c < max_c && (!s.raw(r, c).is_empty() || !s.fmt_of(r, c).is_plain())).max(merged_end);
+        let last = row_cols.iter().rev().copied().find(|&c| arrays.contains_key(&(r, c)) || c < max_c && (!s.raw(r, c).is_empty() || !s.fmt_of(r, c).is_plain())).max(merged_end);
         let level = s.row_outline.get(&r).copied().unwrap_or(0);
         let manual_hidden = s.hidden_rows.contains(&r);
         // Visibility: collapse for a manually hidden row, filter for one the filter hides.
@@ -1696,7 +1750,7 @@ fn table_xml(
             let anchor = s.merges.iter().find(|m| (m[0], m[1]) == (r, c));
             let hidden = covered(r, c);
             let val = val_at(r, c);
-            if s.raw(r, c).is_empty() && s.fmt_of(r, c).is_plain() && anchor.is_none() && !hidden && val.is_none() && !s.comments.contains_key(&(r, c)) {
+            if s.raw(r, c).is_empty() && !arrays.contains_key(&(r, c)) && s.fmt_of(r, c).is_plain() && anchor.is_none() && !hidden && val.is_none() && !s.comments.contains_key(&(r, c)) {
                 continue;
             }
             row += &repeated("table-cell", c - next);
@@ -1705,7 +1759,7 @@ fn table_xml(
                 row += "<table:covered-table-cell/>";
                 continue;
             }
-            let mut cell = cell_xml(s, book, r, c, style_of);
+            let mut cell = cell_xml(s, book, r, c, style_of, arrays.contains_key(&(r, c)));
             if let Some(k) = val {
                 cell = cell.replacen("<table:table-cell", &format!("<table:table-cell table:content-validation-name=\"val{k}\""), 1);
             }

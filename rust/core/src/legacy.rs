@@ -1451,7 +1451,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let sh = &mut sheets[ci];
                 pending = None;
                 if let Some(ftxt) = ftxt {
-                    sh.set(r, c, &format!("={ftxt}"));
+                    sh.set_plain_formula(r, c, &format!("={ftxt}"));
                     if let Some(v) = result {
                         sh.saved_values.insert((r, c), v);
                     }

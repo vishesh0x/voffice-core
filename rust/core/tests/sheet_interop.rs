@@ -212,3 +212,88 @@ fn quarters_and_weeks_do_not_break_an_xlsx_file() {
     let again = documents_core::xlsx::read(&documents_core::xlsx::write(&wb).unwrap()).unwrap();
     assert_eq!(again.sheets[0].num_fmt_text[&(0, 0)], "\"Q\" yyyy \"Q\"");
 }
+
+// ------------------------------------------------------------------ array formulas
+
+fn shown(s: &Sheet, r: &str) -> String {
+    s.shown(at(r).0, at(r).1)
+}
+
+/// The text of one part of a package.
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut t = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut t).unwrap();
+    t
+}
+
+const PLAIN_STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf/></cellXfs></styleSheet>"#;
+
+fn xlsx_rows(rows: &str) -> Vec<u8> {
+    xlsx_file(&format!(r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#), PLAIN_STYLES)
+}
+
+#[test]
+fn array_formulas_of_xlsx_files_fill_their_range() {
+    let bytes = xlsx_rows(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c><c r="E1"><f t="array" ref="E1:E3">TRANSPOSE(A1:C1)</f><v>1</v></c><c r="F1" cm="1"><f t="array" ref="F1:F2">_xlfn.SEQUENCE(2)</f><v>1</v></c><c r="G1"><f t="array" ref="G1">SUM(A1:C1*A1:C1)</f><v>14</v></c></row>
+<row r="2"><c r="A2"><f>A1:C1*10</f><v>10</v></c><c r="B2"><f>SUM(A1:C1*10)</f><v>20</v></c><c r="E2"><v>2</v></c><c r="F2"><v>2</v></c><c r="H2"><f t="array" ref="H2:H4">NOSUCH(A1)</f><v>7</v></c></row>
+<row r="3"><c r="E3"><v>3</v></c><c r="H3"><v>8</v></c></row><row r="4"><c r="H4" t="str"><v>end</v></c></row>"#,
+    );
+    let wb = documents_core::xlsx::read(&bytes).unwrap();
+    let check = |s: &Sheet, plain: &str| {
+        assert_eq!((shown(s, "E1"), shown(s, "E2"), shown(s, "E3")), ("1".into(), "2".into(), "3".into()));
+        assert_eq!((shown(s, "F1"), shown(s, "F2"), shown(s, "G1")), ("1".into(), "2".into(), "14".into()));
+        assert_eq!((raw(s, "E2"), raw(s, "F2")), (String::new(), String::new()));
+        // A plain formula takes the cell in its own column.
+        assert_eq!((shown(s, "A2"), shown(s, "B2"), raw(s, "A2")), ("10".into(), "20".into(), plain.to_string()));
+        // What the file has shows while the function is not known.
+        assert_eq!((shown(s, "H2"), shown(s, "H3"), shown(s, "H4")), ("7".into(), "8".into(), "end".into()));
+    };
+    check(&wb.sheets[0], "=@A1:C1*10");
+    let saved = documents_core::xlsx::write(&wb).unwrap();
+    let xml = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"<c r="E1"><f t="array" ref="E1:E3">TRANSPOSE(A1:C1)</f><v>1</v></c>"#), "{xml}");
+    assert!(xml.contains(r#"<c r="F1" cm="1"><f t="array" ref="F1:F2">_xlfn.SEQUENCE(2)</f><v>1</v></c>"#), "{xml}");
+    assert!(xml.contains(r#"<c r="A2"><f>A1:C1*10</f><v>10</v></c>"#) && xml.contains(r#"<c r="E2"><v>2</v></c>"#), "{xml}");
+    assert!(part(&saved, "xl/metadata.xml").contains("fDynamic=\"1\"") && part(&saved, "[Content_Types].xml").contains("sheetMetadata"));
+    check(&documents_core::xlsx::read(&saved).unwrap().sheets[0], "=@A1:C1*10");
+    // The same through an .ods file; there every array has a fixed size.
+    let ods = ods::write(&wb).unwrap();
+    let xml = part(&ods, "content.xml");
+    assert!(xml.contains(r#"table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="3" table:formula="of:=TRANSPOSE([.A1:.C1])""#), "{xml}");
+    assert!(xml.contains(r#"table:formula="of:=[.A1:.C1]*10""#), "{xml}");
+    check(&ods::read(&ods).unwrap().sheets[0], "=@A1:C1*10");
+}
+
+#[test]
+fn a_fixed_array_keeps_its_size_and_goes_with_its_formula() {
+    let mut s = documents_core::xlsx::read(&xlsx_rows(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="D1"><f t="array" ref="D1:E3">A1:B1*2</f><v>2</v></c><c r="E1"><v>4</v></c><c r="G1"><f t="array" ref="G1:G3">NOSUCH(1)</f><v>5</v></c></row><row r="2"><c r="G2"><v>6</v></c></row>"#,
+    ))
+    .unwrap()
+    .sheets
+    .remove(0);
+    // One row repeats over the rows of the array.
+    assert_eq!((shown(&s, "D1"), shown(&s, "E3")), ("2".into(), "4".into()));
+    s.set(0, 0, "10");
+    assert_eq!(shown(&s, "D3"), "20");
+    // Without its formula, nothing of the array is left.
+    s.set(0, 3, "");
+    s.set(0, 6, "x");
+    assert_eq!((shown(&s, "E1"), shown(&s, "D3"), shown(&s, "G2")), (String::new(), String::new(), String::new()));
+}
+
+#[test]
+fn a_time_of_day_stays_in_an_ods_file() {
+    let mut s = Sheet::named("S");
+    for (c, (v, num)) in [("45000.75", 5), ("1.5", 8), ("-0.25", 8), ("45000.520833333336", 9), ("0.00001", 8)].into_iter().enumerate() {
+        s.set(0, c as u32, v);
+        s.set_fmt(0, c as u32, documents_core::CellFmt { num, ..Default::default() });
+    }
+    let mut wb = ods::read(&ods_file("", "")).unwrap();
+    wb.sheets = vec![s];
+    let again = ods::read(&ods::write(&wb).unwrap()).unwrap();
+    let near = |c: u32, want: f64| (again.sheets[0].raw(0, c).parse::<f64>().unwrap() - want).abs() < 1e-8;
+    assert!(near(0, 45000.75) && near(1, 1.5) && near(2, -0.25) && near(3, 45000.520833333336) && near(4, 0.00001));
+}

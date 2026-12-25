@@ -210,6 +210,8 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 col = col.saturating_add(span + 1);
             }
             let mut row = 0u32;
+            // The ranges of the array formulas: first row and column, last row and column.
+            let mut arrays: Vec<[u32; 4]> = Vec::new();
             for rn in kids(table, "Row") {
                 row = index(rn, "Index").unwrap_or(row);
                 if row >= MAX_ROWS {
@@ -247,10 +249,22 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     let formula = attr(cell, "Formula").and_then(|f| r1c1_to_a1(f, row, c)).filter(|f| f.starts_with('='));
                     match (formula, &value) {
                         (Some(f), _) => {
-                            sh.set(row, c, &f);
+                            // An array formula names its range from the cell itself: "RC:R[2]C".
+                            match attr(cell, "ArrayRange").and_then(|a| r1c1_to_a1(&format!("={a}"), row, c)).map(|a| a.replace(['=', '$'], "")) {
+                                Some(a) => {
+                                    let (a, b) = a.split_once(':').unwrap_or((&a, &a));
+                                    let (a, b) = (crate::refs::parse_ref(a).unwrap_or((row, c)), crate::refs::parse_ref(b).unwrap_or((row, c)));
+                                    sh.set_array_formula(row, c, &f, b.0.saturating_sub(a.0) + 1, b.1.saturating_sub(a.1) + 1);
+                                    arrays.push([row, c, b.0.max(row), b.1.max(c)]);
+                                }
+                                None => sh.set_plain_formula(row, c, &f),
+                            }
                             if let Some(v) = value.clone() {
                                 sh.saved_values.insert((row, c), v);
                             }
+                        }
+                        (None, Some(v)) if arrays.iter().any(|a| row >= a[0] && row <= a[2] && c >= a[1] && c <= a[3]) => {
+                            sh.saved_values.insert((row, c), v.clone());
                         }
                         (None, Some(crate::Value::Number(n))) => sh.set(row, c, &n.to_string()),
                         (None, Some(crate::Value::Bool(b))) => sh.set(row, c, if *b { "TRUE" } else { "FALSE" }),

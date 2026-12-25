@@ -643,6 +643,203 @@ pub(crate) fn to_xlsx(f: &str) -> String {
     out
 }
 
+// ------------------------------------------------------------------ one value or an array
+
+/// What the arguments of a function are, for the functions that do not take only single values (`funcs::elementwise`) or only
+/// ranges: V one value, R a range or a value, A an array (an expression in it calculates with whole ranges). The part in
+/// brackets repeats.
+const ARGUMENTS: &[(&str, &str)] = &[
+    ("VLOOKUP HLOOKUP", "VRVV"),
+    ("LOOKUP FORECAST FORECAST.LINEAR", "VAA"),
+    ("MATCH RANK RANK.EQ RANK.AVG", "VRV"),
+    ("INDEX", "AVVV"),
+    ("OFFSET", "RVVVV"),
+    ("INDIRECT ADDRESS", "VVVVV"),
+    ("CHOOSE NPV SUBTOTAL CELL", "V(R)"),
+    ("COUNTIF SUMIF AVERAGEIF LARGE SMALL PERCENTILE PERCENTILE.INC PERCENTILE.EXC QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTRANK PERCENTRANK.INC PERCENTRANK.EXC TRIMMEAN IRR DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DSTDEVP DVAR DVARP", "RVR"),
+    ("MIRR", "RVV"),
+    ("COUNTIFS", "(RV)"),
+    ("SUMIFS AVERAGEIFS MAXIFS MINIFS", "R(RV)"),
+    ("AGGREGATE", "VVRV"),
+    ("TEXTJOIN", "VV(R)"),
+    ("NETWORKDAYS WORKDAY", "VVR"),
+    ("NETWORKDAYS.INTL WORKDAY.INTL", "VVVR"),
+    ("SUMPRODUCT MMULT MINVERSE MDETERM TRANSPOSE FREQUENCY CORREL COVAR COVARIANCE.P COVARIANCE.S PEARSON RSQ SLOPE INTERCEPT STEYX SUMX2MY2 SUMX2PY2 SUMXMY2 FTEST F.TEST CHITEST CHISQ.TEST MODE MODE.SNGL MODE.MULT", "(A)"),
+    ("LINEST LOGEST TTEST T.TEST PROB", "AAVV"),
+    ("TREND GROWTH", "AAAV"),
+    ("ZTEST Z.TEST", "AVV"),
+    ("SERIESSUM", "VVVA"),
+];
+
+/// Functions that can give more than one value from arguments that Excel 2007 takes.
+const MANY_VALUES: &str = " INDEX OFFSET INDIRECT CHOOSE TRANSPOSE MMULT MINVERSE FREQUENCY LINEST LOGEST TREND GROWTH ROW COLUMN MUNIT MODE.MULT ";
+
+/// Functions that always give an array: Excel stores such a formula as one that spills.
+const ALWAYS_SPILL: &str = " ANCHORARRAY BYCOL BYROW CHOOSECOLS CHOOSEROWS DROP EXPAND FILTER GROUPBY HSTACK MAKEARRAY MAP PIVOTBY RANDARRAY SCAN SEQUENCE SORT SORTBY TAKE \
+TEXTSPLIT TOCOL TOROW TRIMRANGE UNIQUE VSTACK WRAPCOLS WRAPROWS ";
+
+/// The kind (V, R or A) of argument `arg` of a function.
+fn argument(name: &str, arg: usize) -> u8 {
+    let up = name.to_uppercase();
+    if let Some((_, kinds)) = ARGUMENTS.iter().find(|a| a.0.split(' ').any(|n| n == up)) {
+        let (fixed, repeat) = kinds.split_once('(').unwrap_or((kinds, ")"));
+        let repeat = repeat.trim_end_matches(')').as_bytes();
+        return match fixed.as_bytes().get(arg) {
+            Some(k) => *k,
+            None if repeat.is_empty() => b'R',
+            None => repeat[(arg - fixed.len()) % repeat.len()],
+        };
+    }
+    if crate::funcs::elementwise(&up) { b'V' } else { b'R' }
+}
+
+/// A reference that starts at piece `i`: the pieces it takes, and whether it is more than one cell. None for other things.
+fn reference(p: &[T], i: usize, range_name: &dyn Fn(&str) -> bool) -> Option<(usize, bool)> {
+    let after = |n: usize, many: bool| if p.get(i + n) == Some(&T::Sign('#')) { (n + 1, true) } else { (n, many) };
+    let many = |a: &str, b: Option<&str>| b.is_some_and(|b| a.replace('$', "") != b.replace('$', "") || !a.bytes().any(|c| c.is_ascii_digit()));
+    match (p[i], p.get(i + 1)) {
+        (T::Quote(_) | T::Word(_), Some(T::Sign('!'))) => {
+            let (a, b, n) = cell_range(p, i + 2)?;
+            Some(after(2 + n, many(a, b)))
+        }
+        // The same cells of several sheets are not a range that one cell can be taken from.
+        (T::Word(_), Some(T::Sign(':'))) if matches!((p.get(i + 2), p.get(i + 3)), (Some(T::Word(_)), Some(T::Sign('!')))) => {
+            cell_range(p, i + 4).map(|(_, _, n)| (4 + n, false))
+        }
+        (T::Word(_), Some(T::Bracket(b))) => Some((2, !b.contains('@') && !b.contains("#This Row"))),
+        (T::Word(w), next) => match cell_range(p, i) {
+            Some((a, b, n)) => Some(after(n, many(a, b))),
+            None => (next != Some(&T::Sign('(')) && range_name(w)).then_some((1, true)),
+        },
+        _ => None,
+    }
+}
+
+/// A formula from a file that is not marked as an array formula, as Excel shows it: "@" stands before each range where the
+/// program that made the file took only the cell in the row or column of the formula (=A1:A9*2 is =@A1:A9*2). Also tells
+/// whether the formula has something else that could give more than one value; the file means only the first one.
+pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool) -> (String, bool) {
+    let p = pieces(f);
+    let is_op = |t: Option<&T>| matches!(t, Some(T::Sign('+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | '%')));
+    let mut out = String::with_capacity(f.len() + 4);
+    let mut several = false;
+    // Open brackets: the function before it, the argument that is read, the piece of the "(", and whether it calculates with arrays.
+    struct Open<'a> {
+        function: Option<&'a str>,
+        arg: usize,
+        at: usize,
+        array: bool,
+    }
+    let mut open: Vec<Open> = Vec::new();
+    let before = |k: usize| (0..k).rev().find(|k| !matches!(p[*k], T::Space(_)));
+    let behind = |k: usize| (k..p.len()).find(|k| !matches!(p[*k], T::Space(_)));
+    let mut i = 0;
+    while i < p.len() {
+        if let Some((n, many)) = reference(&p, i, range_name) {
+            let mut mark = false;
+            if many && p.get(i + n) != Some(&T::Sign(':')) {
+                let (mut lo, mut hi, mut level) = (i, i + n, open.len());
+                mark = loop {
+                    let array = level > 0 && open[level - 1].array;
+                    let (l, h) = (before(lo), behind(hi));
+                    let (left, right) = (l.map(|k| &p[k]), h.map(|k| &p[k]));
+                    if left == Some(&T::Sign('@')) || left == Some(&T::Sign(':')) {
+                        break false;
+                    }
+                    // The "=" at the start of the formula is no operator.
+                    if (is_op(left) && l != Some(0)) || is_op(right) {
+                        break !array;
+                    }
+                    if level == 0 {
+                        // The whole formula, unless a space or comma joins it with another reference.
+                        break left.is_none_or(|_| l == Some(0)) && right.is_none();
+                    }
+                    let o = &open[level - 1];
+                    match o.function {
+                        Some(name) => break !array && matches!(left, Some(T::Sign('(' | ',' | ';'))) && matches!(right, Some(T::Sign(')' | ',' | ';')) | None) && argument(name, o.arg) == b'V',
+                        None if left == Some(&T::Sign('(')) && right == Some(&T::Sign(')')) => {
+                            (lo, hi, level) = (o.at, h.unwrap_or(hi) + 1, level - 1);
+                        }
+                        None => break false,
+                    }
+                };
+            }
+            if mark {
+                out.push('@');
+            }
+            p[i..i + n].iter().for_each(|t| t.put(&mut out));
+            i += n;
+            continue;
+        }
+        match p[i] {
+            T::Sign('(') => {
+                let function = match before(i).map(|k| p[k]) {
+                    Some(T::Word(w)) => Some(w),
+                    _ => None,
+                };
+                several |= function.is_some_and(|w| {
+                    let up = w.to_uppercase();
+                    in_list(MANY_VALUES, &up) || in_list(ALWAYS_SPILL, &up)
+                });
+                let array = open.last().is_some_and(|o| o.array || o.function.is_some_and(|w| argument(w, o.arg) == b'A'))
+                    || function.is_some_and(|w| argument(w, 0) == b'A');
+                open.push(Open { function, arg: 0, at: i, array });
+            }
+            T::Sign(')') => {
+                open.pop();
+            }
+            T::Sign(',' | ';') => {
+                let outer = open.len().checked_sub(2).and_then(|k| open.get(k)).is_some_and(|o| o.array);
+                if let Some(o) = open.last_mut() {
+                    o.arg += 1;
+                    o.array = outer || o.function.is_some_and(|w| argument(w, o.arg) == b'A');
+                }
+            }
+            T::Sign('{') => {
+                several = true;
+                // The signs in an array constant are not arguments.
+                while i < p.len() && p[i] != T::Sign('}') {
+                    p[i].put(&mut out);
+                    i += 1;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        p[i].put(&mut out);
+        i += 1;
+    }
+    (out, several)
+}
+
+/// How a file has to store one of our formulas that has no fixed size.
+pub(crate) enum Store {
+    /// A plain formula with this text: Excel and LibreOffice then take one cell of a range where one value is needed.
+    Plain(String),
+    /// A formula that calculates with arrays.
+    Array,
+}
+
+/// The way to store a formula (with "=") that does not spill now.
+pub(crate) fn store(f: &str, range_name: &dyn Fn(&str) -> bool) -> Store {
+    if !f.contains([':', '@', '[', '#', '(']) && !pieces(f).iter().any(|t| matches!(t, T::Word(w) if range_name(w))) {
+        return Store::Plain(f.to_string());
+    }
+    let p = pieces(f);
+    if p.iter().any(|t| matches!(t, T::Word(w) if in_list(ALWAYS_SPILL, &w.to_uppercase()))) {
+        return Store::Array;
+    }
+    let mut bare = String::with_capacity(f.len());
+    p.iter().filter(|t| **t != T::Sign('@')).for_each(|t| t.put(&mut bare));
+    if plain(&bare, range_name).0 == f { Store::Plain(bare) } else { Store::Array }
+}
+
+/// True when the text of a workbook name is a range of more than one cell ("Sales!$A$1:$A$9").
+pub(crate) fn is_range(text: &str) -> bool {
+    let p = pieces(text.trim().strip_prefix('=').unwrap_or(text.trim()));
+    !p.is_empty() && reference(&p, 0, &|_| false).is_some_and(|(n, many)| many && n == p.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,9 +895,41 @@ mod tests {
     }
 
     #[test]
+    fn plain_formulas_take_one_cell_of_a_range() {
+        let name = |n: &str| n.eq_ignore_ascii_case("Rates");
+        for (file, shown) in [
+            ("=SUM(A1:A9)", "=SUM(A1:A9)"),
+            ("=A1:A9*2", "=@A1:A9*2"),
+            ("=A:A", "=@A:A"),
+            ("=(A1:A9)", "=(@A1:A9)"),
+            ("=SUM(A1:A9*2)", "=SUM(@A1:A9*2)"),
+            ("=SUM((A1:A9)*2,B1:B2)", "=SUM((@A1:A9)*2,B1:B2)"),
+            ("=SUMPRODUCT(A1:A9*2,LEN(B1:B9))", "=SUMPRODUCT(A1:A9*2,LEN(B1:B9))"),
+            ("=VLOOKUP(A:A,Data!$B:$C,2,FALSE)", "=VLOOKUP(@A:A,Data!$B:$C,2,FALSE)"),
+            ("=COUNTIFS(A:A,B1:B9,C:C,\">1\")", "=COUNTIFS(A:A,@B1:B9,C:C,\">1\")"),
+            ("=LOOKUP(2,1/(A1:A9=\"x\"),B1:B9)", "=LOOKUP(2,1/(A1:A9=\"x\"),B1:B9)"),
+            ("=IF('My data'!A1:A9>1,Rates,1)", "=IF(@'My data'!A1:A9>1,@Rates,1)"),
+            ("=INDEX(A1:C9,MATCH(1,B1:B9,0),2)", "=INDEX(A1:C9,MATCH(1,B1:B9,0),2)"),
+            ("=SUM((A1:A3,C1:C3))", "=SUM((A1:A3,C1:C3))"),
+            ("=SUM(A1:C3 B2:D4)", "=SUM(A1:C3 B2:D4)"),
+            ("=Jan:Mar!A1+1", "=Jan:Mar!A1+1"),
+            ("=LEN(A1:A1)", "=LEN(A1:A1)"),
+        ] {
+            assert_eq!(plain(file, &name).0, shown);
+            assert!(matches!(store(shown, &name), Store::Plain(p) if p == file), "{shown}");
+        }
+        assert!(plain("=INDEX(A1:A9,0)", &name).1 && !plain("=SUM(A1:A9)", &name).1);
+        // Typed in Voffice, these calculate with whole ranges.
+        for f in ["=SUM(A1:A9*2)", "=A1:A9", "=SEQUENCE(1)", "=@SUM(A1:A9*2)"] {
+            assert!(matches!(store(f, &name), Store::Array), "{f}");
+        }
+        assert!(is_range("Sales!$A$1:$A$9") && is_range("=A:A") && !is_range("Sales!$A$1") && !is_range("SUM(A1:A9)"));
+    }
+
+    #[test]
     fn damaged_formulas_do_not_panic() {
         for f in ["", "=", "of:=", "[", "[.", "]", "'", "\"", "of:=[$'", "of:=['x'#", "of:=SUM(", "of:=)~;", "{|}", "é[.A1é]", "of:='é'!", "=LET(", "=@", "=#", "='é", "a!", "'a'!b"] {
-            let _ = (from_odf(f), to_odf(f), from_xlsx(f), to_xlsx(f), to_odf(&from_odf(f)));
+            let _ = (from_odf(f), to_odf(f), from_xlsx(f), to_xlsx(f), to_odf(&from_odf(f)), plain(f, &|_| true), store(f, &|_| true), is_range(f));
         }
     }
 }

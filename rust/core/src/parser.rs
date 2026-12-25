@@ -272,6 +272,8 @@ pub(crate) struct Parser<'a> {
     vars: Vec<(String, Val)>,
     /// The last reference read: its area, and where it starts and ends in the formula (see `call`).
     last_ref: Option<(Area, usize, usize)>,
+    /// The next reference gives only its cell in the row or column of the formula (after "@").
+    one: bool,
 }
 
 thread_local! {
@@ -282,7 +284,7 @@ thread_local! {
 impl<'a> Parser<'a> {
 
     pub(crate) fn at(src: &str, sheet: &'a Sheet, book: Option<&'a [Sheet]>, row: u32, col: u32) -> Self {
-        Parser { s: src.chars().collect(), i: 0, nest: 0, sheet, book, row, col, vars: Vec::new(), last_ref: None }
+        Parser { s: src.chars().collect(), i: 0, nest: 0, sheet, book, row, col, vars: Vec::new(), last_ref: None, one: false }
     }
 
     /// The sheet called `name` in the workbook (any case).
@@ -357,6 +359,9 @@ impl<'a> Parser<'a> {
 
     /// The values in an area: one cell is its value (Blank when empty), more cells are a grid.
     pub(crate) fn area_val(&self, a: &Area) -> R<Val> {
+        if self.one {
+            return self.crossing(a);
+        }
         let on = self.area_sheet(a)?;
         if a.r1 == a.r2 && a.c1 == a.c2 {
             return Ok(on.cell_val(a.r1, a.c1, self.book));
@@ -376,6 +381,19 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Val::Grid(Grid { rows, cols, cells }))
+    }
+
+    /// The cell of a one-row or one-column area in the row or column of this formula (Excel's implicit intersection).
+    fn crossing(&self, a: &Area) -> R<Val> {
+        let on = self.area_sheet(a)?;
+        let (r, c) = match (a.r1 == a.r2, a.c1 == a.c2) {
+            (true, true) => (a.r1, a.c1),
+            // A whole column stops at the last used row; below it there are only empty cells.
+            (_, true) if self.row >= a.r1 && (self.row <= a.r2 || a.r1 == 0 && a.r2 + 1 >= on.rows()) => (self.row, a.c1),
+            (true, _) if self.col >= a.c1 && (self.col <= a.c2 || a.c1 == 0 && a.c2 + 1 >= on.cols()) => (a.r1, self.col),
+            _ => return err("#VALUE!"),
+        };
+        Ok(on.cell_val(r, c, self.book))
     }
 
     pub(crate) fn run(&mut self) -> R<Val> {
@@ -480,7 +498,17 @@ impl<'a> Parser<'a> {
     fn cmp(&mut self) -> R<Val> {
         let mut l = self.cat()?;
         loop {
-            let Some(op) = self.peek(&["<>", "<=", ">=", "=", "<", ">"]) else { return Ok(l) };
+            let Some(op) = self.peek(&["<>", "<=", ">=", "=", "<", ">"]) else {
+                // LibreOffice also takes AND and OR between two values: (A1=B1)AND(A2=B2).
+                let Some(op) = ["AND", "OR"].into_iter().find(|w| self.starts(w) && self.s.get(self.i + w.len()) == Some(&'(')) else { return Ok(l) };
+                self.i += op.len();
+                let r = self.cat()?;
+                l = lift2(&l, &r, &|a, b| {
+                    let (a, b) = (Self::num(a)? != 0.0, Self::num(b)? != 0.0);
+                    Ok(Val::Bool(if op == "AND" { a && b } else { a || b }))
+                })?;
+                continue;
+            };
             self.i += op.len();
             let r = self.cat()?;
             l = lift2(&l, &r, &|a, b| Self::compare(a, b, op))?;
@@ -613,7 +641,24 @@ impl<'a> Parser<'a> {
         self.ws();
         let start = self.i;
         let Some(&ch) = self.s.get(self.i) else { return err("#ERR!") };
+        if ch == '@' {
+            // The one cell of a range that stands in the row or column of the formula (=@A:A), or the first item of an array.
+            self.i += 1;
+            self.last_ref = None;
+            self.one = true;
+            let v = self.prim();
+            self.one = false;
+            let v = v?;
+            // A function's result is no reference, though its last argument can be one.
+            let area = self.last_ref.take().filter(|(_, s, e)| *s == usize::MAX || *e == self.i);
+            return match (v, area) {
+                (Val::Grid(_), Some((a, _, _))) => self.crossing(&a),
+                (Val::Grid(g), None) => Ok(g.get(0, 0)),
+                (v, _) => Ok(v),
+            };
+        }
         if ch == '(' {
+            self.one = false;
             self.i += 1;
             self.enter()?;
             let v = self.cmp();
@@ -716,6 +761,7 @@ impl<'a> Parser<'a> {
                 return self.sheet_ref(&word, start);
             }
             if self.peek(&["("]).is_some() {
+                self.one = false;
                 self.i += 1;
                 // A LAMBDA kept under a LET name or a workbook name is called like a function.
                 if let Some(Val::Lambda(l)) = self.lookup(&word) {
@@ -1007,6 +1053,10 @@ impl<'a> Parser<'a> {
         match name {
             "LET" => return self.let_call(),
             "LAMBDA" => return self.lambda_call(),
+            "TRUE" | "FALSE" if self.peek(&[")"]).is_some() => {
+                self.i += 1;
+                return Ok(Val::Bool(name == "TRUE"));
+            }
             _ => {}
         }
         // An empty argument list "()" stays empty; "SUM( )" too.

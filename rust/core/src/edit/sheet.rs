@@ -55,6 +55,7 @@ struct CellState {
     note: Option<String>,
     /// What another program calculated for a formula that Voffice cannot.
     saved: Option<crate::Value>,
+    fixed: Option<(u32, u32)>,
 }
 
 enum Change {
@@ -356,7 +357,7 @@ impl SheetEdit {
 
     fn state(&self, i: usize, r: u32, c: u32) -> CellState {
         let s = &self.wb.book.sheets[i];
-        CellState { raw: s.raw(r, c), fmt: s.fmt_of(r, c), code: s.num_fmt_text.get(&(r, c)).cloned(), note: s.comments.get(&(r, c)).cloned(), saved: s.saved_values.get(&(r, c)).cloned() }
+        CellState { raw: s.raw(r, c), fmt: s.fmt_of(r, c), code: s.num_fmt_text.get(&(r, c)).cloned(), note: s.comments.get(&(r, c)).cloned(), saved: s.saved_values.get(&(r, c)).cloned(), fixed: s.fixed.get(&(r, c)).copied() }
     }
 
     fn put(&mut self, i: usize, l: &[(u32, u32, CellState)]) {
@@ -378,6 +379,10 @@ impl SheetEdit {
             match &k.saved {
                 Some(v) => s.saved_values.insert(at, v.clone()),
                 None => s.saved_values.remove(&at),
+            };
+            match k.fixed {
+                Some(v) => s.fixed.insert(at, v),
+                None => s.fixed.remove(&at),
             };
         }
         self.wb.book.changed();
