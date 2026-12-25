@@ -1138,8 +1138,6 @@ impl<'a> Reader<'a> {
                 Item::Child(i) => {
                     let c = &n.children[*i];
                     match c.name.as_str() {
-                        "office:annotation" => self.pending.push(Pending::of(c)),
-                        "text:note" => self.note(c, f, out),
                         "text:span" => {
                             let sf = c.attr("text:style-name").and_then(|sn| self.fmt.get(sn));
                             let merged = sf.map(|sf| f.with(sf));
@@ -1150,32 +1148,40 @@ impl<'a> Reader<'a> {
                             lf.link = c.attr("xlink:href").map(|v| v.to_string());
                             self.inline(c, &lf, out);
                         }
-                        "text:s" => out.push(f.run(" ".repeat(spaces(c)))),
-                        "text:tab" => out.push(f.run("\t".into())),
-                        "text:line-break" => out.push(f.run("\n".into())),
-                        "text:bookmark" | "text:bookmark-start" => {
-                            if let Some(name) = c.attr("text:name") {
-                                if !self.pending_bookmarks.iter().any(|b| b == name) {
-                                    self.pending_bookmarks.push(name.to_string());
-                                }
+                        _ => {
+                            if !self.leaf(c, f, out) {
+                                self.inline(c, f, out);
                             }
                         }
-                        _ => self.field(c, f, out),
                     }
                 }
             }
         }
     }
 
-    /// Everything else in a line of text: fields show their words, and a header has its page numbers and pictures here.
+    /// An element in a paragraph that is not a span or a link; a header has its page numbers and pictures here too. False: its
+    /// content is to be read like the text around it. Kept out of `inline`, which calls itself once for each level of nested
+    /// spans, so that its stack frame stays small.
     #[inline(never)]
-    fn field(&mut self, c: &Node, f: &F, out: &mut Vec<Run>) {
+    fn leaf(&mut self, c: &Node, f: &F, out: &mut Vec<Run>) -> bool {
         match c.name.as_str() {
+            "office:annotation" => self.pending.push(Pending::of(c)),
+            "text:note" => self.note(c, f, out),
+            "text:s" => out.push(f.run(" ".repeat(spaces(c)))),
+            "text:tab" => out.push(f.run("\t".into())),
+            "text:line-break" => out.push(f.run("\n".into())),
+            "text:bookmark" | "text:bookmark-start" => {
+                if let Some(name) = c.attr("text:name") {
+                    if !self.pending_bookmarks.iter().any(|b| b == name) {
+                        self.pending_bookmarks.push(name.to_string());
+                    }
+                }
+            }
             "text:page-number" if self.in_header => out.push(f.run(notes::PAGE.into())),
             "text:page-count" if self.in_header => out.push(f.run(notes::PAGES.into())),
             "draw:frame" if self.in_header => self.header_frame(c, f, out),
             // The text under ruby letters (small letters over Japanese and Chinese text).
-            "text:script" | "text:ruby-text" | "text:tracked-changes" | "text:change" | "text:soft-page-break" => {}
+            "text:ruby-text" | "text:script" | "text:tracked-changes" => {}
             _ if unseen(c) => {}
             "text:hidden-text" if c.text.is_empty() => out.push(f.run(c.attr("text:string-value").unwrap_or_default().to_string())),
             // The label of a list that a person chooses from.
@@ -1186,10 +1192,11 @@ impl<'a> Reader<'a> {
             // Fields show the value that they had when the file was saved.
             k if k.starts_with("text:") || k.starts_with("loext:") || k.starts_with("office:") => match field_xml(c).filter(|_| !c.text.is_empty()) {
                 Some(xml) => out.push(Run { field: Some(std::sync::Arc::new(super::Equation { text: c.text.clone(), xml })), ..f.run(c.text.clone()) }),
-                None => self.inline(c, f, out),
+                None => return false,
             },
             _ => {}
         }
+        true
     }
 
     fn image_from(&self, fr: &Node) -> Img {
