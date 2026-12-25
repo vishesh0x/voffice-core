@@ -2,6 +2,45 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
+/// What a word count shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    pub words: usize,
+    /// Letters, digits, marks and spaces, and the same without the spaces.
+    pub characters: usize,
+    pub without_spaces: usize,
+    pub sentences: usize,
+    /// Paragraphs that have text.
+    pub paragraphs: usize,
+}
+
+/// Counts the texts of some paragraphs. A sentence ends with a mark before a space or at the end, so `3.14` ends none, and
+/// closing quotes and brackets belong to the sentence.
+pub fn counts(texts: &[String]) -> Counts {
+    let mut n = Counts { words: crate::core_more::doc_word_count(texts).max(0) as usize, ..Default::default() };
+    for text in texts {
+        n.paragraphs += usize::from(!text.trim().is_empty());
+        let mut end = false;
+        for c in text.chars() {
+            n.characters += 1;
+            n.without_spaces += usize::from(!c.is_whitespace());
+            if matches!(c, '。' | '！' | '？') {
+                n.sentences += 1;
+                end = false;
+            } else if matches!(c, '.' | '!' | '?' | '…' | '।' | '॥' | '؟' | '۔') {
+                end = true;
+            } else if end && c.is_whitespace() {
+                n.sentences += 1;
+                end = false;
+            } else if !matches!(c, '"' | '\'' | ')' | ']' | '”' | '’' | '»') {
+                end = false;
+            }
+        }
+        n.sentences += usize::from(end);
+    }
+    n
+}
+
 /// A place in a text as Kotlin, Swift and JavaScript count it (UTF-16 units), for a place in bytes.
 pub fn units(text: &str, byte: usize) -> usize {
     text.char_indices().take_while(|(i, _)| *i < byte).map(|(_, c)| c.len_utf16()).sum()
@@ -91,6 +130,23 @@ pub fn find(t: &str, what: &str, case: bool, whole: bool) -> Vec<(usize, usize)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_words_letters_and_sentences() {
+        let n = counts(&["One two. Three!".to_string(), String::new(), "Four".to_string()]);
+        assert_eq!(n, Counts { words: 4, characters: 19, without_spaces: 17, sentences: 2, paragraphs: 2 });
+        assert_eq!(counts(&["Pi is 3.14 here. (Yes.) \"No?\"".to_string()]).sentences, 3);
+        assert_eq!(counts(&["यह एक है। वह दो है।".to_string()]).sentences, 2);
+    }
+
+    #[test]
+    fn units_and_bytes_are_the_same_place() {
+        let t = "aé😀b";
+        assert_eq!([0, 1, 3, 7, 8].map(|b| units(t, b)), [0, 1, 2, 4, 5]);
+        assert_eq!([0, 1, 2, 4, 5, 99].map(|u| bytes(t, u)), [0, 1, 3, 7, 8, 8]);
+        // Inside the emoji.
+        assert_eq!(bytes(t, 3), 3);
+    }
 
     #[test]
     fn steps_go_over_whole_letters_and_words() {
