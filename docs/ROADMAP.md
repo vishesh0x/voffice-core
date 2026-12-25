@@ -14,7 +14,8 @@ Deliberately not in the current split; each item is a project of its own, in rou
   SmartArt, slicers, charts in regenerated drawings, embedded OLE objects, the Excel data model and macros
   still drop, with a warning, because their references live inside regenerated XML.
 - PDF redaction scrub: redaction removes document info, XMP, outlines, embedded files, name trees, actions,
-  private app data, structure tree and the trailer file ID, not only the page text.
+  private app data, structure tree and the trailer file ID, not only the page text. Form values, shared pictures,
+  page labels, layer names, article threads and named places go too.
 - Editing layer over UniFFI: `WordEditHandle`, `SheetEditHandle`, `DeckEditHandle` and `PdfEditHandle` give
   Android the same selection, commands and undo Linux uses. This is the command surface, not a rendering model.
 - Password-protected OpenDocument: per-file form (AES-256-CBC, PBKDF2) opens and saves; the wholesome form

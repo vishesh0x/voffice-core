@@ -1016,3 +1016,145 @@ fn optimize_keeps_pages_and_text() {
         twice.len()
     );
 }
+
+/// A two-page form with one field over all others, as Adobe LiveCycle makes them. Redact page 1: its values go, and the value of
+/// page 2 stays as text on the page.
+#[test]
+fn redaction_removes_the_form_values_of_the_page() {
+    use lopdf::{dictionary, Object, Stream};
+    let mut s = ScanPdf::new();
+    s.add_jpeg_page(RGB, false, &[line("one")]).unwrap();
+    s.add_jpeg_page(RGB, true, &[line("two")]).unwrap();
+    let mut d = lopdf::Document::load_mem(&s.finish().unwrap()).unwrap();
+    let pages: Vec<_> = d.get_pages().into_values().collect();
+    let text = |s: &str| Object::string_literal(s);
+    let plain = |d: &mut lopdf::Document, s: String| {
+        let mut x = Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 100.into(), 20.into()] }, s.into_bytes());
+        x.allows_compression = false;
+        d.add_object(x)
+    };
+    let top = d.new_object_id();
+    let mut kids = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        let ap = plain(&mut d, format!("BT (VALUE-LOOK-{i}) Tj ET"));
+        let w = d.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "T" => text(&format!("NAME-{i}")), "TU" => text(&format!("TIP-{i}")),
+            "V" => text(&format!("VALUE-{i}")), "DV" => text(&format!("OLD-{i}")), "Parent" => top, "P" => *page, "Rect" => vec![10.into(), 10.into(), 110.into(), 30.into()], "AP" => dictionary! { "N" => ap } });
+        // A field that no program drew yet, and a note that answers nothing of the form.
+        let bare = d.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "T" => text(&format!("BARE-{i}")), "V" => text(&format!("UNDRAWN-{i}")), "Parent" => top,
+            "Rect" => vec![10.into(), 50.into(), 210.into(), 70.into()] });
+        let popup = d.new_object_id();
+        let note = d.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text", "Contents" => text(&format!("NOTE-{i}")), "Popup" => popup, "P" => *page, "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()] });
+        d.objects.insert(popup, dictionary! { "Type" => "Annot", "Subtype" => "Popup", "Parent" => note, "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()] }.into());
+        kids.extend([Object::from(w), bare.into()]);
+        d.get_object_mut(*page).unwrap().as_dict_mut().unwrap().set("Annots", vec![w.into(), bare.into(), note.into(), popup.into()]);
+    }
+    d.objects.insert(top, dictionary! { "T" => text("TOP"), "Kids" => kids }.into());
+    let root = d.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    d.get_object_mut(root).unwrap().as_dict_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![top.into()], "DA" => text("/Helv 0 Tf 0 g") });
+    let mut with = Vec::new();
+    d.save_to(&mut with).unwrap();
+
+    let out = replace_pages_with_jpegs(&with, &[(0, GRAY.to_vec())]).unwrap();
+    let all = everything(&out);
+    for secret in ["VALUE-0", "VALUE-LOOK-0", "NAME-0", "TIP-0", "OLD-0", "UNDRAWN-0", "BARE-0", "NOTE-0"] {
+        assert!(!all.contains(secret), "{secret} is still in the redacted file");
+    }
+    for stays in ["VALUE-LOOK-1", "UNDRAWN-1", "NOTE-1"] {
+        assert!(all.contains(stays), "{stays} of the other page is lost");
+    }
+    // Both pages redacted: nothing of the form is left.
+    let all = everything(&replace_pages_with_jpegs(&with, &[(0, GRAY.to_vec()), (1, GRAY.to_vec())]).unwrap());
+    assert!(!all.contains("VALUE") && !all.contains("UNDRAWN") && !all.contains("NOTE"));
+}
+
+/// Every string and every stream of a file, with the streams unpacked.
+fn everything(bytes: &[u8]) -> String {
+    fn walk(o: &lopdf::Object, out: &mut String) {
+        use lopdf::Object;
+        let mut dict = |d: &lopdf::Dictionary, out: &mut String| {
+            for (k, v) in d {
+                *out += &format!(" /{} ", String::from_utf8_lossy(k));
+                walk(v, out);
+            }
+        };
+        match o {
+            Object::String(s, _) | Object::Name(s) => *out += &String::from_utf8_lossy(s),
+            Object::Array(a) => a.iter().for_each(|o| walk(o, out)),
+            Object::Dictionary(d) => dict(d, out),
+            Object::Stream(s) => {
+                dict(&s.dict, out);
+                *out += &String::from_utf8_lossy(&s.decompressed_content().unwrap_or_else(|_| s.content.clone()));
+            }
+            _ => {}
+        }
+        *out += "\n";
+    }
+    let d = lopdf::Document::load_mem(bytes).unwrap();
+    let mut out = String::from_utf8_lossy(bytes).into_owned();
+    d.objects.values().for_each(|o| walk(o, &mut out));
+    out
+}
+
+/// One list of pictures for all pages, layer names, page labels, article titles and named places.
+#[test]
+fn redaction_removes_shared_pictures_and_the_other_names() {
+    use lopdf::{dictionary, Object, Stream};
+    let text = |s: &str| Object::string_literal(s);
+    let mut d = lopdf::Document::with_version("1.7");
+    let tree = d.new_object_id();
+    let form = |d: &mut lopdf::Document, s: &str| {
+        let mut x = Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 100.into(), 20.into()] }, format!("BT ({s}) Tj ET").into_bytes());
+        x.allows_compression = false;
+        d.add_object(x)
+    };
+    let (one, two, both) = (form(&mut d, "PIC-ONE"), form(&mut d, "PIC-TWO"), form(&mut d, "PIC-BOTH"));
+    let layer = d.add_object(dictionary! { "Type" => "OCG", "Name" => text("LAYER-NAME") });
+    let shared = d.add_object(dictionary! {
+        "XObject" => dictionary! { "A" => one, "B#" => two, "P" => both },
+        "Properties" => dictionary! { "L" => layer, "S1" => dictionary! { "ActualText" => text("SAID-ONE") }, "S2" => dictionary! { "ActualText" => text("SAID-TWO") } },
+    });
+    let mut pages = Vec::new();
+    for c in ["/A Do /P Do /Span /S1 BDC EMC", "/B#23 Do /P Do /Span /S2 BDC EMC /OC /L BDC EMC"] {
+        let content = d.add_object(Stream::new(dictionary! {}, c.as_bytes().to_vec()));
+        pages.push(d.add_object(dictionary! { "Type" => "Page", "Parent" => tree, "Contents" => content }));
+    }
+    let thread = d.new_object_id();
+    let bead = d.add_object(dictionary! { "T" => thread, "P" => pages[1] });
+    d.objects.insert(thread, dictionary! { "F" => bead, "I" => dictionary! { "Title" => text("ARTICLE-TITLE") } }.into());
+    let link = d.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "A" => dictionary! { "S" => "GoTo", "D" => text("PLACE-NAME") } });
+    let old = d.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "Dest" => "OLD-PLACE" });
+    let page = d.get_object_mut(pages[1]).unwrap().as_dict_mut().unwrap();
+    page.set("B", vec![bead.into()]);
+    page.set("Annots", vec![link.into(), old.into()]);
+    let count = pages.len() as i64;
+    d.objects.insert(tree, dictionary! { "Type" => "Pages", "Kids" => pages.iter().map(|p| (*p).into()).collect::<Vec<Object>>(), "Count" => count, "Resources" => shared, "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()] }.into());
+    let root = d.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => tree, "Threads" => vec![thread.into()],
+        "PageLabels" => dictionary! { "Nums" => vec![0.into(), dictionary! { "P" => text("LABEL-") }.into()] },
+        "Dests" => dictionary! { "OLD-PLACE" => vec![pages[0].into(), "Fit".into()] },
+        "Names" => dictionary! { "Dests" => dictionary! { "Names" => vec![text("PLACE-NAME"), dictionary! { "D" => vec![pages[0].into(), "Fit".into()] }.into()] } },
+        "OCProperties" => dictionary! { "OCGs" => vec![layer.into()], "D" => dictionary! { "Name" => text("CONFIG-NAME"), "OFF" => vec![layer.into()], "Order" => vec![text("ORDER-NAME"), layer.into()] } },
+    });
+    d.trailer.set("Root", root);
+    let mut with = Vec::new();
+    d.save_to(&mut with).unwrap();
+
+    let out = replace_pages_with_jpegs(&with, &[(0, GRAY.to_vec())]).unwrap();
+    let all = everything(&out);
+    for secret in ["PIC-ONE", "SAID-ONE", "LAYER-NAME", "ARTICLE-TITLE", "LABEL-", "PLACE-NAME", "OLD-PLACE", "CONFIG-NAME", "ORDER-NAME"] {
+        assert!(!all.contains(secret), "{secret} is still in the redacted file");
+    }
+    for stays in ["PIC-TWO", "PIC-BOTH", "SAID-TWO"] {
+        assert!(all.contains(stays), "{stays} of the other page is lost");
+    }
+    // The two links still go to page 1, and the layer is still off.
+    let d = lopdf::Document::load_mem(&out).unwrap();
+    let pages: Vec<_> = d.get_pages().into_values().collect();
+    let links = d.get_dictionary(pages[1]).unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
+    for (l, k) in links.iter().zip(["A", "Dest"]) {
+        let l = d.get_dictionary(l.as_reference().unwrap()).unwrap();
+        let to = if k == "A" { l.get(b"A").unwrap().as_dict().unwrap().get(b"D").unwrap() } else { l.get(b"Dest").unwrap() };
+        assert_eq!(to.as_array().unwrap()[0].as_reference().unwrap(), pages[0]);
+    }
+    assert!(all.contains("/OFF") && all.contains("Layer 1"));
+}

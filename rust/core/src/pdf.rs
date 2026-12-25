@@ -1124,119 +1124,7 @@ pub fn annotate(bytes: &[u8], marks: &BTreeMap<usize, PageMarks>) -> Result<Vec<
     save(doc)
 }
 
-/// Replaces whole pages by pictures of them (a redaction burns the black boxes into the raster, so nothing underneath survives). Each entry
-/// is a zero-based page and a JPEG of the page as displayed. The page keeps its object number, so links and bookmarks still work, but
-/// its old content, annotations and form widgets are gone. The AcroForm is removed because its fields may have belonged to replaced pages.
-pub fn replace_pages_with_jpegs(
-    bytes: &[u8],
-    pages: &[(usize, Vec<u8>)],
-) -> Result<Vec<u8>, String> {
-    let mut doc = load(bytes)?;
-    let ids: Vec<ObjectId> = doc.get_pages().values().copied().collect();
-    for (index, jpeg) in pages {
-        let id = *ids
-            .get(*index)
-            .ok_or_else(|| format!("page {} does not exist", index + 1))?;
-        let (w, h, comps) = jpeg_info(jpeg)?;
-        let cs = match comps {
-            1 => "DeviceGray",
-            3 => "DeviceRGB",
-            _ => return Err("only gray and RGB JPEGs are supported".into()),
-        };
-        let old = flat_page(&doc, id)?;
-        let (_, _, bw, bh) = page_rect(&doc, &old);
-        let turned = rotation_of(&doc, &old).rem_euclid(180) != 0;
-        let (pw, ph) = if turned { (bh, bw) } else { (bw, bh) };
-        let mut image = Stream::new(
-            dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => w as i64, "Height" => h as i64, "ColorSpace" => cs, "BitsPerComponent" => 8, "Filter" => "DCTDecode" },
-            jpeg.clone(),
-        );
-        image.allows_compression = false;
-        let image_id = doc.add_object(image);
-        let contents = doc.add_object(Stream::new(
-            Dictionary::new(),
-            format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", f2(pw), f2(ph)).into_bytes(),
-        ));
-        let parent = old_parent(&doc, id);
-        let mut page = dictionary! {
-            "Type" => "Page",
-            "MediaBox" => vec![0.into(), 0.into(), Object::from(pw), Object::from(ph)],
-            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => image_id } },
-            "Contents" => contents,
-        };
-        if let Some(p) = parent {
-            page.set("Parent", Object::Reference(p));
-        }
-        doc.objects.insert(id, Object::Dictionary(page));
-    }
-    if !pages.is_empty() {
-        if let Ok(root) = doc.trailer.get(b"Root").and_then(|r| r.as_reference()) {
-            if let Ok(Object::Dictionary(cat)) = doc.get_object_mut(root) {
-                cat.remove(b"AcroForm");
-            }
-        }
-        scrub_hidden_text(&mut doc);
-    }
-    save(doc)
-}
-
-/// Removes the places outside the page content where a redacted word can stay: the document information (title,
-/// author, subject, keywords ...), XMP metadata of the document and of every object, private application data
-/// (PieceInfo), and the structure tree, whose alternate and actual texts repeat the words of the old pages. Also
-/// removed: bookmark titles (Outlines), embedded files and name trees (Names, EF), document and page actions
-/// (OpenAction, AA, which can carry JavaScript naming the old text), and the trailer file identifier, which can
-/// link the redacted file back to the original. The objects that only these held are dropped when the file is
-/// saved (save prunes them).
-fn scrub_hidden_text(doc: &mut Document) {
-    doc.trailer.remove(b"Info");
-    doc.trailer.remove(b"ID");
-    if let Ok(root) = doc.trailer.get(b"Root").and_then(|r| r.as_reference()) {
-        if let Ok(Object::Dictionary(cat)) = doc.get_object_mut(root) {
-            for key in [
-                &b"StructTreeRoot"[..],
-                b"MarkInfo",
-                b"Metadata",
-                b"PieceInfo",
-                b"Outlines",
-                b"Names",
-                b"OpenAction",
-                b"AA",
-                b"Perms",
-                b"Legal",
-                b"Requirements",
-                b"Collection",
-            ] {
-                cat.remove(key);
-            }
-        }
-    }
-    for obj in doc.objects.values_mut() {
-        let dict = match obj {
-            Object::Dictionary(d) => d,
-            Object::Stream(s) => &mut s.dict,
-            _ => continue,
-        };
-        dict.remove(b"Metadata");
-        dict.remove(b"PieceInfo");
-        // Embedded-file streams and file-specification dictionaries, wherever they are referenced from.
-        dict.remove(b"EF");
-        dict.remove(b"AF");
-        // Additional actions can hold JavaScript that names the redacted text.
-        dict.remove(b"AA");
-        // A page's place in the removed structure tree.
-        dict.remove(b"StructParents");
-        dict.remove(b"StructParent");
-    }
-}
-
-fn old_parent(doc: &Document, id: ObjectId) -> Option<ObjectId> {
-    doc.get_dictionary(id)
-        .ok()?
-        .get(b"Parent")
-        .ok()?
-        .as_reference()
-        .ok()
-}
+pub use crate::pdf_redact::replace_pages_with_jpegs;
 
 // ------------------------------------------------------------------ scanned pages
 
@@ -1251,7 +1139,7 @@ pub struct OcrLine {
 }
 
 /// Width, height and colour components of a baseline or progressive JPEG.
-fn jpeg_info(d: &[u8]) -> Result<(u32, u32, u8), String> {
+pub(crate) fn jpeg_info(d: &[u8]) -> Result<(u32, u32, u8), String> {
     if d.len() < 4 || d[0] != 0xFF || d[1] != 0xD8 {
         return Err("not a JPEG".into());
     }
@@ -1952,7 +1840,7 @@ fn name_tree_lookup(doc: &Document, node: &Dictionary, key: &[u8], depth: usize)
 }
 
 /// The destination array behind a named destination (old-style `/Dests` dictionary or the `/Names` tree).
-fn named_destination(doc: &Document, catalog: &Dictionary, name: &[u8]) -> Option<Object> {
+pub(crate) fn named_destination(doc: &Document, catalog: &Dictionary, name: &[u8]) -> Option<Object> {
     if let Ok(Object::Dictionary(d)) = catalog.get(b"Dests").map(|o| deref(doc, o)) {
         if let Ok(v) = d.get(name) {
             return Some(deref(doc, v).clone());

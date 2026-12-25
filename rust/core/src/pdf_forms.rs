@@ -721,6 +721,39 @@ fn normal_appearance(doc: &Document, w: &Dictionary) -> Option<ObjectId> {
     }
 }
 
+/// Burns the whole form into the pages for a redaction, and removes every object of it: a field of one page holds the fields of all
+/// the others through its parent. A value that no appearance shows yet is drawn first.
+pub(crate) fn burn_in(doc: &mut Document) -> Result<(), String> {
+    if acroform(doc).is_none() {
+        return Ok(());
+    }
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
+    for n in nodes(doc) {
+        let (Some(FieldKind::Text | FieldKind::Choice), Some(Object::String(v, _))) = (kind_of(&n), &n.inh.v) else { continue };
+        let (v, multiline) = (text_string(v), n.inh.ff & (1 << 12) != 0);
+        for w in n.widgets.iter().filter(|_| !v.is_empty()) {
+            if doc.get_dictionary(*w).is_ok_and(|d| normal_appearance(doc, d).is_none()) {
+                if let Some(ap) = text_appearance(doc, *w, &v, multiline, &n.inh.da, n.inh.q, font) {
+                    set_appearance(doc, *w, ap);
+                }
+            }
+        }
+    }
+    let mut todo: Vec<ObjectId> = match acroform(doc).as_ref().and_then(|a| a.get(b"Fields").ok()).map(|o| deref(doc, o)) {
+        Some(Object::Array(a)) => a.iter().filter_map(|o| o.as_reference().ok()).collect(),
+        _ => Vec::new(),
+    };
+    flatten_form(doc)?;
+    while let Some(id) = todo.pop() {
+        if let Some(Object::Dictionary(d)) = doc.objects.remove(&id) {
+            if let Ok(Object::Array(a)) = d.get(b"Kids").map(|o| deref(doc, o)) {
+                todo.extend(a.iter().filter_map(|o| o.as_reference().ok()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Burns every widget's normal appearance into its page and removes the widgets and the form.
 fn flatten_form(doc: &mut Document) -> Result<(), String> {
     let widgets: BTreeSet<ObjectId> = nodes(doc).iter().flat_map(|n| n.widgets.clone()).collect();

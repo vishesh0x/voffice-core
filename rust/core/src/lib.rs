@@ -40,6 +40,7 @@ pub mod pdf_a;
 pub mod pdf_annot;
 pub mod pdf_edit;
 pub mod pdf_forms;
+mod pdf_redact;
 pub mod pdf_repair;
 pub mod pdf_sign;
 pub mod pdf_text;

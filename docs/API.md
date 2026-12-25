@@ -57,11 +57,12 @@ AES-256-GCM with Argon2id) opens too, and a save keeps it in that form. A wrong 
 is not opened yet and gives `CoreError.Unsupported`. Hostile files are capped: PBKDF2 rounds and package size
 have hard limits so a crafted file cannot hang the app.
 
-PDF redaction scrubs more than page text: document info, XMP metadata, outlines (bookmark titles), embedded
-files and name trees, document and page actions (including JavaScript), private application data, the
-structure tree, and the trailer file ID are removed, so a redacted copy does not leak the removed words or
-link back to the original.
-
+PDF redaction (`pdf_redact`) removes more than the text of the page. Everything that only the redacted pages used goes out of the
+file, also pictures that a list of all pages names. The form becomes fixed text on the other pages, because a field of one page
+holds the fields of all others. These parts go for the whole document, so say it to the user before the redaction: bookmarks,
+attached files, scripts, the title, author and other document information, XMP metadata, page labels, layer names, article
+threads, private application data, the text for screen readers and the file ID. Links between pages stay; a link by name
+becomes a link to its page.
 
 Format detection from bytes: `detect_format_bytes(name, data)` runs every content probe (zip entries, OLE2 streams,
 flat ODF, HTML, binary) in the core and gives the same answer as `detect_format` with the probes that Android's
