@@ -8,6 +8,8 @@ pub struct Workbook {
     pub book: Book,
     /// The sheet that the user looks at. A CSV save writes this one.
     pub current: usize,
+    /// The fonts that the file carries, for the program that draws it.
+    pub fonts: std::sync::Arc<Vec<crate::doc::DocFont>>,
 }
 
 impl Workbook {
@@ -27,19 +29,24 @@ impl Workbook {
         if !names.is_empty() {
             book.set_names(names);
         }
-        Workbook { book, current }
+        Workbook { book, current, fonts: Default::default() }
     }
 
     pub fn read(bytes: &[u8], format: &str) -> Result<Workbook, Problem> {
+        let mut fonts = Default::default();
         let sheets = match office_more::read_sheet_kind(format) {
             0 => vec![csv::read(&office_logic::decode_text(bytes))],
-            1 => ods::read(&super::word::odf_package(bytes)?).map_err(Problem::core)?.sheets,
+            1 => {
+                let b = super::word::odf_package(bytes)?;
+                fonts = std::sync::Arc::new(crate::font_file::in_zip(&b));
+                ods::read(&b).map_err(Problem::core)?.sheets
+            }
             2 => legacy::read_xls(bytes).map_err(Problem::core)?,
             _ => xlsx::read(bytes).map_err(Problem::core)?.sheets,
         };
         let mut sheets = sheets;
         sheets.iter_mut().for_each(Sheet::keep_in_range);
-        Ok(Workbook::from_sheets(sheets))
+        Ok(Workbook { fonts, ..Workbook::from_sheets(sheets) })
     }
 
     /// A new workbook from one of the core's templates ("blank", "budget", ...).

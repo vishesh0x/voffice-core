@@ -104,6 +104,16 @@ pub enum Content {
 }
 
 impl Content {
+    /// The fonts that the file carries. A program that draws the file makes them ready first.
+    pub fn fonts(&self) -> &[crate::doc::DocFont] {
+        match self {
+            Content::Word(d) => &d.fonts,
+            Content::Sheet(w) => &w.fonts,
+            Content::Slides(d) => &d.fonts,
+            Content::Pdf(_) | Content::Picture(_) => &[],
+        }
+    }
+
     pub fn family(&self) -> Family {
         match self {
             Content::Word(_) => Family::Word,

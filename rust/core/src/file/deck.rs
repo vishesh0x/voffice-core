@@ -11,6 +11,8 @@ pub struct DeckFile {
     editor: Box<dyn DeckEditor + Send>,
     /// "pptx" or "odp": the package that the editor holds.
     package: &'static str,
+    /// The fonts that the file carries, for the program that draws it.
+    pub fonts: std::sync::Arc<Vec<crate::doc::DocFont>>,
 }
 
 impl DeckFile {
@@ -19,18 +21,21 @@ impl DeckFile {
             "odp" => Box::new(OdpDoc::from_bytes(bytes).map_err(Problem::core)?),
             _ => Box::new(PptxDoc::from_bytes(bytes).map_err(Problem::core)?),
         };
-        Ok(DeckFile { editor, package })
+        Ok(DeckFile { editor, package, fonts: Default::default() })
     }
 
     pub fn read(bytes: &[u8], format: &str) -> Result<DeckFile, Problem> {
         match format {
-            "odp" => DeckFile::from_package(&super::word::odf_package(bytes)?, "odp"),
+            "odp" => {
+                let b = super::word::odf_package(bytes)?;
+                Ok(DeckFile { fonts: crate::font_file::in_zip(&b).into(), ..DeckFile::from_package(&b, "odp")? })
+            }
             // The old binary format opens as a new copy: the core reads the slides and writes them as .pptx.
             "ppt" => {
                 let (deck, _) = legacy::read_ppt(bytes).map_err(Problem::core)?;
                 DeckFile::from_package(&pptx::write_deck(&deck), "pptx")
             }
-            _ => DeckFile::from_package(bytes, "pptx"),
+            _ => Ok(DeckFile { fonts: crate::font_file::in_zip(bytes).into(), ..DeckFile::from_package(bytes, "pptx")? }),
         }
     }
 
@@ -58,7 +63,7 @@ impl DeckFile {
 
     /// The same presentation again, for a save while the first one stays open for edits.
     pub fn copy(&self) -> DeckFile {
-        DeckFile { editor: self.editor.copy(), package: self.package }
+        DeckFile { editor: self.editor.copy(), package: self.package, fonts: self.fonts.clone() }
     }
 
     pub fn editor(&mut self) -> &mut dyn DeckEditor {
@@ -81,7 +86,8 @@ impl DeckFile {
 
     /// Puts a package from `snapshot` back.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), Problem> {
-        *self = DeckFile::from_package(bytes, self.package)?;
+        let fonts = std::mem::take(&mut self.fonts);
+        *self = DeckFile { fonts, ..DeckFile::from_package(bytes, self.package)? };
         Ok(())
     }
 

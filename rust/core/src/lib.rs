@@ -20,6 +20,7 @@ pub mod epub;
 pub mod edit;
 pub mod error;
 pub mod file;
+pub mod font_file;
 pub mod formula_help;
 pub mod docs;
 pub mod imaging;

@@ -19,7 +19,7 @@
 //! with an unreadable header leaves the same empty paragraph the Kotlin reader leaves when the codec fails,
 //! marked as a stand-in.
 
-use super::{endnotes, endnotes::NoteRef, kt, lists, notes, runs, threads, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
+use super::{DocFont, endnotes, endnotes::NoteRef, kt, lists, notes, runs, threads, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
 use crate::xml::{esc, Item, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -1862,6 +1862,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         doc.even_footer = hf_of(master, "style:footer-left");
     }
     doc.damaged = damaged;
+    doc.fonts = crate::font_file::in_package(&|n| z.get(n).cloned());
     Ok(doc)
 }
 
@@ -2591,10 +2592,33 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     if !w.fonts.contains(&body_font) {
         w.fonts.push(body_font);
     }
+    for f in &m.fonts {
+        if !w.fonts.contains(&f.family) {
+            w.fonts.push(f.family.clone());
+        }
+    }
+    // A font that the document carries is a part of the package, named at the family it is a cut of.
     let faces: String = w
         .fonts
         .iter()
-        .map(|f| format!("<style:font-face style:name=\"{}\" svg:font-family=\"{}\"/>", esc(f), esc(f)))
+        .map(|f| {
+            let cuts: String = m
+                .fonts
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.family == *f)
+                .map(|(i, c)| {
+                    format!(
+                        "<svg:font-face-uri loext:font-style=\"{}\" loext:font-weight=\"{}\" xlink:href=\"{}\" xlink:type=\"simple\"><svg:font-face-format svg:string=\"truetype\"/></svg:font-face-uri>",
+                        if c.italic { "italic" } else { "normal" },
+                        if c.bold { "bold" } else { "normal" },
+                        font_part(i)
+                    )
+                })
+                .collect();
+            let src = if cuts.is_empty() { cuts } else { format!("<svg:font-face-src xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\">{cuts}</svg:font-face-src>") };
+            format!("<style:font-face style:name=\"{}\" svg:font-family=\"{}\">{src}</style:font-face>", esc(f), esc(f))
+        })
         .collect();
     let endnote_style = if m.endnotes.is_empty() {
         ""
@@ -2705,7 +2729,12 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}</office:text></office:body></office:document-content>",
         w.body
     );
-    zip_odf("application/vnd.oasis.opendocument.text", &xml, Some(&styles_xml), &w.pictures)
+    zip_odf("application/vnd.oasis.opendocument.text", &xml, Some(&styles_xml), &w.pictures, &m.fonts)
+}
+
+/// Where font `i` of the document goes in the package.
+fn font_part(i: usize) -> String {
+    format!("Fonts/font{}.ttf", i + 1)
 }
 
 fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &Look) {
@@ -2939,7 +2968,7 @@ pub fn write_package(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     z.finish().map(Cursor::into_inner).unwrap_or_default()
 }
 
-fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, pictures: &[(String, Vec<u8>)]) -> Vec<u8> {
+fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, pictures: &[(String, Vec<u8>)], fonts: &[DocFont]) -> Vec<u8> {
     let mut manifest = format!(
         "<manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"{mime}\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>"
     );
@@ -2949,6 +2978,9 @@ fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, pictures: &[
     for (path, _) in pictures {
         let ext = path.rsplit('.').next().unwrap_or("");
         manifest.push_str(&format!("<manifest:file-entry manifest:full-path=\"{path}\" manifest:media-type=\"image/{ext}\"/>"));
+    }
+    for i in 0..fonts.len() {
+        manifest.push_str(&format!("<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"application/x-font-ttf\"/>", font_part(i)));
     }
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         ("mimetype".into(), mime.as_bytes().to_vec()),
@@ -2963,6 +2995,9 @@ fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, pictures: &[
     }
     for (path, bytes) in pictures {
         entries.push((path.clone(), bytes.clone()));
+    }
+    for (i, f) in fonts.iter().enumerate() {
+        entries.push((font_part(i), f.data.clone()));
     }
     write_package(&entries)
 }

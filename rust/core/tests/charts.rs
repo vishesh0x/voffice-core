@@ -97,7 +97,7 @@ fn a_chart_of_the_file_keeps_its_look() {
 #[test]
 fn a_chart_follows_its_cells() {
     for own in [true, false] {
-        let mut e = SheetEdit::new(Workbook { book: book(own), current: 0 });
+        let mut e = SheetEdit::new(Workbook { book: book(own), current: 0, fonts: Default::default() });
         let k = usize::from(!own);
         // Another name for the sheet, and a row above and inside the table.
         assert!(e.wb.rename_sheet(0, "Fruit"));
@@ -137,7 +137,7 @@ fn a_chart_that_is_not_drawn_stays() {
 
 #[test]
 fn title_place_and_delete_are_steps() {
-    let mut e = SheetEdit::new(Workbook { book: book(true), current: 0 });
+    let mut e = SheetEdit::new(Workbook { book: book(true), current: 0, fonts: Default::default() });
     let first = e.sheet().charts.clone();
     e.title_chart(0, "Fruit & co");
     let t = chart_text(&save(&e.wb.book), 1);
@@ -184,7 +184,7 @@ fn the_print_setup_stays_with_its_sheet() {
     };
     let first = open(&save(&b));
     assert_eq!(first.sheets[1].print, b.sheets[1].print);
-    let mut e = SheetEdit::new(Workbook { book: first, current: 0 });
+    let mut e = SheetEdit::new(Workbook { book: first, current: 0, fonts: Default::default() });
     e.wb.book.sheets.swap(0, 1);
     assert!(e.wb.rename_sheet(0, "My two"));
     e.wb.book.insert_row(0, 1);
