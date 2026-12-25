@@ -196,7 +196,7 @@ fn key_eq(a: &Option<Val>, b: &Option<Val>) -> bool {
 /// The numbers in a grid (text/blank/bool ignored, errors propagated), as aggregate functions read them.
 fn numbers(g: &Grid) -> R<Vec<f64>> {
     let mut out = Vec::new();
-    for c in &g.cells {
+    for c in g.cells.iter() {
         match c {
             Some(Val::Num(n)) => out.push(*n),
             Some(Val::Err(e)) => return Err(e.clone()),

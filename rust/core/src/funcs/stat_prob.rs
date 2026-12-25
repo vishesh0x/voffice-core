@@ -427,7 +427,7 @@ fn t_test(a: &[Val]) -> R<f64> {
             return err("#N/A");
         }
         let mut d = Vec::new();
-        for (p, q) in gx.cells.iter().zip(&gy.cells) {
+        for (p, q) in gx.cells.iter().zip(gy.cells.iter()) {
             match (p, q) {
                 (Some(Val::Err(e)), _) | (_, Some(Val::Err(e))) => return Err(e.clone()),
                 (Some(Val::Num(p)), Some(Val::Num(q))) => d.push(p - q),
@@ -480,7 +480,7 @@ fn chisq_test(a: &[Val]) -> R<f64> {
         return err("#N/A");
     }
     let mut stat = 0.0;
-    for (p, q) in ga.cells.iter().zip(&ge.cells) {
+    for (p, q) in ga.cells.iter().zip(ge.cells.iter()) {
         match (p, q) {
             (Some(Val::Err(e)), _) | (_, Some(Val::Err(e))) => return Err(e.clone()),
             (Some(Val::Num(o)), Some(Val::Num(e))) => {

@@ -115,7 +115,8 @@ pub(crate) struct Area {
 pub(crate) struct Grid {
     pub(crate) rows: usize,
     pub(crate) cols: usize,
-    pub(crate) cells: Vec<Option<Val>>,
+    /// Shared, because many formulas look in the same area.
+    pub(crate) cells: std::sync::Arc<[Option<Val>]>,
 }
 
 impl Grid {
@@ -129,7 +130,7 @@ impl Grid {
     /// Past the recalculation's limit ([work_charge]) it is one `#CALC!` and `f` does not run.
     pub(crate) fn build(rows: usize, cols: usize, mut f: impl FnMut(usize, usize) -> Val) -> Grid {
         if !work_charge(rows as u64 * cols as u64) {
-            return Grid { rows: 1, cols: 1, cells: vec![Some(Val::Err("#CALC!".into()))] };
+            return Grid { rows: 1, cols: 1, cells: vec![Some(Val::Err("#CALC!".into()))].into() };
         }
         let mut cells = Vec::with_capacity(rows * cols);
         for r in 0..rows {
@@ -137,7 +138,7 @@ impl Grid {
                 cells.push(Some(f(r, c)));
             }
         }
-        Grid { rows, cols, cells }
+        Grid { rows, cols, cells: cells.into() }
     }
     /// Cell (r, c) as a value: an empty cell is Blank.
     pub(crate) fn get(&self, r: usize, c: usize) -> Val {
@@ -354,13 +355,13 @@ impl<'a> Parser<'a> {
         self.last_ref = None;
         let at = |n: &str| self.book.and_then(|b| b.iter().position(|s| s.name.to_lowercase() == n.to_lowercase()));
         let (Some(book), Some(x), Some(y)) = (self.book, at(first), at(last)) else { return err("#REF!") };
-        let mut out = Grid { rows: 0, cols: 0, cells: Vec::new() };
+        let mut out = Grid { rows: 0, cols: 0, cells: Vec::new().into() };
         for s in &book[x.min(y)..=x.max(y)] {
             let area = Area { sheet: Some(s.name.clone()), ..Self::area_of(&a, b.as_deref(), s)? };
             let g = match self.area_val(&area)? {
                 Val::Grid(g) => g,
-                Val::Blank => Grid { rows: 1, cols: 1, cells: vec![None] },
-                v => Grid { rows: 1, cols: 1, cells: vec![Some(v)] },
+                Val::Blank => Grid { rows: 1, cols: 1, cells: [None].into() },
+                v => Grid { rows: 1, cols: 1, cells: [Some(v)].into() },
             };
             // Whole rows and columns end where the data of each sheet ends.
             let cols = out.cols.max(g.cols);
@@ -373,7 +374,7 @@ impl<'a> Parser<'a> {
             if cells.len() as u64 > MAX_RANGE {
                 return err("#REF!");
             }
-            out = Grid { rows: out.rows + g.rows, cols, cells };
+            out = Grid { rows: out.rows + g.rows, cols, cells: cells.into() };
         }
         Ok(Val::Grid(out))
     }
@@ -425,6 +426,10 @@ impl<'a> Parser<'a> {
         }
         let rows = (a.r2 - a.r1 + 1) as usize;
         let cols = (a.c2 - a.c1 + 1) as usize;
+        if let Some(cells) = on.area_kept(a) {
+            // The time to look through it still counts, but little.
+            return if work_charge((rows as u64 * cols as u64).div_ceil(16)) { Ok(Val::Grid(Grid { rows, cols, cells })) } else { err("#CALC!") };
+        }
         if rows as u64 * cols as u64 > MAX_RANGE {
             return err("#REF!");
         }
@@ -437,6 +442,8 @@ impl<'a> Parser<'a> {
                 cells.push(match on.cell_val(r, c, self.book) { Val::Blank => None, v => Some(v) });
             }
         }
+        let cells: std::sync::Arc<[Option<Val>]> = cells.into();
+        on.keep_area(a, &cells);
         Ok(Val::Grid(Grid { rows, cols, cells }))
     }
 

@@ -8,6 +8,7 @@ mod date;
 mod extra;
 mod fin;
 mod info;
+mod keys;
 mod lookup;
 mod math;
 mod stat;

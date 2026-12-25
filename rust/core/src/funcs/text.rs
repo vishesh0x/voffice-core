@@ -761,7 +761,7 @@ fn arraytotext(args: &[Val]) -> R<Val> {
     let strict = strict_arg(args, 1)?;
     let g = match arg(args, 0)? {
         Val::Grid(g) => g.clone(),
-        x => Grid { rows: 1, cols: 1, cells: vec![Some(x.clone())] },
+        x => Grid { rows: 1, cols: 1, cells: [Some(x.clone())].into() },
     };
     let cell = |r: usize, c: usize| show(&g.get(r, c), strict);
     let mut out = String::new();
@@ -1089,7 +1089,7 @@ fn join(args: &[Val]) -> R<Val> {
                 if !g.is_line() {
                     return err("#VALUE!");
                 }
-                for c in &g.cells {
+                for c in g.cells.iter() {
                     parts.push(Parser::text(c.as_ref().unwrap_or(&Val::Blank))?);
                 }
             }

@@ -147,7 +147,7 @@ fn column(vals: Vec<R<f64>>) -> Val {
             Err(e) => Val::Err(e),
         }));
     }
-    Val::Grid(Grid { rows, cols: 1, cells })
+    Val::Grid(Grid { rows, cols: 1, cells: cells.into() })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------

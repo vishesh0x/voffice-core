@@ -222,8 +222,8 @@ fn ints(v: &Val) -> R<Vec<i64>> {
 fn as_grid(v: &Val) -> Grid {
     match v {
         Val::Grid(g) => g.clone(),
-        Val::Blank => Grid { rows: 1, cols: 1, cells: vec![None] },
-        x => Grid { rows: 1, cols: 1, cells: vec![Some(x.clone())] },
+        Val::Blank => Grid { rows: 1, cols: 1, cells: [None].into() },
+        x => Grid { rows: 1, cols: 1, cells: [Some(x.clone())].into() },
     }
 }
 
@@ -235,7 +235,7 @@ fn make(rows: usize, cols: usize, mut f: impl FnMut(usize, usize) -> Option<Val>
             cells.push(f(r, c));
         }
     }
-    Grid { rows, cols, cells }
+    Grid { rows, cols, cells: cells.into() }
 }
 
 /// A result array; one cell is that cell's value.
@@ -681,12 +681,17 @@ fn choose(args: &[Val]) -> R<Val> {
 /// Where `v` is in `cells` for XMATCH / XLOOKUP. match_mode 0 exact, -1 exact or the next smaller, 1 exact or the next larger,
 /// 2 wildcards (* ? ~); search_mode 1 first to last, -1 last to first, 2 / -2 binary search on data sorted up / down.
 /// Text compares without case; a number never matches text.
-fn xfind(v: &Val, cells: &[Option<Val>], mode: i64, search: i64) -> R<Option<usize>> {
+fn xfind(v: &Val, cells: &std::sync::Arc<[Option<Val>]>, mode: i64, search: i64) -> R<Option<usize>> {
     if !(-1..=2).contains(&mode) || !matches!(search, -2 | -1 | 1 | 2) {
         return err("#VALUE!");
     }
     if search.abs() == 2 {
         return Ok(binary(v, cells, mode, search == -2));
+    }
+    if (mode, search) == (0, 1) {
+        if let Some(hit) = super::keys::first(cells, 0, 1, cells.len(), v) {
+            return Ok(hit);
+        }
     }
     let n = cells.len();
     let wanted = if mode == -1 { Ordering::Less } else { Ordering::Greater };
@@ -824,7 +829,7 @@ fn lookup(args: &[Val]) -> R<Val> {
             if !g.is_line() || !rg.is_line() {
                 return err("#N/A");
             }
-            (g.cells, rg.cells)
+            (g.cells.to_vec(), rg.cells.to_vec())
         }
         None if g.cols > g.rows => {
             ((0..g.cols).map(|c| g.at(0, c).clone()).collect(), (0..g.cols).map(|c| g.at(g.rows - 1, c).clone()).collect())
@@ -1066,14 +1071,14 @@ fn stack(args: &[Val], vertical: bool) -> R<Val> {
                 cells.extend((0..across).map(|c| if c < g.cols { g.at(r, c).clone() } else { na() }));
             }
         }
-        Ok(out(Grid { rows: along, cols: across, cells }))
+        Ok(out(Grid { rows: along, cols: across, cells: cells.into() }))
     } else {
         for r in 0..across {
             for g in &gs {
                 cells.extend((0..g.cols).map(|c| if r < g.rows { g.at(r, c).clone() } else { na() }));
             }
         }
-        Ok(out(Grid { rows: across, cols: along, cells }))
+        Ok(out(Grid { rows: across, cols: along, cells: cells.into() }))
     }
 }
 
@@ -1100,7 +1105,7 @@ fn to_line(args: &[Val], col: bool) -> R<Val> {
         return err("#CALC!");
     }
     let n = items.len();
-    Ok(out(if col { Grid { rows: n, cols: 1, cells: items } } else { Grid { rows: 1, cols: n, cells: items } }))
+    Ok(out(if col { Grid { rows: n, cols: 1, cells: items.into() } } else { Grid { rows: 1, cols: n, cells: items.into() } }))
 }
 
 /// A pad_with argument: #N/A when left out.
@@ -1192,10 +1197,10 @@ fn flatten(args: &[Val]) -> R<Val> {
     arg(args, 0)?;
     let mut items = Vec::new();
     for v in args {
-        items.extend(as_grid(v).cells);
+        items.extend(as_grid(v).cells.iter().cloned());
     }
     let n = items.len();
-    Ok(out(Grid { rows: n, cols: 1, cells: items }))
+    Ok(out(Grid { rows: n, cols: 1, cells: items.into() }))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1205,7 +1210,7 @@ fn flatten(args: &[Val]) -> R<Val> {
 fn matrix(v: &Val) -> R<(usize, usize, Vec<f64>)> {
     let g = grid(v)?;
     let mut m = Vec::with_capacity(g.cells.len());
-    for c in &g.cells {
+    for c in g.cells.iter() {
         match c {
             Some(Val::Num(n)) => m.push(*n),
             Some(Val::Err(e)) => return Err(e.clone()),
@@ -1398,7 +1403,7 @@ fn reduce(args: &[Val], cx: &Ctx, scan: bool) -> R<Val> {
         }
     }
     if scan {
-        return Ok(out(Grid { rows: g.rows, cols: g.cols, cells: steps }));
+        return Ok(out(Grid { rows: g.rows, cols: g.cols, cells: steps.into() }));
     }
     match acc {
         Val::Err(c) => Err(c),
@@ -1413,7 +1418,7 @@ fn by_line(args: &[Val], cx: &Ctx, rows: bool) -> R<Val> {
     let l = lambda(args.get(1), Some(1))?;
     if rows {
         Ok(out(Grid::build(g.rows, 1, |r, _| {
-            let line = Grid { rows: 1, cols: g.cols, cells: g.cells[r * g.cols..(r + 1) * g.cols].to_vec() };
+            let line = Grid { rows: 1, cols: g.cols, cells: g.cells[r * g.cols..(r + 1) * g.cols].to_vec().into() };
             single(cx.invoke(l, &[Val::Grid(line)]))
         })))
     } else {

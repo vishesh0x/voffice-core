@@ -260,6 +260,8 @@ pub struct Sheet {
     // Evaluation cache (see `eval`): memoised formula values, cells being evaluated (cycle detection), warm-up flag and the
     // current nesting depth. Cleared by every change to the cells.
     memo: RefCell<CellMap<Val>>,
+    /// The values of areas that formulas read, by the corners (top, left, bottom, right), and how many cells they hold.
+    areas: RefCell<(AreaMap, usize)>,
     evaluating: RefCell<HashSet<(u32, u32), BuildHasherDefault<CellHasher>>>,
     warm: Cell<bool>,
     /// Whether the memoised values were computed with the workbook in reach (a sheet alone sees no other sheets).
@@ -277,6 +279,7 @@ pub struct Sheet {
 
 /// Map keyed by (row, column). Formula evaluation reads cells millions of times, and the default hasher (SipHash, built to resist
 /// hostile keys) costs more than the rest of a lookup; cell positions need no such protection.
+type AreaMap = HashMap<(u32, u32, u32, u32), std::sync::Arc<[Option<Val>]>>;
 pub(crate) type CellMap<V> = HashMap<(u32, u32), V, BuildHasherDefault<CellHasher>>;
 
 /// FxHash-style hasher for cell positions.
@@ -525,6 +528,7 @@ impl Sheet {
 
     fn changed(&mut self) {
         self.memo.get_mut().clear();
+        *self.areas.get_mut() = Default::default();
         self.arrays.get_mut().clear();
         self.spills.get_mut().clear();
         self.warm.set(false);
@@ -585,6 +589,8 @@ impl Sheet {
     /// Puts the array `g`, the result of the formula in (r, c), in the cells from (r, c) on; the formula's own value is the array's
     /// first item. A cell in the way (one with content, or one another array covers) makes the formula #SPILL!, as in Excel.
     fn spill(&self, r: u32, c: u32, g: Grid) -> Val {
+        // The cells that the array covers get other values.
+        *self.areas.borrow_mut() = Default::default();
         if let Some(old) = self.arrays.borrow_mut().remove(&(r, c)) {
             let mut spills = self.spills.borrow_mut();
             for i in 0..old.rows as u32 {
@@ -699,9 +705,44 @@ impl Sheet {
 
     pub(crate) fn forget(&self) {
         self.memo.borrow_mut().clear();
+        *self.areas.borrow_mut() = Default::default();
         self.arrays.borrow_mut().clear();
         self.spills.borrow_mut().clear();
         self.warm.set(false);
+    }
+
+    /// The values of an area that another formula read before.
+    pub(crate) fn area_kept(&self, a: &crate::parser::Area) -> Option<std::sync::Arc<[Option<Val>]>> {
+        self.areas.borrow().0.get(&(a.r1, a.c1, a.r2, a.c2)).cloned()
+    }
+
+    /// Keeps the values of an area for the next formula, when all of them are final.
+    pub(crate) fn keep_area(&self, a: &crate::parser::Area, cells: &std::sync::Arc<[Option<Val>]>) {
+        const LEAST: usize = 64;
+        const MOST: usize = 4_000_000;
+        let n = cells.len();
+        if n < LEAST || self.unfinished(a) {
+            return;
+        }
+        let mut kept = self.areas.borrow_mut();
+        if kept.1 + n > MOST {
+            *kept = Default::default();
+        }
+        if kept.1 + n <= MOST && kept.0.insert((a.r1, a.c1, a.r2, a.c2), cells.clone()).is_none() {
+            kept.1 += n;
+        }
+    }
+
+    /// Whether a formula in the area has no result yet: it is being evaluated, or an array can still fill its cells.
+    fn unfinished(&self, a: &crate::parser::Area) -> bool {
+        let memo = self.memo.borrow();
+        let open = |k: &(u32, u32), t: &String| t.starts_with('=') && !memo.contains_key(k);
+        let size = u64::from(a.r2 - a.r1 + 1) * u64::from(a.c2 - a.c1 + 1);
+        if size < self.cells.len() as u64 {
+            (a.r1..=a.r2).any(|r| (a.c1..=a.c2).any(|c| self.cells.get(&(r, c)).is_some_and(|t| open(&(r, c), t))))
+        } else {
+            self.cells.iter().any(|(k, t)| (a.r1..=a.r2).contains(&k.0) && (a.c1..=a.c2).contains(&k.1) && open(k, t))
+        }
     }
 
     /// Evaluates a cell. Formula results are memoised until the next change; a cell that refers back to itself (directly or through
@@ -804,6 +845,7 @@ impl Sheet {
                 break;
             }
             self.memo.borrow_mut().clear();
+            *self.areas.borrow_mut() = Default::default();
         }
     }
 

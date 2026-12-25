@@ -41,7 +41,7 @@ fn sums(y: &Val, x: &Val) -> R<Sums> {
     }
     let mut ys = Vec::new();
     let mut xs = Vec::new();
-    for (p, q) in gy.cells.iter().zip(&gx.cells) {
+    for (p, q) in gy.cells.iter().zip(gx.cells.iter()) {
         match (p, q) {
             (Some(Val::Err(e)), _) | (_, Some(Val::Err(e))) => return Err(e.clone()),
             (Some(Val::Num(p)), Some(Val::Num(q))) => {
@@ -132,7 +132,7 @@ fn prob(a: &[Val]) -> R<Val> {
         return err("#N/A");
     }
     let (mut total, mut sum) = (0.0, 0.0);
-    for (x, p) in gx.cells.iter().zip(&gp.cells) {
+    for (x, p) in gx.cells.iter().zip(gp.cells.iter()) {
         match (x, p) {
             (Some(Val::Err(e)), _) | (_, Some(Val::Err(e))) => return Err(e.clone()),
             (Some(Val::Num(x)), Some(Val::Num(p))) => {
@@ -159,7 +159,7 @@ fn prob(a: &[Val]) -> R<Val> {
 /// All cells as numbers: an empty cell or text is #VALUE!, an error is itself.
 fn numbers(g: &Grid) -> R<Vec<f64>> {
     let mut out = Vec::with_capacity(g.cells.len());
-    for c in &g.cells {
+    for c in g.cells.iter() {
         match c {
             Some(Val::Num(n)) => out.push(*n),
             Some(Val::Err(e)) => return Err(e.clone()),

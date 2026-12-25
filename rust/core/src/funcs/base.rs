@@ -26,8 +26,8 @@ pub(crate) fn grid(v: &Val) -> R<Grid> {
     match v {
         Val::Grid(g) => Ok(g.clone()),
         Val::Err(c) => Err(c.clone()),
-        Val::Blank => Ok(Grid { rows: 1, cols: 1, cells: vec![None] }),
-        other => Ok(Grid { rows: 1, cols: 1, cells: vec![Some(other.clone())] }),
+        Val::Blank => Ok(Grid { rows: 1, cols: 1, cells: [None].into() }),
+        other => Ok(Grid { rows: 1, cols: 1, cells: [Some(other.clone())].into() }),
     }
 }
 
@@ -724,19 +724,18 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
                 return err("#REF!");
             }
             let k = k as usize;
-            let key = |i: usize| if vert { g.at(i, 0).clone() } else { g.at(0, i).clone() };
+            let key = |i: usize| if vert { g.at(i, 0) } else { g.at(0, i) };
             let out = |i: usize| cell_out(if vert { g.at(i, k - 1) } else { g.at(k - 1, i) });
             if !approx {
-                for i in 0..n {
-                    if text_eq_or_wild(&key(i), v) {
-                        return Ok(out(i));
-                    }
-                }
-                return err("#N/A");
+                let hit = super::keys::first(&g.cells, 0, if vert { g.cols } else { 1 }, n, v);
+                return match hit.unwrap_or_else(|| (0..n).find(|i| text_eq_or_wild(key(*i), v))) {
+                    Some(i) => Ok(out(i)),
+                    None => err("#N/A"),
+                };
             }
             let mut hit = None;
             for i in 0..n {
-                match order(&key(i), v) {
+                match order(key(i), v) {
                     None => continue,
                     Some(Ordering::Greater) => break,
                     Some(_) => hit = Some(i),
@@ -758,14 +757,10 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
             }
             let t = if args.len() > 2 { int_arg(a(2)?)?.clamp(-1, 1) } else { 1 };
             let mut hit = None;
-            for (i, c) in g.cells.iter().enumerate() {
-                if t == 0 {
-                    if text_eq_or_wild(c, v) {
-                        hit = Some(i);
-                        break;
-                    }
-                    continue;
-                }
+            if t == 0 {
+                hit = super::keys::first(&g.cells, 0, 1, g.cells.len(), v).unwrap_or_else(|| g.cells.iter().position(|c| text_eq_or_wild(c, v)));
+            }
+            for (i, c) in g.cells.iter().enumerate().filter(|_| t != 0) {
                 match order(c, v) {
                     None => continue,
                     Some(o) => {
