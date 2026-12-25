@@ -487,6 +487,16 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         sheets.push(sh);
         paths.push(Some(target));
     }
+    let mut linked = crate::sheet_linked::Linked::default();
+    for r in wb.all_local("externalReference") {
+        let part = r.attrs.iter().find(|(k, _)| k.ends_with(":id")).and_then(|(_, id)| rels.get(id)).map(|t| resolve_path("xl", t)).unwrap_or_default();
+        let (dir, file) = part.rsplit_once('/').unwrap_or(("", &part));
+        let get = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let own = get(pkg.get(&part));
+        linked.read(&own, &get(pkg.get(&format!("{dir}/_rels/{file}.rels"))));
+    }
+    let linked = std::sync::Arc::new(linked);
+    sheets.iter_mut().for_each(|s| s.linked = linked.clone());
     crate::sheet_parts::read(&mut |n| pkg.get(n), &wb, &rels, &paths, styles.book, settings, &mut sheets);
     if sheets.is_empty() {
         let mut sh = Sheet::named("Sheet1");
@@ -1386,7 +1396,9 @@ pub(crate) fn sheet_title(name: &str) -> String {
 
 /// Writes an .xlsx file.
 pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
-    if let Some(sheets) = crate::sheet_parts::settled(&wb.sheets) {
+    let settled = crate::sheet_parts::settled(&wb.sheets);
+    let fitted = crate::sheet_linked::fitted(settled.as_ref().unwrap_or(&wb.sheets), true);
+    if let Some(sheets) = fitted.or(settled) {
         return write_settled(&Workbook { sheets });
     }
     write_settled(wb)
@@ -1519,11 +1531,28 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
             names += &format!("<definedName name=\"{}\" localSheetId=\"{i}\">{}</definedName>", esc(name), esc(f));
         }
     }
+    // The other workbooks that formulas read. An empty part is of a kind that was not in the file.
+    let linked = wb.sheets.first().map(|s| s.linked.parts()).unwrap_or_default();
+    let mut linked_list = String::new();
+    for (i, (part, links)) in linked.iter().enumerate() {
+        linked_list += &format!("<externalReference r:id=\"rIdL{}\"/>", i + 1);
+        put(&format!("xl/externalLinks/externalLink{}.xml", i + 1), part)?;
+        if !links.is_empty() {
+            put(&format!("xl/externalLinks/_rels/externalLink{}.xml.rels", i + 1), links)?;
+        }
+        types += &ct(&format!("/xl/externalLinks/externalLink{}.xml", i + 1), "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml");
+    }
+    if !linked.is_empty() {
+        linked_list = format!("<externalReferences>{linked_list}</externalReferences>");
+    }
     let names = if names.is_empty() { names } else { format!("<definedNames>{names}</definedNames>") };
-    put("xl/workbook.xml", &(book + "</sheets>" + &names + &settings.calc() + &parts.caches + "</workbook>"))?;
+    put("xl/workbook.xml", &(book + "</sheets>" + &linked_list + &names + &settings.calc() + &parts.caches + "</workbook>"))?;
     let mut brels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
     for i in 1..=n {
         brels += &format!("<Relationship Id=\"rId{i}\" Type=\"{NS_R}/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>");
+    }
+    for i in 1..=linked.len() {
+        brels += &format!("<Relationship Id=\"rIdL{i}\" Type=\"{NS_R}/externalLink\" Target=\"externalLinks/externalLink{i}.xml\"/>");
     }
     if spills {
         brels += &format!("<Relationship Id=\"rIdMetadata\" Type=\"{NS_R}/sheetMetadata\" Target=\"metadata.xml\"/>");

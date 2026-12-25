@@ -2526,7 +2526,7 @@ fn apply_css(fmt: &mut Run, decls: &[(String, String)], name: &str, block: bool)
 }
 
 /// `%xx` escapes of a non-base64 `data:` URI.
-fn percent_decode(s: &str) -> Vec<u8> {
+pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

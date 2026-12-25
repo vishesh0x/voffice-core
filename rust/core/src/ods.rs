@@ -837,6 +837,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         }
         sheets.push(sh);
     }
+    let linked = std::sync::Arc::new(crate::sheet_linked::Linked::from_odf(&mut sheets));
+    sheets.iter_mut().for_each(|s| s.linked = linked.clone());
     // Workbook named ranges / expressions, the same list on every sheet.
     if let Some(sp) = content.all("office:spreadsheet").first() {
         for db in sp.all("table:database-range") {
@@ -2292,6 +2294,13 @@ fn settings_xml(wb: &Workbook) -> Option<String> {
 
 /// Writes an .ods file.
 pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
+    if let Some(sheets) = crate::sheet_linked::fitted(&wb.sheets, false) {
+        return write_fitted(&Workbook { sheets });
+    }
+    write_fitted(wb)
+}
+
+fn write_fitted(wb: &Workbook) -> Result<Vec<u8>, String> {
     let mut fmts: Vec<FmtKey> = Vec::new();
     for s in &wb.sheets {
         for (r, c, f) in s.fmt_entries() {
@@ -2415,6 +2424,11 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
         for ch in &s.charts {
             objects.push(chart_object(&s.name, ch));
         }
+    }
+    let linked = wb.sheets.first().map(|s| s.linked.odf()).unwrap_or_default();
+    if !linked.is_empty() {
+        body += &linked;
+        auto += "<style:style style:name=\"ta_extref\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style>";
     }
     let content = format!(
         "{HDR}<office:document-content {NS}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:spreadsheet>{}{body}{}{}</office:spreadsheet></office:body></office:document-content>",

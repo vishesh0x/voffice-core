@@ -366,6 +366,8 @@ pub struct Sheet {
     /// Workbook names (named ranges, constants, LAMBDAs) as (name, formula text such as "Sheet1!$A$1:$A$9"); the same list on every
     /// sheet of a workbook (see `Book::set_names`).
     pub names: std::sync::Arc<Vec<(String, String)>>,
+    /// The other workbooks that formulas read, with the values that the file has of them; the same list on every sheet.
+    pub linked: std::sync::Arc<crate::sheet_linked::Linked>,
     /// The names that only this sheet has; here they come before workbook names, and other sheets write "Sheet1!Name".
     pub own_names: Vec<(String, String)>,
 }

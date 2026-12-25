@@ -311,6 +311,9 @@ impl<'a> Parser<'a> {
 
     /// A reference after "Sheet!": a cell or a range on that sheet of the workbook (#REF! when there is no such sheet).
     fn sheet_ref(&mut self, name: &str, start: usize) -> R<Val> {
+        if name.contains('[') && self.find_sheet(name).is_none() {
+            return self.linked_ref(name);
+        }
         if let (None, Some((first, last))) = (self.find_sheet(name), name.split_once(':')) {
             return self.sheets_ref(first, last);
         }
@@ -343,6 +346,50 @@ impl<'a> Parser<'a> {
             return Ok(target.spill_of(area.r1, area.c1, self.book));
         }
         self.area_val(&area)
+    }
+
+    /// A reference to another workbook: the values that the file has of it.
+    fn linked_ref(&mut self, name: &str) -> R<Val> {
+        self.last_ref = None;
+        let linked = self.sheet.linked.clone();
+        let len = self.s[self.i..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$')).count();
+        let word: String = self.s[self.i..self.i + len].iter().collect();
+        if let Some(text) = linked.name(name, &word).filter(|_| self.s.get(self.i + len) != Some(&':')) {
+            self.i += len;
+            self.enter()?;
+            let mut p = Parser::at(text, self.sheet, self.book, self.row, self.col);
+            p.nest = self.nest;
+            let v = p.cmp_all();
+            self.nest -= 1;
+            return v;
+        }
+        let a = self.read_ref_word();
+        let b = (self.s.get(self.i) == Some(&':')).then(|| {
+            self.i += 1;
+            self.read_ref_word()
+        });
+        let Some(on) = linked.sheet(name) else { return err("#REF!") };
+        let area = Self::area_in(&a, b.as_deref(), &|| (on.rows(), on.cols()))?;
+        let value = |r: u32, c: u32| on.cells.get(&(r, c)).map(|v| Val::from_value(v.clone()));
+        if self.one || (area.r1, area.c1) == (area.r2, area.c2) {
+            // The cell in the row or column of this formula.
+            let (r, c) = match (area.r1 == area.r2, area.c1 == area.c2) {
+                (true, true) => (area.r1, area.c1),
+                (_, true) if self.row >= area.r1 => (self.row, area.c1),
+                (true, _) if self.col >= area.c1 => (area.r1, self.col),
+                _ => return err("#VALUE!"),
+            };
+            return Ok(value(r, c).unwrap_or(Val::Blank));
+        }
+        let (rows, cols) = ((area.r2 - area.r1 + 1) as usize, (area.c2 - area.c1 + 1) as usize);
+        if rows as u64 * cols as u64 > MAX_RANGE {
+            return err("#REF!");
+        }
+        if !work_charge(rows as u64 * cols as u64) {
+            return err("#CALC!");
+        }
+        let cells: Vec<Option<Val>> = (area.r1..=area.r2).flat_map(|r| (area.c1..=area.c2).map(move |c| (r, c))).map(|(r, c)| value(r, c)).collect();
+        Ok(Val::Grid(Grid { rows, cols, cells: cells.into() }))
     }
 
     /// The same cells on a row of sheets (Jan:Dec!B4), under each other.
@@ -382,6 +429,11 @@ impl<'a> Parser<'a> {
     /// The area of "A1", "A1:B9", "A:C" (whole columns) or "2:5" (whole rows) on sheet `on`; whole columns and rows stop at the
     /// sheet's last used row / column, so they cost no more than the data.
     pub(crate) fn area_of(a: &str, b: Option<&str>, on: &Sheet) -> R<Area> {
+        Self::area_in(a, b, &|| (on.rows(), on.cols()))
+    }
+
+    /// [`Self::area_of`] with the used rows and columns of the sheet.
+    fn area_in(a: &str, b: Option<&str>, size: &dyn Fn() -> (u32, u32)) -> R<Area> {
         let letters = |t: &str| { let u = t.trim_start_matches('$'); !u.is_empty() && u.len() <= 3 && u.chars().all(|c| c.is_ascii_alphabetic()) };
         let digits = |t: &str| { let u = t.trim_start_matches('$'); !u.is_empty() && u.len() <= 7 && u.chars().all(|c| c.is_ascii_digit()) && u != "0".repeat(u.len()) };
         let refe = || "#REF!".to_string();
@@ -392,12 +444,12 @@ impl<'a> Parser<'a> {
             }
             Some(b) if letters(a) && letters(b) => {
                 let (x, y) = (crate::refs::col_index(&a.trim_start_matches('$').to_uppercase()), crate::refs::col_index(&b.trim_start_matches('$').to_uppercase()));
-                Ok(Area { sheet: None, r1: 0, c1: x.min(y), r2: on.rows().max(1) - 1, c2: x.max(y) })
+                Ok(Area { sheet: None, r1: 0, c1: x.min(y), r2: size().0.max(1) - 1, c2: x.max(y) })
             }
             Some(b) if digits(a) && digits(b) => {
                 let x: u32 = a.trim_start_matches('$').parse().map_err(|_| refe())?;
                 let y: u32 = b.trim_start_matches('$').parse().map_err(|_| refe())?;
-                Ok(Area { sheet: None, r1: x.min(y) - 1, c1: 0, r2: x.max(y) - 1, c2: on.cols().max(1) - 1 })
+                Ok(Area { sheet: None, r1: x.min(y) - 1, c1: 0, r2: x.max(y) - 1, c2: size().1.max(1) - 1 })
             }
             Some(b) => {
                 let (r1, c1) = parse_ref(a).ok_or_else(refe)?;
@@ -743,6 +795,15 @@ impl<'a> Parser<'a> {
             return self.array();
         }
         if ch == '[' {
+            // [2]Sales!B2 is in another workbook.
+            if let Some(close) = self.s[self.i..].iter().position(|c| *c == ']').map(|k| self.i + k + 1) {
+                let end = close + self.s[close..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '?' | '\\')).count();
+                if self.s.get(end) == Some(&'!') {
+                    let name: String = self.s[self.i..end].iter().collect();
+                    self.i = end + 1;
+                    return self.sheet_ref(&name, start);
+                }
+            }
             return self.table_ref("", start);
         }
         if ch == '"' {
