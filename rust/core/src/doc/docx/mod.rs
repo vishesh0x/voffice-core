@@ -46,6 +46,48 @@ fn on_opt(n: Option<&Node>) -> Option<bool> {
     })
 }
 
+/// The settings of `n` that the app does not know, as XML for the save.
+fn rest(n: Option<&Node>, known: &[&str]) -> Option<std::sync::Arc<str>> {
+    fn clean(n: &Node, depth: usize) -> Node {
+        let mut m = Node { name: n.name.clone(), text: n.text.clone(), ..Default::default() };
+        m.attrs.extend(n.attrs.iter().filter(|(k, _)| k.starts_with("w:")).cloned());
+        if depth < 20 {
+            m.children.extend(n.children.iter().filter(|c| c.name.starts_with("w:")).map(|c| clean(c, depth + 1)));
+        }
+        m
+    }
+    let mut xml = String::new();
+    for c in &n?.children {
+        if c.name.strip_prefix("w:").is_some_and(|n| !known.contains(&n)) {
+            clean(c, 0).to_xml(&mut xml);
+        }
+    }
+    (!xml.is_empty()).then(|| xml.into())
+}
+
+/// Puts settings in the order that Word wants, which is that of `order`.
+fn in_order(xml: String, order: &[&str]) -> String {
+    let Ok(mut n) = xml::parse(format!("<x xmlns:w=\"w\" xmlns:r=\"r\">{xml}</x>").as_bytes()) else { return xml };
+    n.children.sort_by_key(|c| order.iter().position(|o| c.name.strip_prefix("w:") == Some(o)).unwrap_or(order.len()));
+    let mut out = String::new();
+    n.children.iter().for_each(|c| c.to_xml(&mut out));
+    out
+}
+
+const PPR: [&str; 38] = [
+    "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct",
+    "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl",
+    "divId", "cnfStyle", "rPr", "sectPr", "pPrChange", "ins", "del",
+];
+const SECT: [&str; 21] = [
+    "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi",
+    "rtlGutter", "docGrid", "printerSettings",
+];
+const TBLPR: [&str; 17] = [
+    "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription",
+];
+const TCPR: [&str; 13] = ["cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark"];
+
 fn f32_of(s: Option<&str>) -> Option<f32> {
     s.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite())
 }

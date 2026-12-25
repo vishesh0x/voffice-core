@@ -1551,6 +1551,10 @@ impl<'a> Reader<'a> {
                     (para.end_rev, para.end_by) = (kind, self.rev_by(rev));
                 }
             }
+            const KNOWN: [&str; 17] = [
+                "pStyle", "keepNext", "keepLines", "pageBreakBefore", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "spacing", "ind", "jc", "cnfStyle", "rPr", "sectPr", "pPrChange",
+            ];
+            para.more = if para.drop_cap { rest(ppr, &[&KNOWN[..], &["framePr"]].concat()) } else { rest(ppr, &KNOWN) };
             para.no_line_numbers = on(ppr.and_then(|x| x.child("w:suppressLineNumbers")));
             first_index = Some(self.out.len());
             last_index = first_index;
@@ -1729,14 +1733,8 @@ impl<'a> Reader<'a> {
         let mut grid_ends: Vec<usize> = Vec::new();
         for (r, tr) in trs.iter().enumerate() {
             let mut row: Vec<String> = Vec::new();
-            let mut c = 0usize;
-            for tc in cells_of(tr) {
-                let gs = tc
-                    .child("w:tcPr")
-                    .and_then(|x| x.child("w:gridSpan"))
-                    .and_then(|n| i32_of(n.attr("w:val")))
-                    .unwrap_or(1)
-                    .clamp(1, MAX_SPAN) as usize;
+            let mut c = gap(tr, "w:gridBefore");
+            for (tc, gs) in spans_of(tr) {
                 let n0 = self.out.len();
                 let outer = self.block.take();
                 self.in_cell(tc, 0);
@@ -1759,7 +1757,8 @@ impl<'a> Reader<'a> {
         }
         self.table_depth -= 1;
         self.break_next = false;
-        let cols = grid_ends.iter().copied().max().unwrap_or(0);
+        // The columns that all rows have, or those of a gap at the end of a row.
+        let cols = grid_ends.iter().zip(&trs).map(|(c, tr)| c + gap(tr, "w:gridAfter")).max().unwrap_or(0);
         if rows.is_empty() || cols == 0 {
             self.break_next = page_break;
             return;
@@ -1825,14 +1824,16 @@ impl<'a> Reader<'a> {
             if on(tr.child("w:trPr").and_then(|x| x.child("w:tblHeader"))) {
                 repeat_header = true;
             }
-            let mut c = 0usize;
-            for tc in cells_of(tr) {
+            let tr_pr = tr.child("w:trPr");
+            // Only the first row can be a header row in the app. The other rows keep the mark for the save.
+            let known = ["cantSplit", "trHeight", "gridBefore", "gridAfter", "cnfStyle", "ins", "del", "trPrChange", "tblHeader"];
+            if let Some(x) = rest(tr_pr, &known[..known.len() - usize::from(r > 0)]) {
+                place.row_more.push((r as u32, x.to_string()));
+            }
+            let mut c = gap(tr, "w:gridBefore");
+            let first = c;
+            for (tc, gs) in spans_of(tr) {
                 let tc_pr = tc.child("w:tcPr");
-                let gs = tc_pr
-                    .and_then(|x| x.child("w:gridSpan"))
-                    .and_then(|n| i32_of(n.attr("w:val")))
-                    .unwrap_or(1)
-                    .clamp(1, MAX_SPAN) as usize;
                 let vm = tc_pr.and_then(|x| x.child("w:vMerge"));
                 if vm.is_some_and(|v| v.attr("w:val") != Some("restart")) {
                     // Covered by the merge above: grow its row span. The merge that is open in this column is kept by
@@ -1850,6 +1851,11 @@ impl<'a> Reader<'a> {
                     }
                 }
                 let key = (r as u32, c as u32);
+                let known = ["cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "tcMar", "vAlign", "cellIns", "cellDel", "cellMerge", "tcPrChange", "textDirection"];
+                let turned = matches!(tc_pr.and_then(|x| x.child("w:textDirection")).and_then(|n| n.attr("w:val")), None | Some("btLr" | "tbRl" | "lrTb"));
+                if let Some(x) = rest(tc_pr, &known[..known.len() - usize::from(!turned)]) {
+                    place.cell_more.push((key, x.to_string()));
+                }
                 let from_style = style.cell(self.looks, r, c, (1, gs), (n_rows, cols));
                 let color = shade_of(tc_pr.and_then(|x| x.child("w:shd"))).or(from_style.shade).unwrap_or(0);
                 if color != 0 {
@@ -1903,7 +1909,45 @@ impl<'a> Reader<'a> {
                 }
                 c += gs;
             }
+            if first > 0 || c < cols {
+                place.gaps.push((r as u32, first as u32, c as u32));
+            }
         }
+        // The gaps of the rows: one empty cell without lines. Its neighbours keep their lines.
+        let gaps = place.gaps.clone();
+        for &(r, first, end) in &gaps {
+            let line = |k: usize| borders.map(|b| edge_of(["w:left", "w:right"].get(k).and_then(|n| b.child(n))).unwrap_or_default());
+            for (from, to) in [(0, first), (end, cols as u32)] {
+                if from >= to {
+                    continue;
+                }
+                if to - from > 1 {
+                    spans.insert((r, from), (1, to - from));
+                }
+                let open = |other: Option<u32>| other.is_some_and(|o| !gaps.iter().any(|g| g.0 == o && (from >= g.2 || to <= g.1)));
+                let none = Some(Edge::default());
+                let edges = [
+                    if open(r.checked_sub(1)) { None } else { none },
+                    if from == 0 { none } else { None },
+                    if open(Some(r + 1).filter(|r| (*r as usize) < n_rows)) { None } else { none },
+                    if from == 0 { None } else { none },
+                ];
+                place.edges.push(((r, from), edges));
+                // The cell next to the gap is at the outer side of the table.
+                let (at, side) = if from == 0 { (first, 1) } else { (spans.iter().find(|(k, s)| k.0 == r && k.1 + s.1 == end && k.1 >= first).map_or(end.saturating_sub(1), |(k, _)| k.1), 3) };
+                if let Some(e) = line(usize::from(side == 3)).filter(|_| at < end) {
+                    match place.edges.iter_mut().find(|x| x.0 == (r, at)) {
+                        Some((_, l)) => l[side] = l[side].or(Some(e)),
+                        None => {
+                            let mut l = [None; 4];
+                            l[side] = Some(e);
+                            place.edges.push(((r, at), l));
+                        }
+                    }
+                }
+            }
+        }
+        place.edges.sort_by_key(|e| e.0);
         if let Some(w) = tbl_pr
             .and_then(|x| x.child("w:tblCellMar"))
             .and_then(|x| x.child("w:left"))
@@ -1973,6 +2017,8 @@ impl<'a> Reader<'a> {
         if self.old_tables && place.align == 0 {
             place.x -= default_pads[1];
         }
+        let known = ["tblStyle", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblInd", "tblBorders", "tblLayout", "tblCellMar", "tblLook", "tblPrChange"];
+        place.more = rest(tbl_pr, &known).map_or(String::new(), |x| x.to_string());
         table.place = Some(Arc::new(place));
         // The paragraph settings of the table style hold where the style of the paragraph leaves Word's own defaults.
         let base = &self.looks.base;
@@ -2072,6 +2118,26 @@ fn run_children(r: &Node) -> Vec<&Node> {
 pub(super) fn rows_of(t: &Node) -> Vec<&Node> {
     let mut out = Vec::new();
     inside(t, "w:tr", &mut out, 0);
+    out
+}
+
+/// The columns that a row leaves out at one of its ends.
+fn gap(tr: &Node, tag: &str) -> usize {
+    tr.child("w:trPr").and_then(|p| p.child(tag)).and_then(|n| i32_of(n.attr("w:val"))).unwrap_or(0).clamp(0, 200) as usize
+}
+
+/// The cells of a row, each with its number of columns. A cell of the older form of a merge (w:hMerge) belongs to the one
+/// before it.
+fn spans_of(tr: &Node) -> Vec<(&Node, usize)> {
+    let mut out: Vec<(&Node, usize)> = Vec::new();
+    for tc in cells_of(tr) {
+        let pr = tc.child("w:tcPr");
+        let n = pr.and_then(|x| x.child("w:gridSpan")).and_then(|n| i32_of(n.attr("w:val"))).unwrap_or(1).clamp(1, MAX_SPAN) as usize;
+        match (pr.and_then(|x| x.child("w:hMerge")), out.last_mut()) {
+            (Some(m), Some(last)) if m.attr("w:val") != Some("restart") => last.1 = (last.1 + n).min(MAX_SPAN as usize),
+            _ => out.push((tc, n)),
+        }
+    }
     out
 }
 

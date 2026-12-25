@@ -568,6 +568,8 @@ pub struct Para {
     pub geo: Option<std::sync::Arc<geo::Geo>>,
     /// The object of the file that the picture or text box of this paragraph is, and shapes that float near the paragraph.
     pub objects: Vec<object::Held>,
+    /// Settings of a Word file that the app does not show: a frame, the direction, rules for Asian text.
+    pub more: Option<std::sync::Arc<str>>,
 }
 
 impl Default for Para {
@@ -610,6 +612,7 @@ impl Para {
             control: None,
             geo: None,
             objects: Vec::new(),
+            more: None,
         }
     }
 
@@ -892,11 +895,13 @@ pub struct PageSetup {
     /// The space that a header or footer that grows into the text keeps to it (Word keeps none).
     pub head_gap: f32,
     pub foot_gap: f32,
+    /// What a Word file says of the section and the app does not show (how it starts, borders, the first page number).
+    pub more: Option<std::sync::Arc<str>>,
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0, head_at: 36.0, foot_at: 36.0, head_gap: 0.0, foot_gap: 0.0 }
+        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0, head_at: 36.0, foot_at: 36.0, head_gap: 0.0, foot_gap: 0.0, more: None }
     }
 }
 

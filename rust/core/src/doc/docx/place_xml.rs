@@ -330,6 +330,10 @@ pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, 
         sb.push_str("</w:rPr>");
     }
     sb.push_str(tail);
+    if let Some(x) = &p.more {
+        sb.push_str(x);
+        return in_order(sb, &PPR);
+    }
     sb
 }
 

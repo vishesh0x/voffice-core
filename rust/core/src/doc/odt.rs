@@ -590,7 +590,7 @@ fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: ok(p.head_gap, 0.0, 0.0, h), foot_gap: ok(p.foot_gap, 0.0, 0.0, h) }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: ok(p.head_gap, 0.0, 0.0, h), foot_gap: ok(p.foot_gap, 0.0, 0.0, h), more: p.more }
 }
 
 /// Reads the looks of an OpenDocument text: the default paragraph style, named and automatic paragraph styles

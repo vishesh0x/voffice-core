@@ -693,9 +693,15 @@ pub(super) fn covered_by(t: &Table, r: usize, c: usize) -> Option<(usize, usize)
 }
 
 /// The page of a section, in the order that the schema gives: size, margins, line numbers, columns.
-fn page_xml(pg: &PageSetup) -> String {
+/// The settings of a section, after those of its headers and footers. `first`: its first page has headers of its own.
+fn page_xml(pg: &PageSetup, first: bool) -> String {
     let tw = |v: f32| round(v * 20.0);
-    format!(
+    // Columns with widths of their own hold while their number is the same.
+    let own_cols = pg.more.as_deref().and_then(|m| m.split_once("<w:cols")).is_some_and(|(_, c)| {
+        let c = &c[..c.find('>').unwrap_or(c.len())];
+        c.split_once("w:num=\"").and_then(|(_, n)| n.split('"').next()?.parse::<i32>().ok()).unwrap_or(1).clamp(1, 4) == pg.cols
+    });
+    let mut out = format!(
         "<w:pgSz w:w=\"{}\" w:h=\"{}\"{} /><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{}{}",
         tw(pg.w),
         tw(pg.h),
@@ -711,8 +717,22 @@ fn page_xml(pg: &PageSetup) -> String {
         } else {
             String::new()
         },
-        if pg.cols > 1 { format!("<w:cols w:num=\"{}\" w:space=\"{}\"/>", pg.cols, tw(pg.col_gap)) } else { String::new() },
-    )
+        if pg.cols > 1 && !own_cols { format!("<w:cols w:num=\"{}\" w:space=\"{}\"/>", pg.cols, tw(pg.col_gap)) } else { String::new() },
+    );
+    if first {
+        out.push_str("<w:titlePg/>");
+    }
+    match &pg.more {
+        Some(m) if own_cols || !m.contains("<w:cols") => out.push_str(m),
+        Some(m) => {
+            let from = m.find("<w:cols").unwrap_or(0);
+            let to = m[from..].find("</w:cols>").map(|k| from + k + 9).or_else(|| m[from..].find("/>").map(|k| from + k + 2)).unwrap_or(m.len());
+            out.push_str(&m[..from]);
+            out.push_str(&m[to..]);
+        }
+        None => return out,
+    }
+    in_order(out, &SECT)
 }
 
 pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, pics: &Pics, now: &controls::Now) -> String {
@@ -729,7 +749,7 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
     };
     let pad = round(t.cell_pad * 20.0);
     let pad_v = round(t.cell_pad * 10.0);
-    let mut sb = format!("<w:tbl><w:tblPr><w:tblW w:w=\"{total}\" w:type=\"dxa\"/>");
+    let mut sb = format!("<w:tblW w:w=\"{total}\" w:type=\"dxa\"/>");
     if let Some(p) = place {
         match p.align {
             1 => sb.push_str("<w:jc w:val=\"center\"/>"),
@@ -761,7 +781,11 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
         )
     };
     sb.push_str(&margin("tblCellMar", place.map_or([pad_v, pad, pad_v, pad], |p| p.pads.map(|v| round(v * 20.0)))));
-    sb.push_str("</w:tblPr><w:tblGrid>");
+    if let Some(p) = place.filter(|p| !p.more.is_empty()) {
+        sb.push_str(&p.more);
+        sb = in_order(sb, &TBLPR);
+    }
+    sb = format!("<w:tbl><w:tblPr>{sb}</w:tblPr><w:tblGrid>");
     for c in 0..cols {
         sb.push_str(&format!("<w:gridCol w:w=\"{}\"/>", ws.get(c).copied().unwrap_or(total / cols as i32)));
     }
@@ -769,7 +793,20 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
     for (r, row) in t.rows.iter().enumerate() {
         sb.push_str("<w:tr>");
         let mut tr = String::new();
+        // The columns that the row leaves out at its ends, while they are still empty.
+        let blank = |from: usize, to: usize| from < to && row.get(from).is_none_or(|t| t.is_empty()) && t.rich_at(r, from).is_none() && span_at(t, r, from).1 as usize == to - from && covered_by(t, r, from).is_none();
+        let gap = place.and_then(|p| p.gaps.iter().find(|g| g.0 as usize == r)).map_or((0, cols), |g| (g.1 as usize, g.2 as usize));
+        let first_col = if blank(0, gap.0) { gap.0 } else { 0 };
+        let end_col = if blank(gap.1, cols) { gap.1 } else { cols };
+        for (tag, n) in [("gridBefore", first_col), ("gridAfter", cols - end_col)] {
+            if n > 0 {
+                tr.push_str(&format!("<w:{tag} w:val=\"{n}\"/>"));
+            }
+        }
         if let Some(p) = place {
+            if let Some((_, x)) = p.row_more.iter().find(|x| x.0 as usize == r) {
+                tr.push_str(x);
+            }
             if p.whole.contains(&(r as u32)) {
                 tr.push_str("<w:cantSplit/>");
             }
@@ -783,8 +820,8 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
         if !tr.is_empty() {
             sb.push_str(&format!("<w:trPr>{tr}</w:trPr>"));
         }
-        let mut c = 0usize;
-        while c < cols {
+        let mut c = first_col;
+        while c < end_col {
             let covered = covered_by(t, r, c);
             // Horizontally covered cells have no w:tc of their own in the file.
             if let Some((sr, _)) = covered {
@@ -795,7 +832,9 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
             }
             let span = if let Some((sr, sc)) = covered { span_at(t, sr, sc) } else { span_at(t, r, c) };
             let wsum: i32 = (c..(c + span.1 as usize).min(cols)).map(|k| ws.get(k).copied().unwrap_or(total / cols as i32)).sum();
-            sb.push_str(&format!("<w:tc><w:tcPr><w:tcW w:w=\"{wsum}\" w:type=\"dxa\"/>"));
+            sb.push_str("<w:tc><w:tcPr>");
+            let from = sb.len();
+            sb.push_str(&format!("<w:tcW w:w=\"{wsum}\" w:type=\"dxa\"/>"));
             if span.1 > 1 {
                 sb.push_str(&format!("<w:gridSpan w:val=\"{}\"/>", span.1));
             }
@@ -835,6 +874,10 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
                 Some(1) => sb.push_str("<w:vAlign w:val=\"center\"/>"),
                 Some(2) => sb.push_str("<w:vAlign w:val=\"bottom\"/>"),
                 _ => {}
+            }
+            if let Some((_, x)) = place.and_then(|p| p.cell_more.iter().find(|e| e.0 == key)) {
+                let own = sb.split_off(from);
+                sb.push_str(&in_order(own + x, &TCPR));
             }
             sb.push_str("</w:tcPr>");
             if covered.is_none() {
@@ -1371,7 +1414,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         // A section break on a block paragraph rides in its w:pPr (a table gets a following empty
         // paragraph with the sectPr, the only place Word allows it after a table).
         let block_ppr = |sec_idx: usize| -> String {
-            let sect = if p.section_break && multi_sec { format!("<w:sectPr>{}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx))) } else { String::new() };
+            let sect = if p.section_break && multi_sec { format!("<w:sectPr>{}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx), false)) } else { String::new() };
             let inner = ppr_xml(m, p, None, false, &sect, &now);
             if inner.is_empty() {
                 String::new()
@@ -1438,7 +1481,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
             }
             sb.push_str(&table_xml(m, &nums, t, page_at(sec_idx), &cell_pics, &now));
             if p.section_break && multi_sec {
-                sb.push_str(&format!("<w:p><w:pPr><w:sectPr>{}{}</w:sectPr></w:pPr></w:p>", sec_refs(sec_idx), page_xml(page_at(sec_idx))));
+                sb.push_str(&format!("<w:p><w:pPr><w:sectPr>{}{}</w:sectPr></w:pPr></w:p>", sec_refs(sec_idx), page_xml(page_at(sec_idx), false)));
             }
             if p.section_break {
                 sec_idx += 1;
@@ -1447,8 +1490,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         let sect = if p.section_break && multi_sec {
             let first_here = if first && sec_idx == 0 { first_refs } else { "" };
-            let title_pg = if first && sec_idx == 0 { "<w:titlePg/>" } else { "" };
-            format!("<w:sectPr>{}{first_here}{}{title_pg}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx)))
+            format!("<w:sectPr>{}{first_here}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx), first && sec_idx == 0))
         } else {
             String::new()
         };
@@ -1474,8 +1516,8 @@ pub fn write(m: &Doc) -> Vec<u8> {
         "<w:sectPr>{}{}{}{}</w:sectPr></w:body></w:document>",
         sec_refs(n_sec - 1),
         if first_final { first_refs } else { "" },
-        page_xml(&m.looks.page),
-        if first_final { "<w:titlePg/>" } else { "" }
+        page_xml(&m.looks.page, first_final),
+        ""
     ));
 
     // Assemble the package in the Kotlin writer's entry order.

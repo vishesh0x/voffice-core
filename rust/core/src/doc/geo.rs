@@ -371,6 +371,13 @@ pub struct TablePlace {
     pub whole: Vec<u32>,
     /// Lines of single cells: top, left, bottom, right (None: the line of the table).
     pub edges: Vec<((u32, u32), [Option<super::Edge>; 4])>,
+    /// Rows that start later or end earlier than the others: (row, its first column, the column after its last). An empty cell
+    /// without lines fills each gap.
+    pub gaps: Vec<(u32, u32, u32)>,
+    /// What a Word file says of the table, its rows and its cells and the app does not show, for the save.
+    pub more: String,
+    pub row_more: Vec<(u32, String)>,
+    pub cell_more: Vec<((u32, u32), String)>,
 }
 
 impl TablePlace {
@@ -386,6 +393,16 @@ impl TablePlace {
         }
         go(&mut self.cell_pads, mv);
         go(&mut self.edges, mv);
+        go(&mut self.cell_more, mv);
+        self.row_more = self.row_more.iter().filter_map(|(r, x)| Some((mv(*r, 0).or_else(|| mv(*r, 1))?.0, x.clone()))).collect();
+        self.gaps = self
+            .gaps
+            .iter()
+            .filter_map(|&(r, a, b)| {
+                let (row, first) = (a..b).find_map(|c| mv(r, c))?;
+                Some((row, if a == 0 { 0 } else { first }, (a..b).rev().find_map(|c| mv(r, c))?.1 + 1))
+            })
+            .collect();
         self.whole = self.whole.iter().filter_map(|r| Some(mv(*r, 0).or_else(|| mv(*r, 1))?.0)).collect();
         self.heights = self.heights.iter().filter_map(|(r, h, e)| Some((mv(*r, 0).or_else(|| mv(*r, 1))?.0, *h, *e))).collect();
     }
