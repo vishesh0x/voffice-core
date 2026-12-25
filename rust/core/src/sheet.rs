@@ -603,6 +603,16 @@ impl Sheet {
         self.cells.keys().map(|k| k.0 + 1).max().unwrap_or(0)
     }
 
+    /// The cells that hold something, in no order.
+    pub fn filled(&self) -> impl Iterator<Item = ((u32, u32), &str)> {
+        self.cells.iter().map(|(k, t)| (*k, t.as_str()))
+    }
+
+    /// No cell has a look of its own.
+    pub fn is_unformatted(&self) -> bool {
+        self.fmts.is_empty()
+    }
+
     pub fn cols(&self) -> u32 {
         self.cells.keys().map(|k| k.1 + 1).max().unwrap_or(0)
     }

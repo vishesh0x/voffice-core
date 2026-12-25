@@ -21,7 +21,16 @@ pub struct SheetObject {
     pub name: String,
     /// How it looks. The boxes of the shapes are shares of the place.
     pub shapes: Arc<Vec<SShape>>,
+    /// How many of the pictures and of the charts of the sheet the file has under it.
+    pub over: (usize, usize),
     file: Arc<Filed>,
+}
+
+impl SheetObject {
+    /// Whether there is something to draw: its shapes, or a box with its words.
+    pub fn shows(&self) -> bool {
+        self.place.cx > 0 && self.place.cy > 0 && (!self.shapes.is_empty() || !self.name.is_empty())
+    }
 }
 
 /// A column, the distance in it, a row, and the distance in it.
@@ -298,6 +307,7 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
     if let Some((root, path)) = &drawing {
         let ds = Source::of(z, path, root);
         let mut pictures = 0;
+        let mut charts = 0;
         for child in &root.children {
             let (needs, anchor) = match local(child) {
                 "AlternateContent" => {
@@ -313,6 +323,8 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
             if is_plain(anchor) && needs.is_none() {
                 if let Some(pic) = anchor.children.iter().find(|c| local(c) == "pic") {
                     keep_picture(&ds, anchor, pic, sh, &mut pictures);
+                } else {
+                    charts += 1;
                 }
                 continue;
             }
@@ -333,6 +345,7 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
                 place,
                 name: named("descr").or(named("name")).unwrap_or("").to_string(),
                 shapes: Arc::new(shapes(z, path, &content, place)),
+                over: (pictures, charts),
                 file: Arc::default(),
             };
             let mut f = Filed {
@@ -361,12 +374,12 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
         let (shape, at, text) = old_of(id).map_or((None, None, String::new()), |o| (Some(o.1), o.2, o.3));
         let Some(place) = place.or(at) else { continue };
         let file = Filed { control: Some(p), embedded, old: shape, id, was: Some((place, end(sh, &place))), ..Default::default() };
-        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), file: Arc::new(file) });
+        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), over: (usize::MAX, usize::MAX), file: Arc::new(file) });
     }
     for (id, shape, place, text) in old {
         let place = place.unwrap_or_default();
         let file = Filed { old: Some(shape), id, was: Some((place, end(sh, &place))), ..Default::default() };
-        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), file: Arc::new(file) });
+        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), over: (usize::MAX, usize::MAX), file: Arc::new(file) });
     }
 }
 

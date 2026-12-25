@@ -1188,6 +1188,8 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     let mut date1904 = false;
     let mut sst: Vec<String> = Vec::new();
     let mut sheets: Vec<Sheet> = Vec::new();
+    let mut bound_of: Vec<Option<usize>> = Vec::new();
+    let mut pages = crate::xls_page::XlsPages::default();
     let mut stack: Vec<i32> = Vec::new();
     let mut cur: Option<usize> = None;
     let mut pending: Option<(usize, u32, u32, bool)> = None;
@@ -1247,6 +1249,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                         sh.name = format!("Sheet{}", sheets.len() + 1);
                     }
                     sheets.push(sh);
+                    bound_of.push(k);
                     cur = Some(sheets.len() - 1);
                 }
             }
@@ -1369,6 +1372,26 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     looks.xf(&wbs[d..d + len], biff5);
                 }
             }
+            0x0018 => pages.name(&wbs[d..d + len], biff5),
+            // DEFCOLWIDTH and STANDARDWIDTH: characters, and 1/256 of a character. DEFAULTROWHEIGHT: twips.
+            0x0055 if in_sheet && len >= 2 && sheets[ci].usual_col.is_none() => {
+                let w = u16_at(&wbs, d).unwrap_or(8);
+                if w != 8 && (1..=255).contains(&w) {
+                    sheets[ci].usual_col = Some(w as f32 + 5.0 / 7.0);
+                }
+            }
+            0x0099 if in_sheet && len >= 2 => {
+                let w = u16_at(&wbs, d).unwrap_or(0) as f32 / 256.0;
+                if (0.1..=255.0).contains(&w) {
+                    sheets[ci].usual_col = Some(w);
+                }
+            }
+            0x0225 if in_sheet && len >= 4 => {
+                let h = u16_at(&wbs, d + 2).unwrap_or(0) as f32 / 20.0;
+                if (1.0..=409.0).contains(&h) {
+                    sheets[ci].usual_row = Some(h);
+                }
+            }
             0x0031 | 0x0231 if len >= 6 => looks.font(&wbs[d..d + len]),
             0x0092 if len >= 2 => looks.palette(&wbs[d..d + len]),
             // BLANK and MULBLANK: cells with a look and no value.
@@ -1483,6 +1506,12 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 }
                 pending = None;
             }
+            _ if in_sheet => pages.record(ci, op, &wbs[d..d + len], biff5, || {
+                if len == 0 {
+                    return None;
+                }
+                if biff5 { wbs.get(d + 1..d + 1 + usize::from(wbs[d])).map(|b| b.iter().map(|b| crate::office_logic::cp1252(*b)).collect()) } else { str8(d).ok() }
+            }),
             _ => {}
         }
         pos = d + len;
@@ -1505,6 +1534,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     if date1904 {
         sheets.iter_mut().for_each(Sheet::from_1904_dates);
     }
+    pages.put(&mut sheets, &bound_of);
     sheets.iter_mut().for_each(Sheet::keep_in_range);
     Ok(sheets)
 }

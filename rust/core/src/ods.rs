@@ -14,6 +14,7 @@ use crate::refs::{parse_ref, ref_name};
 use crate::sheet::{CellFmt, ChartSpec, Sheet};
 use crate::value::{parse_number, Value};
 use crate::xlsx::Workbook;
+use crate::sheet_print::PageSetup;
 use crate::xml::{self, esc, Item, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -462,9 +463,11 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     let content = part("content.xml").ok_or("Not an OpenDocument file")?;
     let views = part("settings.xml").map(|st| sheet_views(&st)).unwrap_or_default();
     let mut maps = StyleMaps::default();
-    if let Some(s) = part("styles.xml") {
-        collect_styles(&s, &mut maps);
+    let styles = part("styles.xml");
+    if let Some(s) = &styles {
+        collect_styles(s, &mut maps);
     }
+    let pages = crate::ods_page::Pages::new(styles.as_ref(), &content);
     collect_styles(&content, &mut maps);
 
     let vdefs: HashMap<String, crate::sheet::Validation> = content.all("table:content-validation").iter().filter_map(|v| Some((v.attr("table:name")?.to_string(), validation_def(v)?))).collect();
@@ -485,6 +488,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             sh.tab_color = *tab;
         }
         sh.protected = t.attr("table:protected") == Some("true");
+        let mut setup = pages.setup(t);
         // Columns: widths, hidden columns and outline groups.
         let mut col_nodes = Vec::new();
         collect_cols(t, 0, false, &mut col_nodes);
@@ -496,6 +500,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             let n = tc.attr("table:number-columns-repeated").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
             let hidden = group_hidden || matches!(tc.attr("table:visibility"), Some("collapse" | "hidden"));
             let width = tc.attr("table:style-name").and_then(|sn| maps.col_widths.get(sn)).copied();
+            if col > 0 && col < 16384 && pages.breaks(tc.attr("table:style-name")) {
+                setup.get_or_insert_default().col_breaks.push(col);
+            }
             if width.is_some() || hidden || depth > 0 {
                 for k in 0..n.min(16384u32.saturating_sub(col)) {
                     if let Some(w) = width {
@@ -533,6 +540,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             // height from the row style, outline depth from the enclosing groups.
             let visibility = row.attr("table:visibility");
             let height = row.attr("table:style-name").and_then(|sn| maps.row_heights.get(sn)).copied();
+            if r > 0 && r < 1_048_576 && pages.breaks(row.attr("table:style-name")) {
+                setup.get_or_insert_default().row_breaks.push(r as u32);
+            }
             if group_hidden || matches!(visibility, Some("collapse" | "hidden")) || height.is_some() || depth > 0 {
                 for k in 0..rep.min(16384) {
                     let rr = (r + k) as u32;
@@ -735,6 +745,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             sh.freeze_rows = rows;
             sh.freeze_cols = cols;
             sh.hide_gridlines = hide_grid;
+        }
+        if let Some(p) = &setup {
+            p.put(&mut sh);
         }
         sheets.push(sh);
     }
@@ -1266,9 +1279,9 @@ fn cond_xml(s: &Sheet, base: usize) -> String {
 }
 
 /// The named cell styles that conditional formats apply (office:styles in styles.xml).
-fn cond_styles(wb: &Workbook) -> Option<String> {
+fn styles_xml(wb: &Workbook, (layouts, masters): (String, String)) -> Option<String> {
     let rules: Vec<&crate::sheet::CondRule> = wb.sheets.iter().flat_map(|s| s.cond.iter()).filter(|c| cond_styled(c)).collect();
-    if rules.is_empty() {
+    if rules.is_empty() && layouts.is_empty() {
         return None;
     }
     let mut st = String::new();
@@ -1289,7 +1302,7 @@ fn cond_styles(wb: &Workbook) -> Option<String> {
         }
         st += "</style:style>";
     }
-    Some(format!("{HDR}<office:document-styles {NS}><office:styles>{st}</office:styles></office:document-styles>"))
+    Some(format!("{HDR}<office:document-styles {NS}><office:styles>{st}</office:styles><office:automatic-styles>{layouts}</office:automatic-styles><office:master-styles>{masters}</office:master-styles></office:document-styles>"))
 }
 
 /// Sheet name before the "." of an ODF cell address ("'My data'.A1" gives "My data").
@@ -1735,16 +1748,23 @@ struct Seg {
     level: u8,
     xml: String,
     hidden: bool,
+    /// Each printed page repeats it.
+    head: bool,
     /// Merge key for repeated empty runs (same level and attributes).
     empty_key: Option<String>,
     count: u32,
 }
 
 /// Emits segments wrapped in nested outline groups; a group whose members are all hidden is collapsed.
-fn grouped_xml(segs: &[Seg], group_tag: &str) -> String {
+fn grouped_xml(segs: &[Seg], group_tag: &str, head_tag: &str) -> String {
     let mut sb = String::new();
     let mut stack = 0u8;
+    let mut in_head = false;
     for (i, seg) in segs.iter().enumerate() {
+        if in_head && !seg.head {
+            sb += &format!("</table:{head_tag}>");
+            in_head = false;
+        }
         while stack > seg.level {
             sb += &format!("</table:{group_tag}>");
             stack -= 1;
@@ -1755,7 +1775,14 @@ fn grouped_xml(segs: &[Seg], group_tag: &str) -> String {
             let all_hidden = segs[i..].iter().take_while(|x| x.level >= stack).all(|x| x.hidden);
             sb += &format!("<table:{group_tag}{}>", if all_hidden { " table:visibility=\"collapse\"" } else { "" });
         }
+        if seg.head && !in_head {
+            sb += &format!("<table:{head_tag}>");
+            in_head = true;
+        }
         sb += &seg.xml;
+    }
+    if in_head {
+        sb += &format!("</table:{head_tag}>");
     }
     while stack > 0 {
         sb += &format!("</table:{group_tag}>");
@@ -1769,6 +1796,20 @@ fn row_style(h: f32) -> String {
     format!("rh{}", (h * 100.0).round() as u32)
 }
 
+/// The same for a row that starts a new page.
+fn row_break_style(h: Option<f32>) -> String {
+    format!("{}page", h.map_or_else(|| "rh".into(), row_style))
+}
+
+fn col_break_style(w: Option<f32>) -> String {
+    format!("{}page", w.map_or_else(|| "cw".into(), col_style))
+}
+
+/// Whether the sheet has a page setup of its own.
+fn printed(s: &Sheet) -> bool {
+    !s.print.xml.is_empty() || !s.print.names.is_empty() || s.print.fit
+}
+
 fn table_xml(
     s: &Sheet,
     book: &[Sheet],
@@ -1778,6 +1819,8 @@ fn table_xml(
     val_base: usize,
     table_style: Option<&str>,
 ) -> String {
+    let setup = printed(s).then(|| PageSetup::of(s)).unwrap_or_default();
+    let head = |r: Option<(u32, u32)>, i: u32, levels: &std::collections::HashMap<u32, u8>| r.is_some_and(|(a, b)| (a..=b).contains(&i) && b - a < 1000 && !(a..=b).any(|k| levels.contains_key(&k)));
     let fmt_rows = s.fmt_entries().iter().map(|e| e.0 + 1).max().unwrap_or(0);
     let fmt_cols = s.fmt_entries().iter().map(|e| e.1 + 1).max().unwrap_or(0);
     let mut max_r = s.rows().max(fmt_rows);
@@ -1789,6 +1832,7 @@ fn table_xml(
     if s.protected {
         sb += " table:protected=\"true\"";
     }
+    sb += &crate::ods_page::ranges_attr(&setup, &odf_sheet_name(&s.name));
     sb += ">";
     sb += &chart_frames(s, first_object, max_c);
     // Columns up to the last one with a width, hidden flag or outline level, grouped by outline.
@@ -1799,27 +1843,34 @@ fn table_xml(
     for c in s.hidden_cols.iter().chain(s.col_outline.keys()) {
         last_col = Some(last_col.map_or(*c, |l: u32| l.max(*c)));
     }
+    for c in setup.cols.iter().map(|c| c.1.min(16_383)).chain(setup.col_breaks.iter().copied()) {
+        last_col = Some(last_col.map_or(c, |l: u32| l.max(c)));
+    }
     if let Some(last) = last_col {
         let mut segs: Vec<Seg> = Vec::new();
         for c in 0..=last {
             let level = s.col_outline.get(&c).copied().unwrap_or(0);
             let hidden = s.hidden_cols.contains(&c);
-            let style = s.col_width(c).map(col_style);
-            let key = format!("{level}|{hidden}|{}", style.clone().unwrap_or_default());
+            let new_page = setup.col_breaks.binary_search(&c).is_ok();
+            let style = if new_page { Some(col_break_style(s.col_width(c))) } else { s.col_width(c).map(col_style) };
+            let head = head(setup.cols, c, &s.col_outline);
+            let key = format!("{level}|{hidden}|{head}|{}", style.clone().unwrap_or_default());
             if let Some(prev) = segs.last_mut().filter(|p: &&mut Seg| p.empty_key.as_deref() == Some(key.as_str())) {
                 prev.count += 1;
                 prev.xml = column_xml(style.as_deref(), hidden, prev.count);
                 continue;
             }
-            segs.push(Seg { level, xml: column_xml(style.as_deref(), hidden, 1), hidden, empty_key: Some(key), count: 1 });
+            segs.push(Seg { level, xml: column_xml(style.as_deref(), hidden, 1), hidden, head, empty_key: Some(key), count: 1 });
         }
-        sb += &grouped_xml(&segs, "table-column-group");
+        sb += &grouped_xml(&segs, "table-column-group", "table-header-columns");
     }
     max_r = max_r.max(s.merges.iter().map(|m| m[2] + 1).max().unwrap_or(0));
     max_r = max_r.max(s.comments.keys().map(|k| k.0 + 1).max().unwrap_or(0));
     max_r = max_r.max(s.hidden_rows.iter().map(|r| r + 1).max().unwrap_or(0));
     max_r = max_r.max(s.row_heights.keys().map(|r| r + 1).max().unwrap_or(0));
     max_r = max_r.max(s.row_outline.keys().map(|r| r + 1).max().unwrap_or(0));
+    max_r = max_r.max(setup.rows.map_or(0, |r| if r.1 - r.0 < 1000 { r.1 + 1 } else { 0 }));
+    max_r = max_r.max(setup.row_breaks.last().map_or(0, |r| r + 1));
     // Validated cells are written even when empty, so each can name its validation. A range far past the data (a whole column, say)
     // is cut 200 rows / 50 columns past it: ODF has no other way to say "this whole column", and a million empty cells helps no one.
     let vals: Vec<(usize, [u32; 4])> = s.validations.iter().enumerate()
@@ -1856,17 +1907,19 @@ fn table_xml(
         } else {
             ""
         };
-        let style = s.row_heights.get(&r).map(|h| row_style(*h));
+        let new_page = setup.row_breaks.binary_search(&r).is_ok();
+        let style = if new_page { Some(row_break_style(s.row_heights.get(&r).copied())) } else { s.row_heights.get(&r).map(|h| row_style(*h)) };
+        let head = head(setup.rows, r, &s.row_outline);
         let attrs = format!("{}{}", style.as_ref().map(|st| format!(" table:style-name=\"{st}\"")).unwrap_or_default(), visibility);
         let Some(last) = last else {
             // An empty row: merged into a repeated run when its neighbours look the same.
-            let key = format!("{level}|{attrs}");
+            let key = format!("{level}|{head}|{attrs}");
             if let Some(prev) = segs.last_mut().filter(|p: &&mut Seg| p.empty_key.as_deref() == Some(key.as_str())) {
                 prev.count += 1;
                 prev.xml = empty_row_xml(&attrs, prev.count);
                 continue;
             }
-            segs.push(Seg { level, xml: empty_row_xml(&attrs, 1), hidden: manual_hidden, empty_key: Some(key), count: 1 });
+            segs.push(Seg { level, xml: empty_row_xml(&attrs, 1), hidden: manual_hidden, head, empty_key: Some(key), count: 1 });
             continue;
         };
         let mut row = format!("<table:table-row{attrs}>");
@@ -1906,12 +1959,12 @@ fn table_xml(
             }
         }
         row += "</table:table-row>";
-        segs.push(Seg { level, xml: row, hidden: manual_hidden, empty_key: None, count: 1 });
+        segs.push(Seg { level, xml: row, hidden: manual_hidden, head, empty_key: None, count: 1 });
     }
     if max_r == 0 {
-        segs.push(Seg { level: 0, xml: "<table:table-row><table:table-cell/></table:table-row>".to_string(), hidden: false, empty_key: None, count: 1 });
+        segs.push(Seg { level: 0, xml: "<table:table-row><table:table-cell/></table:table-row>".to_string(), hidden: false, head: false, empty_key: None, count: 1 });
     }
-    sb += &grouped_xml(&segs, "table-row-group");
+    sb += &grouped_xml(&segs, "table-row-group", "table-header-rows");
     sb + &named_list(s.own_names.iter(), &s.name) + &cond_xml(s, cond_base) + "</table:table>"
 }
 
@@ -2147,12 +2200,35 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
             }
         }
     }
-    // Table styles for hidden sheets and tab colours.
+    // Page setups: their styles, and the styles of rows and columns that start a page.
+    let mut layouts = (String::new(), String::new());
+    for (i, sh) in wb.sheets.iter().enumerate().filter(|s| printed(s.1)) {
+        let p = PageSetup::of(sh);
+        let (a, m) = crate::ods_page::page_xml(&p, &format!("pm{}", i + 1), &format!("Page{}", i + 1));
+        layouts.0 += &a;
+        layouts.1 += &m;
+        for r in &p.row_breaks {
+            let h = sh.row_heights.get(r).copied();
+            let name = row_break_style(h);
+            if seen.insert(name.clone()) {
+                auto += &format!("<style:style style:name=\"{name}\" style:family=\"table-row\"><style:table-row-properties fo:break-before=\"page\"{}/></style:style>", h.map_or_else(String::new, |h| format!(" style:row-height=\"{h}pt\"")));
+            }
+        }
+        for c in &p.col_breaks {
+            let w = sh.col_width(*c);
+            let name = col_break_style(w);
+            if seen.insert(name.clone()) {
+                auto += &format!("<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties fo:break-before=\"page\"{}/></style:style>", w.map_or_else(String::new, |w| format!(" style:column-width=\"{:.3}pt\"", w * POINTS_PER_CHAR)));
+            }
+        }
+    }
+    // Table styles for hidden sheets, tab colours and page setups.
     let mut table_styles: Vec<Option<String>> = Vec::new();
     for (i, sh) in wb.sheets.iter().enumerate() {
-        if sh.hidden || sh.tab_color != 0 {
+        if sh.hidden || sh.tab_color != 0 || printed(sh) {
             let name = format!("ts{}", i + 1);
-            auto += &format!("<style:style style:name=\"{name}\" style:family=\"table\"><style:table-properties");
+            let page = if printed(sh) { format!(" style:master-page-name=\"Page{}\"", i + 1) } else { String::new() };
+            auto += &format!("<style:style style:name=\"{name}\" style:family=\"table\"{page}><style:table-properties");
             if sh.hidden {
                 auto += " table:display=\"false\"";
             }
@@ -2228,7 +2304,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
         database_ranges(wb)
     );
     let settings = settings_xml(wb);
-    let styles_part = cond_styles(wb);
+    let styles_part = styles_xml(wb, layouts);
     let manifest = format!(
         "{HDR}<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"{MIME}\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>{}</manifest:manifest>",
         if settings.is_some() { "<manifest:file-entry manifest:full-path=\"settings.xml\" manifest:media-type=\"text/xml\"/>".to_string() } else { String::new() } +

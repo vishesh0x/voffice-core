@@ -265,11 +265,12 @@ fn whole_columns_stay_quick_and_bounded() {
 
 #[test]
 fn a_printed_sheet_covers_every_cell_once() {
-    use documents_core::sheet_grid::{paper, Grid, View};
+    use documents_core::sheet_grid::{Grid, View};
+    use documents_core::sheet_print::paper;
     let mut e = edit(&[&["a"]]);
-    e.enter("z", Range::cell(120, 14));
-    let p = paper(&e.wb.book, &[0], (700.0, 1000.0), (1000.0, 700.0), &mut |_, _, _| (0.0, 0.0));
-    assert!(p.landscape);
+    (0..=120).for_each(|r| (0..=14).for_each(|c| _ = e.enter("z", Range::cell(r, c))));
+    let p = paper(&e.wb.book, &[0], &mut |_, _, _| (0.0, 0.0));
+    assert!(p.sheets[0].setup.landscape());
     let mut seen = std::collections::HashSet::new();
     for q in &p.parts {
         for r in q.r1..=q.r2 {
