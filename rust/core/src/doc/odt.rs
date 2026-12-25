@@ -20,7 +20,7 @@
 //! marked as a stand-in.
 
 use super::{DocFont, endnotes, endnotes::NoteRef, kt, lists, notes, runs, threads, Bookmark, Comment, RevBy, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
-use crate::xml::{esc, Item, Node};
+use crate::xml::{esc, odf_line, odf_text, Item, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
@@ -2614,13 +2614,14 @@ impl Writer {
 
     fn runs_xml(&mut self, doc: &Doc, runs: &[Run]) -> String {
         let mut sb = String::new();
+        let mut after_space = true;
         for r in runs {
             for (piece, note) in endnotes::split_all(&r.text, doc.footnotes.len(), doc.endnotes.len()) {
                 if let NoteRef::End(e) = note {
                     // an endnote mark: the endnote itself, numbered i, ii, iii as Writer numbers endnotes
                     sb.push_str(&format!("<text:note text:id=\"edn{e}\" text:note-class=\"endnote\"><text:note-citation>{}</text:note-citation><text:note-body>", lists::roman(e as i32)));
                     for line in doc.endnotes[e - 1].split('\n') {
-                        sb.push_str(&format!("<text:p text:style-name=\"Endnote\">{}</text:p>", esc(line)));
+                        sb.push_str(&format!("<text:p text:style-name=\"Endnote\">{}</text:p>", odf_line(line)));
                     }
                     sb.push_str("</text:note-body></text:note>");
                     continue;
@@ -2630,7 +2631,7 @@ impl Writer {
                     // a footnote mark: the note itself, with its text
                     sb.push_str(&format!("<text:note text:id=\"ftn{note}\" text:note-class=\"footnote\"><text:note-citation>{note}</text:note-citation><text:note-body>"));
                     for line in doc.footnotes[note - 1].split('\n') {
-                        sb.push_str(&format!("<text:p text:style-name=\"Footnote\">{}</text:p>", esc(line)));
+                        sb.push_str(&format!("<text:p text:style-name=\"Footnote\">{}</text:p>", odf_line(line)));
                     }
                     sb.push_str("</text:note-body></text:note>");
                     continue;
@@ -2639,8 +2640,7 @@ impl Writer {
                     continue;
                 }
                 let kept = r.field.as_ref().filter(|f| f.text == r.text && (!f.xml.starts_with("<text:bookmark-ref") || doc.bookmarks.iter().any(|b| f.xml.contains(&format!("\"{}\"", esc(&b.name))))));
-                let t = esc(&piece).replace('\t', "<text:tab/>").replace('\n', "<text:line-break/>");
-                let t = collapse_spaces(&t);
+                let t = odf_text(&piece, &mut after_space);
                 let t = if self.prefix.is_empty() { t } else { t.replace(notes::PAGE, "<text:page-number text:select-page=\"current\">1</text:page-number>").replace(notes::PAGES, "<text:page-count>1</text:page-count>") };
                 let t = kept.map_or(t, |f| f.xml.clone());
                 let inner = match self.t_name(r) {
@@ -2824,31 +2824,6 @@ fn display_name(name: &str) -> &str {
     }
 }
 
-/// Runs of two or more spaces become one space and a text:s for the rest (Kotlin's ` {2,}` replace).
-fn collapse_spaces(t: &str) -> String {
-    let mut out = String::with_capacity(t.len());
-    let mut spaces = 0usize;
-    for ch in t.chars() {
-        if ch == ' ' {
-            spaces += 1;
-            continue;
-        }
-        if spaces >= 2 {
-            out.push_str(&format!(" <text:s text:c=\"{}\"/>", spaces - 1));
-        } else if spaces == 1 {
-            out.push(' ');
-        }
-        spaces = 0;
-        out.push(ch);
-    }
-    if spaces >= 2 {
-        out.push_str(&format!(" <text:s text:c=\"{}\"/>", spaces - 1));
-    } else if spaces == 1 {
-        out.push(' ');
-    }
-    out
-}
-
 /// LibreOffice's namespace for its additions to ODF (comment replies and resolved comments).
 const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
 
@@ -2860,7 +2835,7 @@ fn hf_xml(tag: &str, text: &str, force: bool) -> String {
     for line in text.split('\n') {
         sb.push_str("<text:p text:style-name=\"HeaderFooter\">");
         sb.push_str(
-            &esc(line)
+            &odf_line(line)
                 .replace(notes::PAGE, "<text:page-number text:select-page=\"current\">1</text:page-number>")
                 .replace(notes::PAGES, "<text:page-count>1</text:page-count>"),
         );
@@ -3053,7 +3028,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
                     anns.push_str(&format!("<dc:date>{}</dc:date>", esc(&c.date)));
                 }
                 for line in c.text.split('\n') {
-                    anns.push_str(&format!("<text:p>{}</text:p>", esc(line)));
+                    anns.push_str(&format!("<text:p>{}</text:p>", odf_line(line)));
                 }
                 anns.push_str("</office:annotation>");
             }
@@ -3496,7 +3471,7 @@ fn write_text_box(w: &mut Writer, m: &Doc, pi: usize, p: &Para, tb: &TextBox) {
     }
     gp.push_str("/>");
     let gs = w.g_name(gp);
-    let paras_xml: String = lines.iter().map(|line| format!("<text:p text:style-name=\"Standard\">{}</text:p>", esc(line))).collect();
+    let paras_xml: String = lines.iter().map(|line| format!("<text:p text:style-name=\"Standard\">{}</text:p>", odf_line(line))).collect();
     // A rectangle (rounded or not) is a frame with a text box; an oval and a line keep their own shape element
     // (a shape holds its paragraphs directly, a frame holds them in a text box).
     let shape = match tb.shape {

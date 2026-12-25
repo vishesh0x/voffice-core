@@ -87,6 +87,48 @@ impl Node {
     }
 }
 
+/// Text as it stands in a paragraph of an OpenDocument file, where a reader makes one space of all white space: tabs and line
+/// ends are elements, and so are spaces after a space and at the start of a paragraph. `after_space` goes on from one piece of
+/// the paragraph to the next, and is true at its start.
+pub fn odf_text(t: &str, after_space: &mut bool) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut more = 0usize;
+    let mut plain = String::new();
+    for c in t.chars().chain(std::iter::once('\0')) {
+        if c == ' ' && *after_space {
+            more += 1;
+            continue;
+        }
+        if more > 0 {
+            out.push_str(&esc(&plain));
+            plain.clear();
+            out.push_str(&if more > 1 { format!("<text:s text:c=\"{more}\"/>") } else { "<text:s/>".into() });
+            more = 0;
+            *after_space = false;
+        }
+        match c {
+            '\0' => break,
+            '\t' | '\n' => {
+                out.push_str(&esc(&plain));
+                plain.clear();
+                out.push_str(if c == '\t' { "<text:tab/>" } else { "<text:line-break/>" });
+                *after_space = false;
+            }
+            c => {
+                plain.push(c);
+                *after_space = c == ' ';
+            }
+        }
+    }
+    out.push_str(&esc(&plain));
+    out
+}
+
+/// The same for a paragraph of its own.
+pub fn odf_line(t: &str) -> String {
+    odf_text(t, &mut true)
+}
+
 /// White space in the paragraphs of an OpenDocument file: line ends and tabs are spaces, more than one of them is one, and at
 /// the start of a paragraph there is none. A file that a program wrote with one element on a line has them.
 pub fn odf_spaces(n: &mut Node) {
@@ -747,6 +789,17 @@ mod prefix_tests {
 #[cfg(test)]
 mod esc_tests {
     use super::*;
+
+    #[test]
+    fn opendocument_text_keeps_its_white_space() {
+        assert_eq!(odf_line("  a  b\tc d "), "<text:s text:c=\"2\"/>a <text:s/>b<text:tab/>c d ");
+        let mut after = false;
+        assert_eq!(odf_text(" x ", &mut after), " x ");
+        assert_eq!(odf_text(" <y", &mut after), "<text:s/>&lt;y");
+        let mut n = parse(format!("<text:p>{}</text:p>", odf_line(" \u{1F600}   z")).as_bytes()).unwrap();
+        odf_spaces(&mut n);
+        assert_eq!(n.children.iter().map(|c| c.attr("text:c").unwrap_or("1").to_string()).collect::<Vec<_>>(), ["1", "2"]);
+    }
 
     #[test]
     fn characters_xml_does_not_allow_are_left_out() {

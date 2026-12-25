@@ -131,9 +131,10 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
                                 match align { 1 => "center", 2 => "end", _ => "start" }
                             ));
                             let mut words = String::new();
+                            let mut after_space = true;
                             for (t, r) in l.parts() {
                                 let ts = text_style!(&r);
-                                words.push_str(&if t == "\n" { "<text:line-break/>".into() } else { format!("<text:span text:style-name=\"{ts}\">{}</text:span>", esc(t)) });
+                                words.push_str(&if t == "\n" { "<text:line-break/>".into() } else { format!("<text:span text:style-name=\"{ts}\">{}</text:span>", odf_text(&t, &mut after_space)) });
                             }
                             if words.is_empty() {
                                 words = format!("<text:span text:style-name=\"{}\"/>", text_style!(l));
@@ -260,7 +261,7 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
                         let ts = text_style!(&line);
                         pages.push_str(&format!("<table:table-cell table:style-name=\"{cell_style}\">"));
                         for part in text.split('\n') {
-                            pages.push_str(&format!("<text:p><text:span text:style-name=\"{ts}\">{}</text:span></text:p>", esc(part)));
+                            pages.push_str(&format!("<text:p><text:span text:style-name=\"{ts}\">{}</text:span></text:p>", odf_line(part)));
                         }
                         pages.push_str("</table:table-cell>");
                     }
@@ -337,7 +338,7 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
                 "<presentation:notes><draw:frame presentation:class=\"notes\" svg:width=\"16.8cm\" svg:height=\"13.4cm\" svg:x=\"2.1cm\" svg:y=\"14.1cm\"><draw:text-box>",
             );
             for line in slide.notes.lines() {
-                pages.push_str(&format!("<text:p>{}</text:p>", esc(line)));
+                pages.push_str(&format!("<text:p>{}</text:p>", odf_line(line)));
             }
             pages.push_str("</draw:text-box></draw:frame></presentation:notes>");
         }

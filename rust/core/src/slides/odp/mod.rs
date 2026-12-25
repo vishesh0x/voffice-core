@@ -24,7 +24,7 @@ use super::shapes;
 use super::size::{self, Fit};
 use super::style::{self, Fill, ShapeStyle};
 use super::theme::{self, Theme};
-use crate::xml::{esc, parse as parse_xml, Item, Node};
+use crate::xml::{esc, odf_line, odf_text, parse as parse_xml, Item, Node};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -702,13 +702,13 @@ impl OdpDoc {
                 "<text:list text:style-name=\"{ls}\">{}</text:list>",
                 lines
                     .iter()
-                    .map(|l| format!("<text:list-item><text:p text:style-name=\"{ps}\"><text:span text:style-name=\"{ts}\">{}</text:span></text:p></text:list-item>", esc(l)))
+                    .map(|l| format!("<text:list-item><text:p text:style-name=\"{ps}\"><text:span text:style-name=\"{ts}\">{}</text:span></text:p></text:list-item>", odf_line(l)))
                     .collect::<String>()
             )
         } else {
             lines
                 .iter()
-                .map(|l| format!("<text:p text:style-name=\"{ps}\"><text:span text:style-name=\"{ts}\">{}</text:span></text:p>", esc(l)))
+                .map(|l| format!("<text:p text:style-name=\"{ps}\"><text:span text:style-name=\"{ts}\">{}</text:span></text:p>", odf_line(l)))
                 .collect::<String>()
         };
         let fs = self.frame_style(center);
