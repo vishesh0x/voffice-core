@@ -2272,7 +2272,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         }
         hf.page_now = Some(m.and_then(|m| m.attr("style:name")).and_then(|n| hf.looks.masters.get(n)).unwrap_or(&hf.looks.page).clone());
         if let Some(paras) = hf.header_paras(h) {
-            bodies.push(super::geo::HfBody { footer, kind, section, text: text.to_string(), paras });
+            bodies.push(super::geo::HfBody { footer, kind, section, text: text.to_string(), paras, boxes: false });
         }
     }
     // The looks of the styles that only the headers use. The two parts can use one name for two styles.

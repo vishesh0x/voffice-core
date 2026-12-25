@@ -1074,7 +1074,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let multi_sec = n_sec > 1;
     let art_used = |a: &HfArt| !multi_sec && (a.pic.is_some() || !a.rule.is_empty());
     // The complete header or footer of a section, where its text is still that of the file.
-    let body = |footer: bool, kind: u8, section: usize, text: &str| crate::doc::geo::hf_body(&m.hf_bodies, footer, kind, section, text);
+    let body = |footer: bool, kind: u8, section: usize, text: &str| crate::doc::geo::hf_saved(&m.hf_bodies, footer, kind, section, text);
     let shows = |footer: bool, i: usize| {
         let (h, f) = sec_heads.get(i).copied().unwrap_or(("", ""));
         let t = if footer { f } else { h };

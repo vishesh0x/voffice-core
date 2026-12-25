@@ -429,7 +429,9 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                 let width = page_of_section(Some(s)).text_width() * EMU_PER_PT;
                 if let Some(paras) = hf_paras(&z, &rels, &looks, r, width) {
                     if !doc.hf_bodies.iter().any(|b| b.footer == footer && b.kind == kind && b.text == text && b.paras == paras) {
-                        doc.hf_bodies.push(HfBody { footer, kind, section: k, text, paras });
+                        let mut boxes = false;
+                        each_para(&paras, &mut |p| boxes |= p.objects.iter().any(|h| h.object.xml.contains("<w:txbxContent")));
+                        doc.hf_bodies.push(HfBody { footer, kind, section: k, text, paras, boxes });
                     }
                 }
             }
@@ -665,9 +667,6 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
     let mut root = parse_part(part_bytes(z, target)?).ok()?;
     controls::settle(&mut root, &controls::Data::of(z), 0);
     let root = with_page_tokens(&root);
-    if root.all("w:txbxContent").iter().any(|t| t.all("w:t").iter().any(|t| !trim(&t.text).is_empty())) {
-        return None;
-    }
     let path = target.trim_start_matches('/');
     let rels_path = match path.rsplit_once('/') {
         Some((d, n)) if target.starts_with('/') => format!("{d}/_rels/{n}.rels"),
@@ -713,7 +712,7 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
     for c in &root.children {
         reader.walk(c, 0);
     }
-    let shows = |p: &Para| p.is_block() || !trim(&p.text()).is_empty() || p.geo.as_ref().is_some_and(|g| !g.floats.is_empty() || g.rules.iter().flatten().any(|r| r.width > 0.0));
+    let shows = |p: &Para| p.is_block() || !p.objects.is_empty() || !trim(&p.text()).is_empty() || p.geo.as_ref().is_some_and(|g| !g.floats.is_empty() || g.rules.iter().flatten().any(|r| r.width > 0.0));
     reader.out.iter().any(shows).then_some(reader.out)
 }
 

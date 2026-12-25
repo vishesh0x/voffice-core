@@ -127,7 +127,7 @@ impl<'a> Source<'a> {
 }
 
 /// The value of one property in the style of an old shape ("width:12pt;position:absolute"), in points.
-fn style_len(style: &str, name: &str) -> Option<f32> {
+pub(super) fn style_len(style: &str, name: &str) -> Option<f32> {
     let v = style.split(';').filter_map(|p| p.split_once(':')).find(|(n, _)| n.trim() == name)?.1.trim();
     let at = v.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))).unwrap_or(v.len());
     let k = match v[at..].trim() { "pt" => 1.0, "in" => 72.0, "cm" => 72.0 / 2.54, "mm" => 72.0 / 25.4, "pc" => 12.0, _ => 0.75 };

@@ -163,7 +163,7 @@ impl Reader {
                     if (kind == 1 && !doc.first_page) || (kind == 2 && !doc.even_odd) {
                         continue;
                     }
-                    let b = HfBody { footer: f == 1, kind: kind as u8, section, text: super::super::head_text(&paras), paras };
+                    let b = HfBody { footer: f == 1, kind: kind as u8, section, text: super::super::head_text(&paras), paras, boxes: false };
                     if !doc.hf_bodies.iter().any(|o| HfBody { section: o.section, ..b.clone() } == *o) {
                         doc.hf_bodies.push(b);
                     }

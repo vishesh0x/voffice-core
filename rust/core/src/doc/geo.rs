@@ -401,10 +401,17 @@ pub struct HfBody {
     pub section: usize,
     pub text: String,
     pub paras: Vec<Para>,
+    /// It has text boxes, which `paras` do not show: the app shows `text`, and a save writes the paragraphs.
+    pub boxes: bool,
 }
 
-/// The body of a header that is shown as `text`: that of the same section and kind first, else another with the same words.
+/// The body of a header to show for `text`.
 pub fn hf_body<'a>(all: &'a [HfBody], footer: bool, kind: u8, section: usize, text: &str) -> Option<&'a HfBody> {
+    hf_saved(all, footer, kind, section, text).filter(|b| !b.boxes)
+}
+
+/// The body of a header with this text: that of the same section and kind first, else another with the same words.
+pub fn hf_saved<'a>(all: &'a [HfBody], footer: bool, kind: u8, section: usize, text: &str) -> Option<&'a HfBody> {
     let same = |b: &&HfBody| b.footer == footer && b.text == text;
     all.iter()
         .filter(same)

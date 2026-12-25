@@ -311,16 +311,24 @@ pub(super) fn shown_picture(n: &Node, picture: &dyn Fn(&str) -> Option<Vec<u8>>)
     // The older form: a shape with its size as a style.
     let im = n.all("v:imagedata").into_iter().next()?;
     let style = n.all("v:shape").into_iter().next()?.attr("style")?.to_string();
-    let len = |k: &str| style.split(';').filter_map(|p| p.split_once(':')).find(|(n, _)| n.trim() == k).and_then(|(_, v)| {
-        let v = v.trim();
-        let (num, k) = if let Some(x) = v.strip_suffix("pt") { (x, 1.0) } else if let Some(x) = v.strip_suffix("in") { (x, 72.0) } else if let Some(x) = v.strip_suffix("px") { (x, 0.75) } else { return None };
-        num.parse::<f32>().ok().map(|x| x * k)
-    });
-    if style.contains("position:absolute") {
-        return None;
-    }
     let pic = Image::from_raw(picture(im.attr("r:id")?)?, 1.0)?;
-    Some(Shown::Line(Inline { w: len("width")?.clamp(0.5, 4000.0), h: len("height")?.clamp(0.5, 4000.0), pic }))
+    let (w, h) = (style_len(&style, "width")?.clamp(0.5, 4000.0), style_len(&style, "height")?.clamp(0.5, 4000.0));
+    let value = |k: &str| style.split(';').filter_map(|p| p.split_once(':')).find(|(n, _)| n.trim() == k).map(|p| p.1.trim());
+    if value("position") != Some("absolute") {
+        return Some(Shown::Line(Inline { pic, w, h }));
+    }
+    let wrap = n.all_local("wrap");
+    let spot = |k: &str, side: &str, anchor: &str| Spot {
+        from: match value(&format!("mso-position-{k}-relative")).or_else(|| wrap.first().and_then(|w| w.attr(anchor))) {
+            Some("page") => 0,
+            Some("margin" | "left-margin-area" | "top-margin-area") => 1,
+            _ => 2,
+        },
+        by: style_len(&style, side).unwrap_or(0.0),
+        align: match value(&format!("mso-position-{k}")) { Some("left" | "top" | "inside") => 1, Some("center") => 2, Some("right" | "bottom" | "outside") => 3, _ => 0 },
+    };
+    let behind = value("z-index").is_some_and(|z| z.starts_with('-'));
+    Some(Shown::Page(Float { pic, w, h, x: spot("horizontal", "margin-left", "anchorx"), y: spot("vertical", "margin-top", "anchory"), behind }))
 }
 
 /// What the style of a table gives to one cell.
