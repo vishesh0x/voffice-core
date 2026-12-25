@@ -8,6 +8,8 @@ pub(super) struct DocxLooks {
     pub(super) minor: String,
     pub(super) para_styles: Vec<(String, Node)>,
     pub(super) char_styles: Vec<(String, Node)>,
+    table_styles: Vec<(String, Node)>,
+    pub(super) lists: Lists,
     pub(super) default_id: Option<String>,
     pub(super) base: Look,
     pub(super) page: PageSetup,
@@ -31,12 +33,14 @@ impl DocxLooks {
         let minor = theme_font("a:minorFont", "Calibri");
         let mut para_styles: Vec<(String, Node)> = Vec::new();
         let mut char_styles: Vec<(String, Node)> = Vec::new();
+        let mut table_styles: Vec<(String, Node)> = Vec::new();
         if let Some(s) = &styles {
             for st in s.kids("w:style") {
                 let id = st.attr("w:styleId").unwrap_or("").to_string();
                 let list = match st.attr("w:type") {
                     Some("paragraph") => &mut para_styles,
                     Some("character") => &mut char_styles,
+                    Some("table") => &mut table_styles,
                     _ => continue,
                 };
                 if let Some(e) = list.iter_mut().find(|(k, _)| *k == id) {
@@ -51,9 +55,11 @@ impl DocxLooks {
             .find(|(_, n)| matches!(n.attr("w:default"), Some("1") | Some("true")))
             .map(|(id, _)| id.clone())
             .or_else(|| para_styles.iter().find(|(id, _)| id == "Normal").map(|(id, _)| id.clone()));
-        let mut looks = DocxLooks { major, minor, para_styles, char_styles, default_id, base: Look::default(), page: PageSetup::default() };
+        let mut looks = DocxLooks { major, minor, para_styles, char_styles, table_styles, lists: Lists::default(), default_id, base: Look::default(), page: PageSetup::default() };
+        let numbering = z.get("word/numbering.xml").and_then(|b| parse_part(b).ok());
+        looks.lists = Lists::new(numbering.as_ref(), &looks);
         // Document defaults over Word's built-in defaults (10 pt minor font, no spacing).
-        let mut base = Look { font: looks.minor.clone(), size_pt: 10.0, after: 0.0, line: 1.0, ..Look::default() };
+        let mut base = Look { font: looks.minor.clone(), size_pt: 10.0, after: 0.0, line: 1.0, widow: true, geo: crate::doc::geo::Geo { kern: Some(false), ..Default::default() }.packed(), ..Look::default() };
         if let Some(d) = styles.as_ref().and_then(|s| s.child("w:docDefaults")) {
             base = looks.apply_run(base, d.child("w:rPrDefault").and_then(|n| n.child("w:rPr")));
             base = looks.apply_para(base, d.child("w:pPrDefault").and_then(|n| n.child("w:pPr")));
@@ -65,6 +71,38 @@ impl DocxLooks {
 
     pub(super) fn para_style(&self, id: &str) -> Option<&Node> {
         self.para_styles.iter().find(|(k, _)| k == id).map(|(_, n)| n)
+    }
+
+    pub(super) fn table_style(&self, id: &str) -> Option<&Node> {
+        self.table_styles.iter().find(|(k, _)| k == id).map(|(_, n)| n)
+    }
+
+    /// The style of a table that names none.
+    pub(super) fn default_table(&self) -> Option<&Node> {
+        self.table_styles.iter().find(|(_, n)| matches!(n.attr("w:default"), Some("1") | Some("true"))).map(|(_, n)| n)
+    }
+
+    /// A paragraph style and the styles it is based on, itself first.
+    pub(super) fn style_chain(&self, id: &str) -> Vec<&Node> {
+        let mut out: Vec<&Node> = Vec::new();
+        let mut cur = self.para_style(id);
+        while let (Some(s), true) = (cur, out.len() < 20) {
+            out.push(s);
+            cur = s.child("w:basedOn").and_then(|n| n.attr("w:val")).and_then(|b| self.para_style(b));
+        }
+        out
+    }
+
+    /// The list (numId) and level that a paragraph style puts its paragraphs in.
+    pub(super) fn style_number(&self, id: &str) -> Option<(String, i32)> {
+        for s in self.style_chain(id) {
+            let Some(np) = s.child("w:pPr").and_then(|p| p.child("w:numPr")) else { continue };
+            let Some(num) = np.child("w:numId").and_then(|n| n.attr("w:val")) else { continue };
+            let sid = s.attr("w:styleId").unwrap_or("").to_lowercase();
+            let level = np.child("w:ilvl").and_then(|n| i32_of(n.attr("w:val"))).or_else(|| self.lists.styled.get(&(num.to_string(), sid)).copied());
+            return Some((num.to_string(), level.unwrap_or(0)));
+        }
+        None
     }
 
     pub(super) fn char_style(&self, id: &str) -> Option<&Node> {
@@ -109,6 +147,11 @@ impl DocxLooks {
         if let Some(i) = on_opt(r.child("w:i")) {
             l.italic = i;
         }
+        if let Some(k) = f32_of(r.child("w:kern").and_then(|n| n.attr("w:val"))) {
+            let mut geo = l.geo.as_deref().cloned().unwrap_or_default();
+            geo.kern = Some(k > 0.0 && l.size_pt * 2.0 >= k);
+            l.geo = geo.packed();
+        }
         l
     }
 
@@ -128,6 +171,9 @@ impl DocxLooks {
                 };
             }
         }
+        let mut geo = l.geo.as_deref().cloned().unwrap_or_default();
+        add_geo(&mut geo, p);
+        l.geo = geo.packed();
         if let Some(v) = p.child("w:jc").and_then(|n| n.attr("w:val")) {
             l.align = jc(v);
         }
@@ -179,6 +225,11 @@ impl DocxLooks {
             // Run properties first: an exact line height is turned into a multiple of the style's own font size.
             l = self.apply_run(l, st.child("w:rPr"));
             l = self.apply_para(l, st.child("w:pPr"));
+        }
+        if let Some(shape) = self.style_number(&key).and_then(|(n, _)| self.lists.shapes.get(&n)) {
+            let mut geo = l.geo.as_deref().cloned().unwrap_or_default();
+            geo.list = Some(shape.clone());
+            l.geo = geo.packed();
         }
         l
     }
@@ -311,7 +362,7 @@ impl DocxLooks {
                 (s, look)
             })
             .collect();
-        Looks { by_style, by_id, page: self.page.clone(), bullets: Vec::new() }
+        Looks { by_style, by_id, page: self.page.clone(), ..Default::default() }
     }
 }
 
@@ -387,6 +438,9 @@ pub(super) fn page_of_section(sect: Option<&Node>) -> PageSetup {
         line_step: step.max(1),
         line_restart: !matches!(lines.and_then(|l| l.attr("w:restart")), Some("continuous") | Some("newSection")),
         color: 0,
+        head_at: tw(mar, "w:header").unwrap_or(d.head_at),
+        foot_at: tw(mar, "w:footer").unwrap_or(d.foot_at),
+        ..d
     })
 }
 
@@ -414,5 +468,5 @@ pub(super) fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: 0.0, foot_gap: 0.0 }
 }

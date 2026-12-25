@@ -1118,6 +1118,10 @@ impl WordEdit {
                 p.level = 0;
                 p.start = 0;
             }
+            if s != p.style || !list {
+                // Its place came from the style or the list that it had in the file.
+                p.geo = None;
+            }
             p.style = s;
             p.style_id = id.map(Into::into);
             // A style sets its own look; sizes and colours that were set by hand on the whole paragraph go.
@@ -1980,4 +1984,7 @@ fn shift(t: &mut Table, rows: bool, at: u32, by: i32) {
     go(&mut t.shading, &mv);
     go(&mut t.text_dir, &mv);
     go(&mut t.v_align, &mv);
+    if let Some(p) = &mut t.place {
+        std::sync::Arc::make_mut(p).remap(&|r, c| mv((r, c)));
+    }
 }

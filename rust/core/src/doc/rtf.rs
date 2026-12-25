@@ -931,7 +931,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         (PStyle::Bullet, body.clone()),
         (PStyle::Number, body),
     ];
-    let mut doc = Doc::new(paras, Looks { by_style, by_id: Vec::new(), page, bullets: Vec::new() });
+    let mut doc = Doc::new(paras, Looks { by_style, by_id: Vec::new(), page, add_space: true, ..Default::default() });
     let mut parts = std::mem::take(&mut r.section_parts).into_iter().map(|(h, f)| crate::doc::SectionProps { header: kt::trim(&h).to_string(), footer: kt::trim(&f).to_string() });
     let first = parts.next().unwrap_or_default();
     (doc.header, doc.footer) = (first.header, first.footer);

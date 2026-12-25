@@ -79,6 +79,8 @@ fn round(v: f32) -> i32 {
 mod controls;
 mod fonts;
 mod looks;
+mod place_xml;
+mod places;
 mod read;
 mod write;
 #[cfg(test)]
@@ -86,6 +88,8 @@ mod tests;
 
 use fonts::*;
 use looks::*;
+use place_xml::*;
+use places::*;
 use read::*;
 use write::*;
 pub(crate) use write::now_iso;

@@ -303,6 +303,16 @@ fn cell_para_out(p: d::Para) -> DocCellPara {
     }
 }
 
+/// The app gives the whole indent of a list item, as the file has it. The core counts that of its own lists from the place of
+/// the level.
+fn own_indent(q: &d::Para, indent: f32, level: i32) -> f32 {
+    if indent != 0.0 && d::lists::is_list(q) {
+        indent - 36.0 - 18.0 * level.clamp(0, d::lists::MAX) as f32
+    } else {
+        indent
+    }
+}
+
 fn cell_para_in(p: DocCellPara) -> d::Para {
     let mut q = d::Para::new(d::PStyle::from_index(p.style), p.runs.into_iter().map(run_in).collect());
     q.style_id = p.style_id;
@@ -311,7 +321,7 @@ fn cell_para_in(p: DocCellPara) -> d::Para {
     q.before = p.before;
     q.after = p.after;
     q.line = p.line;
-    q.indent = p.indent;
+    q.indent = own_indent(&q, p.indent, p.level);
     q.first_line = p.first_line;
     q.page_break = p.page_break;
     q.level = p.level;
@@ -354,6 +364,7 @@ fn table_in(t: DocTable) -> d::Table {
         repeat_header: t.repeat_header,
         lines: t.lines.into_iter().map(|e| d::Edge { width: e.width, color: e.color }).collect(),
         v_align: t.v_align.into_iter().map(|c| ((c.row, c.col), c.value)).collect(),
+        place: None,
     }
 }
 
@@ -395,7 +406,7 @@ fn para_in(p: DocPara) -> d::Para {
     q.before = p.before;
     q.after = p.after;
     q.line = p.line;
-    q.indent = p.indent;
+    q.indent = own_indent(&q, p.indent, p.level);
     q.first_line = p.first_line;
     q.page_break = p.page_break;
     q.level = p.level;
@@ -495,6 +506,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
         by_id: m.by_id.into_iter().map(|s| (s.id, look_in(s.look))).collect(),
         page: d::PageSetup { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color, ..Default::default() },
         bullets: m.bullets,
+        ..Default::default()
     };
     let mut doc = d::Doc::new(m.paras.into_iter().map(para_in).collect(), looks);
     doc.header = m.header;

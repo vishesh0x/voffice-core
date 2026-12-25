@@ -24,6 +24,11 @@ use crate::xml::{esc, Item, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
+mod place;
+mod place_xml;
+use place_xml::{cell_props, clip_of, para_props, settings_xml, with_kern, Margins, Used};
+use place::{Cells, Counting, List, ListItem, LEVELS};
+
 const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
 xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
 xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
@@ -31,6 +36,8 @@ xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:xlink=\"h
 const HDR: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 const CUSTOM_PREFIX: &str = "VofficeCustom:"; // DocModel.CUSTOM_PREFIX
 const CAPTION_ID: &str = "Caption"; // DocModel.CAPTION_ID
+/// The size of a picture that can stand on the line of the text, in points (as in the Word reader).
+const MARK_MAX: f32 = 18.0;
 
 /// `Odf.pt`: a length in points ("12pt", "0.5in", "1cm", "10mm", "16px", or a bare number), else None.
 fn pt(s: Option<&str>) -> Option<f32> {
@@ -445,6 +452,10 @@ fn split_flat(xml: &str, prefix: &str, out: &mut HashMap<String, Vec<u8>>) -> Re
         format!("{prefix}styles.xml"),
         format!("{head}<office:document-styles{attrs}>{fonts}{}{auto}{}</office:document-styles>", part("styles"), part("master-styles")).into_bytes(),
     );
+    let settings = part("settings");
+    if !settings.is_empty() {
+        out.insert(format!("{prefix}settings.xml"), format!("{head}<office:document-settings{attrs}>{settings}</office:document-settings>").into_bytes());
+    }
     Ok(())
 }
 
@@ -485,7 +496,7 @@ fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: ok(p.head_gap, 0.0, 0.0, h), foot_gap: ok(p.foot_gap, 0.0, 0.0, h) }
 }
 
 /// Reads the looks of an OpenDocument text: the default paragraph style, named and automatic paragraph styles
@@ -500,14 +511,18 @@ struct OdtLooks {
     page: PageSetup,
     /// The page of each master page, by its name.
     masters: HashMap<String, PageSetup>,
+    /// The distance of the tab stops that no paragraph sets.
+    tab: f32,
+    /// Whether tab stops count from the indent of the paragraph, and not from the edge of the text.
+    relative_tabs: bool,
     cache: std::cell::RefCell<HashMap<String, Look>>,
 }
 
 impl OdtLooks {
-    fn new(styles: Option<&Node>, content: &Node) -> OdtLooks {
-        let roots: Vec<&Node> = styles.into_iter().chain([content]).collect();
+    /// `roots`: the parts of the files that define styles; a later one goes over an earlier one with the same name.
+    fn new(roots: &[&Node], relative_tabs: bool) -> OdtLooks {
         let mut faces: HashMap<String, String> = HashMap::new();
-        for r in &roots {
+        for r in roots {
             for f in r.all("style:font-face") {
                 if let Some(n) = f.attr("style:name") {
                     let fam = f.attr("svg:font-family").unwrap_or(n).trim_matches(|c| c == '\'' || c == '"');
@@ -517,7 +532,7 @@ impl OdtLooks {
         }
         let mut by_name: HashMap<String, Node> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
-        for r in &roots {
+        for r in roots {
             for s in r.all("style:style") {
                 if s.attr("style:family") == Some("paragraph") {
                     if let Some(n) = s.attr("style:name") {
@@ -529,12 +544,16 @@ impl OdtLooks {
                 }
             }
         }
-        let mut looks = OdtLooks { faces, by_name, order, base: Look::default(), page: PageSetup::default(), masters: HashMap::new(), cache: Default::default() };
+        let mut looks = OdtLooks { faces, by_name, order, base: Look::default(), page: PageSetup::default(), masters: HashMap::new(), tab: 0.0, relative_tabs, cache: Default::default() };
         let default_style = roots.iter().find_map(|r| r.all("style:default-style").into_iter().find(|s| s.attr("style:family") == Some("paragraph")));
         looks.base = looks.apply(Look { font: "Liberation Serif".into(), size_pt: 12.0, after: 0.0, line: 1.0, ..Look::default() }, default_style);
+        looks.tab = pt(default_style.and_then(|s| s.child("style:paragraph-properties")).and_then(|p| p.attr("style:tab-stop-distance"))).filter(|v| *v > 1.0).unwrap_or(0.0);
         let masters: Vec<&Node> = roots.iter().flat_map(|r| r.all("style:master-page")).collect();
         let layouts: Vec<&Node> = roots.iter().flat_map(|r| r.all("style:page-layout")).collect();
-        let of = |master: Option<&&Node>| Self::page_layout(&layouts, master.and_then(|m| m.attr("style:page-layout-name")));
+        let of = |master: Option<&&Node>| {
+            let shows = |tag: &str| master.is_some_and(|m| m.kids(tag).any(|h| h.attr("style:display") != Some("false")));
+            Self::page_layout(&layouts, master.and_then(|m| m.attr("style:page-layout-name")), shows("style:header"), shows("style:footer"))
+        };
         looks.page = of(masters.iter().find(|m| m.attr("style:name") == Some("Standard")).or_else(|| masters.first()));
         for m in &masters {
             // A master for one page only (a title page) gives the page to the next one.
@@ -546,23 +565,34 @@ impl OdtLooks {
         looks
     }
 
-    fn page_layout(layouts: &[&Node], name: Option<&str>) -> PageSetup {
-        let props = layouts.iter().find(|l| l.attr("style:name") == name).and_then(|l| l.child("style:page-layout-properties"));
+    /// The page of a layout. The margins of OpenDocument end at the header and the footer, and the text starts after them.
+    fn page_layout(layouts: &[&Node], name: Option<&str>, header: bool, footer: bool) -> PageSetup {
+        let layout = layouts.iter().find(|l| l.attr("style:name") == name).copied();
+        let props = layout.and_then(|l| l.child("style:page-layout-properties"));
         let d = PageSetup::default();
+        let margin = |a: &str, d: f32| pt(props.and_then(|p| p.attr(a).or_else(|| p.attr("fo:margin")))).unwrap_or(d);
+        let (top, bottom) = (margin("fo:margin-top", d.top), margin("fo:margin-bottom", d.bottom));
+        let (head, head_gap) = if header { place::hf_room(layout, "style:header-style", "fo:margin-bottom") } else { (0.0, 0.0) };
+        let (foot, foot_gap) = if footer { place::hf_room(layout, "style:footer-style", "fo:margin-top") } else { (0.0, 0.0) };
         let cols_node = props.and_then(|p| p.child("style:columns"));
         sane_page(PageSetup {
             w: pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(d.w),
             h: pt(props.and_then(|p| p.attr("fo:page-height"))).unwrap_or(d.h),
-            left: pt(props.and_then(|p| p.attr("fo:margin-left"))).unwrap_or(d.left),
-            right: pt(props.and_then(|p| p.attr("fo:margin-right"))).unwrap_or(d.right),
-            top: pt(props.and_then(|p| p.attr("fo:margin-top"))).unwrap_or(d.top),
-            bottom: pt(props.and_then(|p| p.attr("fo:margin-bottom"))).unwrap_or(d.bottom),
+            left: margin("fo:margin-left", d.left),
+            right: margin("fo:margin-right", d.right),
+            top: top + head,
+            bottom: bottom + foot,
+            head_at: if header { top } else { d.head_at.min(top) },
+            foot_at: if footer { bottom } else { d.foot_at.min(bottom) },
+            head_gap,
+            foot_gap,
             cols: cols_node.and_then(|c| c.attr("fo:column-count")).and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(1, 4)).unwrap_or(1),
             col_gap: pt(cols_node.and_then(|c| c.attr("fo:column-gap"))).unwrap_or(d.col_gap),
             line_numbers: false,
             line_step: 1,
             line_restart: true,
             color: Self::color(props.and_then(|p| p.attr("fo:background-color"))).unwrap_or(0),
+            ..d
         })
     }
 
@@ -578,7 +608,11 @@ impl OdtLooks {
     fn apply(&self, l0: Look, st: Option<&Node>) -> Look {
         let Some(st) = st else { return l0 };
         let mut l = l0;
+        let mut g = l.geo.take().map(|g| (*g).clone()).unwrap_or_default();
         if let Some(t) = st.child("style:text-properties") {
+            if let Some(k) = t.attr("style:letter-kerning") {
+                g.kern = Some(k == "true");
+            }
             let font = t
                 .attr("style:font-name")
                 .map(|n| self.faces.get(n).cloned().unwrap_or_else(|| n.to_string()))
@@ -607,15 +641,18 @@ impl OdtLooks {
             }
         }
         if let Some(p) = st.child("style:paragraph-properties") {
-            if let Some(v) = pt(p.attr("fo:margin-top")) {
+            place::add_geo(&mut g, p);
+            if let Some(v) = pt(p.attr("fo:margin-top").or_else(|| p.attr("fo:margin"))) {
                 l.before = v;
             }
-            if let Some(v) = pt(p.attr("fo:margin-bottom")) {
+            if let Some(v) = pt(p.attr("fo:margin-bottom").or_else(|| p.attr("fo:margin"))) {
                 l.after = v;
             }
             if let Some(v) = p.attr("fo:line-height") {
                 if let Some(pct) = v.strip_suffix('%').and_then(|x| x.parse::<f32>().ok()) {
-                    l.line = (pct / 100.0).clamp(0.8, 3.0);
+                    l.line = (pct / 100.0).clamp(0.3, 10.0);
+                } else {
+                    l.line = 1.0;
                 }
             }
             if let Some(a) = p.attr("fo:text-align") {
@@ -645,6 +682,7 @@ impl OdtLooks {
                 l.widow = v;
             }
         }
+        l.geo = g.packed();
         l
     }
 
@@ -668,31 +706,17 @@ impl OdtLooks {
         for st in chain {
             l = self.apply(l, Some(st));
         }
+        if let Some(g) = &mut l.geo {
+            place::settle(std::sync::Arc::make_mut(g), self.relative_tabs);
+        }
         self.cache.borrow_mut().insert(key.to_string(), l.clone());
         l
     }
 
     /// The left indent and first-line indent (points) of a paragraph style, from it or the nearest parent that sets them.
     fn indents(&self, name: Option<&str>) -> (f32, f32) {
-        let (mut left, mut first) = (None, None);
-        let mut cur = name.and_then(|n| self.by_name.get(n));
-        let mut guard = 0;
-        while let Some(st) = cur {
-            if guard >= 20 || (left.is_some() && first.is_some()) {
-                break;
-            }
-            guard += 1;
-            if let Some(pp) = st.child("style:paragraph-properties") {
-                if left.is_none() {
-                    left = pt(pp.attr("fo:margin-left"));
-                }
-                if first.is_none() {
-                    first = pt(pp.attr("fo:text-indent"));
-                }
-            }
-            cur = st.attr("style:parent-style-name").and_then(|p| self.by_name.get(p));
-        }
-        (left.unwrap_or(0.0).clamp(0.0, 400.0), first.unwrap_or(0.0).clamp(-200.0, 400.0))
+        let look = self.look(name);
+        look.geo.map_or((0.0, 0.0), |g| (g.left.unwrap_or(0.0), g.first.unwrap_or(0.0)))
     }
 
     /// True when the style (or a parent) starts a new page.
@@ -732,7 +756,7 @@ impl OdtLooks {
             (PStyle::Number, named(&["List_20_Number", "Numbering_20_1", "List_20_Paragraph", "List"]).or_else(|| named(&["Standard"])).unwrap_or_else(|| self.base.clone())),
         ];
         let by_id = self.order.iter().map(|n| (n.clone(), self.look(Some(n)))).collect();
-        Looks { by_style, by_id, page: self.page.clone(), bullets: Vec::new() }
+        Looks { by_style, by_id, page: self.page.clone(), tab: self.tab, ..Default::default() }
     }
 }
 
@@ -935,6 +959,8 @@ struct Reader<'a> {
     fmt: HashMap<String, F>,
     align_of: HashMap<String, i32>,
     col_width: HashMap<String, f32>,
+    /// The widths of columns that are given as a length.
+    col_points: HashMap<String, f32>,
     cell_lines: HashMap<String, bool>,
     graphic_props: HashMap<String, Node>,
     cell_props: HashMap<String, Node>,
@@ -943,6 +969,23 @@ struct Reader<'a> {
     style_master: HashMap<String, String>,
     parent_of: HashMap<String, String>,
     numbered_lists: HashSet<String>,
+    table_props: HashMap<String, Node>,
+    row_props: HashMap<String, Node>,
+    /// The names of the automatic styles: they are the paragraph's own settings.
+    automatic: HashSet<String>,
+    /// The list that a paragraph style names ("": none).
+    style_list: HashMap<String, String>,
+    list_styles: HashMap<String, List>,
+    outline: Option<List>,
+    outline_counts: [i32; LEVELS],
+    counting: Counting,
+    item: ListItem,
+    /// A header or footer is read: pictures stay in their line, and page fields are {PAGE} and {PAGES}.
+    in_header: bool,
+    pics: Vec<super::geo::Inline>,
+    floats: Vec<super::geo::Float>,
+    /// The header has a text box with text, which only the plain text shows.
+    boxed: bool,
     looks: OdtLooks,
     paras: Vec<Para>,
     notes: Vec<String>,
@@ -956,10 +999,12 @@ struct Reader<'a> {
     page_now: Option<PageSetup>,
     /// Inside a hidden section.
     concealed: bool,
+    /// The paragraph styles that hide their text, or say that they do not.
+    hides: HashMap<String, bool>,
+    /// The paragraphs that start a page because their style names a page style.
+    master_breaks: Vec<usize>,
     section_ends: Vec<usize>,       // paras.len() at the end of each top-level text:section
     list_depth: i32,
-    /// The text:start-value of the list item being read: its first numbered paragraph takes it.
-    item_start: Option<i32>,
     endnotes: Vec<String>,
     /// Each comment's own name and the name of the comment it answers, in the order of `comments`.
     comment_names: Vec<(Option<String>, Option<String>)>,
@@ -1060,10 +1105,23 @@ impl<'a> Reader<'a> {
                                 }
                             }
                         }
-                        _ => {}
+                        _ => self.field(c, f, out),
                     }
                 }
             }
+        }
+    }
+
+    /// Everything else in a line of text: fields show their words, and a header has its page numbers and pictures here.
+    #[inline(never)]
+    fn field(&mut self, c: &Node, f: &F, out: &mut Vec<Run>) {
+        match c.name.as_str() {
+            "text:page-number" if self.in_header => out.push(f.run(notes::PAGE.into())),
+            "text:page-count" if self.in_header => out.push(f.run(notes::PAGES.into())),
+            "draw:frame" if self.in_header => self.header_frame(c, f, out),
+            "text:script" | "text:ruby-text" | "text:tracked-changes" | "text:change" | "text:soft-page-break" => {}
+            n if n.starts_with("text:") => self.inline(c, f, out),
+            _ => {}
         }
     }
 
@@ -1072,7 +1130,7 @@ impl<'a> Reader<'a> {
         let Some(bytes) = self.z.get(href.strip_prefix("./").unwrap_or(href)) else { return Img::None };
         let frame_w = pt(fr.attr("svg:width"));
         let frame_h = pt(fr.attr("svg:height"));
-        let frac = frame_w.map(|w| (w / self.page_now.as_ref().unwrap_or(&self.looks.page).text_width().max(1.0)).clamp(0.1, 1.0)).unwrap_or(0.6);
+        let frac = frame_w.map(|w| (w / self.page_now.as_ref().unwrap_or(&self.looks.page).text_width().max(1.0)).clamp(0.002, 1.0)).unwrap_or(0.6);
         let Some(mut img) = Image::from_raw(bytes.clone(), frac) else { return Img::Unreadable };
         let gs = fr.attr("draw:style-name");
         // Crop: fo:clip="rect(top right bottom left)", in percent of the picture or as lengths cropped off each side.
@@ -1142,16 +1200,17 @@ impl<'a> Reader<'a> {
         Img::Some(img)
     }
 
-    fn image_in(&self, p: &Node, include_self: bool) -> Img {
+    /// The pictures of a paragraph. A header has them in its text.
+    fn images_in(&self, p: &Node, include_self: bool) -> Vec<Img> {
         let mut all: Vec<&Node> = Vec::new();
         if include_self {
             all.push(p);
         }
-        descendants(p, &mut all);
-        match all.iter().find(|n| n.name == "draw:frame" && n.child("draw:image").is_some()) {
-            Some(fr) => self.image_from(fr),
-            None => Img::None,
+        if self.in_header {
+            return Vec::new();
         }
+        descendants(p, &mut all);
+        all.iter().filter(|n| n.name == "draw:frame" && n.child("draw:image").is_some()).map(|fr| self.image_from(fr)).filter(|i| !matches!(i, Img::None)).collect()
     }
 
     /// Text boxes / shapes in a paragraph (a frame holding a picture is a picture, not a text box).
@@ -1208,6 +1267,194 @@ impl<'a> Reader<'a> {
     }
 }
 
+impl<'a> Reader<'a> {
+    /// A reader for a text with the styles of `roots`; a later one goes over an earlier one with the same name. `auto` has the
+    /// automatic styles of the text.
+    fn new(z: &'a HashMap<String, Vec<u8>>, roots: &[&Node], auto: Option<&Node>, relative_tabs: bool) -> Reader<'a> {
+        let mut reader = Reader {
+            z,
+            fmt: HashMap::new(),
+            align_of: HashMap::new(),
+            col_width: HashMap::new(),
+            col_points: HashMap::new(),
+            cell_lines: HashMap::new(),
+            graphic_props: HashMap::new(),
+            cell_props: HashMap::new(),
+            para_props: HashMap::new(),
+            style_display: HashMap::new(),
+            style_master: HashMap::new(),
+            parent_of: HashMap::new(),
+            numbered_lists: HashSet::new(),
+            table_props: HashMap::new(),
+            row_props: HashMap::new(),
+            automatic: auto.map(|a| a.kids("style:style").filter_map(|s| s.attr("style:name")).map(str::to_string).collect()).unwrap_or_default(),
+            style_list: HashMap::new(),
+            list_styles: HashMap::new(),
+            outline: None,
+            outline_counts: [0; LEVELS],
+            counting: Counting::default(),
+            item: ListItem::default(),
+            in_header: false,
+            pics: Vec::new(),
+            floats: Vec::new(),
+            boxed: false,
+            looks: OdtLooks::new(roots, relative_tabs),
+            paras: Vec::new(),
+            notes: Vec::new(),
+            comments: Vec::new(),
+            bookmarks: Vec::new(),
+            pending: Vec::new(),
+            pending_bookmarks: Vec::new(),
+            orphan_bookmarks: Vec::new(),
+            para_master: HashMap::new(),
+            page_now: None,
+            concealed: false,
+            hides: HashMap::new(),
+            master_breaks: Vec::new(),
+            section_ends: Vec::new(),
+            list_depth: 0,
+            endnotes: Vec::new(),
+            comment_names: Vec::new(),
+        };
+        for r in roots {
+            for st in r.all("style:style") {
+                reader.add_style(st);
+            }
+        }
+        // A text style takes from its parent what it does not say itself.
+        let names: Vec<String> = reader.fmt.keys().cloned().collect();
+        let whole: Vec<(String, F)> = names
+            .into_iter()
+            .map(|n| {
+                let f = reader.lineage(&n).iter().rev().filter_map(|n| reader.fmt.get(n)).fold(F::default(), |f, o| f.with(o));
+                (n, f)
+            })
+            .collect();
+        reader.fmt = whole.into_iter().collect();
+        let mut lists: HashMap<String, List> = HashMap::new();
+        for r in roots {
+            for ls in r.all("text:list-style") {
+                if let Some(n) = ls.attr("style:name") {
+                    if ls.children.first().map(|c| c.name.as_str()) == Some("text:list-level-style-number") {
+                        reader.numbered_lists.insert(n.to_string());
+                    }
+                    lists.insert(n.to_string(), place::list_of(ls, &|n| reader.fmt.get(n).cloned(), &reader.looks.faces));
+                }
+            }
+            if let Some(o) = r.all("text:outline-style").first() {
+                let list = place::list_of(o, &|n| reader.fmt.get(n).cloned(), &reader.looks.faces);
+                // A numbered heading can name it as its list too.
+                lists.insert(o.attr("style:name").unwrap_or("Outline").to_string(), list.clone());
+                reader.outline = Some(list);
+            }
+        }
+        reader.list_styles = lists;
+        reader
+    }
+
+    fn add_style(&mut self, st: &Node) {
+        let Some(name) = st.attr("style:name") else { return };
+        let name = name.to_string();
+        match st.attr("style:parent-style-name") {
+            Some(p) => self.parent_of.insert(name.clone(), p.to_string()),
+            None => self.parent_of.remove(&name),
+        };
+        if let Some(l) = st.attr("style:list-style-name") {
+            self.style_list.insert(name.clone(), l.to_string());
+        }
+        if let Some(d) = st.attr("style:display-name") {
+            self.style_display.insert(name.clone(), d.to_string());
+        }
+        if let Some(m) = st.attr("style:master-page-name") {
+            self.style_master.insert(name.clone(), m.to_string());
+        }
+        if let Some(v) = st.child("style:text-properties").and_then(|t| t.attr("text:display")) {
+            self.hides.insert(name.clone(), v == "none");
+        }
+        if let Some(tp) = st.child("style:text-properties").filter(|_| matches!(st.attr("style:family"), None | Some("text"))) {
+            let w = tp.attr("fo:font-weight");
+            let under = tp.attr("style:text-underline-style").unwrap_or("none");
+            self.fmt.insert(
+                name.clone(),
+                F {
+                    b: w == Some("bold") || w.and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) >= 600,
+                    i: tp.attr("fo:font-style") == Some("italic"),
+                    u: under != "none",
+                    size: tp.attr("fo:font-size").filter(|v| !v.ends_with('%')).and_then(|v| pt(Some(v))).unwrap_or(0.0),
+                    color: hex_color(tp.attr("fo:color")),
+                    font: tp
+                        .attr("style:font-name")
+                        .map(|n| self.looks.faces.get(n).cloned().unwrap_or_else(|| n.to_string()))
+                        .or_else(|| tp.attr("fo:font-family").map(|f| f.trim_matches(|c| c == '\'' || c == '"').to_string())),
+                    s: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") != Some("double"),
+                    hl: hex_color(tp.attr("fo:background-color")),
+                    va: position(tp.attr("style:text-position")),
+                    link: None,
+                    hidden: tp.attr("text:display").map(|v| v == "none"),
+                    u_style: if tp.attr("style:text-underline-type") == Some("double") {
+                        1
+                    } else if under == "dotted" {
+                        2
+                    } else if under == "wave" {
+                        3
+                    } else if matches!(under, "dashed" | "long-dash" | "dot-dash" | "dot-dot-dash") {
+                        4
+                    } else {
+                        0
+                    },
+                    spacing: tp.attr("fo:letter-spacing").filter(|v| *v != "normal").and_then(|v| pt(Some(v))).unwrap_or(0.0),
+                    small_caps: tp.attr("fo:font-variant") == Some("small-caps") || tp.attr("style:font-variant") == Some("small-caps"),
+                    ds: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") == Some("double"),
+                    caps: tp.attr("fo:text-transform") == Some("uppercase"),
+                },
+            );
+        }
+        if let Some(cp) = st.child("style:table-column-properties") {
+            let w = cp
+                .attr("style:rel-column-width")
+                .and_then(|v| v.strip_suffix('*').unwrap_or(v).parse::<f32>().ok())
+                .or_else(|| pt(cp.attr("style:column-width")));
+            if let Some(w) = w {
+                self.col_width.insert(name.clone(), w);
+            }
+            if let Some(w) = pt(cp.attr("style:column-width")) {
+                self.col_points.insert(name.clone(), w);
+            }
+        }
+        if let Some(p) = st.child("style:table-properties") {
+            self.table_props.insert(name.clone(), p.clone());
+        }
+        if let Some(p) = st.child("style:table-row-properties") {
+            self.row_props.insert(name.clone(), p.clone());
+        }
+        if let Some(cp) = st.child("style:table-cell-properties") {
+            self.cell_props.insert(name.clone(), cp.clone());
+            // A cell draws a line if fo:border or any of its sides is a visible border.
+            let lines = ["fo:border", "fo:border-top", "fo:border-bottom", "fo:border-left", "fo:border-right"]
+                .iter()
+                .any(|k| cp.attr(k).map_or(false, |v| v != "none" && !v.starts_with("0pt") && !v.starts_with("0in") && !v.starts_with("0cm")));
+            self.cell_lines.insert(name.clone(), lines);
+        }
+        if let Some(gp) = st.child("style:graphic-properties") {
+            self.graphic_props.insert(name.clone(), gp.clone());
+        }
+        if let Some(pp) = st.child("style:paragraph-properties") {
+            self.para_props.insert(name.clone(), pp.clone());
+            if let Some(a) = pp.attr("fo:text-align") {
+                self.align_of.insert(
+                    name.clone(),
+                    match a {
+                        "center" => 1,
+                        "end" | "right" => 2,
+                        "justify" => 3,
+                        _ => 0,
+                    },
+                );
+            }
+        }
+    }
+}
+
 /// The angle of `rotate(angle)` in a draw:transform, as Kotlin's regex reads it.
 fn rotate_angle(t: &str) -> Option<f32> {
     let at = t.find("rotate(")? + "rotate(".len();
@@ -1235,15 +1482,19 @@ impl<'a> Reader<'a> {
                         self.list_depth += 1;
                     }
                     let inner = c.attr("text:style-name").or(list).unwrap_or("");
+                    if !nested {
+                        self.counting.open(c, inner);
+                    }
                     self.block(c, Some(inner), false);
                     if nested {
                         self.list_depth -= 1;
                     }
                 }
                 "text:list-item" | "text:list-header" => {
-                    self.item_start = c.attr("text:start-value").and_then(|v| v.trim().parse::<i32>().ok()).filter(|&n| n > 0);
+                    let start = c.attr("text:start-value").and_then(|v| v.trim().parse::<i32>().ok()).filter(|&n| n >= 0);
+                    let before = std::mem::replace(&mut self.item, ListItem { start, shown: c.name == "text:list-header" });
                     self.block(c, list, false);
-                    self.item_start = None;
+                    self.item = before;
                 }
                 "table:table" => self.table(c),
                 "text:section" => {
@@ -1266,10 +1517,12 @@ impl<'a> Reader<'a> {
     #[inline(never)]
     fn shape_block(&mut self, c: &Node) {
         let mut created: Vec<Para> = Vec::new();
-        if let Img::Some(im) = self.image_in(c, true) {
-            let mut p = Para::default();
-            p.image = Some(im);
-            created.push(p);
+        for im in self.images_in(c, true) {
+            if let Img::Some(im) = im {
+                let mut p = Para::default();
+                p.image = Some(im);
+                created.push(p);
+            }
         }
         for tb in self.text_boxes_in(c, true) {
             let mut p = Para::default();
@@ -1336,13 +1589,13 @@ impl<'a> Reader<'a> {
         let mut runs = Vec::new();
         // Hidden as a whole: by its style, by its section, or by a field whose condition was true when the file was saved.
         let hidden = self.concealed
-            || self.lineage(sn).iter().find_map(|n| self.fmt.get(n).and_then(|f| f.hidden)) == Some(true)
+            || self.lineage(sn).iter().find_map(|n| self.hides.get(n).copied()) == Some(true)
             || c.all("text:hidden-paragraph").iter().any(|h| h.attr("text:is-hidden") == Some("true"));
         self.inline(c, &F { hidden: hidden.then_some(true), ..F::default() }, &mut runs); // the paragraph's own weight and slant are part of its look
         let here = std::mem::take(&mut self.pending);
         let marks_here = std::mem::take(&mut self.pending_bookmarks);
-        let img = self.image_in(c, false);
-        let boxes = self.text_boxes_in(c, false);
+        let mut imgs = self.images_in(c, false);
+        let boxes = if self.in_header { Vec::new() } else { self.text_boxes_in(c, false) };
         let text_blank = !runs.iter().any(|r| !kt::blank(&r.text));
         let mut created: Vec<Para> = Vec::new();
         let make_text_para = |reader: &Reader, runs: Vec<Run>| -> Para {
@@ -1377,51 +1630,52 @@ impl<'a> Reader<'a> {
             if reader.lineage(sn).iter().any(|n| reader.para_props.get(n).map_or(false, |pp| pp.child("style:drop-cap").is_some())) {
                 p.drop_cap = true;
             }
-            if list.is_none() {
-                let (l, f) = reader.looks.indents(Some(sn));
-                p.indent = l;
-                p.first_line = f;
-            } else if style == PStyle::Bullet || style == PStyle::Number {
-                p.level = reader.list_depth.clamp(0, lists::MAX);
-            }
+            (p.indent, p.first_line) = reader.looks.indents(if sn.is_empty() { None } else { Some(sn) });
             p
         };
-        let take_start = |reader: &mut Reader, p: &mut Para| {
-            if p.style == PStyle::Number {
-                p.start = reader.item_start.take().unwrap_or(0);
-            }
-        };
-        match &img {
-            Img::Some(im) if text_blank && boxes.is_empty() && !im.ready() => {
-                // The platform may still leave this picture out; the stand-in keeps the paragraph then.
-                let mut p = make_text_para(self, Vec::new());
-                p.stand_in = true;
-                created.push(p);
-            }
-            Img::Some(_) => {
-                if !text_blank {
-                    let mut p = make_text_para(self, runs);
-                    take_start(self, &mut p);
-                    created.push(p);
-                }
-            }
-            Img::None | Img::Unreadable => {
-                if !text_blank || boxes.is_empty() {
-                    let mut p = make_text_para(self, runs);
-                    take_start(self, &mut p);
-                    if matches!(img, Img::Unreadable) && text_blank {
-                        p.stand_in = true;
+        // A small picture before the text (a coloured square before a title) stays on the line of the text.
+        let mut mark = None;
+        if !text_blank && boxes.is_empty() && place::picture_first(c) == Some(true) {
+            if let Some(Img::Some(im)) = imgs.first() {
+                let w = im.frac * self.page_now.as_ref().unwrap_or(&self.looks.page).text_width();
+                if im.wrap == 0 && im.ready() && w <= MARK_MAX && w * im.h.max(1) as f32 <= MARK_MAX * im.w.max(1) as f32 {
+                    if let Img::Some(im) = imgs.remove(0) {
+                        mark = Some(im);
                     }
-                    created.push(p);
                 }
             }
         }
-        if let Img::Some(im) = img {
-            let mut p = Para::default();
-            p.image = Some(im);
-            // The picture takes the alignment of the paragraph it stands in.
-            p.align = make_text_para(self, Vec::new()).align;
+        let pictures = imgs.iter().any(|i| matches!(i, Img::Some(_)));
+        // The platform may still leave a picture out; the stand-in keeps the paragraph then.
+        let waits = text_blank && boxes.is_empty() && imgs.iter().any(|i| matches!(i, Img::Some(im) if !im.ready()));
+        if !text_blank || waits || (!pictures && boxes.is_empty()) {
+            let mut p = make_text_para(self, runs);
+            p.stand_in = waits || (text_blank && !imgs.is_empty());
+            p.mark = mark;
+            let (pics, floats) = (std::mem::take(&mut self.pics), std::mem::take(&mut self.floats));
+            if !pics.is_empty() || !floats.is_empty() {
+                let mut g = p.geo.as_deref().cloned().unwrap_or_default();
+                (g.pics, g.floats) = (pics, floats);
+                p.geo = g.packed();
+            }
+            match list {
+                Some(l) => self.into_list(&mut p, sn, l),
+                None if c.name == "text:h" => self.number_heading(&mut p, c, sn),
+                None => {}
+            }
             created.push(p);
+        }
+        // The pictures take the alignment and the space of the paragraph they stand in.
+        let look = self.looks.look(Some(sn).filter(|s| !s.is_empty()));
+        let align = if pictures { make_text_para(self, Vec::new()).align } else { 0 };
+        for im in imgs {
+            if let Img::Some(im) = im {
+                let mut p = Para::default();
+                p.image = Some(im);
+                p.align = align;
+                (p.before, p.after) = (Some(look.before), Some(look.after));
+                created.push(p);
+            }
         }
         for tb in boxes {
             let mut p = Para::default();
@@ -1429,6 +1683,9 @@ impl<'a> Reader<'a> {
             created.push(p);
         }
         let first = self.paras.len();
+        if master.is_some() {
+            self.master_breaks.push(first);
+        }
         // Bookmarks belong to the paragraph itself, not to a stand-in the caller may drop.
         let first_real = created.iter().position(|p| !p.stand_in).map(|k| first + k).or(if created.is_empty() { None } else { Some(first) });
         for (k, p) in created.into_iter().enumerate() {
@@ -1446,6 +1703,13 @@ impl<'a> Reader<'a> {
             self.comment_names.push((pc.name.clone(), pc.parent.clone()));
             self.comments.push(Comment { author: pc.author, date: pc.date, text: pc.text, para, quote, done: pc.done, ..Default::default() });
         }
+    }
+
+    /// The paragraphs of a cell: a list around the table has no part in them.
+    fn cell_block(&mut self, cell: &Node) {
+        let (depth, item) = (std::mem::take(&mut self.list_depth), std::mem::take(&mut self.item));
+        self.block(cell, None, false);
+        (self.list_depth, self.item) = (depth, item);
     }
 
     fn table(&mut self, c: &Node) {
@@ -1471,6 +1735,7 @@ impl<'a> Reader<'a> {
         if row_nodes.is_empty() {
             row_nodes = c.all("table:table-row");
         }
+        let mut cells = Cells::default();
         let mut rows: Vec<Vec<String>> = Vec::new();
         for (ri, r) in row_nodes.iter().enumerate() {
             let mut out: Vec<String> = Vec::new();
@@ -1492,6 +1757,7 @@ impl<'a> Reader<'a> {
                 if rs > 1 || csp > 1 {
                     spans.push(((ri as u32, ci as u32), (rs, csp)));
                 }
+                cells.add((ri, ci), (rs, csp), &|a| self.cell_attr(csn, a));
                 let shade = hex_color(self.cell_attr(csn, "fo:background-color").as_deref());
                 if shade != 0 {
                     shading.push(((ri as u32, ci as u32), shade));
@@ -1528,14 +1794,17 @@ impl<'a> Reader<'a> {
                     }
                 }
                 let (n0, c0, b0) = (self.paras.len(), self.comments.len(), self.bookmarks.len());
-                self.block(cell, None, false);
-                let ps: Vec<Para> = self.paras[n0..].iter().filter(|p| p.text_box.is_none()).cloned().collect();
+                self.cell_block(cell);
+                let mut ps: Vec<Para> = self.paras[n0..].iter().filter(|p| p.text_box.is_none()).cloned().collect();
+                lists::drop_needless_starts(&mut ps);
                 self.paras.truncate(n0);
                 self.comments.truncate(c0);
                 self.bookmarks.truncate(b0); // cell bookmarks have no body paragraph
                 self.para_master.retain(|&idx, _| idx < n0);
+                self.master_breaks.retain(|&idx| idx < n0);
                 self.orphan_bookmarks.clear();
-                if ps.iter().any(|p| p.image.is_none() && !p.text().is_empty()) {
+                // Only a cell with one plain empty paragraph needs no paragraphs of its own.
+                if ps.len() > 1 || ps.iter().any(|p| *p != Para { style_id: p.style_id.clone().filter(|s| s == "Standard"), ..Para::default() }) {
                     rich.push(((ri as u32, ci as u32), ps.clone()));
                 }
                 let text = if ps.is_empty() {
@@ -1572,6 +1841,10 @@ impl<'a> Reader<'a> {
                 td.cell_pad = pad.clamp(0.0, 72.0);
             }
             td.border_style = border_style.unwrap_or(0);
+            let known: f32 = c.kids("table:table-column").map(|col| col.attr("table:style-name").and_then(|n| self.col_points.get(n)).copied().unwrap_or(0.0) * col.attr("table:number-columns-repeated").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(1.0, 64.0)).sum();
+            let mut place = self.table_place(c, &row_nodes, known);
+            cells.finish(&mut td, &mut place);
+            td.place = Some(std::sync::Arc::new(place));
             td.repeat_header = c.child("table:table-header-rows").is_some();
             let mut tp = Para::default();
             tp.table = Some(td);
@@ -1579,10 +1852,19 @@ impl<'a> Reader<'a> {
             self.paras.push(tp);
             if let Some(m) = c.attr("table:style-name").and_then(|sn| self.style_master.get(sn).cloned()) {
                 self.para_master.insert(idx, m);
+                self.master_breaks.push(idx);
             }
             self.attach_bookmarks(&saved_orphans, Some(idx));
         }
     }
+}
+
+/// A yes-or-no setting that LibreOffice keeps with a document.
+fn setting(z: &HashMap<String, Vec<u8>>, name: &str) -> Option<bool> {
+    let xml = String::from_utf8_lossy(z.get("settings.xml")?);
+    let at = xml.find(&format!("config:name=\"{name}\""))?;
+    let value = xml[at..].split_once('>')?.1.split('<').next()?.trim();
+    Some(value == "true")
 }
 
 /// The message for a file that has a password.
@@ -1623,136 +1905,15 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     if reject && tracked_changes > 0 {
         reject_regions(&mut root, &regions);
     }
-    let mut reader = Reader {
-        z: &z,
-        fmt: HashMap::new(),
-        align_of: HashMap::new(),
-        col_width: HashMap::new(),
-        cell_lines: HashMap::new(),
-        graphic_props: HashMap::new(),
-        cell_props: HashMap::new(),
-        para_props: HashMap::new(),
-        style_display: HashMap::new(),
-        style_master: HashMap::new(),
-        parent_of: HashMap::new(),
-        numbered_lists: HashSet::new(),
-        looks: OdtLooks::new(styles_root.as_ref(), &root),
-        paras: Vec::new(),
-        notes: Vec::new(),
-        comments: Vec::new(),
-        bookmarks: Vec::new(),
-        pending: Vec::new(),
-        pending_bookmarks: Vec::new(),
-        orphan_bookmarks: Vec::new(),
-        para_master: HashMap::new(),
-        page_now: None,
-        concealed: false,
-        section_ends: Vec::new(),
-        list_depth: 0,
-        item_start: None,
-        endnotes: Vec::new(),
-        comment_names: Vec::new(),
-    };
-    // Content styles first, then styles.xml: the latter win where both define a name (as in Kotlin).
-    let mut style_nodes: Vec<&Node> = root.all("style:style");
-    if let Some(s) = &styles_root {
-        style_nodes.extend(s.all("style:style"));
-    }
-    for st in style_nodes {
-        let Some(name) = st.attr("style:name") else { continue };
-        let name = name.to_string();
-        if let Some(d) = st.attr("style:display-name") {
-            reader.style_display.insert(name.clone(), d.to_string());
-        }
-        if let Some(m) = st.attr("style:master-page-name") {
-            reader.style_master.insert(name.clone(), m.to_string());
-        }
-        if let Some(tp) = st.child("style:text-properties") {
-            let w = tp.attr("fo:font-weight");
-            let under = tp.attr("style:text-underline-style").unwrap_or("none");
-            reader.fmt.insert(
-                name.clone(),
-                F {
-                    b: w == Some("bold") || w.and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) >= 600,
-                    i: tp.attr("fo:font-style") == Some("italic"),
-                    u: under != "none",
-                    size: tp.attr("fo:font-size").filter(|v| !v.ends_with('%')).and_then(|v| pt(Some(v))).unwrap_or(0.0),
-                    color: hex_color(tp.attr("fo:color")),
-                    font: tp.attr("style:font-name").map(|v| v.to_string()),
-                    s: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") != Some("double"),
-                    hl: hex_color(tp.attr("fo:background-color")),
-                    va: position(tp.attr("style:text-position")),
-                    link: None,
-                    u_style: if tp.attr("style:text-underline-type") == Some("double") {
-                        1
-                    } else if under == "dotted" {
-                        2
-                    } else if under == "wave" {
-                        3
-                    } else if matches!(under, "dashed" | "long-dash" | "dot-dash" | "dot-dot-dash") {
-                        4
-                    } else {
-                        0
-                    },
-                    spacing: tp.attr("fo:letter-spacing").filter(|v| *v != "normal").and_then(|v| pt(Some(v))).unwrap_or(0.0),
-                    small_caps: tp.attr("fo:font-variant") == Some("small-caps") || tp.attr("style:font-variant") == Some("small-caps"),
-                    ds: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") == Some("double"),
-                    caps: tp.attr("fo:text-transform") == Some("uppercase"),
-                    hidden: tp.attr("text:display").map(|v| v == "none"),
-                },
-            );
-        }
-        if let Some(cp) = st.child("style:table-column-properties") {
-            let w = cp
-                .attr("style:rel-column-width")
-                .and_then(|v| v.strip_suffix('*').unwrap_or(v).parse::<f32>().ok())
-                .or_else(|| pt(cp.attr("style:column-width")));
-            if let Some(w) = w {
-                reader.col_width.insert(name.clone(), w);
-            }
-        }
-        if let Some(cp) = st.child("style:table-cell-properties") {
-            reader.cell_props.insert(name.clone(), cp.clone());
-            // A cell draws a line if fo:border or any of its sides is a visible border.
-            let lines = ["fo:border", "fo:border-top", "fo:border-bottom", "fo:border-left", "fo:border-right"]
-                .iter()
-                .any(|k| cp.attr(k).map_or(false, |v| v != "none" && !v.starts_with("0pt") && !v.starts_with("0in") && !v.starts_with("0cm")));
-            reader.cell_lines.insert(name.clone(), lines);
-        }
-        if let Some(gp) = st.child("style:graphic-properties") {
-            reader.graphic_props.insert(name.clone(), gp.clone());
-        }
-        if let Some(pp) = st.child("style:paragraph-properties") {
-            reader.para_props.insert(name.clone(), pp.clone());
-            if let Some(a) = pp.attr("fo:text-align") {
-                reader.align_of.insert(
-                    name.clone(),
-                    match a {
-                        "center" => 1,
-                        "end" | "right" => 2,
-                        "justify" => 3,
-                        _ => 0,
-                    },
-                );
-            }
-        }
-    }
-    // Parents and list kinds: content first, first definition wins for parents (as in Kotlin).
+    let relative_tabs = setting(&z, "TabsRelativeToIndent") != Some(false);
+    let (named, auto) = (styles_root.as_ref().and_then(|s| s.child("office:styles")), styles_root.as_ref().and_then(|s| s.child("office:automatic-styles")));
+    let faces = styles_root.as_ref().and_then(|s| s.child("office:font-face-decls"));
+    let masters_node = styles_root.as_ref().and_then(|s| s.child("office:master-styles"));
+    let own: Vec<&Node> = root.children.iter().filter(|c| c.name != "office:body").collect();
+    // The automatic styles of the two parts can have the same names. Those of its own part count for a text.
+    let roots: Vec<&Node> = [faces, auto, masters_node, named].into_iter().flatten().chain(own.iter().copied()).collect();
+    let mut reader = Reader::new(&z, &roots, own.iter().find(|n| n.name == "office:automatic-styles").copied(), relative_tabs);
     let style_roots: Vec<&Node> = [Some(&root), styles_root.as_ref()].into_iter().flatten().collect();
-    for r in &style_roots {
-        for st in r.all("style:style") {
-            if let (Some(n), Some(p)) = (st.attr("style:name"), st.attr("style:parent-style-name")) {
-                reader.parent_of.entry(n.to_string()).or_insert_with(|| p.to_string());
-            }
-        }
-        for ls in r.all("text:list-style") {
-            if ls.children.first().map(|c| c.name.as_str()) == Some("text:list-level-style-number") {
-                if let Some(n) = ls.attr("style:name") {
-                    reader.numbered_lists.insert(n.to_string());
-                }
-            }
-        }
-    }
     if let Some(body) = root.all("office:text").first() {
         reader.block(body, None, true);
     }
@@ -1799,17 +1960,26 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         reader.paras[i].section_break = true;
         reader.paras[i].section_page = (page != last_page).then(|| std::sync::Arc::new(page));
     }
-    let section_props: Vec<SectionProps> = breaks
+    let section_masters: Vec<Option<&Node>> = breaks
         .iter()
         .map(|b| {
-            let mp = reader
+            reader
                 .para_master
                 .get(b)
                 .filter(|name| name.starts_with("VofficeSection") || own.contains_key(b))
-                .and_then(|name| masters.iter().find(|m| m.attr("style:name") == Some(name.as_str())).copied());
-            SectionProps { header: hf_of(mp, "style:header"), footer: hf_of(mp, "style:footer") }
+                .and_then(|name| masters.iter().find(|m| m.attr("style:name") == Some(name.as_str())).copied())
         })
         .collect();
+    let section_props: Vec<SectionProps> = section_masters.iter().map(|mp| SectionProps { header: hf_of(*mp, "style:header"), footer: hf_of(*mp, "style:footer") }).collect();
+    let first_master = reader.para_master.get(&0).cloned();
+    // A paragraph that names a page style starts a new page, also where the page stays the same.
+    for i in std::mem::take(&mut reader.master_breaks) {
+        if i > 0 && !breaks.contains(&i) {
+            if let Some(p) = reader.paras.get_mut(i) {
+                p.page_break = true;
+            }
+        }
+    }
     // Custom styles come back under their model id; line numbering comes from its configuration element.
     let base_looks = reader.looks.looks();
     let mut by_id: Vec<(String, Look)> = Vec::new();
@@ -1837,7 +2007,7 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
             set(std::sync::Arc::make_mut(p));
         }
     }
-    let looks = Looks { by_style: base_looks.by_style, by_id, page, bullets: Vec::new() };
+    let looks = Looks { by_style: base_looks.by_style, by_id, page, tab: base_looks.tab, add_space: setting(&z, "AddParaTableSpacing") != Some(false), skip_top: setting(&z, "TabOverSpacing") == Some(true), ..Default::default() };
     let mut paras = reader.paras;
     lists::drop_needless_starts(&mut paras);
     let mut doc = Doc::new(paras, looks);
@@ -1862,11 +2032,19 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
     doc.sections.truncate(n_breaks);
     doc.tracked_changes = tracked_changes;
     // Header and footer of the first master page, with page-number / page-count fields as {PAGE} / {PAGES}.
-    let master = masters.first().copied();
+    let by_name = |n: &str| masters.iter().find(|m| m.attr("style:name") == Some(n)).copied();
+    let opens = first_master.as_deref().and_then(by_name).or_else(|| by_name("Standard")).or_else(|| masters.first().copied());
+    // A page style for the first page only (Writer's "First Page") hands over to the next one.
+    let master = opens.and_then(|m| m.attr("style:next-style-name")).and_then(by_name).or(opens);
+    let title = opens.filter(|o| o.attr("style:name") != master.and_then(|m| m.attr("style:name")));
     doc.header = hf_of(master, "style:header");
     doc.footer = hf_of(master, "style:footer");
     // ODF 1.3 first-page header / footer (Writer's "Same content on first page" turned off).
-    if master.map_or(false, |m| m.child("style:header-first").is_some() || m.child("style:footer-first").is_some()) {
+    if title.is_some() {
+        doc.first_page = true;
+        doc.first_header = hf_of(title, "style:header");
+        doc.first_footer = hf_of(title, "style:footer");
+    } else if master.map_or(false, |m| m.child("style:header-first").is_some() || m.child("style:footer-first").is_some()) {
         doc.first_page = true;
         doc.first_header = hf_of(master, "style:header-first");
         doc.first_footer = hf_of(master, "style:footer-first");
@@ -1878,6 +2056,56 @@ pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
         doc.even_header = hf_of(master, "style:header-left");
         doc.even_footer = hf_of(master, "style:footer-left");
     }
+    // The same headers and footers with their pictures, tab stops and tables.
+    let first_tag = if title.is_some() { ("style:header", "style:footer") } else { ("style:header-first", "style:footer-first") };
+    let mut wanted: Vec<(Option<&Node>, &str, bool, u8, usize, &str)> = vec![
+        (master, "style:header", false, 0, 0, &doc.header),
+        (master, "style:footer", true, 0, 0, &doc.footer),
+        (title.or(master), first_tag.0, false, 1, 0, &doc.first_header),
+        (title.or(master), first_tag.1, true, 1, 0, &doc.first_footer),
+        (master, "style:header-left", false, 2, 0, &doc.even_header),
+        (master, "style:footer-left", true, 2, 0, &doc.even_footer),
+    ];
+    for (k, s) in doc.sections.iter().enumerate() {
+        let m = section_masters.get(k).copied().flatten();
+        wanted.push((m, "style:header", false, 0, k + 1, &s.header));
+        wanted.push((m, "style:footer", true, 0, k + 1, &s.footer));
+    }
+    let own_styles: Vec<&Node> = [faces, masters_node, named, auto].into_iter().flatten().collect();
+    let mut hf = Reader::new(&z, &own_styles, auto, relative_tabs);
+    hf.in_header = true;
+    let mut bodies = Vec::new();
+    for (m, tag, footer, kind, section, text) in wanted {
+        let Some(h) = m.and_then(|m| m.child(tag)).filter(|h| h.attr("style:display") != Some("false")) else { continue };
+        if kind == 1 && !doc.first_page || kind == 2 && !doc.even_odd {
+            continue;
+        }
+        hf.page_now = Some(m.and_then(|m| m.attr("style:name")).and_then(|n| hf.looks.masters.get(n)).unwrap_or(&hf.looks.page).clone());
+        if let Some(paras) = hf.header_paras(h) {
+            bodies.push(super::geo::HfBody { footer, kind, section, text: text.to_string(), paras });
+        }
+    }
+    // The looks of the styles that only the headers use. The two parts can use one name for two styles.
+    let used = bodies.iter_mut().flat_map(|b| &mut b.paras).flat_map(|p| {
+        let Para { style_id, table, .. } = p;
+        std::iter::once(style_id).chain(table.iter_mut().flat_map(|t| &mut t.rich).flat_map(|(_, ps)| ps).map(|p| &mut p.style_id))
+    });
+    for style_id in used {
+        let Some(id) = style_id.clone() else { continue };
+        let look = hf.looks.look(Some(&id));
+        match doc.looks.id(&id) {
+            Some(l) if *l == look => {}
+            None => doc.looks.by_id.push((id, look)),
+            Some(_) => {
+                let new = format!("{id} header");
+                if doc.looks.id(&new).is_none() {
+                    doc.looks.by_id.push((new.clone(), look));
+                }
+                *style_id = Some(new);
+            }
+        }
+    }
+    doc.hf_bodies = bodies;
     doc.damaged = damaged;
     doc.fonts = crate::font_file::in_package(&|n| z.get(n).cloned());
     Ok(doc)
@@ -1914,10 +2142,23 @@ struct Writer {
     table_masters: Vec<String>,
     /// The width of the text at each table.
     table_pages: Vec<f32>,
+    /// The style of each table, as the attributes of its style:table-properties.
+    table_styles: Vec<String>,
+    r_styles: Vec<(String, String)>,
+    r_index: HashMap<String, usize>,
+    /// Put before each name that this writer makes: the header has styles of its own.
+    prefix: &'static str,
+    shapes: Vec<std::sync::Arc<super::geo::ListShape>>,
+    list_ids: usize,
+    /// For each list the id of its last part, and its numbers so far.
+    numbers: HashMap<usize, (String, [i32; LEVELS])>,
+    used: Used,
+    /// The cell of a table of the app is written.
+    plain: bool,
     custom_name: Vec<(String, String)>, // model style id -> ODF style name
     section_start: HashMap<usize, usize>,
     body: String,
-    open: Option<PStyle>,
+    open: Option<usize>,
     depth: i32,
     item_open: [bool; (lists::MAX + 1) as usize],
     /// Which of keep with next, keep together and widow control some style of the document turns on: a style that has
@@ -1977,46 +2218,40 @@ impl Writer {
         sb
     }
 
-    fn para_props(&self, l: &Look, align: i32, before: f32, after: f32, line: f32, indent: f32, first: f32, break_before: bool, drop_cap: bool) -> String {
-        let mut sb = format!(
-            "<style:paragraph-properties fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:line-height=\"{}%\"",
-            n_pt(before),
-            n_pt(after),
-            kt::round(line * 100.0)
-        );
-        sb.push_str(&format!(
-            " fo:text-align=\"{}\" style:contextual-spacing=\"{}\"",
-            ["start", "center", "end", "justify"][align.clamp(0, 3) as usize],
-            l.contextual
-        ));
-        if indent != 0.0 {
-            sb.push_str(&format!(" fo:margin-left=\"{}\"", n_pt(indent)));
-        }
-        if first != 0.0 {
-            sb.push_str(&format!(" fo:text-indent=\"{}\"", n_pt(first)));
-        }
-        if l.rule_below != 0 {
-            sb.push_str(&format!(" fo:border-bottom=\"0.75pt solid {}\" fo:padding-bottom=\"4pt\"", c_hex(l.rule_below)));
-        }
-        if break_before {
-            sb.push_str(" fo:break-before=\"page\"");
-        }
-        if drop_cap {
-            sb.push_str("><style:drop-cap style:length=\"1\" style:lines=\"3\" style:distance=\"0.08in\"/></style:paragraph-properties>");
-        } else {
-            sb.push_str("/>");
-        }
-        sb
-    }
-
     fn g_name(&mut self, props: String) -> String {
-        intern(&mut self.g_styles, &mut self.g_index, props, 'G')
+        let prefix = format!("{}G", self.prefix);
+        intern(&mut self.g_styles, &mut self.g_index, props, &prefix)
     }
 
     fn p_name(&mut self, doc: &Doc, p: &Para, para_index: Option<usize>) -> String {
         let l = doc.looks.of(p);
-        let props = with_numbers(with_keeps(self.para_props(&l, p.align, p.before.unwrap_or(l.before), p.after.unwrap_or(l.after), p.line.unwrap_or(l.line), p.indent, p.first_line, p.page_break, p.drop_cap), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
-            + &self.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
+        let at = super::geo::place(p, &l);
+        let mut at = at;
+        // Between the paragraphs of a cell of the app is no space.
+        let none = |v: f32| if self.plain { 0.0 } else { v };
+        let space = (p.before.unwrap_or(none(l.before)), p.after.unwrap_or(none(l.after)));
+        if self.plain && p.line.is_none() && at.line.is_none() {
+            at.spacing = if p.style == PStyle::Body && p.style_id.is_none() { 1.0 } else { l.line.min(1.15) };
+        }
+        let margins = match super::geo::shape_of(p).map(|(s, k)| &s.levels[k]) {
+            Some(v) if (at.left - v.left).abs() < 0.05 && (at.first - v.first).abs() < 0.05 && at.right == 0.0 => Margins::OfList,
+            Some(_) => Margins::Own,
+            None if lists::is_list(p) => {
+                if p.indent == 0.0 {
+                    Margins::OfList
+                } else {
+                    // A list of the app counts the indent from the place of its level.
+                    at.left = p.indent + 36.0 + 18.0 * p.level.clamp(0, lists::MAX) as f32;
+                    at.first = if p.first_line == 0.0 { -18.0 } else { p.first_line };
+                    Margins::Own
+                }
+            }
+            None => Margins::Own,
+        };
+        let size = p.geo.as_ref().map_or(0.0, |g| g.end_size);
+        let size = if size > 0.0 && p.runs.is_empty() { size } else { l.size_pt };
+        let props = with_numbers(with_keeps(para_props(&l, &at, p.align, space, margins, self.used, p.page_break, p.drop_cap), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
+            + &with_kern(self.text_props(Some(&l.font.clone()), size, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), &l).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
         let parent = p
             .style_id
             .as_ref()
@@ -2030,7 +2265,8 @@ impl Writer {
             });
         let master = para_index.and_then(|i| self.section_start.get(&i)).map(|s| format!("VofficeSection{}", s + 1)).unwrap_or_default();
         let key = (parent, master, props);
-        intern(&mut self.p_styles, &mut self.p_index, key, 'P')
+        let prefix = format!("{}P", self.prefix);
+        intern(&mut self.p_styles, &mut self.p_index, key, &prefix)
     }
 
     fn t_name(&mut self, r: &Run) -> Option<String> {
@@ -2063,7 +2299,8 @@ impl Writer {
             more.push_str(" text:display=\"none\"");
         }
         let props = if more.is_empty() { props } else { format!("{}{more}/>", props.strip_suffix("/>").unwrap_or(&props)) };
-        Some(intern(&mut self.t_styles, &mut self.t_index, props, 'T'))
+        let prefix = format!("{}T", self.prefix);
+        Some(intern(&mut self.t_styles, &mut self.t_index, props, &prefix))
     }
 
     fn bookmarks_xml(&self, doc: &Doc, para_index: usize) -> String {
@@ -2102,6 +2339,7 @@ impl Writer {
                 }
                 let t = esc(&piece).replace('\t', "<text:tab/>").replace('\n', "<text:line-break/>");
                 let t = collapse_spaces(&t);
+                let t = if self.prefix.is_empty() { t } else { t.replace(notes::PAGE, "<text:page-number text:select-page=\"current\">1</text:page-number>").replace(notes::PAGES, "<text:page-count>1</text:page-count>") };
                 let inner = match self.t_name(r) {
                     Some(tn) => format!("<text:span text:style-name=\"{tn}\">{t}</text:span>"),
                     None => t,
@@ -2131,25 +2369,8 @@ impl Writer {
         self.open = None;
     }
 
-    fn cell_name(&mut self, t: &Table, shade: Option<i32>, dir: Option<i32>, va: Option<i32>) -> String {
-        let border = if !t.borders {
-            "none"
-        } else {
-            match t.border_style {
-                1 => "1pt double #000000",
-                2 => "0.5pt dashed #000000",
-                3 => "0.5pt dotted #000000",
-                4 => "2pt solid #000000",
-                _ => "0.5pt solid #000000",
-            }
-        };
-        let mut sb = format!(
-            "<style:table-cell-properties fo:padding-left=\"{}\" fo:padding-right=\"{}\" fo:padding-top=\"{}\" fo:padding-bottom=\"{}\" fo:border=\"{border}\"",
-            n_pt(t.cell_pad),
-            n_pt(t.cell_pad),
-            n_pt(t.cell_pad / 2.0),
-            n_pt(t.cell_pad / 2.0)
-        );
+    fn cell_name(&mut self, t: &Table, at: (usize, usize), span: (u32, u32), shade: Option<i32>, dir: Option<i32>, va: Option<i32>) -> String {
+        let mut sb = format!("<style:table-cell-properties{}", cell_props(t, at, span));
         if let Some(shade) = shade {
             sb.push_str(&format!(" fo:background-color=\"{}\"", c_hex(shade)));
         }
@@ -2164,7 +2385,54 @@ impl Writer {
             _ => {}
         }
         sb.push_str("/>");
-        intern(&mut self.c_styles, &mut self.c_index, sb, 'C')
+        let prefix = format!("{}C", self.prefix);
+        intern(&mut self.c_styles, &mut self.c_index, sb, &prefix)
+    }
+}
+
+impl Writer {
+    /// The automatic styles that were named while the text was written.
+    fn auto_styles(&mut self) -> String {
+        let lists = self.list_styles();
+        let w = self;
+        let mut auto = String::new();
+        for ((parent, master, props), name) in &w.p_styles {
+            auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\""));
+            if !master.is_empty() {
+                auto.push_str(&format!(" style:master-page-name=\"{master}\""));
+            }
+            auto.push_str(&format!(">{props}</style:style>"));
+        }
+        for (props, name) in &w.t_styles {
+            auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"text\">{props}</style:style>"));
+        }
+        for (props, name) in &w.g_styles {
+            auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"graphic\">{props}</style:style>"));
+        }
+        for (props, name) in &w.c_styles {
+            auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"table-cell\">{props}</style:style>"));
+        }
+        for (props, name) in &w.r_styles {
+            auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"table-row\">{props}</style:style>"));
+        }
+        // Each table spans the text width; its columns keep the widths they had in the file.
+        for (i, (_, fractions)) in w.tables.iter().enumerate() {
+            let tn = format!("{}Table{}", w.prefix, i + 1);
+            auto.push_str(&format!("<style:style style:name=\"{tn}\" style:family=\"table\""));
+            if !w.table_masters[i].is_empty() {
+                auto.push_str(&format!(" style:master-page-name=\"{}\"", w.table_masters[i]));
+            }
+            auto.push_str(&format!("><style:table-properties{}/></style:style>", w.table_styles[i]));
+            for (k, f) in fractions.iter().enumerate() {
+                // A table over the whole width of the text grows with it; one of a file keeps its widths.
+                let share = if w.table_styles[i].contains("margins") { format!(" style:rel-column-width=\"{}*\"", kt::round(f * 65535.0)) } else { String::new() };
+                auto.push_str(&format!(
+                    "<style:style style:name=\"{tn}.{k}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{}\"{share}/></style:style>",
+                    n_pt(w.table_pages[i] * f)
+                ));
+            }
+        }
+        auto + &lists
     }
 }
 
@@ -2348,7 +2616,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let pages = m.section_pages();
-    let mut w = Writer { depth: -1, page: pages[0].clone(), ..Writer::default() };
+    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), ..Writer::default() };
     for l in lk.by_style.iter().map(|(_, l)| l).chain(lk.by_id.iter().map(|(_, l)| l)) {
         w.keeps_used = [w.keeps_used[0] || l.keep_next, w.keeps_used[1] || l.keep_lines, w.keeps_used[2] || l.widow];
     }
@@ -2402,8 +2670,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         let l = lk.style(st).cloned().unwrap_or_else(|| lk.body());
         if name == "Standard" {
             named.push_str("<style:style style:name=\"Standard\" style:display-name=\"Standard\" style:family=\"paragraph\">");
-            named.push_str(&with_numbers(with_keeps(w.para_props(&l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false), look_keeps(&l, w.keeps_used)), l.no_line_numbers));
-            named.push_str(&w.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false));
+            named.push_str(&look_props(&mut w, &l));
             named.push_str("</style:style>");
         } else {
             named_style(&mut w, &mut named, name, display_name(name), &l);
@@ -2441,48 +2708,20 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     if section_count > 1 {
         w.body.push_str("<text:section text:name=\"Section1\" text:style-name=\"Sect1\">");
     }
+    let counts = super::geo::counts(&m.paras);
     for pi in 0..m.paras.len() {
         let p = m.paras[pi].clone();
-        if (p.style != PStyle::Bullet && p.style != PStyle::Number) || p.is_block() {
+        if p.is_block() {
             w.close_list();
         }
         if let Some(t) = &p.table {
-            write_table(&mut w, &m, pi, t);
+            write_table(&mut w, &m, Some(pi), t);
         } else if let Some(im) = &p.image {
-            write_image(&mut w, &m, pi, &p, im);
+            write_image(&mut w, &m, Some(pi), &p, im);
         } else if let Some(tb) = &p.text_box {
             write_text_box(&mut w, &m, pi, &p, tb);
         } else {
-            if p.style == PStyle::Bullet || p.style == PStyle::Number {
-                if w.open != Some(p.style) {
-                    w.close_list();
-                    w.body.push_str(if p.style == PStyle::Bullet {
-                        "<text:list text:style-name=\"LB\">"
-                    } else {
-                        "<text:list text:style-name=\"LN\">"
-                    });
-                    w.open = Some(p.style);
-                    w.depth = 0;
-                    w.item_open[0] = false;
-                }
-                let l = p.level.clamp(0, lists::MAX);
-                if w.depth > l {
-                    w.close_to(l);
-                }
-                while w.depth < l {
-                    if !w.item_open[w.depth as usize] {
-                        w.body.push_str("<text:list-item>");
-                        w.item_open[w.depth as usize] = true;
-                    }
-                    w.body.push_str("<text:list>");
-                    w.depth += 1;
-                    w.item_open[w.depth as usize] = false;
-                }
-                if w.item_open[w.depth as usize] {
-                    w.body.push_str("</text:list-item>");
-                    w.item_open[w.depth as usize] = false;
-                }
-            }
+            w.list_to(&p, counts[pi].as_ref());
             let level = p.style.outline();
             let tag = if level > 0 { "text:h" } else { "text:p" };
             let mut anns = String::new();
@@ -2513,16 +2752,10 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             }
             let style_name = w.p_name(&m, &p, Some(pi));
             let bookmarks = w.bookmarks_xml(&m, pi);
-            let runs = w.runs_xml(&m, &p);
+            let runs = w.mark_xml(&p) + &w.runs_xml(&m, &p);
             let outline = if level > 0 { format!(" text:outline-level=\"{level}\"") } else { String::new() };
             let x = format!("<{tag} text:style-name=\"{style_name}\"{outline}>{bookmarks}{anns}{runs}{ann_ends}</{tag}>");
-            if w.open.is_some() {
-                let start = if p.style == PStyle::Number && p.start > 0 { format!(" text:start-value=\"{}\"", p.start) } else { String::new() };
-                w.body.push_str(&format!("<text:list-item{start}>{x}"));
-                w.item_open[w.depth as usize] = true;
-            } else {
-                w.body.push_str(&x);
-            }
+            w.body.push_str(&x);
         }
         if p.section_break && section_count > 1 {
             w.close_list();
@@ -2538,23 +2771,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     if section_count > 1 && m.paras.last().map_or(false, |p| !p.section_break) {
         w.body.push_str("</text:section>");
     }
-    let mut auto = String::new();
-    for ((parent, master, props), name) in &w.p_styles {
-        auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\""));
-        if !master.is_empty() {
-            auto.push_str(&format!(" style:master-page-name=\"{master}\""));
-        }
-        auto.push_str(&format!(">{props}</style:style>"));
-    }
-    for (props, name) in &w.t_styles {
-        auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"text\">{props}</style:style>"));
-    }
-    for (props, name) in &w.g_styles {
-        auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"graphic\">{props}</style:style>"));
-    }
-    for (props, name) in &w.c_styles {
-        auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"table-cell\">{props}</style:style>"));
-    }
+    let mut auto = w.auto_styles();
     if section_count > 1 {
         for k in 1..=section_count {
             auto.push_str(&format!(
@@ -2563,25 +2780,6 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         }
     }
     auto.push_str("<style:style style:name=\"CellP\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:margin-top=\"0pt\" fo:margin-bottom=\"0pt\" fo:line-height=\"100%\"/></style:style>");
-    // Each table spans the text width; its columns keep the widths they had in the file.
-    for (i, (_, fractions)) in w.tables.iter().enumerate() {
-        let tn = format!("Table{}", i + 1);
-        auto.push_str(&format!("<style:style style:name=\"{tn}\" style:family=\"table\""));
-        if !w.table_masters[i].is_empty() {
-            auto.push_str(&format!(" style:master-page-name=\"{}\"", w.table_masters[i]));
-        }
-        auto.push_str(&format!(
-            "><style:table-properties style:width=\"{}\" table:align=\"margins\"/></style:style>",
-            n_pt(w.table_pages[i])
-        ));
-        for (k, f) in fractions.iter().enumerate() {
-            auto.push_str(&format!(
-                "<style:style style:name=\"{tn}.{k}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{}\" style:rel-column-width=\"{}*\"/></style:style>",
-                n_pt(w.table_pages[i] * f),
-                kt::round(f * 65535.0)
-            ));
-        }
-    }
     let level_props = |l: i32| {
         format!(
             "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" fo:text-indent=\"-0.25in\" fo:margin-left=\"{}in\"/></style:list-level-properties>",
@@ -2666,53 +2864,68 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             m.sections.get(s - 1).map(|x| x.footer.as_str()).unwrap_or(&m.footer)
         }
     };
-    let any_header = !kt::blank(&m.header) || (m.first_page && !kt::blank(&m.first_header)) || (m.even_odd && !kt::blank(&m.even_header)) || (1..section_count).any(|s| !kt::blank(header_of(s)));
-    let any_footer = !kt::blank(&m.footer) || (m.first_page && !kt::blank(&m.first_footer)) || (m.even_odd && !kt::blank(&m.even_footer)) || (1..section_count).any(|s| !kt::blank(footer_of(s)));
-    // Each kind of page has one layout; sections with the same page use it together.
-    let mut kinds: Vec<&PageSetup> = Vec::new();
-    for p in &pages {
-        if !kinds.contains(&p) {
-            kinds.push(p);
-        }
-    }
-    let layout_of = |s: usize| format!("pm{}", pages.get(s).and_then(|p| kinds.iter().position(|k| *k == p)).unwrap_or(0) + 1);
-    let mut section_masters = String::new();
-    for s in 1..section_count {
-        section_masters.push_str(&format!(
-            "<style:master-page style:name=\"VofficeSection{}\" style:page-layout-name=\"{}\">{}{}</style:master-page>",
-            s + 1,
-            layout_of(s),
-            hf_xml("header", header_of(s), false),
-            hf_xml("footer", footer_of(s), false)
-        ));
-    }
+    let body_of = |footer: bool, kind: u8, section: usize, text: &str| super::geo::hf_body(&m.hf_bodies, footer, kind, section, text);
+    // The headers and footers are written by a writer of their own, because their styles go into the other part.
+    let mut hw = Writer { depth: -1, prefix: "M", page: pages[0].clone(), used: w.used, keeps_used: w.keeps_used, custom_name: w.custom_name.clone(), ..Writer::default() };
     // The first-page and left-page (even pages) parts have to follow their plain one, so a blank header is still written when
     // only the first or the even pages have one.
-    let hf_part = |tag: &str, text: &str, first: &str, left: &str| -> String {
-        if !m.first_page && !m.even_odd {
-            hf_xml(tag, text, false)
-        } else if kt::blank(text) && (!m.first_page || kt::blank(first)) && (!m.even_odd || kt::blank(left)) {
-            String::new()
-        } else {
-            let mut x = hf_xml(tag, text, true);
-            if m.even_odd {
-                x.push_str(&hf_xml(&format!("{tag}-left"), left, true));
-            }
-            if m.first_page {
-                x.push_str(&hf_xml(&format!("{tag}-first"), first, true));
-            }
-            x
+    let mut hf_part = |footer: bool, section: usize| -> String {
+        let name = if footer { "footer" } else { "header" };
+        let text = if footer { footer_of(section) } else { header_of(section) };
+        let mut parts: Vec<(String, u8, &str)> = vec![(name.to_string(), 0, text)];
+        if section == 0 && m.even_odd {
+            parts.push((format!("{name}-left"), 2, if footer { &m.even_footer } else { &m.even_header }));
         }
+        if section == 0 && m.first_page {
+            parts.push((format!("{name}-first"), 1, if footer { &m.first_footer } else { &m.first_header }));
+        }
+        if parts.iter().all(|(_, kind, text)| kt::blank(text) && body_of(footer, *kind, section, text).is_none()) {
+            return String::new();
+        }
+        hw.page = pages.get(section).unwrap_or(&lk.page).clone();
+        parts
+            .iter()
+            .map(|(tag, kind, text)| match body_of(footer, *kind, section, text) {
+                Some(b) => hw.hf_body_xml(&m, b, tag),
+                None => hf_xml(tag, text, true),
+            })
+            .collect()
+    };
+    // Each kind of page has one layout; sections with the same page use it together. A page with a header has another top margin
+    // than one without, because that of OpenDocument ends at the header.
+    let mut kinds: Vec<(&PageSetup, bool, bool)> = Vec::new();
+    let mut masters = String::new();
+    for s in 0..section_count {
+        let (head, foot) = (hf_part(false, s), hf_part(true, s));
+        let kind = (pages.get(s).unwrap_or(&lk.page), !head.is_empty(), !foot.is_empty());
+        let n = kinds.iter().position(|k| *k == kind).unwrap_or_else(|| {
+            kinds.push(kind);
+            kinds.len() - 1
+        });
+        let name = if s == 0 { "Standard".to_string() } else { format!("VofficeSection{}", s + 1) };
+        masters.push_str(&format!("<style:master-page style:name=\"{name}\" style:page-layout-name=\"pm{}\">{head}{foot}</style:master-page>", n + 1));
+    }
+    let hf_auto = if hw.p_styles.is_empty() { String::new() } else { hw.auto_styles() };
+    w.pictures.append(&mut hw.pictures);
+    let room = |tag: &str, side: &str, height: f32, gap: f32| {
+        format!(
+            "<style:{tag}-style><style:header-footer-properties fo:min-height=\"{}\" fo:margin-{side}=\"{}\" style:dynamic-spacing=\"{}\"/></style:{tag}-style>",
+            n_pt(height),
+            // The space gives way to a high header. All of it is named, so that a footer stands at the bottom of its area.
+            n_pt(if gap > 0.0 { gap } else { (height - 2.83).max(0.0) }),
+            gap <= 0.0
+        )
     };
     let layouts: String = (1..)
         .zip(&kinds)
-        .map(|(n, pg)| {
+        .map(|(n, (pg, head, foot))| {
+            let (top, bottom) = (if *head { pg.head_at.min(pg.top) } else { pg.top }, if *foot { pg.foot_at.min(pg.bottom) } else { pg.bottom });
             format!(
                 "<style:page-layout style:name=\"pm{n}\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\"{}>{}</style:page-layout-properties>{}{}</style:page-layout>",
                 n_pt(pg.w),
                 n_pt(pg.h),
-                n_pt(pg.top),
-                n_pt(pg.bottom),
+                n_pt(top),
+                n_pt(bottom),
                 n_pt(pg.left),
                 n_pt(pg.right),
                 if pg.color != 0 { format!(" fo:background-color=\"{}\"", c_hex(pg.color)) } else { String::new() },
@@ -2721,35 +2934,34 @@ pub fn write(doc: &Doc) -> Vec<u8> {
                 } else {
                     String::new()
                 },
-                if any_header {
-                    "<style:header-style><style:header-footer-properties fo:min-height=\"0pt\" fo:margin-bottom=\"6pt\"/></style:header-style>"
-                } else {
-                    ""
-                },
-                if any_footer {
-                    "<style:footer-style><style:header-footer-properties fo:min-height=\"0pt\" fo:margin-top=\"6pt\"/></style:footer-style>"
-                } else {
-                    ""
-                },
+                if *head { room("header", "bottom", pg.top - top, pg.head_gap) } else { String::new() },
+                if *foot { room("footer", "top", pg.bottom - bottom, pg.foot_gap) } else { String::new() },
             )
         })
         .collect();
+    // A font that only a header uses needs its entry too: the lists of both parts name the same fonts.
+    let faces = faces
+        + &hw
+            .fonts
+            .iter()
+            .filter(|f| !w.fonts.contains(f))
+            .map(|f| format!("<style:font-face style:name=\"{0}\" svg:font-family=\"{0}\"/>", esc(f)))
+            .collect::<String>();
+    let tab = if lk.tab > 0.0 { format!("<style:paragraph-properties style:tab-stop-distance=\"{}\"/>", n_pt(lk.tab)) } else { String::new() };
     let styles_xml = format!(
         "{HDR}<office:document-styles {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:styles>\
-<style:default-style style:family=\"paragraph\">{}</style:default-style>{named}\
+<style:default-style style:family=\"paragraph\">{tab}{}</style:default-style>{named}\
 <style:style style:name=\"HeaderFooter\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"center\"/><style:text-properties fo:font-size=\"9pt\"/></style:style>\
 <style:style style:name=\"Footnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>{endnote_style}{line_nums}</office:styles>\
-<office:automatic-styles>{layouts}</office:automatic-styles>\
-<office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"pm1\">{}{}</style:master-page>{section_masters}</office:master-styles></office:document-styles>",
+<office:automatic-styles>{hf_auto}{layouts}</office:automatic-styles>\
+<office:master-styles>{masters}</office:master-styles></office:document-styles>",
         w.text_props(Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
-        hf_part("header", &m.header, &m.first_header, &m.even_header),
-        hf_part("footer", &m.footer, &m.first_footer, &m.even_footer),
     );
     let xml = format!(
         "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}</office:text></office:body></office:document-content>",
         w.body
     );
-    zip_odf("application/vnd.oasis.opendocument.text", &xml, Some(&styles_xml), &w.pictures, &m.fonts)
+    zip_odf("application/vnd.oasis.opendocument.text", &xml, Some(&styles_xml), Some(&settings_xml(lk)), &w.pictures, &m.fonts)
 }
 
 /// Where font `i` of the document goes in the package.
@@ -2762,13 +2974,19 @@ fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &L
         "<style:style style:name=\"{name}\" style:display-name=\"{}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\">",
         esc(disp)
     ));
-    named.push_str(&with_numbers(with_keeps(w.para_props(l, l.align.max(0), l.before, l.after, l.line, 0.0, 0.0, false, false), look_keeps(l, w.keeps_used)), l.no_line_numbers));
-    named.push_str(&w.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false));
+    named.push_str(&look_props(w, l));
     named.push_str("</style:style>");
 }
 
+/// The properties of a named style.
+fn look_props(w: &mut Writer, l: &Look) -> String {
+    let at = super::geo::place(&Para::default(), l);
+    with_numbers(with_keeps(para_props(l, &at, l.align.max(0), (l.before, l.after), Margins::Own, w.used, false, false), look_keeps(l, w.keeps_used)), l.no_line_numbers)
+        + &with_kern(w.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), l)
+}
+
 /// The name of style `key` in `list` (P1, T3, ...), added at the end when it is new. `index` finds it in constant time.
-fn intern<K: Clone + Eq + std::hash::Hash>(list: &mut Vec<(K, String)>, index: &mut HashMap<K, usize>, key: K, prefix: char) -> String {
+fn intern<K: Clone + Eq + std::hash::Hash>(list: &mut Vec<(K, String)>, index: &mut HashMap<K, usize>, key: K, prefix: &str) -> String {
     if let Some(&i) = index.get(&key) {
         return list[i].1.clone();
     }
@@ -2778,12 +2996,23 @@ fn intern<K: Clone + Eq + std::hash::Hash>(list: &mut Vec<(K, String)>, index: &
     name
 }
 
-fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
-    let tn = format!("Table{}", w.tables.len() + 1);
+fn write_table(w: &mut Writer, m: &Doc, pi: Option<usize>, t: &Table) {
+    let tn = format!("{}Table{}", w.prefix, w.tables.len() + 1);
     w.tables.push((t.col_count(), t.fractions()));
-    w.table_pages.push(w.page.text_width());
-    w.table_masters.push(w.section_start.get(&pi).map(|s| format!("VofficeSection{}", s + 1)).unwrap_or_default());
-    let bookmarks = w.bookmarks_xml(m, pi);
+    let text = w.page.text_width();
+    let (width, style) = match t.place.as_deref() {
+        Some(p) => {
+            let width = if p.width > 0.0 { p.width } else { text };
+            let align = ["left", "center", "right"][p.align.clamp(0, 2) as usize];
+            let left = if p.align == 0 { format!(" fo:margin-left=\"{}\"", n_pt(p.x)) } else { String::new() };
+            (width, format!(" style:width=\"{}\"{left} fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" table:align=\"{align}\" table:border-model=\"collapsing\"", n_pt(width), n_pt(p.over), n_pt(p.under)))
+        }
+        None => (text, format!(" style:width=\"{}\" table:align=\"margins\"", n_pt(text))),
+    };
+    w.table_pages.push(width);
+    w.table_styles.push(style);
+    w.table_masters.push(pi.and_then(|pi| w.section_start.get(&pi)).map(|s| format!("VofficeSection{}", s + 1)).unwrap_or_default());
+    let bookmarks = pi.map_or(String::new(), |pi| w.bookmarks_xml(m, pi));
     w.body.push_str(&bookmarks); // between blocks: it belongs to the table that follows
     w.body.push_str(&format!("<table:table table:name=\"{tn}\" table:style-name=\"{tn}\">"));
     for k in 0..t.col_count() {
@@ -2822,16 +3051,17 @@ fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
         if ri == 0 && t.repeat_header {
             w.body.push_str("<table:table-header-rows>");
         }
-        w.body.push_str("<table:table-row>");
+        let row_style = w.row_name(t, ri).map_or(String::new(), |n| format!(" table:style-name=\"{n}\""));
+        w.body.push_str(&format!("<table:table-row{row_style}>"));
         for k in 0..n_cols {
             let at = (ri as u32, k as u32);
             if covered(ri, k) {
-                let cn = w.cell_name(t, shade_at.get(&at).copied(), dir_at.get(&at).copied(), None);
+                let cn = w.cell_name(t, (ri, k), (1, 1), shade_at.get(&at).copied(), dir_at.get(&at).copied(), None);
                 w.body.push_str(&format!("<table:covered-table-cell table:style-name=\"{cn}\"><text:p text:style-name=\"CellP\"/></table:covered-table-cell>"));
                 continue;
             }
             let (rs, cs) = span_at.get(&at).copied().unwrap_or((1, 1));
-            let cn = w.cell_name(t, shade_at.get(&at).copied(), dir_at.get(&at).copied(), va_at.get(&at).copied());
+            let cn = w.cell_name(t, (ri, k), (rs, cs), shade_at.get(&at).copied(), dir_at.get(&at).copied(), va_at.get(&at).copied());
             w.body.push_str(&format!("<table:table-cell table:style-name=\"{cn}\" office:value-type=\"string\""));
             if rs > 1 {
                 w.body.push_str(&format!(" table:number-rows-spanned=\"{rs}\""));
@@ -2841,21 +3071,19 @@ fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
             }
             w.body.push('>');
             // A cell keeps its own paragraphs' look while its text is unchanged; an edited cell is plain text.
-            let rich: Option<Vec<Para>> = t
-                .rich_at(ri, k)
-                .map(|ps| ps.iter().filter(|cp| cp.image.is_none() && cp.table.is_none() && cp.text_box.is_none()).cloned().collect());
-            match rich {
+            match t.rich_at(ri, k).filter(|ps| ps.iter().any(|p| p.text_box.is_none())).cloned() {
                 Some(ps) => {
-                    for cp in &ps {
-                        let pn = w.p_name(m, cp, None);
-                        let runs = w.runs_xml(m, cp);
-                        w.body.push_str(&format!("<text:p text:style-name=\"{pn}\">{runs}</text:p>"));
+                    w.story(m, &ps, t.place.is_none());
+                    if ps.last().is_some_and(|p| p.table.is_some()) {
+                        w.body.push_str("<text:p text:style-name=\"CellP\"/>");
                     }
                 }
                 None => {
                     let cell_para = Para::text_para(PStyle::Body, row.get(k).map(|s| s.as_str()).unwrap_or(""));
                     let runs = w.runs_xml(m, &cell_para);
-                    w.body.push_str(&format!("<text:p text:style-name=\"CellP\">{runs}</text:p>"));
+                    // The cell of a file follows the styles; one of the app has no space between its paragraphs.
+                    let name = if t.place.is_some() { "Standard" } else { "CellP" };
+                    w.body.push_str(&format!("<text:p text:style-name=\"{name}\">{runs}</text:p>"));
                 }
             }
             w.body.push_str("</table:table-cell>");
@@ -2868,9 +3096,8 @@ fn write_table(w: &mut Writer, m: &Doc, pi: usize, t: &Table) {
     w.body.push_str("</table:table>");
 }
 
-fn write_image(w: &mut Writer, m: &Doc, pi: usize, p: &Para, im: &Image) {
-    let path = format!("Pictures/image{}.{}", w.pictures.len() + 1, im.ext);
-    w.pictures.push((path.clone(), im.bytes.clone()));
+fn write_image(w: &mut Writer, m: &Doc, pi: Option<usize>, p: &Para, im: &Image) {
+    let path = w.picture(im);
     let text_width = w.page.text_width();
     let width = text_width * im.frac;
     let rotation = ((im.rotation % 360) + 360) % 360;
@@ -2885,11 +3112,8 @@ fn write_image(w: &mut Writer, m: &Doc, pi: usize, p: &Para, im: &Image) {
     };
     let height = width / aspect.max(0.01);
     let cropped = im.crop_l > 0.0 || im.crop_t > 0.0 || im.crop_r > 0.0 || im.crop_b > 0.0;
-    let pct = |v: f32| format!("{}%", kt::fixed((v * 100.0) as f64, 2));
     let mut gp = String::from("<style:graphic-properties");
-    if cropped {
-        gp.push_str(&format!(" fo:clip=\"rect({} {} {} {})\"", pct(im.crop_t), pct(im.crop_r), pct(im.crop_b), pct(im.crop_l)));
-    }
+    gp.push_str(&clip_of(im).unwrap_or_default());
     // style:wrap names the side the text runs on: a picture floated left wraps text on its right.
     match im.wrap {
         1 => gp.push_str(" style:wrap=\"right\" style:horizontal-pos=\"left\""),
@@ -2918,8 +3142,8 @@ fn write_image(w: &mut Writer, m: &Doc, pi: usize, p: &Para, im: &Image) {
     } else {
         String::new()
     };
-    let pn = w.p_name(m, p, Some(pi));
-    let bookmarks = w.bookmarks_xml(m, pi);
+    let pn = w.p_name(m, p, pi);
+    let bookmarks = pi.map_or(String::new(), |pi| w.bookmarks_xml(m, pi));
     w.body.push_str(&format!(
         "<text:p text:style-name=\"{pn}\">{bookmarks}<draw:frame draw:name=\"Picture {}\"{gs} text:anchor-type=\"{anchor}\"{pos} svg:width=\"{}\" svg:height=\"{height}\"{rot}><draw:image xlink:href=\"{path}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame></text:p>",
         w.pictures.len(),
@@ -2988,12 +3212,15 @@ pub fn write_package(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     z.finish().map(Cursor::into_inner).unwrap_or_default()
 }
 
-fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, pictures: &[(String, Vec<u8>)], fonts: &[DocFont]) -> Vec<u8> {
+fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, settings_xml: Option<&str>, pictures: &[(String, Vec<u8>)], fonts: &[DocFont]) -> Vec<u8> {
     let mut manifest = format!(
         "<manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"{mime}\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>"
     );
     if styles_xml.is_some() {
         manifest.push_str("<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>");
+    }
+    if settings_xml.is_some() {
+        manifest.push_str("<manifest:file-entry manifest:full-path=\"settings.xml\" manifest:media-type=\"text/xml\"/>");
     }
     for (path, _) in pictures {
         let ext = path.rsplit('.').next().unwrap_or("");
@@ -3012,6 +3239,9 @@ fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, pictures: &[
     ];
     if let Some(styles) = styles_xml {
         entries.push(("styles.xml".into(), styles.as_bytes().to_vec()));
+    }
+    if let Some(settings) = settings_xml {
+        entries.push(("settings.xml".into(), settings.as_bytes().to_vec()));
     }
     for (path, bytes) in pictures {
         entries.push((path.clone(), bytes.clone()));

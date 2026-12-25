@@ -79,7 +79,7 @@ fn a_document_without_even_pages_is_written_as_before() {
     let mut d = doc(false);
     d.even_odd = false;
     let bytes = docx::write(&d);
-    assert!(part(&bytes, "word/settings.xml").is_none() && part(&bytes, "word/header3.xml").is_none());
+    assert!(!part(&bytes, "word/settings.xml").unwrap().contains("evenAndOddHeaders") && part(&bytes, "word/header3.xml").is_none());
     assert!(!part(&bytes, "word/document.xml").unwrap().contains("w:type=\"even\""));
     assert!(!docx::read(&bytes, false, false).unwrap().even_odd);
     let o = odt::write(&d);

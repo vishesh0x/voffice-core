@@ -5,6 +5,7 @@
 
 pub mod docx;
 pub mod endnotes;
+pub mod geo;
 pub mod hf;
 pub mod kt;
 pub mod odt;
@@ -315,6 +316,8 @@ pub struct Table {
     pub lines: Vec<Edge>,
     /// Where the text of a cell sits from top to bottom: 1 centre, 2 bottom (a cell that is not in the list: top).
     pub v_align: Vec<((u32, u32), i32)>,
+    /// The place of the table and the room in its cells as the file says it.
+    pub place: Option<std::sync::Arc<geo::TablePlace>>,
 }
 
 /// One table line: `width` in points (0 = no line) and `color` ARGB (0 = the text colour).
@@ -329,7 +332,7 @@ impl Table {
     pub fn new(rows: Vec<Vec<String>>, borders: bool, widths: Option<Vec<f32>>) -> Table {
         let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
         let widths = widths.filter(|l| l.len() == cols && l.iter().all(|&w| w > 0.0)).unwrap_or_default();
-        Table { rows, borders, widths, rich: Vec::new(), spans: Vec::new(), shading: Vec::new(), text_dir: Vec::new(), cell_pad: 5.0, border_style: 0, repeat_header: false, lines: Vec::new(), v_align: Vec::new() }
+        Table { rows, borders, widths, rich: Vec::new(), spans: Vec::new(), shading: Vec::new(), text_dir: Vec::new(), cell_pad: 5.0, border_style: 0, repeat_header: false, lines: Vec::new(), v_align: Vec::new(), place: None }
     }
 
     /// Keeps each merge inside the table: a file can claim a span of 2,000,000,000 cells, or one that starts outside the
@@ -443,6 +446,8 @@ pub struct Para {
     pub hidden: bool,
     /// The content control of the file that the paragraph, table or picture stands in.
     pub control: Option<std::sync::Arc<Control>>,
+    /// What else the file says about the place of the paragraph: tab stops, lines around it, its list level ([`geo::place`]).
+    pub geo: Option<std::sync::Arc<geo::Geo>>,
 }
 
 impl Default for Para {
@@ -481,6 +486,7 @@ impl Para {
             no_line_numbers: false,
             hidden: false,
             control: None,
+            geo: None,
         }
     }
 
@@ -505,6 +511,14 @@ impl Para {
 
     pub fn is_block(&self) -> bool {
         self.image.is_some() || self.table.is_some() || self.text_box.is_some()
+    }
+
+    /// Sets the line spacing as a multiple, or gives it back to the style. An exact height from the file goes.
+    pub fn set_line(&mut self, times: Option<f32>) {
+        self.line = times;
+        if let Some(g) = self.geo.as_mut().filter(|g| g.line.is_some()) {
+            std::sync::Arc::make_mut(g).line = None;
+        }
     }
 
     /// The pagination that applies to the paragraph: its own setting, else its style's (keep with next, keep lines
@@ -699,6 +713,8 @@ pub struct Look {
     pub widow: bool,
     /// Paragraphs of this style have no line numbers.
     pub no_line_numbers: bool,
+    /// Indents, tab stops and lines of the style.
+    pub geo: Option<std::sync::Arc<geo::Geo>>,
 }
 
 impl Default for Look {
@@ -719,6 +735,7 @@ impl Default for Look {
             keep_lines: false,
             widow: false,
             no_line_numbers: false,
+            geo: None,
         }
     }
 }
@@ -741,11 +758,17 @@ pub struct PageSetup {
     pub line_restart: bool,
     /// The colour of the pages, ARGB (0: none, white paper).
     pub color: i32,
+    /// From the edge of the paper to the header and to the footer.
+    pub head_at: f32,
+    pub foot_at: f32,
+    /// The space that a header or footer that grows into the text keeps to it (Word keeps none).
+    pub head_gap: f32,
+    pub foot_gap: f32,
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0 }
+        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0, head_at: 36.0, foot_at: 36.0, head_gap: 0.0, foot_gap: 0.0 }
     }
 }
 
@@ -763,6 +786,13 @@ pub struct Looks {
     pub page: PageSetup,
     /// The file's own bullet mark for each list level ("" where it gives none). Empty: the app's marks.
     pub bullets: Vec<String>,
+    /// The space between two paragraphs is that under the first and that over the second together. Without it the larger of the
+    /// two counts, as in Word since 2013.
+    pub add_space: bool,
+    /// The space over a paragraph is left out where a page break puts it at the top of a page, as in Word since 2013.
+    pub skip_top: bool,
+    /// The distance of the tab stops that no paragraph sets, in points (0: half an inch).
+    pub tab: f32,
 }
 
 impl Looks {
@@ -807,6 +837,8 @@ impl Looks {
             by_id: Vec::new(),
             page: PageSetup::default(),
             bullets: Vec::new(),
+            skip_top: true,
+            ..Default::default()
         }
     }
 
@@ -866,6 +898,8 @@ pub struct Doc {
     pub even_odd: bool,
     pub even_header: String,
     pub even_footer: String,
+    /// The headers and footers with their pictures, tab stops and tables ([`geo::hf_body`]).
+    pub hf_bodies: Vec<geo::HfBody>,
 }
 
 /// A font that a file carries inside it (Word's "embed fonts"): plain TrueType or OpenType bytes,
@@ -927,6 +961,7 @@ impl Doc {
             even_odd: false,
             even_header: String::new(),
             even_footer: String::new(),
+            hf_bodies: Vec::new(),
         }
     }
 

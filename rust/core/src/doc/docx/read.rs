@@ -1,5 +1,6 @@
 //! Reading a .docx package into the document model.
 use super::*;
+use crate::doc::geo::{Geo, HfBody, TablePlace};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ reading
@@ -313,22 +314,6 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
             }
         }
     }
-    let mut style_num: HashMap<String, (String, Option<String>)> = HashMap::new();
-    if let Some(styles) = z.get("word/styles.xml").and_then(|b| parse_part(b).ok()) {
-        for st in styles.kids("w:style") {
-            let np = st.child("w:pPr").and_then(|p| p.child("w:numPr"));
-            if let (Some(np), Some(id)) = (np, st.attr("w:styleId")) {
-                style_num.insert(
-                    id.to_lowercase(),
-                    (
-                        np.child("w:numId").and_then(|n| n.attr("w:val")).unwrap_or("").to_string(),
-                        np.child("w:ilvl").and_then(|n| n.attr("w:val")).map(|s| s.to_string()),
-                    ),
-                );
-            }
-        }
-    }
-
     let mut reader = Reader {
         z: &z,
         rels: &rels,
@@ -337,7 +322,6 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         end_src: &end_src,
         abstract_fmt: &abstract_fmt,
         num_to_abstract: &num_to_abstract,
-        style_num: &style_num,
         mode,
         changes: Default::default(),
         notes: Vec::new(),
@@ -354,6 +338,8 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         num_start: &num_start,
         word_counts: HashMap::new(),
         endnotes: Vec::new(),
+        in_header: false,
+        old_tables: old_tables(&z),
     };
     for child in &body.children {
         reader.walk(child, 0);
@@ -365,6 +351,11 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
 
     let mut doc = Doc::new(out, looks.looks());
     doc.looks.bullets = file_bullets(&bullet_uses, &abstract_fmt, &abstract_text);
+    if let Some(s) = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()) {
+        doc.looks.skip_top = !old_tables(&z);
+        doc.looks.add_space = on(s.child("w:compat").and_then(|c| c.child("w:doNotUseHTMLParagraphAutoSpacing")));
+        doc.looks.tab = s.child("w:defaultTabStop").and_then(|t| f32_of(t.attr("w:val"))).filter(|v| *v > 0.0).map_or(0.0, |v| (v / 20.0).clamp(1.0, 1000.0));
+    }
     doc.footnotes = notes;
     doc.endnotes = endnotes;
     doc.tracked_changes = tracked;
@@ -428,6 +419,23 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     };
     doc.header_art = art("w:headerReference", true);
     doc.footer_art = art("w:footerReference", false);
+    // The complete headers and footers: their paragraphs, tables, pictures and tab stops.
+    let sects: Vec<&Node> = section_src.iter().copied().chain(sect).collect();
+    for (k, s) in sects.iter().enumerate() {
+        for footer in [false, true] {
+            for (kind, ty) in [(0u8, "default"), (1, "first"), (2, "even")] {
+                let tag = if footer { "w:footerReference" } else { "w:headerReference" };
+                let Some(r) = s.kids(tag).find(|r| r.attr("w:type").unwrap_or("default") == ty) else { continue };
+                let text = hf_text(&z, &rels, r);
+                let width = page_of_section(Some(s)).text_width() * EMU_PER_PT;
+                if let Some(paras) = hf_paras(&z, &rels, &looks, r, width) {
+                    if !doc.hf_bodies.iter().any(|b| b.footer == footer && b.kind == kind && b.text == text && b.paras == paras) {
+                        doc.hf_bodies.push(HfBody { footer, kind, section: k, text, paras });
+                    }
+                }
+            }
+        }
+    }
     // Earlier sections: each ending sectPr carries its own header/footer; the model's header/footer are
     // section 0's when there are section breaks, and sections[i] is section i+1's.
     if !section_src.is_empty() {
@@ -438,13 +446,24 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                 None => String::new(),
             }
         };
-        let heads: Vec<(String, String)> = section_src.iter().map(|s| (part_in(s, "w:headerReference"), part_in(s, "w:footerReference"))).collect();
+        let mut heads: Vec<(String, String)> = section_src.iter().map(|s| (part_in(s, "w:headerReference"), part_in(s, "w:footerReference"))).collect();
+        heads.push((part("w:headerReference"), part("w:footerReference")));
+        // A section that names no header goes on with that of the section before it.
+        let given = |s: &Node, tag: &str| s.kids(tag).next().is_some();
+        for k in 1..heads.len() {
+            let Some(s) = sects.get(k) else { break };
+            if !given(s, "w:headerReference") {
+                heads[k].0 = heads[k - 1].0.clone();
+            }
+            if !given(s, "w:footerReference") {
+                heads[k].1 = heads[k - 1].1.clone();
+            }
+        }
         doc.header = heads[0].0.clone();
         doc.footer = heads[0].1.clone();
         for h in heads.iter().skip(1) {
             doc.sections.push(SectionProps { header: h.0.clone(), footer: h.1.clone() });
         }
-        doc.sections.push(SectionProps { header: part("w:headerReference"), footer: part("w:footerReference") });
     }
     doc.looks.page.color = page_color(&z, &document);
     doc.first_page = body.all("w:sectPr").iter().any(|s| {
@@ -636,6 +655,63 @@ pub(super) fn hf_text(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Strin
     // Tabs stay: they put the text at the left, centre or right (a logo before a tab is not kept).
     let text = text.trim_matches(|c: char| c != '\t' && c.is_whitespace());
     if text.chars().all(|c| c.is_whitespace()) { String::new() } else { text.to_string() }
+}
+
+/// The paragraphs of a header or footer as they are drawn: with page fields as {PAGE} and {PAGES}, pictures in their line and
+/// tables. None when there is nothing to show, or when it holds what only the plain header shows (a text box).
+#[inline(never)]
+pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, String>, looks: &DocxLooks, r: &Node, text_emu: f32) -> Option<Vec<Para>> {
+    let target = rels.get(r.attr("r:id")?)?;
+    let mut root = parse_part(part_bytes(z, target)?).ok()?;
+    controls::settle(&mut root, &controls::Data::of(z), 0);
+    let root = with_page_tokens(&root);
+    if root.all("w:txbxContent").iter().any(|t| t.all("w:t").iter().any(|t| !trim(&t.text).is_empty())) {
+        return None;
+    }
+    let path = target.trim_start_matches('/');
+    let rels_path = match path.rsplit_once('/') {
+        Some((d, n)) if target.starts_with('/') => format!("{d}/_rels/{n}.rels"),
+        Some((d, n)) => format!("word/{d}/_rels/{n}.rels"),
+        None => format!("word/_rels/{path}.rels"),
+    };
+    let own: HashMap<String, String> = z
+        .get(&rels_path)
+        .and_then(|b| parse_part(b).ok())
+        .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
+        .unwrap_or_default();
+    let (texts, fmt, abs, starts) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    let mut reader = Reader {
+        z,
+        rels: &own,
+        looks,
+        foot_src: &texts,
+        end_src: &texts,
+        abstract_fmt: &fmt,
+        num_to_abstract: &abs,
+        mode: Mode::Accept,
+        changes: Default::default(),
+        notes: Vec::new(),
+        out: Vec::new(),
+        para_of: HashMap::new(),
+        bookmark_src: Vec::new(),
+        section_src: Vec::new(),
+        section_widths: vec![text_emu],
+        break_next: false,
+        table_depth: 0,
+        block: None,
+        inline: Default::default(),
+        bullet_uses: HashMap::new(),
+        num_start: &starts,
+        word_counts: HashMap::new(),
+        endnotes: Vec::new(),
+        in_header: true,
+        old_tables: old_tables(z),
+    };
+    for c in &root.children {
+        reader.walk(c, 0);
+    }
+    let shows = |p: &Para| p.is_block() || !trim(&p.text()).is_empty() || p.geo.as_ref().is_some_and(|g| !g.floats.is_empty() || g.rules.iter().flatten().any(|r| r.width > 0.0));
+    reader.out.iter().any(shows).then_some(reader.out)
 }
 
 /// The picture and the line of a header or footer part: the first picture with its tab place, and the line under the
@@ -857,7 +933,6 @@ pub(super) struct Reader<'a> {
     pub(super) end_src: &'a HashMap<String, String>,
     pub(super) abstract_fmt: &'a HashMap<String, HashMap<String, String>>,
     pub(super) num_to_abstract: &'a HashMap<String, String>,
-    pub(super) style_num: &'a HashMap<String, (String, Option<String>)>,
     pub(super) mode: Mode,
     /// The authors and dates of the tracked changes, see [`Reader::change`].
     pub(super) changes: std::cell::RefCell<Vec<std::sync::Arc<RevBy>>>,
@@ -881,6 +956,10 @@ pub(super) struct Reader<'a> {
     pub(super) word_counts: HashMap<String, [i32; lists::MAX as usize + 1]>,
     /// Endnote texts in the order they are referenced.
     pub(super) endnotes: Vec<String>,
+    /// A header or footer: pictures stay in their line of text or at their place on the page.
+    pub(super) in_header: bool,
+    /// Word counts older documents' tables from the text in the first cell, and newer ones' from the edge of the table.
+    pub(super) old_tables: bool,
 }
 
 /// One piece of a paragraph's inline content, with the hyperlink it sits in and its tracked-change mark.
@@ -1068,10 +1147,12 @@ impl<'a> Reader<'a> {
         let style_raw = ppr.and_then(|x| x.child("w:pStyle")).and_then(|x| x.attr("w:val"));
         let sty = style_raw.unwrap_or("").to_lowercase();
         let num_pr = ppr.and_then(|x| x.child("w:numPr"));
-        let list = if let Some(np) = num_pr {
+        let styled = style_raw.and_then(|s| self.looks.style_number(s));
+        let list = if let Some(np) = num_pr.filter(|np| np.child("w:numId").is_some()) {
             self.list_kind(np.child("w:numId").and_then(|n| n.attr("w:val")), np.child("w:ilvl").and_then(|n| n.attr("w:val")))
-        } else if let Some((id, lvl)) = self.style_num.get(&sty).cloned() {
-            self.list_kind(Some(&id), lvl.as_deref())
+        } else if let Some((id, lvl)) = &styled {
+            let lvl = num_pr.and_then(|np| np.child("w:ilvl")).and_then(|n| n.attr("w:val")).map_or(lvl.to_string(), str::to_string);
+            self.list_kind(Some(id), Some(&lvl))
         } else if sty.contains("listbullet") || sty.contains("list bullet") {
             Some(PStyle::Bullet)
         } else if sty.contains("listnumber") || sty.contains("list number") {
@@ -1111,6 +1192,7 @@ impl<'a> Reader<'a> {
 
         let mut items = Vec::new();
         self.linked(p, &None, 0, &mut items, 0);
+        let (mut pics, mut floats) = (Vec::new(), Vec::new());
         let mut run_list: Vec<Run> = Vec::new();
         let mut break_after = false;
         let style_hidden = self.looks.para_hidden(style_raw);
@@ -1161,6 +1243,19 @@ impl<'a> Reader<'a> {
                         self.endnotes.push(c.attr("w:id").and_then(|id| self.end_src.get(id)).cloned().unwrap_or_default());
                         sb.push_str(&endnotes::sup(self.endnotes.len()));
                     }
+                    // A hyphen that keeps its words together is a character of its own; a soft hyphen shows only at a line end.
+                    "w:noBreakHyphen" => sb.push('\u{2011}'),
+                    "w:softHyphen" => sb.push('\u{AD}'),
+                    "w:drawing" | "w:pict" | "w:object" if self.in_header => {
+                        match shown_picture(c, &|id| self.rels.get(id).and_then(|t| part_bytes(self.z, t)).map(<[u8]>::to_vec)) {
+                            Some(Shown::Line(l)) => {
+                                pics.push(l);
+                                sb.push(crate::doc::geo::PIC);
+                            }
+                            Some(Shown::Page(f)) => floats.push(f),
+                            None => {}
+                        }
+                    }
                     "w:sym" => {
                         if let Some(g) = sym_glyph(c) {
                             sb.push(g);
@@ -1207,8 +1302,8 @@ impl<'a> Reader<'a> {
             }
         }
 
-        let images = self.images_of(p);
-        let text_box = self.text_box_of(p);
+        let images = if self.in_header { Vec::new() } else { self.images_of(p) };
+        let text_box = if self.in_header { None } else { self.text_box_of(p) };
         let has_text_box = text_box.is_some();
         let sect_pr = ppr.and_then(|x| x.child("w:sectPr"));
         if self.table_depth == 0 {
@@ -1245,7 +1340,7 @@ impl<'a> Reader<'a> {
                 para.level = num_pr
                     .and_then(|np| np.child("w:ilvl"))
                     .and_then(|n| i32_of(n.attr("w:val")))
-                    .or_else(|| self.style_num.get(&sty).and_then(|(_, lvl)| i32_of(lvl.as_deref())))
+                    .or_else(|| styled.as_ref().map(|s| s.1).filter(|l| *l > 0 || suffix.is_none()))
                     .or(suffix)
                     .unwrap_or(0)
                     .clamp(0, lists::MAX);
@@ -1254,7 +1349,7 @@ impl<'a> Reader<'a> {
                     .and_then(|np| np.child("w:numId"))
                     .and_then(|n| n.attr("w:val"))
                     .map(str::to_string)
-                    .or_else(|| self.style_num.get(&sty).map(|(id, _)| id.clone()));
+                    .or_else(|| styled.as_ref().map(|s| s.0.clone()));
                 if let Some(id) = num_id.filter(|id| id != "0" && self.table_depth == 0) {
                     let l = para.level as usize;
                     let first = self.num_start.get(&(id.clone(), para.level)).copied().unwrap_or(1);
@@ -1300,6 +1395,26 @@ impl<'a> Reader<'a> {
                     para.first_line = -v / 20.0;
                 }
             }
+            let mut geo = Geo::default();
+            if let Some(ppr) = ppr {
+                add_geo(&mut geo, ppr);
+                if para.runs.is_empty() {
+                    // Only the end mark gives the height of a line without text.
+                    geo.end_size = ppr.child("w:rPr").and_then(|r| r.child("w:sz")).and_then(|n| f32_of(n.attr("w:val"))).map_or(0.0, |v| (v / 2.0).clamp(0.5, 400.0));
+                }
+            }
+            // The definition of the list, also for a heading that has a number and is no list item here.
+            let direct = num_pr.and_then(|np| np.child("w:numId")).and_then(|n| n.attr("w:val")).map(str::to_string);
+            if let Some(shape) = direct.or_else(|| styled.as_ref().map(|s| s.0.clone())).and_then(|id| self.looks.lists.shapes.get(&id)) {
+                geo.list = Some(shape.clone());
+                if !matches!(style, PStyle::Bullet | PStyle::Number) {
+                    let l = num_pr.and_then(|np| np.child("w:ilvl")).and_then(|n| i32_of(n.attr("w:val"))).or(styled.as_ref().map(|s| s.1)).unwrap_or(0);
+                    geo.numbered = l.clamp(0, lists::MAX) as u8 + 1;
+                }
+            }
+            geo.pics = std::mem::take(&mut pics);
+            geo.floats = std::mem::take(&mut floats);
+            para.geo = geo.packed();
             if page_break {
                 para.page_break = true;
                 self.break_next = false;
@@ -1355,9 +1470,15 @@ impl<'a> Reader<'a> {
             }
             // A picture before the text of its paragraph (a mark before a label) comes first, and every picture takes the
             // paragraph's alignment, as Word lays it out.
-            let align = ppr.and_then(|x| x.child("w:jc")).and_then(|n| n.attr("w:val")).map(jc).unwrap_or(0);
+            let look = self.looks.look(style_raw);
+            let align = ppr.and_then(|x| x.child("w:jc")).and_then(|n| n.attr("w:val")).map(jc).or((look.align >= 0).then_some(look.align)).unwrap_or(0);
+            let space = |a: &str| f32_of(ppr.and_then(|x| x.child("w:spacing")).and_then(|s| s.attr(a))).map(|v| v / 20.0);
+            let count = images.len();
             for (k, im) in images.into_iter().enumerate() {
                 let mut para = Para::default();
+                // The space of the paragraph goes over its first and under its last part.
+                para.before = Some(if k == 0 && !text_emitted { space("w:before").unwrap_or(look.before) } else { 0.0 });
+                para.after = Some(if k + 1 == count && !text_emitted { space("w:after").unwrap_or(look.after) } else { 0.0 });
                 para.image = Some(im);
                 para.align = align;
                 if k == 0 && first_index.is_none() && page_break {
@@ -1547,15 +1668,19 @@ impl<'a> Reader<'a> {
 
     pub(super) fn table(&mut self, t: &'a Node) {
         let start = self.out.len();
-        let keep_break = self.break_next;
+        // A page break before the table is that of the table, and not of the first paragraph in it.
+        let page_break = std::mem::take(&mut self.break_next);
         self.table_depth += 1;
+        let trs = rows_of(t);
+        let tbl_pr = t.child("w:tblPr");
+        let style = TableStyle::of(self.looks, tbl_pr);
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut rich: Vec<((u32, u32), Vec<Para>)> = Vec::new();
         let mut grid_ends: Vec<usize> = Vec::new();
-        for (r, tr) in t.kids("w:tr").enumerate() {
+        for (r, tr) in trs.iter().enumerate() {
             let mut row: Vec<String> = Vec::new();
             let mut c = 0usize;
-            for tc in tr.kids("w:tc") {
+            for tc in cells_of(tr) {
                 let gs = tc
                     .child("w:tcPr")
                     .and_then(|x| x.child("w:gridSpan"))
@@ -1567,7 +1692,10 @@ impl<'a> Reader<'a> {
                 self.in_cell(tc, 0);
                 self.block = outer;
                 let ps: Vec<Para> = self.out.drain(n0..).collect();
-                if ps.iter().any(|p| p.image.is_none() && !p.text().is_empty()) {
+                // Only a cell with one plain empty paragraph needs no paragraphs of its own.
+                let normal = self.looks.default_id.as_deref().map(|s| self.looks.remap_id(s));
+                let special = |p: &Para| *p != Para { style_id: normal.clone(), ..Para::default() };
+                if ps.len() > 1 || ps.iter().any(special) {
                     rich.push(((r as u32, c as u32), ps.clone()));
                 }
                 while row.len() <= c {
@@ -1580,9 +1708,10 @@ impl<'a> Reader<'a> {
             rows.push(row);
         }
         self.table_depth -= 1;
-        self.break_next = keep_break;
+        self.break_next = false;
         let cols = grid_ends.iter().copied().max().unwrap_or(0);
         if rows.is_empty() || cols == 0 {
+            self.break_next = page_break;
             return;
         }
         for row in &mut rows {
@@ -1593,15 +1722,15 @@ impl<'a> Reader<'a> {
         fn visible(side: Option<&Node>) -> bool {
             side.is_some_and(|s| !matches!(s.attr("w:val"), Some("nil") | Some("none")) && s.attr("w:sz") != Some("0"))
         }
-        let tbl_pr = t.child("w:tblPr");
-        let table_lines = match tbl_pr.and_then(|x| x.child("w:tblBorders")) {
+        let borders = tbl_pr.and_then(|x| x.child("w:tblBorders")).or_else(|| style.table_prop("w:tblBorders"));
+        let table_lines = match borders {
             Some(b) => b.children.iter().any(|s| visible(Some(s))),
             None => tbl_pr
                 .and_then(|x| x.child("w:tblStyle"))
                 .and_then(|n| n.attr("w:val"))
                 .is_some_and(|v| v.to_lowercase().contains("grid")),
         };
-        let tcs: Vec<&Node> = t.kids("w:tr").flat_map(|tr| tr.kids("w:tc")).collect();
+        let tcs: Vec<&Node> = trs.iter().flat_map(|tr| cells_of(tr)).collect();
         let cells_off = !tcs.is_empty()
             && tcs.iter().all(|tc| {
                 tc.child("w:tcPr").and_then(|x| x.child("w:tcBorders")).is_some_and(|b| {
@@ -1611,6 +1740,15 @@ impl<'a> Reader<'a> {
         let widths: Option<Vec<f32>> = t
             .child("w:tblGrid")
             .map(|g| g.kids("w:gridCol").filter_map(|c| f32_of(c.attr("w:w"))).collect());
+        // Some programs write no grid, or one without widths: a row with a width for every column gives them.
+        let widths = widths.filter(|w: &Vec<f32>| w.len() == cols && w.iter().all(|v| *v > 0.0)).or_else(|| {
+            trs.iter().find_map(|tr| {
+                let w: Vec<f32> = cells_of(tr)
+                    .filter_map(|tc| tc.child("w:tcPr")?.child("w:tcW").filter(|w| matches!(w.attr("w:type"), None | Some("dxa"))).and_then(|w| f32_of(w.attr("w:w"))).filter(|v| *v > 0.0))
+                    .collect();
+                (w.len() == cols).then_some(w)
+            })
+        });
         // Merges and cell properties: gridSpan / vMerge, shading, padding, border style, header row,
         // text direction.
         let mut spans: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
@@ -1621,12 +1759,24 @@ impl<'a> Reader<'a> {
         let mut cell_pad: Option<f32> = None;
         // The row of the merge or span that starts at each column, while it can still grow down.
         let mut merge_top: HashMap<usize, usize> = HashMap::new();
-        for (r, tr) in t.kids("w:tr").enumerate() {
+        let n_rows = trs.len();
+        let default_pads = margins(tbl_pr.and_then(|x| x.child("w:tblCellMar")), margins(style.table_prop("w:tblCellMar"), [0.0, 5.4, 0.0, 5.4]));
+        let mut place = TablePlace { pads: default_pads, ..Default::default() };
+        let mut cell_runs: Vec<((u32, u32), RunFmt)> = Vec::new();
+        for (r, tr) in trs.iter().enumerate() {
+            if on(tr.child("w:trPr").and_then(|x| x.child("w:cantSplit"))) {
+                place.whole.push(r as u32);
+            }
+            if let Some(h) = tr.child("w:trPr").and_then(|x| x.child("w:trHeight")) {
+                if let Some(v) = f32_of(h.attr("w:val")).filter(|v| *v > 0.0) {
+                    place.heights.push((r as u32, (v / 20.0).min(1500.0), h.attr("w:hRule") == Some("exact")));
+                }
+            }
             if on(tr.child("w:trPr").and_then(|x| x.child("w:tblHeader"))) {
                 repeat_header = true;
             }
             let mut c = 0usize;
-            for tc in tr.kids("w:tc") {
+            for tc in cells_of(tr) {
                 let tc_pr = tc.child("w:tcPr");
                 let gs = tc_pr
                     .and_then(|x| x.child("w:gridSpan"))
@@ -1649,11 +1799,32 @@ impl<'a> Reader<'a> {
                         merge_top.insert(c, r);
                     }
                 }
-                if let Some(fill) = tc_pr.and_then(|x| x.child("w:shd")).and_then(|n| n.attr("w:fill")) {
-                    let color = hex_color(fill);
-                    if color != 0 {
-                        shading.push(((r as u32, c as u32), color));
+                let key = (r as u32, c as u32);
+                let from_style = style.cell(self.looks, r, c, (1, gs), (n_rows, cols));
+                let color = shade_of(tc_pr.and_then(|x| x.child("w:shd"))).or(from_style.shade).unwrap_or(0);
+                if color != 0 {
+                    shading.push((key, color));
+                }
+                let own = tc_pr.and_then(|x| x.child("w:tcBorders"));
+                let mut edges = from_style.edges;
+                if let Some(b) = own {
+                    for (k, names) in [["w:top", "w:top"], ["w:left", "w:start"], ["w:bottom", "w:bottom"], ["w:right", "w:end"]].iter().enumerate() {
+                        if let Some(e) = edge_of(b.child(names[0]).or_else(|| b.child(names[1]))) {
+                            edges[k] = Some(e);
+                        }
                     }
+                }
+                if edges.iter().any(Option::is_some) {
+                    place.edges.push((key, edges));
+                }
+                if let Some(m) = tc_pr.and_then(|x| x.child("w:tcMar")) {
+                    let own = margins(Some(m), default_pads);
+                    if own != default_pads {
+                        place.cell_pads.push((key, own));
+                    }
+                }
+                if from_style.run.bold.is_some() || from_style.run.italic.is_some() || from_style.run.color.is_some() {
+                    cell_runs.push((key, from_style.run));
                 }
                 if let Some(d) = tc_pr.and_then(|x| x.child("w:textDirection")).and_then(|n| n.attr("w:val")) {
                     let dir = match d {
@@ -1690,9 +1861,9 @@ impl<'a> Reader<'a> {
         {
             cell_pad = Some(w / 20.0);
         }
-        let border_val = tbl_pr.and_then(|x| x.child("w:tblBorders")).and_then(|b| b.child("w:top")).and_then(|n| n.attr("w:val"));
+        let border_val = borders.and_then(|b| b.child("w:top")).and_then(|n| n.attr("w:val"));
         // Each line as the file draws it (the Virek kit: a dark top rule, light lines inside, no outer sides).
-        let lines: Vec<Edge> = match tbl_pr.and_then(|x| x.child("w:tblBorders")) {
+        let lines: Vec<Edge> = match borders {
             Some(b) if !cells_off => [("w:top", "w:top"), ("w:left", "w:start"), ("w:bottom", "w:bottom"), ("w:right", "w:end"), ("w:insideH", "w:insideH"), ("w:insideV", "w:insideV")]
                 .iter()
                 .map(|(a, alt)| {
@@ -1724,8 +1895,7 @@ impl<'a> Reader<'a> {
             Some("dashed") | Some("dashSmallGap") => 2,
             Some("dotted") => 3,
             Some("single") => {
-                let sz = tbl_pr
-                    .and_then(|x| x.child("w:tblBorders"))
+                let sz = borders
                     .and_then(|b| b.child("w:top"))
                     .and_then(|n| i32_of(n.attr("w:sz")))
                     .unwrap_or(4);
@@ -1737,7 +1907,54 @@ impl<'a> Reader<'a> {
             }
             _ => 0,
         };
+        // The place of the table and its width.
+        let text_w = self.text_emu() / EMU_PER_PT;
+        let prop = |tag: &str| tbl_pr.and_then(|x| x.child(tag)).or_else(|| style.table_prop(tag));
+        let grid: f32 = table.widths.iter().sum::<f32>() / 20.0;
+        place.width = match prop("w:tblW").map(|w| (w.attr("w:type").unwrap_or("dxa"), w.attr("w:w").unwrap_or("0"))) {
+            Some((_, v)) if v.ends_with('%') => v.trim_end_matches('%').parse::<f32>().unwrap_or(0.0) / 100.0 * text_w,
+            Some(("pct", v)) => v.parse::<f32>().unwrap_or(0.0) / 5000.0 * text_w,
+            Some(("dxa", v)) => v.parse::<f32>().ok().filter(|v| *v > 0.0).map_or(grid, |v| v / 20.0),
+            _ => grid,
+        }
+        .clamp(0.0, 4000.0);
+        place.align = prop("w:jc").and_then(|n| n.attr("w:val")).map(jc).filter(|a| *a < 3).unwrap_or(0);
+        place.x = prop("w:tblInd").filter(|n| matches!(n.attr("w:type"), None | Some("dxa"))).and_then(|n| f32_of(n.attr("w:w"))).unwrap_or(0.0) / 20.0;
+        if self.old_tables && place.align == 0 {
+            place.x -= default_pads[1];
+        }
+        table.place = Some(Arc::new(place));
+        // The paragraph settings of the table style hold where the style of the paragraph leaves Word's own defaults.
+        let base = &self.looks.base;
+        let over = style.paras().fold(None, |l: Option<Look>, p| Some(self.looks.apply_para(l.unwrap_or_else(|| base.clone()), Some(p))));
+        for ((r, c), ps) in &mut table.rich {
+            let runs = cell_runs.iter().find(|(k, _)| *k == (*r, *c)).map(|(_, f)| f);
+            for p in ps.iter_mut() {
+                if let Some(o) = &over {
+                    let look = self.looks.look(p.style_id.as_deref());
+                    if p.before.is_none() && look.before == base.before && o.before != base.before {
+                        p.before = Some(o.before);
+                    }
+                    if p.after.is_none() && look.after == base.after && o.after != base.after {
+                        p.after = Some(o.after);
+                    }
+                    if p.line.is_none() && look.line == base.line && o.line != base.line && p.geo.as_ref().is_none_or(|g| g.line.is_none()) {
+                        p.line = Some(o.line);
+                    }
+                }
+                if let Some(f) = runs {
+                    for r in &mut p.runs {
+                        r.b |= f.bold == Some(true);
+                        r.i |= f.italic == Some(true);
+                        if r.color == 0 {
+                            r.color = f.color.unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
         let mut para = Para::default();
+        para.page_break = page_break;
         para.table = Some(table);
         let table_index = self.out.len();
         self.out.push(para);
@@ -1775,6 +1992,39 @@ impl<'a> Reader<'a> {
         }
     }
 }
+
+
+/// The rows of a table and the cells of a row, also those in content controls and tracked rows.
+pub(super) fn rows_of(t: &Node) -> Vec<&Node> {
+    let mut out = Vec::new();
+    inside(t, "w:tr", &mut out, 0);
+    out
+}
+
+pub(super) fn cells_of(tr: &Node) -> impl Iterator<Item = &Node> {
+    let mut out = Vec::new();
+    inside(tr, "w:tc", &mut out, 0);
+    out.into_iter()
+}
+
+fn inside<'a>(n: &'a Node, name: &str, out: &mut Vec<&'a Node>, depth: usize) {
+    for c in &n.children {
+        if c.name == name {
+            out.push(c);
+        } else if depth < 50 && matches!(c.name.as_str(), "w:sdt" | "w:sdtContent" | "w:customXml" | "w:smartTag" | "w:ins" | "w:moveTo") {
+            inside(c, name, out, depth + 1);
+        }
+    }
+}
+
+/// Whether the document is laid out by the rules of Word 2010 and older (its compatibility mode is under 15).
+pub(super) fn old_tables(z: &HashMap<String, Vec<u8>>) -> bool {
+    let mode = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()).and_then(|s| {
+        s.child("w:compat")?.kids("w:compatSetting").find(|c| c.attr("w:name") == Some("compatibilityMode"))?.attr("w:val")?.parse::<i32>().ok()
+    });
+    mode.unwrap_or(12) < 15
+}
+
 
 /// Word's named highlight colours, and a cell-style shading behind the text.
 pub(super) fn highlight_of(rpr: Option<&Node>) -> i32 {

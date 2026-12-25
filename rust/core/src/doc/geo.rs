@@ -1,0 +1,411 @@
+//! Where the text of a paragraph, a list, a table and a header stands, as the file itself says it.
+//!
+//! The first model of a document had one indent, one first line and a line spacing for each paragraph, and the rest followed
+//! from fixed rules. Real files say more: indents of the style and of the list level, tab stops, exact line heights, lines and
+//! colours around a paragraph, space inside a cell. All of it is optional here: a paragraph without it keeps the old rules.
+
+use super::{lists, Image, Look, Para, PStyle};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// The place that a tab goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum StopKind {
+    #[default]
+    Left,
+    Centre,
+    Right,
+    Decimal,
+    /// A stop of the style that this paragraph takes away.
+    Clear,
+}
+
+/// A tab stop, in points from the left edge of the text column.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Stop {
+    pub at: f32,
+    pub kind: StopKind,
+    /// What fills the space of the tab: '.', '-', '_' or '·'. None: nothing.
+    pub lead: Option<char>,
+}
+
+/// A line height that does not follow the font.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineRule {
+    Exact(f32),
+    AtLeast(f32),
+}
+
+/// A line at one side of a paragraph. A width of 0 is no line (it takes away the line of the style).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Rule {
+    pub width: f32,
+    /// ARGB, 0 for the colour of the text.
+    pub color: i32,
+    /// From the line to the text, in points.
+    pub space: f32,
+    /// 0 one line, 1 double, 2 dashed, 3 dotted.
+    pub kind: u8,
+}
+
+/// The sides of [`Geo::rules`] and of cell margins.
+pub const TOP: usize = 0;
+pub const LEFT: usize = 1;
+pub const BOTTOM: usize = 2;
+pub const RIGHT: usize = 3;
+
+/// One level of a list, as the file defines it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ListLevel {
+    /// The place of the text and, from there, of the number (below 0: to the left of the text).
+    pub left: f32,
+    pub first: f32,
+    /// The stop after the number, where the level has one of its own.
+    pub stop: Option<f32>,
+    /// Word's name of the number format: decimal, lowerLetter, upperRoman, bullet, none...
+    pub format: String,
+    /// The mark: "%1.%2" with the numbers of the levels, or the bullet.
+    pub text: String,
+    pub start: i32,
+    /// What comes after the number: 0 a tab, 1 a space, 2 nothing.
+    pub after: u8,
+    /// The number stands with its end (2) or its middle (1) on its place.
+    pub align: i32,
+    /// The look of the number where it is not that of the text ("" and 0: that of the text).
+    pub font: String,
+    pub size: f32,
+    pub color: i32,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+}
+
+/// The levels of one list. Paragraphs of the same list share it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ListShape {
+    pub levels: Vec<ListLevel>,
+}
+
+/// A picture that stands on the page and not in the text (the letterhead behind a header).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Float {
+    pub pic: Image,
+    /// The size in points.
+    pub w: f32,
+    pub h: f32,
+    pub x: Spot,
+    pub y: Spot,
+    pub behind: bool,
+}
+
+/// The place of a floating picture in one direction.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Spot {
+    /// From what: 0 the page, 1 the margins, 2 the paragraph (or its column).
+    pub from: u8,
+    /// How far from there, in points; not used where `align` is set.
+    pub by: f32,
+    /// 0 none, 1 the start, 2 the middle, 3 the end.
+    pub align: u8,
+}
+
+/// A picture in a line of text, with its size in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inline {
+    pub pic: Image,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// The character in the text of a header that stands for the next picture of [`Geo::pics`].
+pub const PIC: char = '\u{FFFC}';
+
+/// What a file says about the place of a paragraph, or of every paragraph of a style.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Geo {
+    /// In a paragraph only whether the file gives a value counts: the value is in `Para::indent` and `Para::first_line`.
+    pub left: Option<f32>,
+    pub first: Option<f32>,
+    pub right: Option<f32>,
+    pub stops: Vec<Stop>,
+    pub line: Option<LineRule>,
+    /// Whether pairs of letters move closer together (Word does this only where the file asks for it).
+    pub kern: Option<bool>,
+    /// Lines around the paragraph: top, left, bottom, right.
+    pub rules: [Option<Rule>; 4],
+    /// The colour behind the paragraph, ARGB (Some(0): none, though the style has one).
+    pub shade: Option<i32>,
+    /// The definition of the list that the paragraph is in.
+    pub list: Option<Arc<ListShape>>,
+    /// A heading or another paragraph that is no list item can have a number too: its level + 1 (0: no number).
+    pub numbered: u8,
+    /// The size of the paragraph's end mark: the height of a paragraph without text (0: that of the style).
+    pub end_size: f32,
+    /// The pictures in the text, one for each [`PIC`] (in headers and footers only).
+    pub pics: Vec<Inline>,
+    pub floats: Vec<Float>,
+}
+
+impl Geo {
+    pub fn is_empty(&self) -> bool {
+        *self == Geo::default()
+    }
+
+    /// The same as `None` when it says nothing.
+    pub fn packed(self) -> Option<Arc<Geo>> {
+        (!self.is_empty()).then(|| Arc::new(self))
+    }
+
+    /// Takes over what a later style or the paragraph says.
+    pub fn add_stops(&mut self, more: &[Stop]) {
+        for s in more {
+            self.stops.retain(|o| (o.at - s.at).abs() > 0.6);
+            self.stops.push(*s);
+        }
+        self.stops.sort_by(|a, b| a.at.total_cmp(&b.at));
+    }
+
+    /// Everything that changes how the paragraph is drawn.
+    pub fn hash_into(&self, h: &mut impl Hasher) {
+        let f = |v: Option<f32>, h: &mut dyn FnMut(u32)| h(v.map_or(u32::MAX, f32::to_bits));
+        let mut put = |v: u32| v.hash(h);
+        f(self.left, &mut put);
+        f(self.first, &mut put);
+        f(self.right, &mut put);
+        for s in &self.stops {
+            put(s.at.to_bits());
+            put(s.kind as u32);
+            put(s.lead.map_or(0, |c| c as u32));
+        }
+        match self.line {
+            None => put(0),
+            Some(LineRule::Exact(v)) => { put(1); put(v.to_bits()) }
+            Some(LineRule::AtLeast(v)) => { put(2); put(v.to_bits()) }
+        }
+        for r in &self.rules {
+            match r {
+                None => put(7),
+                Some(r) => [r.width.to_bits(), r.color as u32, r.space.to_bits(), u32::from(r.kind)].into_iter().for_each(&mut put),
+            }
+        }
+        put(self.shade.map_or(1, |c| c as u32));
+        put(self.kern.map_or(2, u32::from));
+        put(u32::from(self.numbered));
+        put(self.end_size.to_bits());
+        for p in &self.pics {
+            put(p.w.to_bits());
+            put(p.h.to_bits());
+            put(p.pic.bytes.len() as u32);
+        }
+    }
+}
+
+/// The place of a paragraph after the style, the list and the paragraph itself had their say.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Place {
+    /// From the edges of the column to the text.
+    pub left: f32,
+    pub right: f32,
+    /// From `left` to the first line (below 0: a hanging indent).
+    pub first: f32,
+    /// The stops that apply, in order.
+    pub stops: Vec<Stop>,
+    pub line: Option<LineRule>,
+    /// How many times the height of the font, where `line` does not say it.
+    pub spacing: f32,
+    pub rules: [Rule; 4],
+    pub shade: i32,
+    /// The list level of the file that places the number. None: the rules of the app.
+    pub level: Option<ListLevel>,
+}
+
+/// The level that numbers a paragraph: that of its list, or of a numbered heading.
+fn level_of(p: &Para) -> Option<(&Arc<ListShape>, usize)> {
+    let g = p.geo.as_ref()?;
+    let l = g.list.as_ref()?;
+    let at = if lists::is_list(p) { p.level.clamp(0, lists::MAX) } else if g.numbered > 0 && !p.is_block() { i32::from(g.numbered) - 1 } else { return None };
+    let at = at as usize;
+    (at < l.levels.len()).then_some((l, at))
+}
+
+/// Puts together what the style, the list level and the paragraph say, in the order that Word uses: a list of the style gives
+/// way to the indent of the style, a list of the paragraph does not.
+pub fn place(p: &Para, look: &Look) -> Place {
+    let none = Geo::default();
+    let style = look.geo.as_deref().unwrap_or(&none);
+    let own = p.geo.as_deref().unwrap_or(&none);
+    let level = level_of(p).map(|(l, k)| l.levels[k].clone());
+    let from_style = style.list.is_some();
+    let pick = |s: Option<f32>, l: Option<f32>| if from_style { s.or(l) } else { l.or(s) }.unwrap_or(0.0);
+    let left = if p.indent != 0.0 || own.left.is_some() { p.indent } else { pick(style.left, level.as_ref().map(|l| l.left)) };
+    let first = if p.first_line != 0.0 || own.first.is_some() { p.first_line } else { pick(style.first, level.as_ref().map(|l| l.first)) };
+    let mut stops = Geo { stops: style.stops.clone(), ..Default::default() };
+    if let Some(at) = level.as_ref().and_then(|l| l.stop) {
+        stops.add_stops(&[Stop { at, ..Default::default() }]);
+    }
+    stops.add_stops(&own.stops);
+    stops.stops.retain(|s| s.kind != StopKind::Clear);
+    let mut rules = [Rule::default(); 4];
+    for (k, r) in rules.iter_mut().enumerate() {
+        *r = own.rules[k].or(style.rules[k]).unwrap_or_default();
+    }
+    let line = match (own.line, p.line) {
+        (Some(l), _) => Some(l),
+        (None, Some(_)) => None,
+        (None, None) => style.line,
+    };
+    Place {
+        left: left.clamp(-500.0, 2000.0),
+        right: own.right.or(style.right).unwrap_or(0.0).clamp(-500.0, 2000.0),
+        first: first.clamp(-1000.0, 1000.0),
+        stops: stops.stops,
+        line,
+        spacing: p.line.unwrap_or(look.line),
+        rules,
+        shade: own.shade.or(style.shade).unwrap_or(0),
+        level,
+    }
+}
+
+/// A number in one of Word's formats.
+pub fn number_text(format: &str, n: i32) -> String {
+    match format {
+        "lowerLetter" => lists::alpha(n),
+        "upperLetter" => lists::alpha(n).to_uppercase(),
+        "lowerRoman" => lists::roman(n.clamp(0, 9999)),
+        "upperRoman" => lists::roman(n.clamp(0, 9999)).to_uppercase(),
+        "decimalZero" => format!("{n:02}"),
+        "ordinal" => {
+            let end = match (n % 100, n % 10) { (11..=13, _) => "th", (_, 1) => "st", (_, 2) => "nd", (_, 3) => "rd", _ => "th" };
+            format!("{n}{end}")
+        }
+        "none" => String::new(),
+        _ => n.to_string(),
+    }
+}
+
+/// The numbers of the levels of its list at each paragraph that has a number or a bullet (0: that level has none yet).
+pub fn counts(ps: &[Para]) -> Vec<Option<[i32; lists::MAX as usize + 1]>> {
+    let numbers = lists::numbers(ps);
+    // The numbers so far, for each list of the file. Lists of the app itself start again after a paragraph between them.
+    let mut known: std::collections::HashMap<usize, [i32; lists::MAX as usize + 1]> = std::collections::HashMap::new();
+    ps.iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let shape = level_of(p);
+            if shape.is_none() && !lists::is_list(p) {
+                return None;
+            }
+            let l = shape.map_or(p.level.clamp(0, lists::MAX) as usize, |s| s.1);
+            let c = known.entry(shape.map_or(0, |s| Arc::as_ptr(s.0) as usize)).or_insert([0; lists::MAX as usize + 1]);
+            if let (Some((s, _)), false) = (shape, lists::is_list(p)) {
+                c[l] = if p.start > 0 { p.start } else if c[l] == 0 { s.levels[l].start } else { c[l] + 1 };
+            } else if p.style == PStyle::Number {
+                c[l] = numbers[i];
+            }
+            c.iter_mut().skip(l + 1).for_each(|v| *v = 0);
+            Some(*c)
+        })
+        .collect()
+}
+
+/// The definition of the list that numbers a paragraph, and its level in it.
+pub fn shape_of(p: &Para) -> Option<(&Arc<ListShape>, usize)> {
+    level_of(p)
+}
+
+/// The text of the number or bullet of each paragraph ("" where it has none).
+pub fn labels(ps: &[Para], bullet: &dyn Fn(i32) -> String) -> Vec<String> {
+    let counts = counts(ps);
+    ps.iter()
+        .zip(counts)
+        .map(|(p, c)| {
+            let Some(c) = c else { return String::new() };
+            let Some((shape, l)) = level_of(p) else {
+                return if p.style == PStyle::Number { lists::number(p.level, c[p.level.clamp(0, lists::MAX) as usize]) } else { bullet(p.level) };
+            };
+            let level = &shape.levels[l];
+            if level.format == "bullet" || p.style == PStyle::Bullet {
+                return if level.text.is_empty() { bullet(l as i32) } else { level.text.clone() };
+            }
+            // Word writes "%1" for the number of the first level, and so on.
+            let mut out = String::new();
+            let mut it = level.text.chars().peekable();
+            while let Some(ch) = it.next() {
+                match it.peek().and_then(|d| d.to_digit(10)).filter(|d| ch == '%' && *d > 0) {
+                    Some(d) => {
+                        it.next();
+                        let k = d as usize - 1;
+                        if let (Some(v), Some(of)) = (c.get(k), shape.levels.get(k)) {
+                            out.push_str(&number_text(&of.format, if *v == 0 { of.start } else { *v }));
+                        }
+                    }
+                    None => out.push(ch),
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// Where a table stands and how much room its cells have, as the file says it. A table without this has the rules of the app:
+/// the width of the text, one space in all cells, and paragraphs without space between them.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TablePlace {
+    /// From the left edge of the text to the table (used for `align` 0).
+    pub x: f32,
+    pub align: i32,
+    /// In points; 0 for the width of the text.
+    pub width: f32,
+    /// Space in the cells: top, left, bottom, right.
+    pub pads: [f32; 4],
+    pub cell_pads: Vec<((u32, u32), [f32; 4])>,
+    /// The space over and under the table.
+    pub over: f32,
+    pub under: f32,
+    /// Rows with a height of their own: (row, points, exactly).
+    pub heights: Vec<(u32, f32, bool)>,
+    /// Rows that do not go on over two pages.
+    pub whole: Vec<u32>,
+    /// Lines of single cells: top, left, bottom, right (None: the line of the table).
+    pub edges: Vec<((u32, u32), [Option<super::Edge>; 4])>,
+}
+
+impl TablePlace {
+    pub fn pads_at(&self, r: usize, c: usize) -> [f32; 4] {
+        self.cell_pads.iter().find(|(k, _)| *k == (r as u32, c as u32)).map_or(self.pads, |(_, p)| *p)
+    }
+
+    /// Moves what belongs to rows and columns after some were put in or taken out. `mv` gives the new place of a cell.
+    pub fn remap(&mut self, mv: &dyn Fn(u32, u32) -> Option<(u32, u32)>) {
+        fn go<V: Clone>(v: &mut Vec<((u32, u32), V)>, mv: &dyn Fn(u32, u32) -> Option<(u32, u32)>) {
+            *v = v.iter().filter_map(|((r, c), x)| Some((mv(*r, *c)?, x.clone()))).collect();
+            v.sort_by_key(|e| e.0);
+        }
+        go(&mut self.cell_pads, mv);
+        go(&mut self.edges, mv);
+        self.whole = self.whole.iter().filter_map(|r| Some(mv(*r, 0).or_else(|| mv(*r, 1))?.0)).collect();
+        self.heights = self.heights.iter().filter_map(|(r, h, e)| Some((mv(*r, 0).or_else(|| mv(*r, 1))?.0, *h, *e))).collect();
+    }
+}
+
+/// A header or footer as the file has it, with its pictures, tab stops and tables. It is shown and saved while its text is
+/// still the text of the header (`Doc::header` and the others); after an edit of that text the plain header is used.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct HfBody {
+    pub footer: bool,
+    /// The kind of page as `hf` numbers them (default, first, even).
+    pub kind: u8,
+    pub section: usize,
+    pub text: String,
+    pub paras: Vec<Para>,
+}
+
+/// The body of a header that is shown as `text`: that of the same section and kind first, else another with the same words.
+pub fn hf_body<'a>(all: &'a [HfBody], footer: bool, kind: u8, section: usize, text: &str) -> Option<&'a HfBody> {
+    let same = |b: &&HfBody| b.footer == footer && b.text == text;
+    all.iter()
+        .filter(same)
+        .find(|b| b.kind == kind && b.section == section)
+        .or_else(|| all.iter().filter(same).filter(|b| b.kind == kind && b.section <= section).next_back())
+        .or_else(|| all.iter().filter(same).find(|_| !text.trim().is_empty()))
+}

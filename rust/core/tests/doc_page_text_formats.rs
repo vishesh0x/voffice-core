@@ -135,8 +135,8 @@ fn docx_keeps_pagination_of_paragraphs_and_styles() {
     assert!(doc_xml.contains("<w:widowControl w:val=\"0\"/>") && doc_xml.contains("<w:keepNext w:val=\"0\"/>"));
     let styles = part(&x, "word/styles.xml");
     assert!(styles.contains("w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/>"), "{styles}");
-    // Normal turns nothing on: Word's own default for widow control stays as it was for files the app saved before.
-    assert!(!styles.contains("<w:widowControl"));
+    // Word turns widow control on where a file says nothing, so Normal says that it is off.
+    assert!(styles.contains("<w:widowControl w:val=\"0\"/>") && !styles.contains("<w:widowControl/>"));
     let back = docx::read(&x, false, false).unwrap();
     assert_eq!(effective(&back), effective(&d));
     assert_eq!(effective(&d), vec![(true, true, false), (true, true, true), (false, false, false), (false, true, false), (false, false, false)]);
@@ -211,9 +211,9 @@ fn page_colour_keeps_through_docx_and_odt() {
     let o = odt::write(&colored(c));
     assert!(part(&o, "styles.xml").contains("fo:background-color=\"#fdf2d0\"") || part(&o, "styles.xml").contains("fo:background-color=\"#FDF2D0\""));
     assert_eq!(odt::read(&o, false).unwrap().looks.page.color, c);
-    // No colour: no background, no settings part, as before.
+    // No colour: no background, also not in the settings.
     let plain = docx::write(&colored(0));
-    assert!(!part(&plain, "word/document.xml").contains("w:background") && part(&plain, "word/settings.xml").is_empty());
+    assert!(!part(&plain, "word/document.xml").contains("w:background") && !part(&plain, "word/settings.xml").contains("displayBackgroundShape"));
     assert_eq!(docx::read(&plain, false, false).unwrap().looks.page.color, 0);
     assert_eq!(odt::read(&odt::write(&colored(0)), false).unwrap().looks.page.color, 0);
 }

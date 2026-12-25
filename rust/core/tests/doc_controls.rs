@@ -117,3 +117,16 @@ fn a_save_keeps_the_controls() {
     assert!(x.contains("<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>") && !x.contains("dataBinding") && !x.contains("showingPlcHdr"), "{x}");
     assert!(x.contains(r#"<w14:checked w14:val="1"/>"#));
 }
+
+#[test]
+fn a_control_at_the_end_of_the_text_of_a_cell_is_closed() {
+    let d = open(&format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="100"/></w:tcPr><w:p>{}{}</w:p></w:tc></w:tr></w:tbl><w:p>{}</w:p>"#,
+        run("Name: "),
+        sdt(r#"<w:alias w:val="Name"/><w:text/>"#, &run("Asha")),
+        run("After")
+    ));
+    let x = main_part(&d);
+    assert_eq!((x.matches("<w:sdt>").count(), x.matches("</w:sdt>").count()), (1, 1), "{x}");
+    assert!(x.contains("</w:sdtContent></w:sdt></w:p></w:tc>"), "{x}");
+}

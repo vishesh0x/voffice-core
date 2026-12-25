@@ -360,6 +360,7 @@ pub(super) struct Open {
 }
 
 /// The text in each control at the time of the save.
+#[derive(Default)]
 pub(super) struct Now(HashMap<Key, String>);
 
 impl Now {

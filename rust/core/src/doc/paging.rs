@@ -68,7 +68,8 @@ pub fn kept_height(heights: &[f32], keep_together: bool, widow_control: bool) ->
     let lines = if keep_together {
         heights.len()
     } else if widow_control && heights.len() >= 2 {
-        2
+        // Three lines cannot be parted: one of them would stand alone.
+        if heights.len() == 3 { 3 } else { 2 }
     } else {
         1
     };
@@ -166,7 +167,9 @@ mod tests {
     fn kept_height_and_break_before() {
         let h = [12.0, 10.0, 10.0];
         assert_eq!(kept_height(&h, false, false), 12.0);
-        assert_eq!(kept_height(&h, false, true), 22.0);
+        assert_eq!(kept_height(&h[..2], false, true), 22.0);
+        assert_eq!(kept_height(&h, false, true), 32.0);
+        assert_eq!(kept_height(&[12.0; 4], false, true), 24.0);
         assert_eq!(kept_height(&h, true, false), 32.0);
         assert_eq!(kept_height(&[], true, true), 0.0);
         assert!(break_before(50.0, 40.0, 700.0, false));
