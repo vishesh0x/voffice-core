@@ -145,7 +145,7 @@ pub(crate) fn crit(v: &Val) -> R<Crit> {
         Val::Text(s) => {
             let op = ["<>", ">=", "<=", "=", ">", "<"].into_iter().find(|o| s.starts_with(o)).unwrap_or("");
             let rest = s[op.len()..].to_string();
-            let num = if rest.trim().is_empty() { None } else { parse_number(&rest) };
+            let num = if rest.trim().is_empty() { None } else { super::text::text_to_number(&rest) };
             let boolean = match rest.to_uppercase().as_str() {
                 "TRUE" => Some(true),
                 "FALSE" => Some(false),
@@ -838,8 +838,24 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
         "MONTH" => Val::Num(serial_date(a(0)?)?.1 as f64),
         "DAY" => Val::Num(serial_date(a(0)?)?.2 as f64),
         "WEEKDAY" => {
-            let d = num(0)?.floor() as i64;
-            Val::Num(((d + epoch() + 4).rem_euclid(7) + 1) as f64)
+            let d = num(0)?.floor();
+            if !(0.0..=2_958_465.0).contains(&d) {
+                return err("#NUM!");
+            }
+            // 0 is Sunday.
+            let day = (d as i64 + epoch() + 4).rem_euclid(7);
+            let first = match args.get(1) {
+                None | Some(Val::Blank) => 1,
+                Some(v) => int_arg(v)?,
+            };
+            // The type: the day that is number 1, or type 3, where Monday is 0.
+            Val::Num(match first {
+                1 | 17 => day + 1,
+                2 | 11 => (day + 6) % 7 + 1,
+                3 => (day + 6) % 7,
+                12..=16 => (day + 17 - first) % 7 + 1,
+                _ => return err("#NUM!"),
+            } as f64)
         }
         "DATEVALUE" => {
             let this_year = civil(today_serial() as i64 + epoch()).0;

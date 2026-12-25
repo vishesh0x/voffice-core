@@ -99,8 +99,8 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
         "TEXTSPLIT" => textsplit(args),
         "VALUETOTEXT" => valuetotext(args),
         "ARRAYTOTEXT" => arraytotext(args),
-        "ASC" => text(args, 0).map(|t| Val::Text(t.chars().map(half_width).collect())),
-        "DBCS" => text(args, 0).map(|t| Val::Text(t.chars().map(full_width).collect())),
+        "ASC" => text(args, 0).map(|t| Val::Text(half_text(&t))),
+        "DBCS" | "JIS" => text(args, 0).map(|t| Val::Text(full_text(&t))),
         "PHONETIC" => phonetic(args),
         "BAHTTEXT" => num(args, 0).and_then(bahttext).map(Val::Text),
         "REGEXTEST" => regextest(args),
@@ -360,7 +360,7 @@ fn numbervalue(args: &[Val]) -> R<Val> {
 
 /// Text to a number the way VALUE and TEXT read it: plain numbers, then "$1,234.50", "(12)", "15%", times "9:30 PM" and dates
 /// (with an optional time).
-fn text_to_number(t: &str) -> Option<f64> {
+pub(crate) fn text_to_number(t: &str) -> Option<f64> {
     let s = t.trim();
     if let Some(n) = parse_number(s) {
         return Some(n);
@@ -795,20 +795,79 @@ fn arraytotext(args: &[Val]) -> R<Val> {
 // ---- ASC / DBCS / PHONETIC ----
 
 /// Full-width ASCII (U+FF01..U+FF5E) and the ideographic space to their half-width forms.
-fn half_width(c: char) -> char {
-    match c as u32 {
-        0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-        0x3000 => ' ',
-        _ => c,
-    }
+/// Katakana and marks in the order of their half-width forms (U+FF61 to U+FF9F).
+const KANA: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜";
+
+/// Quotes, the grave accent and the backslash have other full-width forms in Excel than their place in Unicode.
+const WIDE: [(char, char); 4] = [('"', '\u{201D}'), ('\'', '\u{2019}'), ('`', '\u{2018}'), ('\\', '\u{FFE5}')];
+
+/// A letter with a sound mark as the plain letter and the mark (ガ is カ and ゛).
+fn sound(c: char) -> Option<(char, char)> {
+    let u = c as u32;
+    let (down, mark) = match u {
+        0x30F4 => return Some(('ウ', '゛')),
+        // ガ to ヂ every second letter; after the small ッ also ヅ, デ, ド.
+        0x30AC..=0x30C2 if u % 2 == 0 => (1, '゛'),
+        0x30C5 | 0x30C7 | 0x30C9 => (1, '゛'),
+        0x30D0..=0x30DD if (u - 0x30D0) % 3 == 0 => (1, '゛'),
+        0x30D0..=0x30DD if (u - 0x30D0) % 3 == 1 => (2, '゜'),
+        _ => return None,
+    };
+    Some((char::from_u32(u - down)?, mark))
 }
 
-fn full_width(c: char) -> char {
-    match c as u32 {
-        0x21..=0x7E => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
-        0x20 => '\u{3000}',
-        _ => c,
+fn half_kana(c: char) -> Option<char> {
+    KANA.chars().position(|k| k == c).and_then(|i| char::from_u32(0xFF61 + i as u32))
+}
+
+/// ASC: full-width letters and katakana as half-width ones.
+fn half_text(t: &str) -> String {
+    let mut out = String::new();
+    for c in t.chars() {
+        if let Some((n, _)) = WIDE.iter().find(|w| w.1 == c) {
+            out.push(*n);
+        } else if let Some(k) = half_kana(c) {
+            out.push(k);
+        } else if let Some((base, mark)) = sound(c).and_then(|(b, m)| Some((half_kana(b)?, half_kana(m)?))) {
+            out.extend([base, mark]);
+        } else {
+            out.push(match c as u32 {
+                0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+                0x3000 => ' ',
+                _ => c,
+            });
+        }
     }
+    out
+}
+
+/// DBCS (JIS): half-width letters and katakana as full-width ones; a sound mark joins its letter.
+fn full_text(t: &str) -> String {
+    let mut out: String = String::new();
+    for c in t.chars() {
+        let u = c as u32;
+        if let Some((_, w)) = WIDE.iter().find(|w| w.0 == c) {
+            out.push(*w);
+        } else if (0xFF61..=0xFF9F).contains(&u) {
+            let k = KANA.chars().nth((u - 0xFF61) as usize).unwrap_or(c);
+            let joined = out.chars().last().filter(|_| matches!(k, '゛' | '゜')).and_then(|l| {
+                [1, 2].iter().filter_map(|d| char::from_u32(l as u32 + d)).chain(['ヴ']).find(|j| sound(*j) == Some((l, k)))
+            });
+            if let Some(j) = joined {
+                out.pop();
+                out.push(j);
+            } else {
+                out.push(k);
+            }
+        } else {
+            out.push(match u {
+                0x21..=0x7E => char::from_u32(u + 0xFEE0).unwrap_or(c),
+                0x20 => '\u{3000}',
+                _ => c,
+            });
+        }
+    }
+    out
 }
 
 /// PHONETIC: no phonetic guides are kept, so it gives the text of the cells (joined for a range; numbers are left out).

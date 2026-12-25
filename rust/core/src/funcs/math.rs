@@ -27,7 +27,7 @@ pub(crate) const ELEMENTWISE: &[&str] = names![
     "SECH", "SIN", "SINH", "TAN", "TANH", "DEGREES", "RADIANS", "SQRTPI", "EVEN", "ODD", "FACT", "FACTDOUBLE", "COMBIN", "COMBINA",
     "PERMUT", "PERMUTATIONA", "MROUND", "QUOTIENT", "CEILING.MATH", "CEILING.PRECISE", "ISO.CEILING", "FLOOR.MATH", "FLOOR.PRECISE", "RANDBETWEEN",
     "ROMAN", "ARABIC", "BASE", "DECIMAL", "BIN2DEC", "BIN2HEX", "BIN2OCT", "DEC2BIN", "DEC2HEX", "DEC2OCT", "HEX2BIN", "HEX2DEC",
-    "HEX2OCT", "OCT2BIN", "OCT2DEC", "OCT2HEX", "BITAND", "BITOR", "BITXOR", "BITLSHIFT", "BITRSHIFT", "DELTA", "GESTEP", "ERF",
+    "HEX2OCT", "OCT2BIN", "OCT2DEC", "OCT2HEX", "BITAND", "BITOR", "BITXOR", "BITLSHIFT", "BITRSHIFT", "DELTA", "GESTEP", "ERF", "ROUNDSIG",
     "ERF.PRECISE", "ERFC", "ERFC.PRECISE", "CONVERT", "COMPLEX", "IMABS", "IMAGINARY", "IMREAL", "IMARGUMENT", "IMCONJUGATE",
     "IMSUB", "IMDIV", "IMPOWER", "IMSQRT", "IMEXP", "IMLN", "IMLOG10", "IMLOG2", "IMSIN", "IMCOS", "IMTAN", "IMSINH", "IMCOSH",
     "IMSEC", "IMSECH", "IMCSC", "IMCSCH", "IMCOT", "BESSELI", "BESSELJ", "BESSELK", "BESSELY",
@@ -89,6 +89,7 @@ pub(crate) const HELP: &[(&str, &str, &str)] = &[
     ("BASE", "BASE(number, radix, [min_length])", "A number as text in another base."),
     ("DECIMAL", "DECIMAL(text, radix)", "Text in a given base as a decimal number."),
     ("ROUND", "ROUND(number, num_digits)", "Rounds a number to a number of digits."),
+    ("ROUNDSIG", "ROUNDSIG(number, num_digits)", "Rounds a number to a number of significant digits."),
     ("ROUNDUP", "ROUNDUP(number, num_digits)", "Rounds a number away from zero."),
     ("ROUNDDOWN", "ROUNDDOWN(number, num_digits)", "Rounds a number toward zero."),
     ("TRUNC", "TRUNC(number, [num_digits])", "Cuts a number to a number of digits."),
@@ -697,11 +698,20 @@ fn math(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
             }
             fin(r)
         })(),
-        "RAND" => (|| {
+        "ROUNDSIG" => (|| {
+            count(args, 2, 2)?;
+            let (x, d) = (num(args, 0)?, num(args, 1)?.floor());
+            if d < 1.0 {
+                return err("#VALUE!");
+            }
+            // The digits as text give the nearest number with that many digits.
+            fin(if d > 16.0 { x } else { format!("{x:.*e}", d as usize - 1).parse().unwrap_or(x) })
+        })(),
+        "RAND" | "RAND.NV" => (|| {
             count(args, 0, 0)?;
             Ok(Val::Num(random()))
         })(),
-        "RANDBETWEEN" => (|| {
+        "RANDBETWEEN" | "RANDBETWEEN.NV" => (|| {
             count(args, 2, 2)?;
             let (lo, hi) = (num(args, 0)?.ceil(), num(args, 1)?.floor());
             if lo > hi {

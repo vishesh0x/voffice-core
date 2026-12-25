@@ -3,7 +3,7 @@
 use crate::numfmt;
 use crate::refs::parse_ref;
 use crate::sheet::Sheet;
-use crate::value::{parse_number, Value};
+use crate::value::Value;
 use std::cell::Cell;
 use std::cmp::Ordering;
 
@@ -248,6 +248,13 @@ fn err<T>(code: &str) -> R<T> {
 }
 
 /// x^y as spreadsheets give it: 0 to a negative power is #DIV/0!; no real result or too large a number is #NUM! (never NaN or inf).
+/// Whether two numbers are the same in the about 14 digits that calculations keep: 0.1 + 0.2 is 0.3. Whole numbers are
+/// exact.
+pub(crate) fn same_number(a: f64, b: f64) -> bool {
+    let d = (a - b).abs();
+    a == b || (d < a.abs().min(b.abs()) * (0.5f64).powi(48) && !(a.fract() == 0.0 && b.fract() == 0.0 && a.abs() < 9e15))
+}
+
 pub(crate) fn power(x: f64, y: f64) -> R<f64> {
     if x == 0.0 && y < 0.0 {
         return err("#DIV/0!");
@@ -429,8 +436,9 @@ impl<'a> Parser<'a> {
         match v {
             Val::Num(n) => Ok(*n),
             Val::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-            // Text that is a number counts as that number; other text, "" included, is #VALUE! as in Excel. Same as Kotlin.
-            Val::Text(t) => parse_number(t).ok_or_else(|| "#VALUE!".to_string()),
+            // Text that is a number, also "50%", "$1,200" or a date, counts as that number; other text, "" included, is #VALUE!
+            // as in Excel.
+            Val::Text(t) => crate::funcs::text::text_to_number(t).ok_or_else(|| "#VALUE!".to_string()),
             Val::Err(c) => Err(c.clone()),
             Val::Grid(g) if g.rows == 1 && g.cols == 1 => Self::num(&g.get(0, 0)),
             Val::Grid(_) | Val::Lambda(_) => err("#VALUE!"),
@@ -477,6 +485,7 @@ impl<'a> Parser<'a> {
         let (ra, rb) = (rank(a)?, rank(b)?);
         let c = match (a, b) {
             _ if ra != rb => ra.cmp(&rb),
+            (Val::Num(x), Val::Num(y)) if same_number(*x, *y) => Ordering::Equal,
             (Val::Num(x), Val::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
             (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
             // ASCII text needs no lower-case copies (the same order as to_lowercase gives).
@@ -533,7 +542,9 @@ impl<'a> Parser<'a> {
             let r = self.mul()?;
             l = lift2(&l, &r, &|a, b| {
                 let (a, b) = (Self::num(a)?, Self::num(b)?);
-                Ok(Val::Num(if op == "+" { a + b } else { a - b }))
+                let b = if op == "+" { b } else { -b };
+                // 1.1 - 1 - 0.1 is 0, not the rounding rest.
+                Ok(Val::Num(if a != 0.0 && same_number(a, -b) { 0.0 } else { a + b }))
             })?;
         }
     }
