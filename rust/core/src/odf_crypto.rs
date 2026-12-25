@@ -8,8 +8,9 @@
 //! wrong password is known at once.
 //!
 //! [`decrypt`] gives back the plain package, which the normal readers then open. [`encrypt`] does the reverse for a
-//! save. The older Blowfish form (ODF 1.1) and the wholesome AES-GCM/Argon2id form of LibreOffice 24.8 and later
-//! (one `encrypted-package` file) are not opened yet: they get a message that says so.
+//! save, in the per-file form. The wholesome form of LibreOffice 24.8 and later (one `encrypted-package` entry
+//! holding the whole inner package, AES-256-GCM, Argon2id) is opened too; a save still writes the per-file form,
+//! which every LibreOffice reads. The older Blowfish form (ODF 1.1) is not opened yet.
 
 use crate::office_crypto::{PASSWORD_NEEDED, UNSUPPORTED, WRONG_PASSWORD};
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
@@ -206,6 +207,10 @@ struct Enc {
     iterations: u32,
     key_len: usize,
     start_sha256: bool,
+    /// AES-GCM with Argon2id (wholesome, or per-entry in newer files) instead of AES-CBC with PBKDF2.
+    gcm: bool,
+    /// Argon2id (time, memory KiB, lanes); zero for PBKDF2.
+    argon: (u32, u32, u32),
 }
 
 fn encryption_of(manifest: &crate::xml::Node) -> Result<Vec<Enc>, String> {
@@ -216,23 +221,29 @@ fn encryption_of(manifest: &crate::xml::Node) -> Result<Vec<Enc>, String> {
         let path = entry.attr_local("full-path").unwrap_or_default().to_string();
         let alg = data.all_local("algorithm").into_iter().next();
         let alg_name = alg.and_then(|a| a.attr_local("algorithm-name")).unwrap_or_default().to_ascii_lowercase();
-        let key_len = if alg_name.ends_with("aes256-cbc") {
+        let gcm = alg_name.ends_with("aes256-gcm");
+        let key_len = if alg_name.ends_with("aes256-cbc") || gcm {
             32
         } else if alg_name.ends_with("aes192-cbc") {
             24
         } else if alg_name.ends_with("aes128-cbc") {
             16
         } else {
-            // Blowfish (ODF 1.1), AES-GCM wholesome encryption, PGP: not opened yet.
+            // Blowfish (ODF 1.1), PGP: not opened yet.
             return Err(UNSUPPORTED.into());
         };
         let kd = data.all_local("key-derivation").into_iter().next();
-        let kd_name = kd.and_then(|k| k.attr_local("key-derivation-name")).unwrap_or_default();
-        if !kd_name.eq_ignore_ascii_case("PBKDF2") {
-            return Err(UNSUPPORTED.into());
-        }
-        let iterations: u32 = kd.and_then(|k| k.attr_local("iteration-count")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-        if iterations == 0 || iterations > MAX_ITERATIONS {
+        let kd_name = kd.and_then(|k| k.attr_local("key-derivation-name")).unwrap_or_default().to_ascii_lowercase();
+        let num = |k: &str| kd.and_then(|n| n.attr_local(k)).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+        // LibreOffice writes loext:argon2-*; ODF 1.5 standardises manifest:argon2-*. attr_local matches either.
+        let argon = (num("argon2-iterations"), num("argon2-memory"), num("argon2-lanes"));
+        let iterations: u32 = num("iteration-count");
+        if gcm {
+            // Caps before any derivation: a hostile file must not ask for gigabytes or minutes.
+            if !kd_name.contains("argon2id") || argon.0 == 0 || argon.0 > 10 || argon.1 < 8 || argon.1 > 262_144 || argon.2 == 0 || argon.2 > 16 {
+                return Err(UNSUPPORTED.into());
+            }
+        } else if kd_name != "pbkdf2" || iterations == 0 || iterations > MAX_ITERATIONS {
             return Err(UNSUPPORTED.into());
         }
         let start = data.all_local("start-key-generation").into_iter().next();
@@ -248,9 +259,34 @@ fn encryption_of(manifest: &crate::xml::Node) -> Result<Vec<Enc>, String> {
             iterations,
             key_len,
             start_sha256: start_name.contains("sha256"),
+            gcm,
+            argon,
         });
     }
     Ok(out)
+}
+
+fn argon2id_key(start: &[u8], salt: &[u8], (t, m, lanes): (u32, u32, u32), len: usize) -> Option<Vec<u8>> {
+    if salt.len() < 4 || salt.len() > 64 {
+        return None;
+    }
+    let params = argon2::Params::new(m, t, lanes, Some(len)).ok()?;
+    let mut out = vec![0u8; len];
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params).hash_password_into(start, salt, &mut out).ok()?;
+    Some(out)
+}
+
+fn aes_gcm_decrypt(key: &[u8], nonce: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    if nonce.len() != 12 || data.len() < 16 {
+        return None;
+    }
+    aes_gcm::Aes256Gcm::new_from_slice(key).ok()?.decrypt(aes_gcm::Nonce::from_slice(nonce), data).ok()
+}
+
+fn aes_gcm_encrypt(key: &[u8], nonce: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    aes_gcm::Aes256Gcm::new_from_slice(key).ok()?.encrypt(aes_gcm::Nonce::from_slice(nonce), data).ok()
 }
 
 fn checksum_ok(enc: &Enc, deflated: &[u8]) -> bool {
@@ -274,21 +310,36 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
         return Err("Not a protected OpenDocument file".into());
     }
     // One derived key per (salt, rounds, length, start hash): LibreOffice uses one salt for the whole package.
-    type KeyId = (Vec<u8>, u32, usize, bool);
+    type KeyId = (Vec<u8>, u32, usize, bool, bool, (u32, u32, u32));
     let mut keys: Vec<(KeyId, Vec<u8>)> = Vec::new();
     for enc in &encs {
-        let id = (enc.salt.clone(), enc.iterations, enc.key_len, enc.start_sha256);
+        let id = (enc.salt.clone(), enc.iterations, enc.key_len, enc.start_sha256, enc.gcm, enc.argon);
         if !keys.iter().any(|(k, _)| *k == id) {
             let start: Vec<u8> = if enc.start_sha256 { Sha256::digest(password.as_bytes()).to_vec() } else { Sha1::digest(password.as_bytes()).to_vec() };
-            let key = pbkdf2(&start, &enc.salt, enc.iterations, enc.key_len);
+            let key = if enc.gcm {
+                argon2id_key(&start, &enc.salt, enc.argon, enc.key_len).ok_or_else(|| UNSUPPORTED.to_string())?
+            } else {
+                pbkdf2(&start, &enc.salt, enc.iterations, enc.key_len)
+            };
             keys.push((id, key));
         }
     }
-    let key_of = |enc: &Enc| keys.iter().find(|(k, _)| k.0 == enc.salt && k.1 == enc.iterations && k.2 == enc.key_len && k.3 == enc.start_sha256).map(|(_, v)| v.clone()).unwrap_or_default();
+    let key_of = |enc: &Enc| keys.iter().find(|(k, _)| k.0 == enc.salt && k.1 == enc.iterations && k.2 == enc.key_len && k.3 == enc.start_sha256 && k.4 == enc.gcm && k.5 == enc.argon).map(|(_, v)| v.clone()).unwrap_or_default();
     let damaged = || "This protected file is damaged".to_string();
     for enc in &encs {
         let Some(slot) = es.iter_mut().find(|(n, _)| *n == enc.path) else { return Err(damaged()) };
         let cipher = std::mem::take(&mut slot.1);
+        if enc.gcm {
+            // Authenticated: a wrong password fails the tag. Plaintext is the deflated entry, as with CBC.
+            let deflated = aes_gcm_decrypt(&key_of(enc), &enc.iv, &cipher).ok_or_else(|| WRONG_PASSWORD.to_string())?;
+            let plain = inflate(&deflated, enc.size).ok_or_else(damaged)?;
+            if enc.path == "encrypted-package" {
+                // Wholesome: the entry is the whole inner package.
+                return Ok(plain);
+            }
+            slot.1 = plain;
+            continue;
+        }
         let mut deflated = aes_cbc_decrypt(&key_of(enc), &enc.iv, &cipher).ok_or_else(damaged)?;
         // Padding is random bytes with the count in the last byte (W3C XML Encryption), as LibreOffice writes.
         let pad = deflated.last().copied().unwrap_or(0) as usize;
@@ -408,6 +459,48 @@ pub fn encrypt(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> 
     Ok(package(&out, &|n| encrypted.iter().any(|e| e == n)))
 }
 
+
+/// `package_bytes` protected in the wholesome form LibreOffice 24.8+ writes: one `encrypted-package` entry,
+/// AES-256-GCM, Argon2id (t=3, m=64 MiB, lanes=4). Not used for saves yet; it exists so the read path is tested
+/// against the real shape, and so a later save-format choice needs no new crypto.
+pub fn encrypt_wholesome(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
+    encrypt_wholesome_params(package_bytes, password, (3, 65_536, 4))
+}
+
+fn encrypt_wholesome_params(package_bytes: &[u8], password: &str, argon: (u32, u32, u32)) -> Result<Vec<u8>, String> {
+    if password.is_empty() {
+        return Err(PASSWORD_NEEDED.into());
+    }
+    let es = entries(package_bytes)?;
+    let manifest = manifest_of(&es).ok_or_else(|| "Not an OpenDocument file".to_string())?;
+    if !encryption_of(&manifest)?.is_empty() {
+        return Err("This file is already protected with a password".into());
+    }
+    let media = manifest.all_local("file-entry").iter().find(|e| e.attr_local("full-path") == Some("/")).and_then(|e| e.attr_local("media-type")).unwrap_or_default().to_string();
+    let mimetype = es.iter().find(|(n, _)| n == "mimetype").map(|(_, d)| d.clone()).unwrap_or_default();
+    let (salt, nonce) = (random(16)?, random(12)?);
+    let start = Sha256::digest(password.as_bytes());
+    let key = argon2id_key(&start, &salt, argon, 32).ok_or_else(|| "The file could not be protected".to_string())?;
+    let cipher = aes_gcm_encrypt(&key, &nonce, &deflate(package_bytes)).ok_or_else(|| "The file could not be protected".to_string())?;
+    let b64 = crate::docs::html::base64_encode;
+    let manifest_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" manifest:version=\"1.4\">\
+         <manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"{}\"/>\
+         <manifest:file-entry manifest:full-path=\"encrypted-package\" manifest:size=\"{}\" manifest:media-type=\"\">\
+         <manifest:encryption-data><manifest:algorithm manifest:algorithm-name=\"http://www.w3.org/2009/xmlenc11#aes256-gcm\" manifest:initialisation-vector=\"{}\"/>\
+         <manifest:start-key-generation manifest:start-key-generation-name=\"{START_SHA256}\" manifest:key-size=\"32\"/>\
+         <manifest:key-derivation manifest:key-derivation-name=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.5#argon2id\" manifest:key-size=\"32\" manifest:salt=\"{}\" loext:argon2-iterations=\"{}\" loext:argon2-memory=\"{}\" loext:argon2-lanes=\"{}\"/>\
+         </manifest:encryption-data></manifest:file-entry></manifest:manifest>",
+        crate::xml::esc(&media), package_bytes.len(), b64(&nonce), b64(&salt), argon.0, argon.1, argon.2
+    );
+    let out = vec![
+        ("mimetype".to_string(), mimetype),
+        ("encrypted-package".to_string(), cipher),
+        ("META-INF/manifest.xml".to_string(), manifest_xml.into_bytes()),
+    ];
+    Ok(package(&out, &|n| n == "encrypted-package"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,6 +559,35 @@ mod tests {
         let opened = decrypt(&locked, "test1234").expect("decrypt");
         let doc = crate::doc::odt::read(&opened, false).expect("the decrypted package reads");
         assert!(!doc.paras.is_empty());
+    }
+
+    #[test]
+    fn wholesome_aes_gcm_argon2id_opens() {
+        // Small Argon2 cost for the test; the shape is LibreOffice 24.8's.
+        let plain = fixture("report.odt");
+        let locked = encrypt_wholesome_params(&plain, PW, (1, 1024, 1)).expect("encrypt wholesome");
+        assert!(is_encrypted(&locked));
+        assert_eq!(decrypt(&locked, "wrong").unwrap_err(), WRONG_PASSWORD);
+        assert_eq!(decrypt(&locked, "").unwrap_err(), PASSWORD_NEEDED);
+        let opened = decrypt(&locked, PW).expect("decrypt wholesome");
+        assert_eq!(opened, plain, "inner package returns byte for byte");
+        // The file layer opens it too.
+        let (content, origin) = crate::file::open_bytes("report.odt", locked, Some(PW)).expect("open wholesome");
+        assert_eq!(content.family(), crate::file::Family::Word);
+        assert_eq!(origin.password.as_deref(), Some(PW));
+    }
+
+    #[test]
+    fn hostile_argon2_parameters_are_refused() {
+        let locked = encrypt_wholesome_params(&fixture("report.odt"), PW, (1, 1024, 1)).expect("encrypt");
+        // Rewrite the manifest memory cost to 4 GiB: must refuse, not allocate.
+        let mut es = entries(&locked).expect("entries");
+        for (n, d) in &mut es {
+            if n == "META-INF/manifest.xml" {
+                *d = String::from_utf8_lossy(d).replace("argon2-memory=\"1024\"", "argon2-memory=\"4194304\"").into_bytes();
+            }
+        }
+        assert_eq!(decrypt(&package(&es, &|_| true), PW).unwrap_err(), UNSUPPORTED);
     }
 
     #[test]

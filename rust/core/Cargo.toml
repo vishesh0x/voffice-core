@@ -31,6 +31,9 @@ chardetng = "1"
 unicode-segmentation = "1"
 # Raw deflate/inflate for ODF package encryption (odf_crypto.rs); already in the tree through zip.
 miniz_oxide = "0.9"
+# Wholesome ODF encryption (LibreOffice 24.8+): Argon2id key derivation and AES-256-GCM.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 
 [dev-dependencies]
 # Only for tests/pdf_sign.rs: an independent DER decoder checks the hand-written DER writer of pdf_sign.rs.
