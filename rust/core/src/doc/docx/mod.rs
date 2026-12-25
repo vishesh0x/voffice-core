@@ -65,6 +65,12 @@ fn rest(n: Option<&Node>, known: &[&str]) -> Option<std::sync::Arc<str>> {
     (!xml.is_empty()).then(|| xml.into())
 }
 
+/// Settings that were kept, without some of them.
+pub(crate) fn without(xml: &str, names: &[&str]) -> Option<std::sync::Arc<str>> {
+    let n = xml::parse(format!("<x xmlns:w=\"w\">{xml}</x>").as_bytes()).ok()?;
+    rest(Some(&n), names)
+}
+
 /// Puts settings in the order that Word wants, which is that of `order`.
 fn in_order(xml: String, order: &[&str]) -> String {
     let Ok(mut n) = xml::parse(format!("<x xmlns:w=\"w\" xmlns:r=\"r\">{xml}</x>").as_bytes()) else { return xml };

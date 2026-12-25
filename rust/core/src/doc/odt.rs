@@ -2169,7 +2169,21 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                 .and_then(|name| masters.iter().find(|m| m.attr("style:name") == Some(name.as_str())).copied())
         })
         .collect();
-    let section_props: Vec<SectionProps> = section_masters.iter().map(|mp| SectionProps { header: hf_of(*mp, "style:header"), footer: hf_of(*mp, "style:footer") }).collect();
+    let section_props: Vec<SectionProps> = section_masters
+        .iter()
+        .map(|mp| {
+            let has = |tag: &str| mp.and_then(|m| m.child(tag)).is_some_and(|h| h.attr("style:display") != Some("false"));
+            let heads = mp.map(|_| {
+                let left = |tag: &str, all: &str| if has(tag) { hf_of(*mp, tag) } else { hf_of(*mp, all) };
+                std::sync::Arc::new(super::SectionHeads {
+                    first_page: has("style:header-first") || has("style:footer-first"),
+                    first: [hf_of(*mp, "style:header-first"), hf_of(*mp, "style:footer-first")],
+                    even: [left("style:header-left", "style:header"), left("style:footer-left", "style:footer")],
+                })
+            });
+            SectionProps { header: hf_of(*mp, "style:header"), footer: hf_of(*mp, "style:footer"), heads }
+        })
+        .collect();
     let first_master = reader.para_master.get(&0).cloned();
     // A paragraph that names a page style starts a new page, also where the page stays the same.
     for i in std::mem::take(&mut reader.master_breaks) {
@@ -2226,7 +2240,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     // syncSections, before the header/footer are set (as in Kotlin, so padded sections stay blank).
     let n_breaks = doc.paras.iter().filter(|p| p.section_break).count();
     while doc.sections.len() < n_breaks {
-        doc.sections.push(SectionProps { header: doc.header.clone(), footer: doc.footer.clone() });
+        doc.sections.push(SectionProps { header: doc.header.clone(), footer: doc.footer.clone(), heads: None });
     }
     doc.sections.truncate(n_breaks);
     doc.tracked_changes = tracked_changes;
@@ -2269,6 +2283,11 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         let m = section_masters.get(k).copied().flatten();
         wanted.push((m, "style:header", false, 0, k + 1, &s.header));
         wanted.push((m, "style:footer", true, 0, k + 1, &s.footer));
+        if let Some(h) = &s.heads {
+            for (tag, footer, kind, text) in [("style:header-first", false, 1, &h.first[0]), ("style:footer-first", true, 1, &h.first[1]), ("style:header-left", false, 2, &h.even[0]), ("style:footer-left", true, 2, &h.even[1])] {
+                wanted.push((m, tag, footer, kind, k + 1, text));
+            }
+        }
     }
     let own_styles: Vec<&Node> = [faces, masters_node, named, auto].into_iter().flatten().collect();
     let mut hf = Reader::new(&z, &own_styles, auto, relative_tabs);
@@ -2276,7 +2295,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let mut bodies = Vec::new();
     for (m, tag, footer, kind, section, text) in wanted {
         let Some(h) = m.and_then(|m| m.child(tag)).filter(|h| h.attr("style:display") != Some("false")) else { continue };
-        if kind == 1 && !doc.first_page || kind == 2 && !doc.even_odd {
+        if kind == 1 && section == 0 && !doc.first_page || kind == 2 && !doc.even_odd {
             continue;
         }
         hf.page_now = Some(m.and_then(|m| m.attr("style:name")).and_then(|n| hf.looks.masters.get(n)).unwrap_or(&hf.looks.page).clone());
@@ -3173,6 +3192,15 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         if section == 0 && m.first_page {
             parts.push((format!("{name}-first"), 1, if footer { &m.first_footer } else { &m.first_header }));
         }
+        if let Some(h) = section.checked_sub(1).and_then(|k| m.sections.get(k)).and_then(|s| s.heads.as_deref()) {
+            let f = usize::from(footer);
+            if m.even_odd && h.even[f] != text {
+                parts.push((format!("{name}-left"), 2, &h.even[f]));
+            }
+            if h.first_page {
+                parts.push((format!("{name}-first"), 1, &h.first[f]));
+            }
+        }
         if parts.iter().all(|(_, kind, text)| kt::blank(text) && body_of(footer, *kind, section, text).is_none()) {
             return String::new();
         }
@@ -3948,7 +3976,7 @@ mod tests {
         doc.first_header = "First head".into();
         doc.first_footer = "First foot".into();
         doc.footnotes = vec!["The footnote.".into()];
-        doc.sections = vec![SectionProps { header: "Section two head".into(), footer: "Section two foot".into() }];
+        doc.sections = vec![SectionProps { header: "Section two head".into(), footer: "Section two foot".into(), heads: None }];
         doc.bookmarks = vec![Bookmark { name: "Figure_1".into(), para: Some(13) }];
         doc.comments = vec![Comment {
             author: "Me".into(),

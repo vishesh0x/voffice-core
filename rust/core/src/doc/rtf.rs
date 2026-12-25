@@ -271,13 +271,14 @@ mod tests {
         let mut d = Doc::new(vec![end, table, last], Looks::default_looks());
         d.looks.page = page(595.0, 842.0, 60.0);
         d.header = "top".into();
-        d.sections = vec![crate::doc::SectionProps { header: "two".into(), footer: "low".into() }, Default::default()];
+        d.sections = vec![crate::doc::SectionProps { header: "two".into(), footer: "low".into(), heads: None }, Default::default()];
         let (pages, parts) = (d.section_pages(), d.sections.clone());
         for _ in 0..3 {
             d = read(&write(&d)).unwrap();
             assert_eq!(d.paras.len(), 3);
             assert_eq!(d.section_pages(), pages);
-            assert_eq!((d.header.as_str(), &d.sections), ("top", &parts));
+            let texts = |l: &[crate::doc::SectionProps]| l.iter().map(|s| (s.header.clone(), s.footer.clone())).collect::<Vec<_>>();
+            assert_eq!((d.header.as_str(), texts(&d.sections)), ("top", texts(&parts)));
             let p = &d.paras[0];
             assert_eq!((p.before, p.after, p.line, p.indent, p.first_line), (Some(12.0), Some(0.0), Some(1.5), 36.0, -18.0));
             assert!(d.paras[2].page_break && d.paras[2].text() == "last");

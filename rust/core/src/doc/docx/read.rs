@@ -2,7 +2,7 @@
 use super::*;
 use crate::doc::geo::{self, Geo, HfBody, TablePlace};
 use crate::doc::object::{self, Held, Object};
-use crate::doc::{Code, More};
+use crate::doc::{Code, More, SectionHeads};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ reading
@@ -409,10 +409,6 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         };
         hf_text(&z, &rels, r)
     };
-    let part_of = |tag: &str, ty: &str| -> Option<String> {
-        let r = body.all("w:sectPr").iter().find_map(|s| s.kids(tag).find(|r| r.attr("w:type") == Some(ty)))?;
-        Some(hf_text(&z, &rels, r))
-    };
     doc.header = part("w:headerReference");
     doc.footer = part("w:footerReference");
     // The logo and the line of the default header and footer.
@@ -428,71 +424,61 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     doc.footer_art = art("w:footerReference", false);
     // The complete headers and footers: their paragraphs, tables, pictures and tab stops.
     let sects: Vec<&Node> = section_src.iter().copied().chain(sect).collect();
-    for (k, s) in sects.iter().enumerate() {
-        for footer in [false, true] {
-            for (kind, ty) in [(0u8, "default"), (1, "first"), (2, "even")] {
-                let tag = if footer { "w:footerReference" } else { "w:headerReference" };
-                let Some(r) = s.kids(tag).find(|r| r.attr("w:type").unwrap_or("default") == ty) else { continue };
-                let text = hf_text(&z, &rels, r);
-                let width = page_of_section(Some(s)).text_width() * EMU_PER_PT;
-                if let Some(paras) = hf_paras(&z, &rels, &looks, r, width) {
-                    if !doc.hf_bodies.iter().any(|b| b.footer == footer && b.kind == kind && b.text == text && b.paras == paras) {
-                        let mut boxes = false;
-                        each_para(&paras, &mut |p| boxes |= p.objects.iter().any(|h| h.object.xml.contains("<w:txbxContent")));
-                        doc.hf_bodies.push(HfBody { footer, kind, section: k, text, paras, boxes });
-                    }
-                }
-            }
-        }
-    }
-    // Earlier sections: each ending sectPr carries its own header/footer; the model's header/footer are
-    // section 0's when there are section breaks, and sections[i] is section i+1's.
-    if !section_src.is_empty() {
-        let part_in = |s: &Node, tag: &str| -> String {
-            let refs: Vec<&Node> = s.kids(tag).collect();
-            match refs.iter().find(|r| r.attr("w:type") == Some("default")).or_else(|| refs.first()) {
-                Some(r) => hf_text(&z, &rels, r),
-                None => String::new(),
-            }
-        };
-        let mut heads: Vec<(String, String)> = section_src.iter().map(|s| (part_in(s, "w:headerReference"), part_in(s, "w:footerReference"))).collect();
-        heads.push((part("w:headerReference"), part("w:footerReference")));
-        // A section that names no header goes on with that of the section before it.
-        let given = |s: &Node, tag: &str| s.kids(tag).next().is_some();
-        for k in 1..heads.len() {
-            let Some(s) = sects.get(k) else { break };
-            if !given(s, "w:headerReference") {
-                heads[k].0 = heads[k - 1].0.clone();
-            }
-            if !given(s, "w:footerReference") {
-                heads[k].1 = heads[k - 1].1.clone();
-            }
-        }
-        doc.header = heads[0].0.clone();
-        doc.footer = heads[0].1.clone();
-        for h in heads.iter().skip(1) {
-            doc.sections.push(SectionProps { header: h.0.clone(), footer: h.1.clone() });
-        }
-    }
-    doc.looks.page.color = page_color(&z, &document);
-    doc.theme = source.theme();
-    doc.first_page = body.all("w:sectPr").iter().any(|s| {
-        s.child("w:titlePg").is_some_and(|t| matches!(t.attr("w:val"), None | Some("1") | Some("true") | Some("on")))
-    });
-    if doc.first_page {
-        doc.first_header = part_of("w:headerReference", "first").unwrap_or_default();
-        doc.first_footer = part_of("w:footerReference", "first").unwrap_or_default();
-    }
-    // Different odd and even pages: settings.xml turns it on, and the even pages' parts are the w:type="even" ones.
+    // Different odd and even pages: settings.xml turns it on.
     doc.even_odd = z
         .get("word/settings.xml")
         .and_then(|b| parse_part(b).ok())
         .and_then(|st| st.child("w:evenAndOddHeaders").map(|e| !matches!(e.attr("w:val"), Some("0") | Some("false") | Some("off"))))
         .unwrap_or(false);
-    if doc.even_odd {
-        doc.even_header = part_of("w:headerReference", "even").unwrap_or_default();
-        doc.even_footer = part_of("w:footerReference", "even").unwrap_or_default();
+    let titled = |s: &Node| s.child("w:titlePg").is_some_and(|t| matches!(t.attr("w:val"), None | Some("1") | Some("true") | Some("on")));
+    // The part of each section, for header and footer and each kind. A section that names none goes on with that of the section
+    // before it.
+    let mut refs: Vec<[[Option<&Node>; 3]; 2]> = Vec::new();
+    for s in &sects {
+        let mut now = refs.last().copied().unwrap_or_default();
+        for (f, tag) in ["w:headerReference", "w:footerReference"].into_iter().enumerate() {
+            for (kind, ty) in ["default", "first", "even"].into_iter().enumerate() {
+                now[f][kind] = s.kids(tag).find(|r| r.attr("w:type").unwrap_or("default") == ty).or(now[f][kind]);
+            }
+        }
+        refs.push(now);
     }
+    let shows_kind = |k: usize, kind: usize, even: bool| kind == 0 || kind == 1 && sects.get(k).is_some_and(|s| titled(s)) || kind == 2 && even;
+    let text_at = |k: usize, f: usize, kind: usize| refs.get(k).and_then(|r| r[f][kind]).map_or(String::new(), |r| hf_text(&z, &rels, r));
+    for (k, s) in sects.iter().enumerate() {
+        let width = page_of_section(Some(s)).text_width() * EMU_PER_PT;
+        for f in 0..2 {
+            for kind in 0..3 {
+                let Some(r) = refs[k][f][kind].filter(|_| shows_kind(k, kind, doc.even_odd)) else { continue };
+                let text = hf_text(&z, &rels, r);
+                let Some(paras) = hf_paras(&z, &rels, &looks, r, width) else { continue };
+                // The same header in many sections is held once. One without text is found only by its section.
+                if trim(&text).is_empty() || !doc.hf_bodies.iter().any(|b| b.footer == (f == 1) && b.kind == kind as u8 && b.text == text && b.paras == paras) {
+                    let mut boxes = false;
+                    each_para(&paras, &mut |p| boxes |= p.objects.iter().any(|h| h.object.xml.contains("<w:txbxContent")));
+                    doc.hf_bodies.push(HfBody { footer: f == 1, kind: kind as u8, section: k, text, paras, boxes });
+                }
+            }
+        }
+    }
+    // The header and footer of the model are those of section 0 when there are section breaks, and sections[i] has those of
+    // section i+1.
+    if !section_src.is_empty() {
+        (doc.header, doc.footer) = (text_at(0, 0, 0), text_at(0, 1, 0));
+        for k in 1..sects.len() {
+            let heads = SectionHeads { first_page: titled(sects[k]), first: [text_at(k, 0, 1), text_at(k, 1, 1)], even: [text_at(k, 0, 2), text_at(k, 1, 2)] };
+            doc.sections.push(SectionProps { header: text_at(k, 0, 0), footer: text_at(k, 1, 0), heads: Some(Arc::new(heads)) });
+        }
+    }
+    doc.first_page = sects.first().is_some_and(|s| titled(s));
+    if doc.first_page {
+        (doc.first_header, doc.first_footer) = (text_at(0, 0, 1), text_at(0, 1, 1));
+    }
+    if doc.even_odd {
+        (doc.even_header, doc.even_footer) = (text_at(0, 0, 2), text_at(0, 1, 2));
+    }
+    doc.looks.page.color = page_color(&z, &document);
+    doc.theme = source.theme();
     // A watermark is a WordArt shape in a header: its text is the textpath's string.
     doc.watermark = sect
         .map(|s| s.kids("w:headerReference").collect::<Vec<_>>())

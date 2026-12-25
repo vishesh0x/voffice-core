@@ -460,7 +460,10 @@ impl Reader {
             }
             "linecont" | "linerestart" => self.sec.line_restart = false,
             "lineppage" => self.sec.line_restart = true,
-            "titlepg" => self.first_page |= self.all_heads.is_empty(),
+            "titlepg" => {
+                self.first_page |= self.all_heads.is_empty();
+                self.titled.push(self.all_heads.len());
+            }
             "paperw" | "paperh" | "margl" | "margr" | "margt" | "margb" => {
                 for p in [&mut self.page, &mut self.sec] {
                     match w {

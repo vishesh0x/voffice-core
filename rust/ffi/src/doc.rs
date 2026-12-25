@@ -531,7 +531,7 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     doc.rev_author = m.rev_author;
     doc.footnotes = m.footnotes;
     doc.bookmarks = m.bookmarks.into_iter().map(|b| d::Bookmark { name: b.name, para: b.para.map(|i| i as usize) }).collect();
-    doc.sections = m.sections.into_iter().map(|s| d::SectionProps { header: s.header, footer: s.footer }).collect();
+    doc.sections = m.sections.into_iter().map(|s| d::SectionProps { header: s.header, footer: s.footer, heads: None }).collect();
     doc.header_art = art_in(m.header_art);
     doc.footer_art = art_in(m.footer_art);
     doc.fonts = m.fonts.into_iter().map(|f| d::DocFont { family: f.family, bold: f.bold, italic: f.italic, data: f.data }).collect();

@@ -1954,6 +1954,13 @@ impl WordEdit {
             }
             let here = e.section_of(i);
             e.change_para(i, Kind::Other, |p| (p.section_break, p.section_page) = (true, Some(page)));
+            // The new section starts on a page of its own and goes on with the numbers: that was said of the section before.
+            let next = (i + 1..e.doc.paras.len()).find(|k| e.doc.paras[*k].section_break);
+            let plain = |pg: &mut PageSetup| pg.more = pg.more.take().and_then(|m| crate::doc::docx::without(&m, &["type", "pgNumType"]));
+            match next {
+                Some(k) => e.change_para(k, Kind::Other, |p| p.section_page.iter_mut().for_each(|pg| plain(std::sync::Arc::make_mut(pg)))),
+                None => e.set_rest(Kind::Other, |d| plain(&mut d.looks.page)),
+            }
             e.set_rest(Kind::Other, |d| {
                 // The parts of a section that is cut in two are the same on both sides.
                 let own = here.checked_sub(1).and_then(|k| d.sections.get(k)).cloned().unwrap_or_default();

@@ -215,6 +215,19 @@ impl Writer<'_> {
                         self.head(&format!("{}{odd}", if footer { "footer" } else { "header" }), text, footer, 0, sect, !old.is_empty());
                     }
                     before = (&own.header, &own.footer);
+                    if let Some(h) = &own.heads {
+                        if h.first_page {
+                            self.put("\\titlepg");
+                        }
+                        for (f, word) in ["header", "footer"].into_iter().enumerate() {
+                            if h.first_page {
+                                self.head(&format!("{word}f"), &h.first[f], f == 1, 1, sect, true);
+                            }
+                            if m.even_odd {
+                                self.head(&format!("{word}l"), &h.even[f], f == 1, 2, sect, true);
+                            }
+                        }
+                    }
                 }
             }
             ended = p.section_break;

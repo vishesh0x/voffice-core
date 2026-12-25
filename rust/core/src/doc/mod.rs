@@ -1067,7 +1067,21 @@ pub struct HfArt {
 pub struct Bookmark { pub name: String, pub para: Option<usize> }
 
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct SectionProps { pub header: String, pub footer: String }
+pub struct SectionProps {
+    pub header: String,
+    pub footer: String,
+    /// The other headers and footers of the section in its file. None: the section goes on with those of the document.
+    pub heads: Option<std::sync::Arc<SectionHeads>>,
+}
+
+/// What a file says of the headers and footers of one section, after its default ones. Pairs hold the header and the footer.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SectionHeads {
+    /// The first page of the section has a header and footer of its own.
+    pub first_page: bool,
+    pub first: [String; 2],
+    pub even: [String; 2],
+}
 
 impl Doc {
     /// A document of these paragraphs (one empty paragraph when there are none).

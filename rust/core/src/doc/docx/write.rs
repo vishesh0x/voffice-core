@@ -1,5 +1,6 @@
 //! Writing the document model as a .docx package.
 use super::*;
+use crate::doc::hf;
 
 // ------------------------------------------------------------------ writing
 
@@ -1167,12 +1168,19 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let multi_sec = n_sec > 1;
     let art_used = |a: &HfArt| !multi_sec && (a.pic.is_some() || !a.rule.is_empty());
     // The complete header or footer of a section, where its text is still that of the file.
-    let body = |footer: bool, kind: u8, section: usize, text: &str| crate::doc::geo::hf_saved(&m.hf_bodies, footer, kind, section, text);
-    let shows = |footer: bool, i: usize| {
+    let body = |footer: bool, kind: u8, section: usize, text: &str| match hf::saved_of(m, footer, i32::from(kind), section) {
+        Some(b) if b.text == text => Some(b),
+        _ if section > 0 && m.sections.get(section - 1).is_some_and(|s| s.heads.is_some()) => None,
+        _ => crate::doc::geo::hf_saved(&m.hf_bodies, footer, kind, section, text),
+    };
+    let own_heads = |i: usize| i.checked_sub(1).and_then(|k| m.sections.get(k)).and_then(|s| s.heads.as_deref());
+    let filled = |footer: bool, i: usize| {
         let (h, f) = sec_heads.get(i).copied().unwrap_or(("", ""));
         let t = if footer { f } else { h };
         !trim(t).is_empty() || (!footer && !trim(&m.watermark).is_empty()) || body(footer, 0, i, t).is_some()
     };
+    // A section without a header says so when one before it has one, because it would go on with that.
+    let shows = |footer: bool, i: usize| filled(footer, i) || own_heads(i).is_some() && (0..i).any(|k| filled(footer, k));
     let has_header = (0..n_sec).any(|i| shows(false, i)) || !trim(&m.watermark).is_empty() || art_used(&m.header_art);
     let has_footer = (0..n_sec).any(|i| shows(true, i)) || art_used(&m.footer_art);
     let first = m.first_page;
@@ -1206,11 +1214,31 @@ pub fn write(m: &Doc) -> Vec<u8> {
             }
         )
     };
+    let titled = |i: usize| if i == 0 { first } else { own_heads(i).is_some_and(|h| h.first_page) };
     let first_refs = "<w:headerReference w:type=\"first\" r:id=\"rIdHdr1\"/><w:footerReference w:type=\"first\" r:id=\"rIdFtr1\"/>";
     // Different odd and even pages: header3 / footer3 are the even pages' (in every section), and settings.xml turns them on.
     let even = m.even_odd;
     let even_refs = if even { "<w:headerReference w:type=\"even\" r:id=\"rIdHdrE\"/><w:footerReference w:type=\"even\" r:id=\"rIdFtrE\"/>" } else { "" };
-    let sec_refs = |i: usize| -> String { format!("{}{even_refs}", sec_refs(i)) };
+    // The first and the even pages of a later section can have headers of their own: (section, footer, kind, name of the part).
+    let mut own_parts: Vec<(usize, bool, u8, String)> = Vec::new();
+    for i in 1..n_sec {
+        let Some(h) = own_heads(i) else { continue };
+        for (kind, letter, is) in [(1u8, 'F', h.first_page), (2, 'E', even)] {
+            for footer in [false, true].into_iter().filter(|_| is) {
+                own_parts.push((i, footer, kind, format!("{}S{i}{letter}", if footer { "footer" } else { "header" })));
+            }
+        }
+    }
+    let sec_refs = |i: usize| -> String {
+        let mut out = sec_refs(i);
+        if own_heads(i).is_none() {
+            out.push_str(even_refs);
+        }
+        for (_, footer, kind, name) in own_parts.iter().filter(|p| p.0 == i) {
+            out.push_str(&format!("<w:{}Reference w:type=\"{}\" r:id=\"rId_{name}\"/>", if *footer { "footer" } else { "header" }, if *kind == 1 { "first" } else { "even" }));
+        }
+        out
+    };
 
     // [Content_Types].xml
     let mut content_types = String::from(
@@ -1297,6 +1325,10 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if !comments.is_empty() {
         content_types.push_str("<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>");
     }
+    for (_, footer, _, name) in &own_parts {
+        let kind = if *footer { "footer" } else { "header" };
+        content_types.push_str(&format!("<Override PartName=\"/word/{name}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/>"));
+    }
     if multi_sec {
         for i in 0..n_sec {
             if shows(false, i) {
@@ -1371,6 +1403,10 @@ pub fn write(m: &Doc) -> Vec<u8> {
             esc(l)
         ));
     }
+    for (_, footer, _, name) in &own_parts {
+        let kind = if *footer { "footer" } else { "header" };
+        rels.push_str(&format!("<Relationship Id=\"rId_{name}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{name}.xml\"/>"));
+    }
     if multi_sec {
         for i in 0..n_sec {
             if shows(false, i) {
@@ -1414,7 +1450,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         // A section break on a block paragraph rides in its w:pPr (a table gets a following empty
         // paragraph with the sectPr, the only place Word allows it after a table).
         let block_ppr = |sec_idx: usize| -> String {
-            let sect = if p.section_break && multi_sec { format!("<w:sectPr>{}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx), false)) } else { String::new() };
+            let sect = if p.section_break && multi_sec { format!("<w:sectPr>{}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx), titled(sec_idx))) } else { String::new() };
             let inner = ppr_xml(m, p, None, false, &sect, &now);
             if inner.is_empty() {
                 String::new()
@@ -1481,7 +1517,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
             }
             sb.push_str(&table_xml(m, &nums, t, page_at(sec_idx), &cell_pics, &now));
             if p.section_break && multi_sec {
-                sb.push_str(&format!("<w:p><w:pPr><w:sectPr>{}{}</w:sectPr></w:pPr></w:p>", sec_refs(sec_idx), page_xml(page_at(sec_idx), false)));
+                sb.push_str(&format!("<w:p><w:pPr><w:sectPr>{}{}</w:sectPr></w:pPr></w:p>", sec_refs(sec_idx), page_xml(page_at(sec_idx), titled(sec_idx))));
             }
             if p.section_break {
                 sec_idx += 1;
@@ -1490,7 +1526,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         let sect = if p.section_break && multi_sec {
             let first_here = if first && sec_idx == 0 { first_refs } else { "" };
-            format!("<w:sectPr>{}{first_here}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx), first && sec_idx == 0))
+            format!("<w:sectPr>{}{first_here}{}</w:sectPr>", sec_refs(sec_idx), page_xml(page_at(sec_idx), titled(sec_idx)))
         } else {
             String::new()
         };
@@ -1512,11 +1548,12 @@ pub fn write(m: &Doc) -> Vec<u8> {
         sb.push_str("<w:p/>");
     }
     let first_final = first && (!multi_sec || breaks == 0);
+    let titled_final = first_final || titled(sec_idx);
     sb.push_str(&format!(
         "<w:sectPr>{}{}{}{}</w:sectPr></w:body></w:document>",
         sec_refs(n_sec - 1),
         if first_final { first_refs } else { "" },
-        page_xml(&m.looks.page, first_final),
+        page_xml(&m.looks.page, titled_final),
         ""
     ));
 
@@ -1619,6 +1656,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
     if even {
         parts.push(("header3".into(), false, 2, 0, &m.even_header, &m.watermark));
         parts.push(("footer3".into(), true, 2, 0, &m.even_footer, ""));
+    }
+    for (i, footer, kind, name) in &own_parts {
+        parts.push((name.clone(), *footer, *kind, *i, hf::text_of(m, *footer, i32::from(*kind), *i), if *footer { "" } else { &m.watermark }));
     }
     let mut object_types = now.keeper.types();
     entries.extend(now.keeper.take_parts());

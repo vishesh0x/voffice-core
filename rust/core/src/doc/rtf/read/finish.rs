@@ -169,16 +169,26 @@ impl Reader {
         if doc.even_odd {
             (doc.even_header, doc.even_footer) = (of(2, 0), of(2, 1));
         }
-        doc.sections = parts.iter().skip(1).map(|p| SectionProps { header: text(&p[0][0]), footer: text(&p[0][1]) }).collect();
+        let titled = std::mem::take(&mut self.titled);
+        doc.sections = parts
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(k, p)| {
+                let two = |kind: usize| [text(&p[kind][0]), text(&p[kind][1])];
+                let heads = SectionHeads { first_page: titled.contains(&k), first: two(1), even: two(2) };
+                SectionProps { header: text(&p[0][0]), footer: text(&p[0][1]), heads: Some(Arc::new(heads)) }
+            })
+            .collect();
         for (section, p) in parts.into_iter().enumerate() {
             for (kind, two) in p.into_iter().enumerate() {
                 for (f, ps) in two.into_iter().enumerate() {
                     let Some(paras) = ps.filter(|ps| ps.iter().any(|p| !blank(p))) else { continue };
-                    if (kind == 1 && !doc.first_page) || (kind == 2 && !doc.even_odd) {
+                    if (kind == 1 && !(if section == 0 { doc.first_page } else { titled.contains(&section) })) || (kind == 2 && !doc.even_odd) {
                         continue;
                     }
                     let b = HfBody { footer: f == 1, kind: kind as u8, section, text: super::super::head_text(&paras), paras, boxes: false };
-                    if !doc.hf_bodies.iter().any(|o| HfBody { section: o.section, ..b.clone() } == *o) {
+                    if b.text.trim().is_empty() || !doc.hf_bodies.iter().any(|o| HfBody { section: o.section, ..b.clone() } == *o) {
                         doc.hf_bodies.push(b);
                     }
                 }

@@ -640,7 +640,7 @@ fn synthetic_full_round_trip() {
     doc.watermark = "DRAFT".into();
     doc.footnotes = vec!["The note text".into()];
     doc.rev_author = "Tester".into();
-    doc.sections = vec![SectionProps { header: "Second head".into(), footer: "Second foot".into() }];
+    doc.sections = vec![SectionProps { header: "Second head".into(), footer: "Second foot".into(), heads: None }];
     let image_index = doc.paras.iter().position(|p| p.image.is_some()).unwrap();
     doc.bookmarks = vec![
         Bookmark { name: "Target".into(), para: Some(rich_index) },

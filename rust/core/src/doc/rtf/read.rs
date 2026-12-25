@@ -10,7 +10,7 @@ use super::list_table::{Lists, Pn};
 use super::table::{Def, Level};
 use crate::doc::geo::{self, Geo, HfBody, Inline, LineRule, Rule, Stop, StopKind};
 use crate::doc::{
-    codepage, endnotes, kt, lists, notes, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, RevBy, Run, SectionProps, TextBox,
+    codepage, endnotes, kt, lists, notes, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, RevBy, Run, SectionHeads, SectionProps, TextBox,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -318,6 +318,8 @@ pub(super) struct Reader {
     heads: Heads,
     all_heads: Vec<Heads>,
     first_page: bool,
+    /// The sections with a first page of their own.
+    titled: Vec<usize>,
     facing: bool,
     show_back: bool,
     back: i32,
@@ -392,6 +394,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         heads: Heads::default(),
         all_heads: Vec::new(),
         first_page: false,
+        titled: Vec::new(),
         facing: false,
         show_back: false,
         back: 0,

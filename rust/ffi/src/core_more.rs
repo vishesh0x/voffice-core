@@ -33,6 +33,7 @@ fn run_of(r: &DocRun) -> Run {
         code: None,
         marks: None,
         control: None,
+        ..Run::default()
     }
 }
 fn doc_run(r: &Run) -> DocRun {
