@@ -11,6 +11,8 @@ uniffi::setup_scaffolding!();
 
 mod core_more;
 pub use core_more::*;
+mod edit;
+pub use edit::*;
 mod doc;
 mod doc_more;
 mod legacy;

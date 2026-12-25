@@ -4,13 +4,20 @@ const RGB: &[u8] = include_bytes!("fixtures/tiny_rgb.jpg");
 const GRAY: &[u8] = include_bytes!("fixtures/tiny_gray.jpg");
 
 fn line(text: &str) -> OcrLine {
-    OcrLine { text: text.into(), l: 2, t: 2, r: 30, b: 8 }
+    OcrLine {
+        text: text.into(),
+        l: 2,
+        t: 2,
+        r: 30,
+        b: 8,
+    }
 }
 
 fn doc(pages: usize) -> Vec<u8> {
     let mut s = ScanPdf::new();
     for i in 0..pages {
-        s.add_jpeg_page(RGB, i % 2 == 1, &[line(&format!("page {}", i + 1))]).unwrap();
+        s.add_jpeg_page(RGB, i % 2 == 1, &[line(&format!("page {}", i + 1))])
+            .unwrap();
     }
     s.finish().unwrap()
 }
@@ -26,7 +33,17 @@ fn scan_pdf_has_pages_with_the_right_geometry() {
     assert_eq!(page_count(&bytes).unwrap(), 2);
     let d = lopdf::Document::load_mem(&bytes).unwrap();
     let pages: Vec<_> = d.get_pages().into_values().collect();
-    let mb = |i: usize| -> Vec<f32> { d.get_dictionary(pages[i]).unwrap().get(b"MediaBox").unwrap().as_array().unwrap().iter().map(|o| o.as_float().unwrap()).collect() };
+    let mb = |i: usize| -> Vec<f32> {
+        d.get_dictionary(pages[i])
+            .unwrap()
+            .get(b"MediaBox")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o.as_float().unwrap())
+            .collect()
+    };
     assert_eq!(mb(0), vec![0.0, 0.0, 595.0, 446.25]);
     assert_eq!(mb(1), vec![0.0, 0.0, 595.0, 842.0]);
 }
@@ -44,22 +61,56 @@ fn organize_reorders_rotates_duplicates_and_inserts_blanks() {
     let out = organize(
         &src,
         &[
-            PageEdit { src: Some(2), rotation: 90 },
-            PageEdit { src: Some(0), rotation: 0 },
-            PageEdit { src: Some(0), rotation: 180 }, // a duplicate with its own rotation
-            PageEdit { src: None, rotation: 0 },
+            PageEdit {
+                src: Some(2),
+                rotation: 90,
+            },
+            PageEdit {
+                src: Some(0),
+                rotation: 0,
+            },
+            PageEdit {
+                src: Some(0),
+                rotation: 180,
+            }, // a duplicate with its own rotation
+            PageEdit {
+                src: None,
+                rotation: 0,
+            },
         ],
     )
     .unwrap();
     assert_eq!(page_count(&out).unwrap(), 4);
     let d = lopdf::Document::load_mem(&out).unwrap();
     let pages: Vec<_> = d.get_pages().into_values().collect();
-    let rot = |i: usize| d.get_dictionary(pages[i]).unwrap().get(b"Rotate").ok().and_then(|o| o.as_i64().ok()).unwrap_or(0);
+    let rot = |i: usize| {
+        d.get_dictionary(pages[i])
+            .unwrap()
+            .get(b"Rotate")
+            .ok()
+            .and_then(|o| o.as_i64().ok())
+            .unwrap_or(0)
+    };
     assert_eq!((rot(0), rot(1), rot(2), rot(3)), (90, 0, 180, 0));
     // The blank page takes the size of the page before it.
-    let mb = |i: usize| format!("{:?}", d.get_dictionary(pages[i]).unwrap().get(b"MediaBox").unwrap());
+    let mb = |i: usize| {
+        format!(
+            "{:?}",
+            d.get_dictionary(pages[i])
+                .unwrap()
+                .get(b"MediaBox")
+                .unwrap()
+        )
+    };
     assert_eq!(mb(3), mb(2));
-    assert!(organize(&src, &[PageEdit { src: Some(9), rotation: 0 }]).is_err());
+    assert!(organize(
+        &src,
+        &[PageEdit {
+            src: Some(9),
+            rotation: 0
+        }]
+    )
+    .is_err());
 }
 
 #[test]
@@ -70,10 +121,24 @@ fn subset_and_rotate_all() {
     assert!(two.len() < src.len() + 400);
     let turned = rotate_all(&src, 270).unwrap();
     let d = lopdf::Document::load_mem(&turned).unwrap();
-    assert!(d.get_pages().values().all(|id| d.get_dictionary(*id).unwrap().get(b"Rotate").unwrap().as_i64().unwrap() == 270));
+    assert!(d.get_pages().values().all(|id| d
+        .get_dictionary(*id)
+        .unwrap()
+        .get(b"Rotate")
+        .unwrap()
+        .as_i64()
+        .unwrap()
+        == 270));
     let back = rotate_all(&turned, 90).unwrap();
     let d = lopdf::Document::load_mem(&back).unwrap();
-    assert!(d.get_pages().values().all(|id| d.get_dictionary(*id).unwrap().get(b"Rotate").unwrap().as_i64().unwrap() == 0));
+    assert!(d.get_pages().values().all(|id| d
+        .get_dictionary(*id)
+        .unwrap()
+        .get(b"Rotate")
+        .unwrap()
+        .as_i64()
+        .unwrap()
+        == 0));
 }
 
 #[test]
@@ -81,17 +146,31 @@ fn merge_joins_documents_in_order() {
     let merged = merge(&[doc(2), doc(3), doc(1)]).unwrap();
     assert_eq!(page_count(&merged).unwrap(), 6);
     // Merging a merged file again (object numbers collide between parts) still works.
-    assert_eq!(page_count(&merge(&[merged.clone(), merged]).unwrap()).unwrap(), 12);
+    assert_eq!(
+        page_count(&merge(&[merged.clone(), merged]).unwrap()).unwrap(),
+        12
+    );
     assert!(merge(&[b"nope".to_vec()]).is_err());
 }
 
 #[test]
 fn text_layer_for_other_scripts_uses_a_tounicode_map() {
     let mut s = ScanPdf::new();
-    s.add_jpeg_page(RGB, false, &[line("नमस्ते दुनिया"), line("你好，世界"), line("plain (text) \\ é")]).unwrap();
+    s.add_jpeg_page(
+        RGB,
+        false,
+        &[
+            line("नमस्ते दुनिया"),
+            line("你好，世界"),
+            line("plain (text) \\ é"),
+        ],
+    )
+    .unwrap();
     let bytes = s.finish().unwrap();
     let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("/Identity-H") && text.contains("/ToUnicode") && text.contains("beginbfchar"));
+    assert!(
+        text.contains("/Identity-H") && text.contains("/ToUnicode") && text.contains("beginbfchar")
+    );
     assert!(text.contains("3 Tr"));
 }
 
@@ -107,7 +186,10 @@ fn page_numbers_sit_at_the_bottom_of_turned_and_cropped_pages() {
     let ids: Vec<_> = d.get_pages().into_values().collect();
     // Page 2 is shown turned a quarter clockwise; page 3 shows only a cropped part of its media box.
     d.get_dictionary_mut(ids[1]).unwrap().set("Rotate", 90);
-    d.get_dictionary_mut(ids[2]).unwrap().set("CropBox", vec![100.into(), 50.into(), 400.into(), 350.into()]);
+    d.get_dictionary_mut(ids[2]).unwrap().set(
+        "CropBox",
+        vec![100.into(), 50.into(), 400.into(), 350.into()],
+    );
     let mut b = Vec::new();
     d.save_to(&mut b).unwrap();
     let n = page_numbers(&b).unwrap();
@@ -115,7 +197,12 @@ fn page_numbers_sit_at_the_bottom_of_turned_and_cropped_pages() {
     let ids: Vec<_> = d.get_pages().into_values().collect();
     let tm = |i: usize| -> Vec<f32> {
         let t = String::from_utf8_lossy(&d.get_page_content(ids[i])).to_string();
-        let line = t.lines().rev().find(|l| l.contains(" Tm (")).unwrap().to_string();
+        let line = t
+            .lines()
+            .rev()
+            .find(|l| l.contains(" Tm ("))
+            .unwrap()
+            .to_string();
         let w: Vec<&str> = line.split_whitespace().collect();
         let at = w.iter().position(|x| *x == "Tm").unwrap();
         w[at - 6..at].iter().map(|x| x.parse().unwrap()).collect()
@@ -143,11 +230,17 @@ fn watermark_and_page_numbers_keep_the_pages_and_add_text() {
     let id = *d.get_pages().values().next().unwrap();
     let content = d.get_page_content(id);
     let text = String::from_utf8_lossy(&content);
-    assert!(text.contains("/DocGS gs") && text.contains("DRAFT \\(internal\\) \\351"), "{text}");
+    assert!(
+        text.contains("/DocGS gs") && text.contains("DRAFT \\(internal\\) \\351"),
+        "{text}"
+    );
     assert!(text.trim_start().starts_with('q') && text.contains("\nQ\n"));
     // Non-Latin text cannot be drawn with Helvetica and becomes '?'.
     let z = watermark(&src, "水印").unwrap();
-    assert!(String::from_utf8_lossy(&lopdf::Document::load_mem(&z).unwrap().get_page_content(id)).contains("(??)"));
+    assert!(
+        String::from_utf8_lossy(&lopdf::Document::load_mem(&z).unwrap().get_page_content(id))
+            .contains("(??)")
+    );
     let n = page_numbers(&w).unwrap();
     assert_eq!(page_count(&n).unwrap(), 3);
     let d = lopdf::Document::load_mem(&n).unwrap();
@@ -165,11 +258,33 @@ fn annotate_draws_strokes_and_stamps_on_the_chosen_pages() {
         1,
         PageMarks {
             strokes: vec![
-                Stroke { pts: vec![(0.1, 0.1), (0.5, 0.5), (0.9, 0.2)], argb: 0xFFFF0000, width_pt: 3.0, alpha: 1.0 },
-                Stroke { pts: vec![(0.2, 0.8), (0.8, 0.8)], argb: 0xFF00FF00, width_pt: 12.0, alpha: 0.4 },
-                Stroke { pts: vec![(0.3, 0.3)], argb: 0xFF000000, width_pt: 1.0, alpha: 1.0 }, // a single point is skipped
+                Stroke {
+                    pts: vec![(0.1, 0.1), (0.5, 0.5), (0.9, 0.2)],
+                    argb: 0xFFFF0000,
+                    width_pt: 3.0,
+                    alpha: 1.0,
+                },
+                Stroke {
+                    pts: vec![(0.2, 0.8), (0.8, 0.8)],
+                    argb: 0xFF00FF00,
+                    width_pt: 12.0,
+                    alpha: 0.4,
+                },
+                Stroke {
+                    pts: vec![(0.3, 0.3)],
+                    argb: 0xFF000000,
+                    width_pt: 1.0,
+                    alpha: 1.0,
+                }, // a single point is skipped
             ],
-            stamps: vec![Stamp { rgba: [255u8, 0, 0, 128].repeat(4 * 3), width: 4, height: 3, cx: 0.5, cy: 0.5, w: 0.25 }],
+            stamps: vec![Stamp {
+                rgba: [255u8, 0, 0, 128].repeat(4 * 3),
+                width: 4,
+                height: 3,
+                cx: 0.5,
+                cy: 0.5,
+                w: 0.25,
+            }],
         },
     );
     let out = annotate(&src, &marks).unwrap();
@@ -177,31 +292,61 @@ fn annotate_draws_strokes_and_stamps_on_the_chosen_pages() {
     let d = lopdf::Document::load_mem(&out).unwrap();
     let pages: Vec<_> = d.get_pages().into_values().collect();
     let c = |i: usize| String::from_utf8_lossy(&d.get_page_content(pages[i])).to_string();
-    assert!(!c(0).contains(" RG") && !c(2).contains(" RG"), "other pages are untouched");
+    assert!(
+        !c(0).contains(" RG") && !c(2).contains(" RG"),
+        "other pages are untouched"
+    );
     let p = c(1);
     assert_eq!(p.matches(" S Q").count(), 2);
-    assert!(p.contains("1.0000 0.0000 0.0000 RG 3.00 w") && p.contains("/DocIm0 Do"), "{p}");
-    assert_eq!(p.matches("gs").count(), 2, "one graphics state per distinct opacity");
+    assert!(
+        p.contains("1.0000 0.0000 0.0000 RG 3.00 w") && p.contains("/DocIm0 Do"),
+        "{p}"
+    );
+    assert_eq!(
+        p.matches("gs").count(),
+        2,
+        "one graphics state per distinct opacity"
+    );
     // Bad stamp data is skipped rather than failing the whole save.
     marks.get_mut(&1).unwrap().stamps[0].rgba.truncate(5);
     assert!(annotate(&src, &marks).is_ok());
-    assert_eq!(page_count(&annotate(&src, &BTreeMap::new()).unwrap()).unwrap(), 3);
+    assert_eq!(
+        page_count(&annotate(&src, &BTreeMap::new()).unwrap()).unwrap(),
+        3
+    );
 }
 
 #[test]
 fn redaction_replaces_pages_and_leaves_no_trace_of_the_old_content() {
     let mut s = ScanPdf::new();
-    s.add_jpeg_page(RGB, false, &[line("TOP-SECRET-ALPHA")]).unwrap();
-    s.add_jpeg_page(RGB, true, &[line("KEEP-THIS-BRAVO")]).unwrap();
+    s.add_jpeg_page(RGB, false, &[line("TOP-SECRET-ALPHA")])
+        .unwrap();
+    s.add_jpeg_page(RGB, true, &[line("KEEP-THIS-BRAVO")])
+        .unwrap();
     let src = s.finish().unwrap();
     assert!(String::from_utf8_lossy(&src).contains("TOP-SECRET-ALPHA"));
     let out = replace_pages_with_jpegs(&src, &[(0, GRAY.to_vec())]).unwrap();
     let text = String::from_utf8_lossy(&out);
-    assert!(!text.contains("TOP-SECRET-ALPHA"), "the original text is gone from the file");
-    assert!(text.contains("KEEP-THIS-BRAVO"), "other pages are untouched");
+    assert!(
+        !text.contains("TOP-SECRET-ALPHA"),
+        "the original text is gone from the file"
+    );
+    assert!(
+        text.contains("KEEP-THIS-BRAVO"),
+        "other pages are untouched"
+    );
     let d = lopdf::Document::load_mem(&out).unwrap();
     let pages: Vec<_> = d.get_pages().into_values().collect();
-    let mb: Vec<f32> = d.get_dictionary(pages[0]).unwrap().get(b"MediaBox").unwrap().as_array().unwrap().iter().map(|o| o.as_float().unwrap()).collect();
+    let mb: Vec<f32> = d
+        .get_dictionary(pages[0])
+        .unwrap()
+        .get(b"MediaBox")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o.as_float().unwrap())
+        .collect();
     assert_eq!(mb, vec![0.0, 0.0, 595.0, 446.25]);
     assert!(replace_pages_with_jpegs(&src, &[(5, GRAY.to_vec())]).is_err());
     assert!(replace_pages_with_jpegs(&src, &[(0, b"junk".to_vec())]).is_err());
@@ -216,21 +361,53 @@ fn redaction_removes_metadata_xmp_and_structure_text() {
     let mut d = lopdf::Document::load_mem(&src).unwrap();
     let info = d.add_object(dictionary! { "Title" => Object::string_literal("SECRET-TITLE"), "Keywords" => Object::string_literal("SECRET-KEYWORD") });
     d.trailer.set("Info", info);
-    let mut xmp = Stream::new(dictionary! { "Type" => "Metadata", "Subtype" => "XML" }, b"<x:xmpmeta><dc:title>SECRET-XMP</dc:title></x:xmpmeta>".to_vec());
+    let mut xmp = Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+        b"<x:xmpmeta><dc:title>SECRET-XMP</dc:title></x:xmpmeta>".to_vec(),
+    );
     xmp.allows_compression = false;
     let xmp = d.add_object(xmp);
     let tree = d.add_object(dictionary! { "Type" => "StructTreeRoot", "K" => dictionary! { "S" => "P", "ActualText" => Object::string_literal("SECRET-ACTUAL") } });
+    let outline = d.add_object(
+        dictionary! { "Title" => Object::string_literal("SECRET-BOOKMARK"), "Count" => 0 },
+    );
+    let embedded = d.add_object(dictionary! { "Type" => "Filespec", "F" => Object::string_literal("SECRET-FILE.txt"), "Desc" => Object::string_literal("SECRET-DESC") });
+    let names = d.add_object(dictionary! { "EmbeddedFiles" => dictionary! { "Names" => vec![Object::string_literal("SECRET-FILE.txt"), embedded.into()] } });
+    let action = d.add_object(dictionary! { "S" => "JavaScript", "JS" => Object::string_literal("app.alert('SECRET-JS')") });
+    d.trailer.set(
+        "ID",
+        vec![
+            Object::string_literal("SECRET-ID-ONE"),
+            Object::string_literal("SECRET-ID-TWO"),
+        ],
+    );
     let root = d.trailer.get(b"Root").unwrap().as_reference().unwrap();
     let cat = d.get_object_mut(root).unwrap().as_dict_mut().unwrap();
     cat.set("Metadata", xmp);
     cat.set("StructTreeRoot", tree);
+    cat.set("Outlines", outline);
+    cat.set("Names", names);
+    cat.set("OpenAction", action);
     let mut with = Vec::new();
     d.save_to(&mut with).unwrap();
     assert!(String::from_utf8_lossy(&with).contains("SECRET-XMP"));
     let out = replace_pages_with_jpegs(&with, &[(0, GRAY.to_vec())]).unwrap();
     let text = String::from_utf8_lossy(&out);
-    for secret in ["SECRET-TITLE", "SECRET-KEYWORD", "SECRET-XMP", "SECRET-ACTUAL"] {
-        assert!(!text.contains(secret), "{secret} is still in the redacted file");
+    for secret in [
+        "SECRET-TITLE",
+        "SECRET-KEYWORD",
+        "SECRET-XMP",
+        "SECRET-ACTUAL",
+        "SECRET-BOOKMARK",
+        "SECRET-FILE",
+        "SECRET-DESC",
+        "SECRET-JS",
+        "SECRET-ID",
+    ] {
+        assert!(
+            !text.contains(secret),
+            "{secret} is still in the redacted file"
+        );
     }
     assert_eq!(page_count(&out).unwrap(), 1);
 }
@@ -240,8 +417,14 @@ fn protect_and_unlock_round_trip() {
     let src = doc(3);
     let locked = protect(&src, "s3cret").unwrap();
     assert!(String::from_utf8_lossy(&locked).contains("/Encrypt"));
-    assert!(!String::from_utf8_lossy(&locked).contains("page 1"), "text is not readable in the file");
-    assert_eq!(page_count(&locked).unwrap_err(), "This PDF is password protected");
+    assert!(
+        !String::from_utf8_lossy(&locked).contains("page 1"),
+        "text is not readable in the file"
+    );
+    assert_eq!(
+        page_count(&locked).unwrap_err(),
+        "This PDF is password protected"
+    );
     assert_eq!(unlock(&locked, "wrong").unwrap_err(), "Incorrect password");
     let open = unlock(&locked, "s3cret").unwrap();
     assert_eq!(page_count(&open).unwrap(), 3);
@@ -250,7 +433,10 @@ fn protect_and_unlock_round_trip() {
     assert!(protect(&src, "").is_err());
     // Protecting a protected file with a new password needs the old one first: refused here, works after unlock.
     assert!(protect(&locked, "other").is_err());
-    assert_eq!(page_count(&unlock(&protect(&open, "other").unwrap(), "other").unwrap()).unwrap(), 3);
+    assert_eq!(
+        page_count(&unlock(&protect(&open, "other").unwrap(), "other").unwrap()).unwrap(),
+        3
+    );
 }
 
 /// A one-page PDF holding a Flate-compressed RGB image with PNG "Up" prediction, plus a masked image.
@@ -261,7 +447,11 @@ fn raw_image_pdf(w: usize, h: usize) -> (Vec<u8>, Vec<u8>) {
     for y in 0..h {
         predicted.push(2u8); // PNG filter "Up"
         for x in 0..w * 3 {
-            let above = if y == 0 { 0 } else { pixels[(y - 1) * w * 3 + x] };
+            let above = if y == 0 {
+                0
+            } else {
+                pixels[(y - 1) * w * 3 + x]
+            };
             predicted.push(pixels[y * w * 3 + x].wrapping_sub(above));
         }
     }
@@ -269,15 +459,21 @@ fn raw_image_pdf(w: usize, h: usize) -> (Vec<u8>, Vec<u8>) {
     let pages = doc.new_object_id();
     let mut img = Stream::new(
         dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => w as i64, "Height" => h as i64, "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
-            "DecodeParms" => dictionary! { "Predictor" => 15, "Colors" => 3, "Columns" => w as i64, "BitsPerComponent" => 8 } },
+        "DecodeParms" => dictionary! { "Predictor" => 15, "Colors" => 3, "Columns" => w as i64, "BitsPerComponent" => 8 } },
         predicted,
     );
     img.compress().unwrap();
     let img_id = doc.add_object(img);
-    let mut masked = Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 2, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8, "SMask" => img_id }, vec![0u8; 4]);
+    let mut masked = Stream::new(
+        dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 2, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8, "SMask" => img_id },
+        vec![0u8; 4],
+    );
     masked.allows_compression = false;
     let masked_id = doc.add_object(masked);
-    let content = doc.add_object(Stream::new(dictionary! {}, b"q 100 0 0 100 10 10 cm /Im0 Do /Im1 Do Q".to_vec()));
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"q 100 0 0 100 10 10 cm /Im0 Do /Im1 Do Q".to_vec(),
+    ));
     let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()], "Contents" => content,
         "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id, "Im1" => masked_id } } });
     doc.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1 }));
@@ -295,11 +491,20 @@ fn images_are_listed_read_and_replaced() {
     let list = imgs.images().to_vec();
     assert_eq!(list.len(), 2);
     let raw = list.iter().find(|i| i.width == 40).unwrap();
-    assert_eq!((raw.height, raw.jpeg, raw.comps, raw.recompressible), (30, false, 3, true));
+    assert_eq!(
+        (raw.height, raw.jpeg, raw.comps, raw.recompressible),
+        (30, false, 3, true)
+    );
     let masked = list.iter().find(|i| i.width == 2).unwrap();
-    assert!(!masked.recompressible, "an image with a soft mask is left alone");
+    assert!(
+        !masked.recompressible,
+        "an image with a soft mask is left alone"
+    );
     let px = imgs.pixels(raw.id).unwrap();
-    assert_eq!(px.data, pixels, "Flate and the PNG predictor are undone exactly");
+    assert_eq!(
+        px.data, pixels,
+        "Flate and the PNG predictor are undone exactly"
+    );
     assert!(imgs.replace(masked.id, RGB).is_err());
     imgs.replace(raw.id, RGB).unwrap();
     let out = imgs.save().unwrap();
@@ -314,7 +519,10 @@ fn images_are_listed_read_and_replaced() {
 fn scanned_pages_expose_their_jpegs() {
     let imgs = PdfImages::open(&doc(2)).unwrap();
     assert_eq!(imgs.images().len(), 2);
-    assert!(imgs.images().iter().all(|i| i.jpeg && i.comps == 3 && i.recompressible));
+    assert!(imgs
+        .images()
+        .iter()
+        .all(|i| i.jpeg && i.comps == 3 && i.recompressible));
     assert_eq!(imgs.pixels(imgs.images()[0].id).unwrap().data, RGB);
     assert!(imgs.pixels(9999).is_err());
 }
@@ -322,10 +530,19 @@ fn scanned_pages_expose_their_jpegs() {
 #[test]
 fn outline_with_nesting_actions_named_destinations_and_unicode() {
     let o = outline(include_bytes!("fixtures/outline.pdf")).unwrap();
-    let got: Vec<(&str, i32, u32)> = o.iter().map(|e| (e.title.as_str(), e.page, e.level)).collect();
+    let got: Vec<(&str, i32, u32)> = o
+        .iter()
+        .map(|e| (e.title.as_str(), e.page, e.level))
+        .collect();
     assert_eq!(
         got,
-        vec![("Chapter 1", 0, 0), ("Section 1.1 é中", 1, 1), ("Via action", 2, 1), ("Named dest", 1, 0), ("Bad target", -1, 0)]
+        vec![
+            ("Chapter 1", 0, 0),
+            ("Section 1.1 é中", 1, 1),
+            ("Via action", 2, 1),
+            ("Named dest", 1, 0),
+            ("Bad target", -1, 0)
+        ]
     );
     assert!(outline(&doc(2)).unwrap().is_empty());
     assert!(outline(b"nope").is_err());
@@ -337,7 +554,10 @@ fn turned_and_cropped() -> Vec<u8> {
     let mut d = lopdf::Document::load_mem(&src).unwrap();
     let ids: Vec<_> = d.get_pages().into_values().collect();
     d.get_dictionary_mut(ids[1]).unwrap().set("Rotate", 90);
-    d.get_dictionary_mut(ids[2]).unwrap().set("CropBox", vec![100.into(), 50.into(), 400.into(), 350.into()]);
+    d.get_dictionary_mut(ids[2]).unwrap().set(
+        "CropBox",
+        vec![100.into(), 50.into(), 400.into(), 350.into()],
+    );
     let mut b = Vec::new();
     d.save_to(&mut b).unwrap();
     b
@@ -356,12 +576,33 @@ fn ink_and_signatures_land_where_they_were_drawn_on_turned_and_cropped_pages() {
     let first = lopdf::Document::load_mem(&src).unwrap();
     let ids: Vec<_> = first.get_pages().into_values().collect();
     let media = |i: usize| -> Vec<f32> {
-        first.get_dictionary(ids[i]).unwrap().get(b"MediaBox").unwrap().as_array().unwrap().iter().map(|o| o.as_float().unwrap()).collect()
+        first
+            .get_dictionary(ids[i])
+            .unwrap()
+            .get(b"MediaBox")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o.as_float().unwrap())
+            .collect()
     };
     let m2 = media(1);
     let mark = PageMarks {
-        strokes: vec![Stroke { pts: vec![(0.1, 0.2), (0.9, 0.2)], argb: 0xFF000000, width_pt: 2.0, alpha: 1.0 }],
-        stamps: vec![Stamp { rgba: [0u8, 0, 0, 255].repeat(4 * 2), width: 4, height: 2, cx: 0.5, cy: 0.5, w: 0.5 }],
+        strokes: vec![Stroke {
+            pts: vec![(0.1, 0.2), (0.9, 0.2)],
+            argb: 0xFF000000,
+            width_pt: 2.0,
+            alpha: 1.0,
+        }],
+        stamps: vec![Stamp {
+            rgba: [0u8, 0, 0, 255].repeat(4 * 2),
+            width: 4,
+            height: 2,
+            cx: 0.5,
+            cy: 0.5,
+            w: 0.5,
+        }],
     };
     let mut marks = BTreeMap::new();
     marks.insert(1, mark.clone());
@@ -376,21 +617,47 @@ fn ink_and_signatures_land_where_they_were_drawn_on_turned_and_cropped_pages() {
     let line = p.lines().find(|l| l.contains(" m ")).unwrap();
     let start = numbers_before(line, "m", 2);
     let (w, h) = (m2[2] - m2[0], m2[3] - m2[1]);
-    assert!((start[0] - (m2[0] + 0.2 * w)).abs() < 0.5 && (start[1] - (m2[1] + 0.1 * h)).abs() < 0.5, "{line}");
+    assert!(
+        (start[0] - (m2[0] + 0.2 * w)).abs() < 0.5 && (start[1] - (m2[1] + 0.1 * h)).abs() < 0.5,
+        "{line}"
+    );
     let end = numbers_before(line, "l", 2);
-    assert!((end[0] - start[0]).abs() < 0.5 && end[1] > start[1], "{line}");
+    assert!(
+        (end[0] - start[0]).abs() < 0.5 && end[1] > start[1],
+        "{line}"
+    );
     // The signature turns with the page so it stays upright as shown: its x axis runs up the page.
-    let cm = numbers_before(p.lines().find(|l| l.contains(" cm /DocIm")).unwrap(), "cm", 6);
-    assert!(cm[0].abs() < 0.01 && cm[1] > 0.0 && cm[2] < 0.0 && cm[3].abs() < 0.01, "{cm:?}");
-    assert!((cm[1] - 0.5 * h).abs() < 0.5, "half the shown width, which is the page height: {cm:?}");
+    let cm = numbers_before(
+        p.lines().find(|l| l.contains(" cm /DocIm")).unwrap(),
+        "cm",
+        6,
+    );
+    assert!(
+        cm[0].abs() < 0.01 && cm[1] > 0.0 && cm[2] < 0.0 && cm[3].abs() < 0.01,
+        "{cm:?}"
+    );
+    assert!(
+        (cm[1] - 0.5 * h).abs() < 0.5,
+        "half the shown width, which is the page height: {cm:?}"
+    );
 
     // Cropped page: the marks are placed inside the crop box, not the media box.
     let c = content(2);
     let line = c.lines().find(|l| l.contains(" m ")).unwrap();
     let start = numbers_before(line, "m", 2);
-    assert!((start[0] - 130.0).abs() < 0.5 && (start[1] - 290.0).abs() < 0.5, "{line}");
-    let cm = numbers_before(c.lines().find(|l| l.contains(" cm /DocIm")).unwrap(), "cm", 6);
-    assert!((cm[0] - 150.0).abs() < 0.5 && (cm[4] - 175.0).abs() < 0.5, "{cm:?}");
+    assert!(
+        (start[0] - 130.0).abs() < 0.5 && (start[1] - 290.0).abs() < 0.5,
+        "{line}"
+    );
+    let cm = numbers_before(
+        c.lines().find(|l| l.contains(" cm /DocIm")).unwrap(),
+        "cm",
+        6,
+    );
+    assert!(
+        (cm[0] - 150.0).abs() < 0.5 && (cm[4] - 175.0).abs() < 0.5,
+        "{cm:?}"
+    );
 }
 
 #[test]
@@ -398,26 +665,54 @@ fn watermark_is_centred_and_rises_on_turned_and_cropped_pages() {
     let src = turned_and_cropped();
     let first = lopdf::Document::load_mem(&src).unwrap();
     let ids: Vec<_> = first.get_pages().into_values().collect();
-    let m2: Vec<f32> = first.get_dictionary(ids[1]).unwrap().get(b"MediaBox").unwrap().as_array().unwrap().iter().map(|o| o.as_float().unwrap()).collect();
+    let m2: Vec<f32> = first
+        .get_dictionary(ids[1])
+        .unwrap()
+        .get(b"MediaBox")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o.as_float().unwrap())
+        .collect();
     let out = watermark(&src, "DRAFT").unwrap();
     let d = lopdf::Document::load_mem(&out).unwrap();
     let pages: Vec<_> = d.get_pages().into_values().collect();
     let tm = |i: usize| -> (Vec<f32>, f32) {
         let t = String::from_utf8_lossy(&d.get_page_content(pages[i])).to_string();
-        let line = t.lines().rev().find(|l| l.contains(" Tm (")).unwrap().to_string();
-        (numbers_before(&line, "Tm", 6), numbers_before(&line, "Tf", 1)[0])
+        let line = t
+            .lines()
+            .rev()
+            .find(|l| l.contains(" Tm ("))
+            .unwrap()
+            .to_string();
+        (
+            numbers_before(&line, "Tm", 6),
+            numbers_before(&line, "Tf", 1)[0],
+        )
     };
     // The middle of the text (half its width along the text, a third of its size up) is the middle of the page as shown.
-    let middle = |m: &[f32], size: f32| (m[4] + m[0] * 5.0 * 0.62 * size / 2.0 + m[2] * size * 0.35, m[5] + m[1] * 5.0 * 0.62 * size / 2.0 + m[3] * size * 0.35);
+    let middle = |m: &[f32], size: f32| {
+        (
+            m[4] + m[0] * 5.0 * 0.62 * size / 2.0 + m[2] * size * 0.35,
+            m[5] + m[1] * 5.0 * 0.62 * size / 2.0 + m[3] * size * 0.35,
+        )
+    };
     let (r, size) = tm(1);
     // Turned page: up the page is left to right as shown, so a text rising on screen runs up and to the left on the page.
     assert!(r[0] < 0.0 && r[1] > 0.0, "{r:?}");
     let (mx, my) = middle(&r, size);
-    assert!((mx - (m2[0] + m2[2]) / 2.0).abs() < 1.0 && (my - (m2[1] + m2[3]) / 2.0).abs() < 1.0, "{r:?}");
+    assert!(
+        (mx - (m2[0] + m2[2]) / 2.0).abs() < 1.0 && (my - (m2[1] + m2[3]) / 2.0).abs() < 1.0,
+        "{r:?}"
+    );
     let (c, size) = tm(2);
     assert!(c[0] > 0.0 && c[1] > 0.0, "{c:?}");
     let (mx, my) = middle(&c, size);
-    assert!((mx - 250.0).abs() < 1.0 && (my - 200.0).abs() < 1.0, "{c:?}");
+    assert!(
+        (mx - 250.0).abs() < 1.0 && (my - 200.0).abs() < 1.0,
+        "{c:?}"
+    );
 }
 
 // ------------------------------------------------------------------ scan page sizes
@@ -442,7 +737,17 @@ fn media_boxes(pdf: &[u8]) -> Vec<Vec<f32>> {
     let d = lopdf::Document::load_mem(pdf).unwrap();
     d.get_pages()
         .into_values()
-        .map(|p| d.get_dictionary(p).unwrap().get(b"MediaBox").unwrap().as_array().unwrap().iter().map(|o| o.as_float().unwrap()).collect())
+        .map(|p| {
+            d.get_dictionary(p)
+                .unwrap()
+                .get(b"MediaBox")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o.as_float().unwrap())
+                .collect()
+        })
         .collect()
 }
 
@@ -458,24 +763,58 @@ fn scan_page_sizes_and_target_pixels() {
     assert_eq!(ScanPageSize::A5.points(), Some((420.0, 595.0)));
     assert_eq!(ScanPageSize::Fit.points(), None);
     // A4 portrait picture at 300 dpi: the whole sheet.
-    assert_eq!(scan_target_pixels(ScanPageSize::A4, 300, 595.0 / 842.0), (2479, 3508));
+    assert_eq!(
+        scan_target_pixels(ScanPageSize::A4, 300, 595.0 / 842.0),
+        (2479, 3508)
+    );
     // A wide picture on Letter goes landscape (11 x 8.5 in): a 3:2 picture is limited by the width, a 6:5 one by the height.
-    assert_eq!(scan_target_pixels(ScanPageSize::Letter, 200, 1.5), (2200, 1467));
-    assert_eq!(scan_target_pixels(ScanPageSize::Letter, 200, 1.2), (2040, 1700));
+    assert_eq!(
+        scan_target_pixels(ScanPageSize::Letter, 200, 1.5),
+        (2200, 1467)
+    );
+    assert_eq!(
+        scan_target_pixels(ScanPageSize::Letter, 200, 1.2),
+        (2040, 1700)
+    );
     // Fit: 8.27 in wide.
-    assert_eq!(scan_target_pixels(ScanPageSize::Fit, 300, 0.5), (2481, 4962));
+    assert_eq!(
+        scan_target_pixels(ScanPageSize::Fit, 300, 0.5),
+        (2481, 4962)
+    );
     // dpi is kept in 72..=600, bad aspects fall back to A4's.
-    assert_eq!(scan_target_pixels(ScanPageSize::A5, 10, 595.0 / 420.0 / 2.0), scan_target_pixels(ScanPageSize::A5, 72, 595.0 / 420.0 / 2.0));
-    assert_eq!(scan_target_pixels(ScanPageSize::A4, 9000, f32::NAN), scan_target_pixels(ScanPageSize::A4, 600, 595.0 / 842.0));
+    assert_eq!(
+        scan_target_pixels(ScanPageSize::A5, 10, 595.0 / 420.0 / 2.0),
+        scan_target_pixels(ScanPageSize::A5, 72, 595.0 / 420.0 / 2.0)
+    );
+    assert_eq!(
+        scan_target_pixels(ScanPageSize::A4, 9000, f32::NAN),
+        scan_target_pixels(ScanPageSize::A4, 600, 595.0 / 842.0)
+    );
 }
 
 #[test]
 fn letter_turns_landscape_for_a_wide_picture_and_keeps_the_text_layer() {
     let mut s = ScanPdf::new();
-    let l = OcrLine { text: "letter landscape".into(), l: 2, t: 2, r: 30, b: 8 };
-    s.add_jpeg_page_sized(RGB, ScanPageSize::Letter, 300, std::slice::from_ref(&l)).unwrap(); // 32x24: wide
+    let l = OcrLine {
+        text: "letter landscape".into(),
+        l: 2,
+        t: 2,
+        r: 30,
+        b: 8,
+    };
+    s.add_jpeg_page_sized(RGB, ScanPageSize::Letter, 300, std::slice::from_ref(&l))
+        .unwrap(); // 32x24: wide
     let tall = resized(RGB, 24, 32);
-    s.add_jpeg_page_sized(&tall, ScanPageSize::Legal, 300, &[OcrLine { text: "legal portrait".into(), ..l }]).unwrap();
+    s.add_jpeg_page_sized(
+        &tall,
+        ScanPageSize::Legal,
+        300,
+        &[OcrLine {
+            text: "legal portrait".into(),
+            ..l
+        }],
+    )
+    .unwrap();
     let pdf = s.finish().unwrap();
     let mb = media_boxes(&pdf);
     assert!(close(&mb[0], &[0.0, 0.0, 792.0, 612.0]), "{mb:?}");
@@ -484,52 +823,120 @@ fn letter_turns_landscape_for_a_wide_picture_and_keeps_the_text_layer() {
     let d = lopdf::Document::load_mem(&pdf).unwrap();
     let first = *d.get_pages().get(&1).unwrap();
     let content = String::from_utf8(d.get_page_content(first)).unwrap();
-    assert!(content.starts_with("q 792.00 0 0 594.00 0.00 9.00 cm /Im0 Do Q"), "{content}");
+    assert!(
+        content.starts_with("q 792.00 0 0 594.00 0.00 9.00 cm /Im0 Do Q"),
+        "{content}"
+    );
     let hits = documents_core::pdf_text::search(&pdf, "letter landscape").unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].0, 0);
     let b = hits[0].1[0];
     // The line sits at x 2..30 of 32 px and near the top of the picture.
-    assert!(b.l > 0.03 && b.l < 0.1 && b.t > 0.0 && b.t < 0.35 && b.b <= 1.0, "{b:?}");
-    assert_eq!(documents_core::pdf_text::search(&pdf, "legal portrait").unwrap()[0].0, 1);
+    assert!(
+        b.l > 0.03 && b.l < 0.1 && b.t > 0.0 && b.t < 0.35 && b.b <= 1.0,
+        "{b:?}"
+    );
+    assert_eq!(
+        documents_core::pdf_text::search(&pdf, "legal portrait").unwrap()[0].0,
+        1
+    );
 }
 
 #[test]
 fn fit_at_a_dpi_gives_the_real_page_size() {
     let big = resized(RGB, 2480, 3508);
     let mut s = ScanPdf::new();
-    s.add_jpeg_page_sized(&big, ScanPageSize::Fit, 300, &[OcrLine { text: "real size".into(), l: 200, t: 300, r: 1200, b: 360 }]).unwrap();
-    s.add_jpeg_page_sized(RGB, ScanPageSize::Fit, 150, &[]).unwrap();
-    s.add_jpeg_page_sized(RGB, ScanPageSize::Fit, 5, &[]).unwrap(); // dpi kept at 72 or more: 1 px = 1 pt
+    s.add_jpeg_page_sized(
+        &big,
+        ScanPageSize::Fit,
+        300,
+        &[OcrLine {
+            text: "real size".into(),
+            l: 200,
+            t: 300,
+            r: 1200,
+            b: 360,
+        }],
+    )
+    .unwrap();
+    s.add_jpeg_page_sized(RGB, ScanPageSize::Fit, 150, &[])
+        .unwrap();
+    s.add_jpeg_page_sized(RGB, ScanPageSize::Fit, 5, &[])
+        .unwrap(); // dpi kept at 72 or more: 1 px = 1 pt
     let pdf = s.finish().unwrap();
     let mb = media_boxes(&pdf);
-    assert!(close(&mb[0], &[0.0, 0.0, 2480.0 * 72.0 / 300.0, 3508.0 * 72.0 / 300.0]), "{mb:?}");
-    assert!(close(&mb[1], &[0.0, 0.0, 32.0 * 72.0 / 150.0, 24.0 * 72.0 / 150.0]), "{mb:?}");
+    assert!(
+        close(
+            &mb[0],
+            &[0.0, 0.0, 2480.0 * 72.0 / 300.0, 3508.0 * 72.0 / 300.0]
+        ),
+        "{mb:?}"
+    );
+    assert!(
+        close(
+            &mb[1],
+            &[0.0, 0.0, 32.0 * 72.0 / 150.0, 24.0 * 72.0 / 150.0]
+        ),
+        "{mb:?}"
+    );
     assert!(close(&mb[2], &[0.0, 0.0, 32.0, 24.0]), "{mb:?}");
     let hits = documents_core::pdf_text::search(&pdf, "real size").unwrap();
     assert_eq!(hits.len(), 1);
     let b = hits[0].1[0];
     assert!((b.l - 200.0 / 2480.0).abs() < 0.01, "{b:?}");
-    assert!(b.t > 0.07 && b.b < 0.12, "line at 300..360 of 3508 px: {b:?}");
+    assert!(
+        b.t > 0.07 && b.b < 0.12,
+        "line at 300..360 of 3508 px: {b:?}"
+    );
 }
 
 #[test]
 fn old_scan_page_calls_give_the_same_bytes() {
-    let lines = [OcrLine { text: "Invoice (paid) é".into(), l: 2, t: 2, r: 30, b: 7 }, OcrLine { text: "नमस्ते दुनिया".into(), l: 2, t: 9, r: 30, b: 14 }];
+    let lines = [
+        OcrLine {
+            text: "Invoice (paid) é".into(),
+            l: 2,
+            t: 2,
+            r: 30,
+            b: 7,
+        },
+        OcrLine {
+            text: "नमस्ते दुनिया".into(),
+            l: 2,
+            t: 9,
+            r: 30,
+            b: 14,
+        },
+    ];
     let build = |f: &dyn Fn(&mut ScanPdf)| {
         let mut s = ScanPdf::new();
         f(&mut s);
         s.finish().unwrap()
     };
     // Fit with dpi 0 is the old "aspect ratio, 595 pt wide" page.
-    assert_eq!(build(&|s| s.add_jpeg_page(RGB, false, &lines).unwrap()), build(&|s| s.add_jpeg_page_sized(RGB, ScanPageSize::Fit, 0, &lines).unwrap()));
+    assert_eq!(
+        build(&|s| s.add_jpeg_page(RGB, false, &lines).unwrap()),
+        build(&|s| s
+            .add_jpeg_page_sized(RGB, ScanPageSize::Fit, 0, &lines)
+            .unwrap())
+    );
     // For a tall picture the old A4 page and the new A4 size are the same.
     let tall = resized(RGB, 24, 32);
-    assert_eq!(build(&|s| s.add_jpeg_page(&tall, true, &lines).unwrap()), build(&|s| s.add_jpeg_page_sized(&tall, ScanPageSize::A4, 300, &lines).unwrap()));
+    assert_eq!(
+        build(&|s| s.add_jpeg_page(&tall, true, &lines).unwrap()),
+        build(&|s| s
+            .add_jpeg_page_sized(&tall, ScanPageSize::A4, 300, &lines)
+            .unwrap())
+    );
     // The old A4 call keeps a wide picture on a portrait sheet.
     let old = build(&|s| s.add_jpeg_page(RGB, true, &lines).unwrap());
     assert!(close(&media_boxes(&old)[0], &[0.0, 0.0, 595.0, 842.0]));
-    assert!(close(&media_boxes(&build(&|s| s.add_jpeg_page_sized(RGB, ScanPageSize::A4, 300, &lines).unwrap()))[0], &[0.0, 0.0, 842.0, 595.0]));
+    assert!(close(
+        &media_boxes(&build(&|s| s
+            .add_jpeg_page_sized(RGB, ScanPageSize::A4, 300, &lines)
+            .unwrap()))[0],
+        &[0.0, 0.0, 842.0, 595.0]
+    ));
 }
 
 #[test]
@@ -541,14 +948,19 @@ fn insert_pages_from_another_pdf_and_blanks() {
     assert_eq!(page_count(&out).unwrap(), 5);
     let texts = documents_core::pdf_text::pages_text(&out).unwrap();
     let page_texts: Vec<String> = texts.iter().map(|p| p.text()).collect();
-    assert!(page_texts[0].contains("page 1") && page_texts[3].contains("page 2") && page_texts[4].contains("page 3"), "{page_texts:?}");
+    assert!(
+        page_texts[0].contains("page 1")
+            && page_texts[3].contains("page 2")
+            && page_texts[4].contains("page 3"),
+        "{page_texts:?}"
+    );
     // One selected page appended at the end.
     let out = insert_pages(&a, &b, 3, &[1]).unwrap();
     assert_eq!(page_count(&out).unwrap(), 4);
     assert!(insert_pages(&a, &b, 4, &[]).is_err());
     assert!(insert_pages(&a, &b, 0, &[2]).is_err());
     assert!(insert_pages(&a, &b, 0, &[0, 0]).is_ok()); // a page may be inserted twice
-    // Blank pages at the start, middle and end.
+                                                       // Blank pages at the start, middle and end.
     for at in [0, 1, 3] {
         let out = insert_blank_pages(&a, at, 2).unwrap();
         assert_eq!(page_count(&out).unwrap(), 5);
@@ -562,7 +974,13 @@ fn split_every_n_pages() {
     let src = doc(7);
     let parts = split_every(&src, 3).unwrap();
     assert_eq!(parts.len(), 3);
-    assert_eq!(parts.iter().map(|p| page_count(p).unwrap()).collect::<Vec<_>>(), vec![3, 3, 1]);
+    assert_eq!(
+        parts
+            .iter()
+            .map(|p| page_count(p).unwrap())
+            .collect::<Vec<_>>(),
+        vec![3, 3, 1]
+    );
     for p in &parts {
         assert!(p.starts_with(b"%PDF-"));
     }
@@ -591,5 +1009,10 @@ fn optimize_keeps_pages_and_text() {
     assert!(texts[0].text().contains("page 1"));
     // Optimising twice is stable and never grows the file by more than a header's worth.
     let twice = optimize(&out).unwrap();
-    assert!(twice.len() <= out.len() + 64, "{} -> {}", out.len(), twice.len());
+    assert!(
+        twice.len() <= out.len() + 64,
+        "{} -> {}",
+        out.len(),
+        twice.len()
+    );
 }
