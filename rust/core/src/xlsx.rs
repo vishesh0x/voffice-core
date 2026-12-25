@@ -455,7 +455,7 @@ fn read_sparklines(doc: &Node, theme: &[u32], sh: &mut Sheet) {
 /// The model's number-format code for a format, plus the custom text to keep when the code is 16.
 /// Built-in ids that match a model code map to it; other built-in ids and other format strings are
 /// preserved as custom text (their canonical Excel format string).
-fn num_code(id: i32, code: Option<&str>) -> (u8, Option<String>) {
+pub(crate) fn num_code(id: i32, code: Option<&str>) -> (u8, Option<String>) {
     if let Some(text) = code.map(str::trim).filter(|t| !t.is_empty()) {
         // A stored format string: an exact model format is that code, anything else is custom.
         for c in 1..=15u8 {
@@ -474,8 +474,11 @@ fn num_code(id: i32, code: Option<&str>) -> (u8, Option<String>) {
         9 => (2, None),
         3 => (3, None),
         4 => (4, None),
-        14..=17 => (5, None), // the date built-ins
-        21 => (8, None),      // h:mm:ss
+        14 => (5, None),      // the short date: its form follows the computer
+        15 => (16, Some("d-mmm-yy")),
+        16 => (16, Some("d-mmm")),
+        17 => (16, Some("mmm-yy")),
+        21 => (16, Some("h:mm:ss")),
         13 => (10, None),     // # ??/??
         11 => (11, None),     // 0.00E+00
         49 => (12, None),     // @
@@ -487,13 +490,13 @@ fn num_code(id: i32, code: Option<&str>) -> (u8, Option<String>) {
         19 => (16, Some("h:mm:ss AM/PM")),
         20 => (16, Some("h:mm")),
         22 => (16, Some("m/d/yy h:mm")),
-        37 => (16, Some("#,##0 ;(#,##0)")),
-        38 => (16, Some("#,##0 ;[Red](#,##0)")),
-        39 => (16, Some("#,##0.00;(#,##0.00)")),
-        40 => (16, Some("#,##0.00;[Red](#,##0.00)")),
+        37 => (16, Some("#,##0_);(#,##0)")),
+        38 => (16, Some("#,##0_);[Red](#,##0)")),
+        39 => (16, Some("#,##0.00_);(#,##0.00)")),
+        40 => (16, Some("#,##0.00_);[Red](#,##0.00)")),
         45 => (16, Some("mm:ss")),
         46 => (16, Some("[h]:mm:ss")),
-        47 => (16, Some("mmss.0")),
+        47 => (16, Some("mm:ss.0")),
         48 => (16, Some("##0.0E+0")),
         // Currency and accounting built-ins (US forms; the file stores no text for them).
         5 => (16, Some("$#,##0_);($#,##0)")),
@@ -514,6 +517,40 @@ fn num_code(id: i32, code: Option<&str>) -> (u8, Option<String>) {
         _ => (0, None),
     };
     (code, canonical.map(str::to_string))
+}
+
+/// A format code without the parts that only OpenDocument has (quarter Q, week WW): Excel calls a file with them damaged.
+fn excel_code(code: &str) -> String {
+    let c: Vec<char> = code.chars().collect();
+    let mut out = String::new();
+    let (mut quoted, mut i) = (false, 0);
+    while i < c.len() {
+        match c[i] {
+            '"' => quoted = !quoted,
+            '\\' | '_' | '*' if !quoted => {
+                out.push(c[i]);
+                i += 1;
+            }
+            '[' if !quoted => {
+                while i < c.len() && c[i] != ']' {
+                    out.push(c[i]);
+                    i += 1;
+                }
+            }
+            x @ ('Q' | 'W') if !quoted => {
+                let n = c[i..].iter().take_while(|y| **y == x).count();
+                out.push_str(&format!("\"{}\"", x.to_string().repeat(n)));
+                i += n;
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(x) = c.get(i) {
+            out.push(*x);
+        }
+        i += 1;
+    }
+    out
 }
 
 /// A custom number format that shows a date: a y or d (or an m next to them) outside quoted text, escapes and [..] sections.
@@ -598,6 +635,8 @@ fn color_of(c: &Node, theme: &[u32]) -> u32 {
         u32::from_str_radix(rgb, 16).map(|v| v | 0xFF00_0000).unwrap_or(0)
     } else if let Some(i) = c.attr("theme").and_then(|t| t.parse::<usize>().ok()) {
         theme.get(i).copied().unwrap_or(0)
+    } else if let Some(i) = c.attr("indexed").and_then(|t| t.parse::<usize>().ok()) {
+        crate::xls_look::indexed(i)
     } else {
         0
     };
@@ -866,6 +905,16 @@ fn read_styles(pkg: &mut Pkg) -> Vec<(CellFmt, Option<String>)> {
     let codes: HashMap<i32, String> =
         root.all("numFmt").iter().filter_map(|n| Some((n.attr("numFmtId")?.parse().ok()?, n.attr("formatCode")?.to_string()))).collect();
     let theme = pkg.xml("xl/theme/theme1.xml").map(|t| theme_colors(&t)).unwrap_or_default();
+    // A workbook can have its own colours for the colour numbers.
+    let own: Vec<u32> = root
+        .all("indexedColors")
+        .first()
+        .map(|l| l.kids("rgbColor").map(|c| c.attr("rgb").and_then(|v| u32::from_str_radix(v, 16).ok()).map_or(0, |v| v | 0xFF00_0000)).collect())
+        .unwrap_or_default();
+    let color_of = |c: &Node, theme: &[u32]| match c.attr("indexed").and_then(|i| own.get(i.parse::<usize>().ok()?)) {
+        Some(v) if c.attr("rgb").is_none() && c.attr("theme").is_none() => *v,
+        _ => color_of(c, theme),
+    };
     // (bold, italic, underline, colour, size in half points); a b/i/u element with val="0" or "false" turns it off.
     let on = |n: Option<&Node>| n.is_some_and(|e| !matches!(e.attr("val"), Some("0") | Some("false") | Some("none")));
     let half = |n: &Node| -> u16 {
@@ -887,9 +936,18 @@ fn read_styles(pkg: &mut Pkg) -> Vec<(CellFmt, Option<String>)> {
             f.kids("fill")
                 .map(|n| {
                     let p = n.child("patternFill");
-                    match (p.and_then(|p| p.attr("patternType")), p.and_then(|p| p.child("fgColor"))) {
-                        (Some("solid"), Some(c)) => color_of(c, &theme),
-                        _ => 0,
+                    let color = |name: &str| p.and_then(|p| p.child(name)).map_or(0, |c| color_of(c, &theme));
+                    let kind = crate::xls_look::pattern_kind(p.and_then(|p| p.attr("patternType")).unwrap_or("none"));
+                    match n.child("gradientFill") {
+                        // A gradient shows as the colour in its middle.
+                        Some(g) => {
+                            let stops: Vec<u32> = g.kids("stop").filter_map(|s| s.child("color")).map(|c| color_of(c, &theme)).collect();
+                            match (stops.first(), stops.last()) {
+                                (Some(a), Some(b)) => crate::xls_look::blend(2, *a, *b),
+                                _ => 0,
+                            }
+                        }
+                        None => crate::xls_look::blend(kind, color("fgColor"), color("bgColor")),
                     }
                 })
                 .collect()
@@ -1130,7 +1188,7 @@ fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)], parts: &c
     let custom_text = |f: &CellFmt, custom: &Option<String>| -> Option<String> {
         match f.num {
             6 | 7 | 9 | 15 => crate::numfmt::code_text(f.num).map(str::to_string),
-            16 => custom.clone().or_else(|| Some("General".to_string())),
+            16 => Some(custom.as_deref().map_or_else(|| "General".to_string(), excel_code)),
             _ => None,
         }
     };

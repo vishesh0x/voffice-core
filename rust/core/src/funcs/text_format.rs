@@ -90,12 +90,6 @@ impl Section {
 
 /// The colour of [Red] or [Color10], 0xRRGGBB (Excel's own palette).
 pub(crate) fn color_of(name: &str) -> Option<u32> {
-    const PALETTE: [u32; 56] = [
-        0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF, 0x800000, 0x008000, 0x000080, 0x808000, 0x800080, 0x008080,
-        0xC0C0C0, 0x808080, 0x9999FF, 0x993366, 0xFFFFCC, 0xCCFFFF, 0x660066, 0xFF8080, 0x0066CC, 0xCCCCFF, 0x000080, 0xFF00FF, 0xFFFF00, 0x00FFFF,
-        0x800080, 0x800000, 0x008080, 0x0000FF, 0x00CCFF, 0xCCFFFF, 0xCCFFCC, 0xFFFF99, 0x99CCFF, 0xFF99CC, 0xCC99FF, 0xFFCC99, 0x3366FF, 0x33CCCC,
-        0x99CC00, 0xFFCC00, 0xFF9900, 0xFF6600, 0x666699, 0x969696, 0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366, 0x333399, 0x333333,
-    ];
     let low = name.trim().to_ascii_lowercase();
     Some(match low.as_str() {
         "black" => 0x000000,
@@ -108,7 +102,8 @@ pub(crate) fn color_of(name: &str) -> Option<u32> {
         "yellow" => 0xFFFF00,
         _ => {
             let n: usize = low.strip_prefix("color")?.trim().parse().ok()?;
-            *PALETTE.get(n.checked_sub(1)?)?
+            // Colour 1 is number 8 of the palette.
+            *crate::xls_look::PALETTE.get(n.checked_sub(1)? + 8)?
         }
     })
 }
@@ -566,7 +561,8 @@ fn show(x: f64, sec: &Section, minus: bool, cell: bool) -> Result<String, String
         // A format that is only for text shows a number as General in it.
         general_of(v)
     } else {
-        number(v, &sec.toks, cell)
+        // Digits after the 15th are not shown, as in Excel and LibreOffice.
+        number(format!("{v:.14e}").parse().unwrap_or(v), &sec.toks, cell)
     };
     let shows_digits = body.chars().any(|c| c.is_ascii_digit());
     Ok(if minus && (shows_digits || sec.toks.iter().any(|t| matches!(t, Tok::Digit(_)))) { format!("-{body}") } else { body })
@@ -799,6 +795,10 @@ fn fraction(v: f64, toks: &[Tok], sl: usize, cell: bool) -> String {
     // The whole part and the text before the fraction.
     let whole_s = if whole == 0.0 && p != 0 { String::new() } else { format!("{}", whole as u64) };
     let mut placed_whole = false;
+    // Zeros and separators of the whole part ("000 ?/?", "#,##0 ?/?").
+    let wide = whole_ph.contains(&'0') && whole_ph.len() > 1 || toks[..ns].contains(&Tok::Comma);
+    let whole_toks: Vec<Tok> = toks[..ns].iter().filter(|t| matches!(t, Tok::Digit(_) | Tok::Comma)).cloned().collect();
+    let whole_s = if wide { number(whole, &whole_toks, cell).trim_start_matches(' ').to_string() } else { whole_s };
     for (k, t) in toks[..ns].iter().enumerate() {
         match t {
             // The blank between the whole part and the fraction goes away with either of them.
@@ -848,7 +848,7 @@ fn scientific(v: f64, toks: &[Tok], e_at: usize) -> String {
     let frac_n = toks[int_end..e_at].iter().filter(|t| matches!(t, Tok::Digit(_))).count();
     let exp_n = toks[e_at + 1..].iter().take_while(|t| matches!(t, Tok::Digit(_))).count();
     let ic = int_ph.len().max(1) as i32;
-    let engineering = int_ph.len() > 1 && int_ph.contains(&'#');
+    let engineering = int_ph.len() > 1 && int_ph.iter().any(|c| *c != '0');
     let (mut exp, mut mant) = (0i32, 0.0);
     if v != 0.0 {
         let e10 = v.log10().floor() as i32;

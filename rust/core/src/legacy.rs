@@ -1188,9 +1188,9 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     let mut stack: Vec<i32> = Vec::new();
     let mut cur: Option<usize> = None;
     let mut pending: Option<(usize, u32, u32, bool)> = None;
-    // Number formats: FORMAT records give custom codes by id, XF records (in order) give each cell style's format id.
-    let mut formats: HashMap<i32, String> = HashMap::new();
-    let mut xf_format: Vec<i32> = Vec::new();
+    // Fonts, number formats and cell styles, and the cells with their style: (sheet, row, column, style, has a value).
+    let mut looks = crate::xls_look::Looks::default();
+    let mut styled: Vec<(usize, u32, u32, u16, bool)> = Vec::new();
 
     // A BIFF8 string at `o` (u16 count, flags byte, then the characters); reads may run past the record, as the
     // Kotlin reader's did, but not past the stream.
@@ -1223,13 +1223,6 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
         let in_sheet = cur.is_some() && stack.last() == Some(&0x0010);
         // The current sheet; only read in arms guarded by `in_sheet`, where `cur` is set.
         let ci = cur.unwrap_or(0);
-        // Cell helpers, as closures over the current sheet would fight the borrow checker: plain code at each use
-        // would repeat the format rule, so the number-format lookup is a function of the tables.
-        let style_num = |xf: i32, formats: &HashMap<i32, String>, xf_format: &[i32]| -> Option<i32> {
-            let id = *xf_format.get(xf as usize)?;
-            let n = xls_num_code(id, formats.get(&id).map(|s| s.as_str()));
-            if n != 0 { Some(n) } else { None }
-        };
         match op {
             0x0809 => {
                 let t = u16_at(&wbs, d + 2).ok_or_else(broken)?;
@@ -1363,14 +1356,27 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 if biff5 && len >= 3 {
                     let cch = *wbs.get(d + 2).ok_or_else(broken)? as usize;
                     let code: String = wbs.get(d + 3..d + 3 + cch).ok_or_else(broken)?.iter().map(|b| crate::office_logic::cp1252(*b)).collect();
-                    formats.insert(u16_at(&wbs, d).ok_or_else(broken)?, code);
+                    looks.formats.insert(u16_at(&wbs, d).ok_or_else(broken)?, code);
                 } else if len >= 5 {
-                    formats.insert(u16_at(&wbs, d).ok_or_else(broken)?, str8(d + 2)?);
+                    looks.formats.insert(u16_at(&wbs, d).ok_or_else(broken)?, str8(d + 2)?);
                 }
             }
             0x00E0 => {
                 if len >= 4 {
-                    xf_format.push(u16_at(&wbs, d + 2).ok_or_else(broken)?);
+                    looks.xf(&wbs[d..d + len], biff5);
+                }
+            }
+            0x0031 | 0x0231 if len >= 6 => looks.font(&wbs[d..d + len]),
+            0x0092 if len >= 2 => looks.palette(&wbs[d..d + len]),
+            // BLANK and MULBLANK: cells with a look and no value.
+            0x0201 if in_sheet && len >= 6 => {
+                let v = |o: usize| u16_at(&wbs, d + o).unwrap_or(0);
+                styled.push((ci, v(0) as u32, v(2) as u32, v(4) as u16, false));
+            }
+            0x00BE if in_sheet && len >= 8 => {
+                let v = |o: usize| u16_at(&wbs, d + o).unwrap_or(0);
+                for k in 0..(len - 6) / 2 {
+                    styled.push((ci, v(0) as u32, (v(2) as u32).saturating_add(k as u32), v(4 + k * 2) as u16, false));
                 }
             }
             0x00FD if in_sheet => {
@@ -1378,20 +1384,17 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let idx = i32_at(&wbs, d + 6).ok_or_else(broken)?;
                 let text = if idx >= 0 { sst.get(idx as usize).cloned().unwrap_or_default() } else { String::new() };
                 sheets[ci].set_text(r, c, &text);
+                styled.push((ci, r, c, u16_at(&wbs, d + 4).unwrap_or(0) as u16, true));
             }
             0x0203 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 set_num(&mut sheets[ci], r, c, double_at(d + 6)?);
-                if let Some(n) = style_num(u16_at(&wbs, d + 4).ok_or_else(broken)?, &formats, &xf_format) {
-                    sheets[ci].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
-                }
+                styled.push((ci, r, c, u16_at(&wbs, d + 4).ok_or_else(broken)? as u16, true));
             }
             0x027E if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 set_num(&mut sheets[ci], r, c, rk(i32_at(&wbs, d + 6).ok_or_else(broken)?));
-                if let Some(n) = style_num(u16_at(&wbs, d + 4).ok_or_else(broken)?, &formats, &xf_format) {
-                    sheets[ci].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
-                }
+                styled.push((ci, r, c, u16_at(&wbs, d + 4).ok_or_else(broken)? as u16, true));
             }
             0x00BD if in_sheet => {
                 let r = u16_at(&wbs, d).ok_or_else(broken)? as u32;
@@ -1399,9 +1402,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let mut o = d + 4;
                 while o + 6 <= d + len.saturating_sub(2) {
                     set_num(&mut sheets[ci], r, c, rk(i32_at(&wbs, o + 2).ok_or_else(broken)?));
-                    if let Some(n) = style_num(u16_at(&wbs, o).ok_or_else(broken)?, &formats, &xf_format) {
-                        sheets[ci].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
-                    }
+                    styled.push((ci, r, c, u16_at(&wbs, o).ok_or_else(broken)? as u16, true));
                     c += 1;
                     o += 6;
                 }
@@ -1411,9 +1412,11 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let text = str8(d + 6)?;
                 sheets[ci].set_text(r, c, &text);
+                styled.push((ci, r, c, u16_at(&wbs, d + 4).unwrap_or(0) as u16, true));
             }
             0x0205 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
+                styled.push((ci, r, c, u16_at(&wbs, d + 4).unwrap_or(0) as u16, true));
                 let v = *wbs.get(d + 6).ok_or_else(broken)?;
                 if *wbs.get(d + 7).ok_or_else(broken)? == 0 {
                     sheets[ci].set(r, c, if v != 0 { "TRUE" } else { "FALSE" });
@@ -1430,9 +1433,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 } else {
                     None
                 };
-                if let Some(n) = style_num(u16_at(&wbs, d + 4).ok_or_else(broken)?, &formats, &xf_format) {
-                    sheets[ci].set_fmt(r, c, CellFmt { num: n as u8, ..CellFmt::default() });
-                }
+                styled.push((ci, r, c, u16_at(&wbs, d + 4).ok_or_else(broken)? as u16, true));
                 // The saved result: a number, or (when bytes 6 and 12-13 say so) text in a STRING record that follows,
                 // a Boolean or an error.
                 let result: Option<Value> = if *wbs.get(d + 12).ok_or_else(broken)? == 0xFF && *wbs.get(d + 13).ok_or_else(broken)? == 0xFF {
@@ -1485,6 +1486,18 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     }
     if sheets.is_empty() {
         sheets.push(Sheet::named("Sheet1"));
+    }
+    let looks = looks.resolve();
+    for (sheet, r, c, xf, filled) in styled {
+        let Some((fmt, custom)) = looks.get(usize::from(xf)) else { continue };
+        // An empty cell keeps only a look that shows.
+        if fmt.is_plain() || (!filled && fmt.fill == 0 && fmt.border == CellFmt::default().border) {
+            continue;
+        }
+        sheets[sheet].set_fmt(r, c, *fmt);
+        if let Some(code) = custom {
+            sheets[sheet].num_fmt_text.insert((r, c), code.clone());
+        }
     }
     if date1904 {
         sheets.iter_mut().for_each(Sheet::from_1904_dates);
@@ -2915,13 +2928,14 @@ mod tests {
         // XlsFormatsTest: number formats and error cells of formats-errors.xls.
         let sheets = read_xls(&corpus("formats-errors.xls")).unwrap();
         let sheet = &sheets[0];
-        assert_eq!(sheet.fmt_of(0, 0).num, 2); // 0.0%
-        assert_eq!(sheet.fmt_of(1, 0).num, 5); // dd/mm/yyyy
+        // Formats that are not built in keep their own code.
+        assert_eq!((sheet.fmt_of(0, 0).num, sheet.num_fmt_text.get(&(0, 0)).map(String::as_str)), (16, Some("0.0%")));
+        assert_eq!((sheet.fmt_of(1, 0).num, sheet.num_fmt_text.get(&(1, 0)).map(String::as_str)), (16, Some("dd/mm/yyyy")));
         assert_eq!(sheet.fmt_of(2, 0).num, 4); // #,##0.00
         assert_eq!(sheet.fmt_of(3, 0).num, 1); // 0.00
         assert_eq!(sheet.fmt_of(4, 0).num, 0); // General
         assert_eq!(sheet.raw(0, 0), "0.065");
-        assert_eq!(sheet.shown(0, 0), "7%");
+        assert_eq!(sheet.shown(0, 0), "6.5%");
         assert_eq!(sheet.shown(2, 0), "1,234.50");
         assert_eq!(sheet.shown(3, 0), "3.14");
         let codes = ["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A"];

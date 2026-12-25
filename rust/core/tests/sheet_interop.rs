@@ -21,6 +21,18 @@ fn ods_file(styles: &str, tables: &str) -> Vec<u8> {
     zipped(&[("mimetype", "application/vnd.oasis.opendocument.spreadsheet"), ("content.xml", &content)])
 }
 
+/// An .xlsx package with one sheet, "S".
+fn xlsx_file(sheet: &str, styles: &str) -> Vec<u8> {
+    zipped(&[
+        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>"#),
+        ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ("xl/workbook.xml", r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="r1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#),
+        ("xl/worksheets/sheet1.xml", sheet),
+        ("xl/styles.xml", styles),
+    ])
+}
+
 fn at(r: &str) -> (u32, u32) {
     parse_ref(r).unwrap()
 }
@@ -59,6 +71,11 @@ fn custom_formats_show_as_in_excel_and_libreoffice() {
         // Fractions with a fixed denominator, engineering notation, literal text between placeholders.
         (0.375, "# ?/8", "3/8"),
         (2.0, "# ?/?", "2"),
+        (12.5, "000 ?/?", "012 1/2"),
+        (1234.5, "#,##0 ?/?", "1,234 1/2"),
+        (0.25, "000 ?/?", "000 1/4"),
+        (1.0 / 3.0, "0.000000000000000000", "0.333333333333333000"),
+        (1234.0, "??0E+00", "  1E+03"),
         (-1.5, "# ?/?", "-1 1/2"),
         (12345.0, "##0.0E+0", "12.3E+3"),
         (1234.0, "0.0000E+00", "1.2340E+03"),
@@ -150,4 +167,48 @@ fn cells_without_a_style_take_the_one_of_their_row_or_column() {
     assert_eq!(shown, ["-25%", "(0.3)", "(0.3)", "-0.25"]);
     assert!(s.fmt_of(1, 0).bold && s.shown(1, 0) == "0.5" && s.shown(1, 1) == "0.5");
     assert_eq!(s.raw(2, 0), "-1.5208333333333333");
+}
+
+#[test]
+fn cells_of_old_excel_files_keep_their_look() {
+    // Made for this test: fonts, fills, borders, alignment and custom number formats.
+    let bytes = std::fs::read(format!("{}/tests/fixtures/corpus/looks.xls", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let s = &documents_core::legacy::read_xls(&bytes).unwrap()[0];
+    let f = |r, c| s.fmt_of(r, c);
+    assert!(f(0, 0).bold && f(0, 0).size == 28 && f(0, 0).color == 0xFFFF_0000 && f(0, 0).fill == 0xFFFF_FF00);
+    assert_eq!((s.shown(0, 1), s.shown(1, 0), s.shown(1, 1)), ("€ 1,234.50".into(), "15 Mar 2023, 6:00 PM".into(), "6.6%".into()));
+    assert!(f(2, 0).wrap && f(2, 0).align == 2 && f(2, 0).valign == 1);
+    assert!(f(2, 1).italic && f(2, 1).underline && f(2, 1).rotation == 45 && s.shown(2, 1) == "7 pcs");
+    // An empty cell with a fill and borders.
+    assert_eq!((f(2, 2).fill, f(2, 2).border[0].style, f(2, 2).border[3]), (0xFF99_CC00, 1, documents_core::sheet::Border { style: 4, color: 0xFF00_00FF }));
+    assert!(f(3, 0).unlocked && s.shown(3, 0) == "2 1/2");
+    // A plain cell has no look of its own.
+    assert!(!f(1, 0).unlocked && f(1, 0).fill == 0 && f(1, 0).size == 0);
+}
+
+#[test]
+fn colour_numbers_and_pattern_fills_of_xlsx_files() {
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>45000</v></c></row></sheetData></worksheet>"#;
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/></font><font><sz val="11"/><color indexed="10"/></font></fonts>
+<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor indexed="13"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="mediumGray"><fgColor rgb="FF0000FF"/><bgColor rgb="FFFFFFFF"/></patternFill></fill></fills>
+<cellXfs count="3"><xf/><xf fontId="1" fillId="2"/><xf fillId="3" numFmtId="15"/></cellXfs></styleSheet>"#;
+    let wb = documents_core::xlsx::read(&xlsx_file(sheet, styles)).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!((s.fmt_of(0, 0).color, s.fmt_of(0, 0).fill), (0xFFFF_0000, 0xFFFF_FF00));
+    assert_eq!(s.fmt_of(0, 1).fill, 0xFF7F_7FFF);
+    assert_eq!(s.shown(0, 1), "15-Mar-23");
+}
+
+#[test]
+fn quarters_and_weeks_do_not_break_an_xlsx_file() {
+    let mut wb = ods::read(&ods_file("", "")).unwrap();
+    let mut s = Sheet::named("S");
+    s.set(0, 0, "45000");
+    s.set_fmt(0, 0, documents_core::CellFmt { num: 16, ..Default::default() });
+    s.num_fmt_text.insert((0, 0), "Q yyyy \"Q\"".into());
+    wb.sheets = vec![s];
+    // Excel has no code for a quarter and calls a file with one damaged: the letter goes in quotes.
+    let again = documents_core::xlsx::read(&documents_core::xlsx::write(&wb).unwrap()).unwrap();
+    assert_eq!(again.sheets[0].num_fmt_text[&(0, 0)], "\"Q\" yyyy \"Q\"");
 }

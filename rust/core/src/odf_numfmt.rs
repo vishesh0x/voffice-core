@@ -125,8 +125,9 @@ fn integer_places(min: u32, group: bool, blank: u32, texts: &[(u32, String)]) ->
     let mut out = String::new();
     for place in (0..n).rev() {
         out.push(match place {
-            p if p < blank => '?',
-            p if p < min => '0',
+            // The blank places are the ones on the left.
+            p if p + blank < min => '0',
+            p if p < min => '?',
             _ => '#',
         });
         for (_, t) in texts.iter().filter(|t| t.0 == place) {
@@ -193,7 +194,7 @@ fn fraction(n: &Node, kind: &str) -> String {
     let more = |name: &str| attr(n, name).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0).min(MAX_DIGITS);
     let mut out = String::new();
     if let Some(int) = digits(n, "number:min-integer-digits") {
-        out += &integer_places(int, n.attr("number:grouping") == Some("true"), 0, &[]);
+        out += &integer_places(int, n.attr("number:grouping") == Some("true"), more("max-blank-integer-digits").min(int), &[]);
         out += &match attr(n, "integer-fraction-delimiter") {
             Some(d) if !d.is_empty() => literal(d, kind),
             _ => " ".to_string(),
@@ -617,7 +618,11 @@ fn fraction_xml(toks: &[Tok]) -> Option<(String, (usize, &str))> {
     if start > 0 {
         let whole = &toks[..start];
         let between: String = whole.iter().rev().map_while(|t| if let Tok::Lit(l) = t { Some(l.as_str()) } else { None }).collect();
-        attrs += &format!(" number:min-integer-digits=\"{}\"", of(whole, '0'));
+        let blank = of(whole, '?');
+        attrs += &format!(" number:min-integer-digits=\"{}\"", of(whole, '0') + blank);
+        if blank > 0 {
+            attrs += &format!(" loext:max-blank-integer-digits=\"{blank}\"");
+        }
         if whole.contains(&Tok::Comma) {
             attrs += " number:grouping=\"true\"";
         }
@@ -733,7 +738,7 @@ mod tests {
             "0.00", "#,##0", "#,##0.00;[Red]-#,##0.00", "0;@", "0;-0;@", "0;-0;0;@", "[>=1000]0.0,\"K\";0", "[Red]0;[Color10]-0;0", "@\" kg\"", "General\" kg\"",
 "[h]:mm:ss", "[mm]:ss.00", "# ?/8", "# ??/??", "?/?", "##0.0E+0", "0.00E-00", "0.0,,", "00-00",
             "(000) 000-0000", "[$€-407] #,##0.00", "#,##0.00 [$zł-415]", "[$-407]dddd, d. mmmm yyyy", "[$-107041E]d/m/yyyy", "[$-411]ggge\"年\"m\"月\"d\"日\"",
-            "0.0??", "0.0##", "#,###", "0000", "0,000", "[<0]\"neg\";[>5]\"pos\";0", "0.0%", "0.0\" %\"", "h:mm AM/PM", "\"Q\"0", "[=1]\"one\";[=2]\"two\";0",
+            "??00", "0.0??", "0.0##", "#,##0 ?/?", "000 ??/??", "#,###", "0000", "0,000", "[<0]\"neg\";[>5]\"pos\";0", "0.0%", "0.0\" %\"", "h:mm AM/PM", "\"Q\"0", "[=1]\"one\";[=2]\"two\";0",
             "yyyy\"y\" m\"m\"", "mm:ss.0", "\"a\"\\\"\"b\"0", "[$USD] 0", "0*-", "???", "Q yyyy", "QQ", "WW", "$#,##0.00", "#.00", "# ?/10", "yyyy-mm-dd hh:mm:ss",
         ] {
             // Quotes may stand in other places.
