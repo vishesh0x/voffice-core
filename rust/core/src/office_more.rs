@@ -1712,7 +1712,7 @@ pub fn write_doc_plan(name: &str) -> WriteDocPlan {
         None => name.to_string(),
     };
     let epub_title = if kt_is_blank(&title) { "Document".to_string() } else { title.clone() };
-    WriteDocPlan { action, accept: ext != "docx" && !ext.is_empty(), title, epub_title }
+    WriteDocPlan { action, accept: ext != "docx" && ext != "docm" && !ext.is_empty(), title, epub_title }
 }
 
 /// Which sheet reader a detected format takes: 0 csv, 1 ods, 2 xls, 3 xlsx.

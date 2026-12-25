@@ -172,8 +172,11 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     let format = detect::detect_format_bytes(name, &bytes);
     let unsupported = || Problem::new("Voffice cannot open this type of file.");
     let family = Family::of(&format).ok_or_else(unsupported)?;
+    // A file with macros keeps its own format, so a save goes back into it with the macros.
+    let own = office_logic::format_ext(name);
+    let own = matches!((own.as_str(), format.as_str()), ("docm", "docx") | ("xlsm", "xlsx") | ("pptm", "pptx")).then_some(own);
     let mut origin = Origin {
-        as_copy: office_logic::format_opens_as_copy(name, &format) && !matches!(family, Family::Pdf | Family::Picture),
+        as_copy: own.is_none() && office_logic::format_opens_as_copy(name, &format) && !matches!(family, Family::Pdf | Family::Picture),
         format,
         wholesome,
         ..Default::default()
@@ -199,6 +202,9 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
         Family::Picture => Content::Picture(bytes.clone()),
     };
     origin.as_copy |= origin.damaged;
+    if let Some(own) = own {
+        origin.format = own;
+    }
     origin.original = std::sync::Arc::new(bytes);
     origin.password = used;
     Ok((content, origin))
@@ -239,11 +245,12 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
     let mut out = Prepared { bytes: saved, plain: None, losses: Vec::new() };
     let kind = save_loss::PkgKind::from_name(name);
     let same = kind.is_some() && kind == save_loss::PkgKind::from_name(&origin.format);
-    if let (true, Some(kind), false) = (same, kind, origin.original.is_empty()) {
-        let r = save_loss::report(kind, &origin.original, out.bytes);
+    if kind.is_some() {
+        let first: &[u8] = if same { &origin.original } else { &[] };
+        let r = save_loss::report(name, first, out.bytes);
         out = Prepared { bytes: r.bytes, plain: None, losses: r.losses };
     }
-    if let (Some(p), true) = (&origin.password, matches!(ext.as_str(), "docx" | "xlsx" | "pptx")) {
+    if let (Some(p), true) = (&origin.password, holds_office_password(&ext)) {
         let locked = office_crypto::encrypt(&out.bytes, p).map_err(Problem::core)?;
         out.plain = Some(std::mem::replace(&mut out.bytes, locked));
     }
@@ -254,9 +261,15 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
     Ok(out)
 }
 
+/// The Office formats that can have a password.
+fn holds_office_password(ext: &str) -> bool {
+    matches!(ext, "docx" | "docm" | "xlsx" | "xlsm" | "pptx" | "pptm")
+}
+
 /// Whether a save under this name would drop the password that the file has now.
 pub fn drops_password(origin: &Origin, name: &str) -> bool {
-    origin.password.is_some() && !matches!(office_logic::format_ext(name).as_str(), "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "pdf")
+    let ext = office_logic::format_ext(name);
+    origin.password.is_some() && !holds_office_password(&ext) && !matches!(ext.as_str(), "odt" | "ods" | "odp" | "pdf")
 }
 
 /// The words for one kind of content that a save drops. The names are the same as in the Android and Mac apps.
@@ -317,6 +330,7 @@ pub fn writable(family: Family) -> &'static [(&'static str, &'static str)] {
     match family {
         Family::Word => &[
             ("docx", "Word document"),
+            ("docm", "Word document with macros"),
             ("odt", "OpenDocument text"),
             ("rtf", "Rich text"),
             ("md", "Markdown"),
@@ -324,8 +338,8 @@ pub fn writable(family: Family) -> &'static [(&'static str, &'static str)] {
             ("html", "Web page"),
             ("epub", "EPUB book"),
         ],
-        Family::Sheet => &[("xlsx", "Excel workbook"), ("ods", "OpenDocument spreadsheet"), ("csv", "CSV, the current sheet only")],
-        Family::Slides => &[("pptx", "PowerPoint presentation"), ("odp", "OpenDocument presentation")],
+        Family::Sheet => &[("xlsx", "Excel workbook"), ("xlsm", "Excel workbook with macros"), ("ods", "OpenDocument spreadsheet"), ("csv", "CSV, the current sheet only")],
+        Family::Slides => &[("pptx", "PowerPoint presentation"), ("pptm", "PowerPoint presentation with macros"), ("odp", "OpenDocument presentation")],
         Family::Pdf => &[("pdf", "PDF document")],
         Family::Picture => &[],
     }

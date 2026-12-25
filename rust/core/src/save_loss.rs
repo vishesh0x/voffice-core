@@ -120,7 +120,7 @@ pub fn features(kind: PkgKind, e: &Entries) -> BTreeMap<&'static str, u32> {
         }
     };
     if kind.ooxml() {
-        put("macros", count_parts(e, |n| n.ends_with("vbaproject.bin")));
+        put("macros", count_parts(e, |n| n.ends_with("vbaproject.bin") || n.starts_with("xl/macrosheets/sheet")));
         put(
             "custom_xml",
             count_parts(e, |n| {
@@ -986,8 +986,130 @@ fn keep_odf_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'stat
     }
 }
 
-/// Puts back, into the saved package, the parts of the original that can go back unchanged.
-pub fn keep(kind: PkgKind, original: &Entries, saved: &mut Entries) -> Vec<&'static str> {
+/// Copies a part and every part that it needs (its relationships inside the package), each with a content type of its own.
+fn copy_tree(original: &Entries, saved: &mut Entries, part: &str, fallback: &str) -> bool {
+    let mut next = vec![part.to_string()];
+    let mut any = false;
+    while let Some(p) = next.pop() {
+        if has(saved, &p) {
+            continue;
+        }
+        let ext = lower(p.rsplit('.').next().unwrap_or(""));
+        // A saved package can have another meaning for the same file name ending, so each part names its type.
+        let kind = original_content_type(original, &p).or_else(|| default_content_type(original, &ext));
+        if !copy_part(original, saved, &p, fallback) {
+            continue;
+        }
+        any = true;
+        if let Some(ct) = kind.as_deref().or(Some(fallback).filter(|f| !f.is_empty() && p == part)) {
+            add_override(saved, &p, ct);
+        }
+        let dir = p.rsplit_once('/').map_or("", |(d, _)| d);
+        if let Some(rels) = get(original, &rels_of(&p)) {
+            next.extend(rel_entries(rels).iter().filter_map(|r| resolve(dir, &r.target)));
+        }
+    }
+    any
+}
+
+/// Whether a file with this name can hold macros. The others (.docx, .xlsx ...) must not have them: Word and Excel refuse
+/// such a file.
+pub fn holds_macros(name: &str) -> bool {
+    matches!(crate::office_logic::format_ext(name).as_str(), "docm" | "dotm" | "xlsm" | "xltm" | "pptm" | "potm" | "ppsm")
+}
+
+/// The parts of the original that belong to its macros: the VBA project with its signatures, the names that the macros
+/// have for the workbook, the keys and toolbars of Word, and the buttons on the ribbon.
+fn keep_macros(kind: PkgKind, original: &Entries, saved: &mut Entries, kept: &mut Vec<&'static str>) {
+    let (main, main_rels) = main_part(kind);
+    if !has(saved, "[Content_Types].xml") || !has(saved, main) {
+        return;
+    }
+    let dir = main.split('/').next().unwrap_or("");
+    let list = get(original, main_rels).map(|b| rel_entries(b)).unwrap_or_default();
+    let mut took = false;
+    for r in &list {
+        let fallback = match r.kind.rsplit('/').next() {
+            Some("vbaProject") => "application/vnd.ms-office.vbaProject",
+            Some("keyMapCustomizations") => "application/vnd.ms-word.keyMapCustomizations+xml",
+            Some("attachedToolbars") => "application/vnd.ms-word.attachedToolbars",
+            _ => continue,
+        };
+        let Some(part) = resolve(dir, &r.target) else { continue };
+        if copy_tree(original, saved, &part, fallback) {
+            let target = part.strip_prefix(&format!("{dir}/")).map_or_else(|| format!("/{part}"), str::to_string);
+            add_rel(saved, main_rels, &r.kind, &target);
+            took |= r.kind.ends_with("/vbaProject");
+        }
+    }
+    if !took {
+        return;
+    }
+    kept.push("macros");
+    if kind == PkgKind::Xlsx {
+        let code = get(original, main).and_then(|b| xml::parse_lenient(b).ok()).and_then(|wb| Some(wb.all_local("workbookPr").first()?.attr("codeName")?.to_string()));
+        let at = get(saved, main).map(|b| text(b).into_owned());
+        if let (Some(code), Some(wb)) = (code, at) {
+            if !wb.contains("<workbookPr") {
+                let add = format!("<workbookPr codeName=\"{}\"/>", xml::esc(&code));
+                insert_in_part(saved, main, &["<workbookProtection", "<bookViews", "<sheets"], "</workbook>", &add);
+            }
+        }
+    }
+}
+
+/// The buttons that a file adds to the ribbon (customUI). They run macros, so they go only into a file with macros.
+fn keep_ribbon(original: &Entries, saved: &mut Entries) {
+    let list = get(original, "_rels/.rels").map(|b| rel_entries(b)).unwrap_or_default();
+    for r in list.iter().filter(|r| r.kind.ends_with("/ui/extensibility")) {
+        if let Some(part) = resolve("", &r.target) {
+            if copy_tree(original, saved, &part, "application/xml") {
+                add_rel(saved, "_rels/.rels", &r.kind, &part);
+            }
+        }
+    }
+}
+
+/// Gives the package the content type that belongs to its file name ending. A file with macros and one without have
+/// different types, and Word and Excel do not open a file whose type and name disagree. A name without macros also takes
+/// the VBA project out of a presentation, because the slide editor changes the first package in place.
+fn fit_name(kind: PkgKind, name: &str, e: &mut Entries) -> bool {
+    let macros = holds_macros(name);
+    let Some(ct) = get(e, "[Content_Types].xml").map(|b| text(b).into_owned()) else { return false };
+    let new = match kind {
+        PkgKind::Pptx => {
+            use crate::slides::package as pkg;
+            let Some(v) = pkg::Variant::from_ext(&crate::office_logic::format_ext(name)) else { return false };
+            if v == pkg::variant_of(ct.as_bytes()) {
+                return false;
+            }
+            if !macros {
+                let drop: Vec<String> = pkg::macro_parts(&ct).iter().map(|p| lower(p.trim_start_matches('/'))).collect();
+                e.retain(|(n, _)| !drop.iter().any(|d| lower(n) == *d || lower(n) == lower(&rels_of(d))));
+                let rels = "ppt/_rels/presentation.xml.rels";
+                if let Some(r) = get(e, rels).map(|b| text(b).into_owned()) {
+                    set(e, rels, pkg::drop_vba_rel(&r).into_bytes());
+                }
+            }
+            pkg::retarget_content_types(&ct, v)
+        }
+        PkgKind::Docx => {
+            let (plain, with) = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", "application/vnd.ms-word.document.macroEnabled.main+xml");
+            if macros { ct.replace(plain, with) } else { return false }
+        }
+        PkgKind::Xlsx => {
+            let (plain, with) = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", "application/vnd.ms-excel.sheet.macroEnabled.main+xml");
+            if macros { ct.replace(plain, with) } else { return false }
+        }
+        _ => return false,
+    };
+    set(e, "[Content_Types].xml", new.into_bytes());
+    true
+}
+
+/// Puts back, into the saved package, the parts of the original that can go back unchanged. `name` is the name of the
+/// saved file: macros go back only into a kind of file that can hold them.
+pub fn keep(kind: PkgKind, name: &str, original: &Entries, saved: &mut Entries) -> Vec<&'static str> {
     let mut kept = Vec::new();
     match kind {
         PkgKind::Docx | PkgKind::Xlsx => {
@@ -998,6 +1120,10 @@ pub fn keep(kind: PkgKind, original: &Entries, saved: &mut Entries) -> Vec<&'sta
             } else {
                 keep_docx_parts(original, saved, &mut kept);
             }
+            if holds_macros(name) {
+                keep_macros(kind, original, saved, &mut kept);
+                keep_ribbon(original, saved);
+            }
         }
         PkgKind::Odt | PkgKind::Ods => keep_odf_parts(original, saved, &mut kept),
         // The slide editors change the original package in place, so they keep everything already.
@@ -1006,35 +1132,26 @@ pub fn keep(kind: PkgKind, original: &Entries, saved: &mut Entries) -> Vec<&'sta
     kept
 }
 
-/// The bytes to write after a save over `original`, and what they still drop. When either package cannot be read,
-/// the saved bytes are given back unchanged with no losses: this check must never stop a save.
-pub fn report(kind: PkgKind, original: &[u8], saved: Vec<u8>) -> SaveReport {
-    let (Ok(orig), Ok(mut out)) = (zip_read(original), zip_read(&saved)) else {
-        return SaveReport {
-            bytes: saved,
-            losses: Vec::new(),
-            kept: Vec::new(),
-        };
-    };
-    if orig.is_empty() || out.is_empty() {
-        return SaveReport {
-            bytes: saved,
-            losses: Vec::new(),
-            kept: Vec::new(),
-        };
+/// The bytes to write under `name`, and what they still drop of `original` (empty: there is no first file, or it had
+/// another format). When a package cannot be read, the saved bytes are given back unchanged with no losses: this check
+/// must never stop a save.
+pub fn report(name: &str, original: &[u8], saved: Vec<u8>) -> SaveReport {
+    let nothing = |bytes| SaveReport { bytes, losses: Vec::new(), kept: Vec::new() };
+    let Some(kind) = PkgKind::from_name(name) else { return nothing(saved) };
+    // Only a new file with macros in its name needs a change when there is no original.
+    if original.is_empty() && !holds_macros(name) {
+        return nothing(saved);
     }
-    let kept = keep(kind, &orig, &mut out);
-    let losses = losses(kind, &orig, &out);
-    let bytes = if kept.is_empty() {
-        saved
-    } else {
-        crate::doc::odt::write_package(&out)
-    };
-    SaveReport {
-        bytes,
-        losses,
-        kept,
+    let Ok(mut out) = zip_read(&saved) else { return nothing(saved) };
+    if out.is_empty() {
+        return nothing(saved);
     }
+    let orig = zip_read(original).unwrap_or_default();
+    let kept = if orig.is_empty() { Vec::new() } else { keep(kind, name, &orig, &mut out) };
+    let changed = fit_name(kind, name, &mut out);
+    let losses = if orig.is_empty() { Vec::new() } else { losses(kind, &orig, &out) };
+    let bytes = if kept.is_empty() && !changed { saved } else { crate::doc::odt::write_package(&out) };
+    SaveReport { bytes, losses, kept }
 }
 
 #[cfg(test)]
@@ -1091,7 +1208,7 @@ mod tests {
                 "<worksheet><sheetData/></worksheet>",
             ),
         ]);
-        let r = report(PkgKind::Xlsx, &orig, saved);
+        let r = report("a.xlsx", &orig, saved);
         // These parts are not referenced by any sheet or workbook entry, so there is nothing safe to
         // reattach them to: they stay warned losses. Referenced parts go back (next test).
         let ids: Vec<(&str, u32)> = r.losses.iter().map(|l| (l.id, l.before)).collect();
@@ -1139,7 +1256,7 @@ mod tests {
             ("xl/_rels/workbook.xml.rels", &format!("<Relationships><Relationship Id=\"rId1\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>")),
             ("xl/worksheets/sheet1.xml", "<worksheet xmlns:r=\"r\"><sheetData/></worksheet>"),
         ]);
-        let r = report(PkgKind::Xlsx, &orig, saved);
+        let r = report("a.xlsx", &orig, saved);
         for id in ["external_links", "data_connections"] {
             assert!(r.kept.contains(&id), "{id} not kept: {:?}", r.kept);
         }
@@ -1185,7 +1302,7 @@ mod tests {
             ("[Content_Types].xml", "<Types></Types>"),
             ("word/document.xml", "<w:document/>"),
         ]);
-        let r = report(PkgKind::Docx, &orig, saved);
+        let r = report("a.docx", &orig, saved);
         assert!(
             r.kept.contains(&"glossary") && r.losses.is_empty(),
             "{:?} {:?}",
@@ -1214,7 +1331,7 @@ mod tests {
             ("content.xml", "<office:document-content/>"),
             ("META-INF/manifest.xml", man),
         ]);
-        let r = report(PkgKind::Ods, &orig, saved);
+        let r = report("a.ods", &orig, saved);
         assert!(r.kept.contains(&"settings"), "{:?}", r.kept);
         let out = zip_read(&r.bytes).unwrap_or_default();
         assert!(has(&out, "settings.xml"));
@@ -1249,7 +1366,7 @@ mod tests {
                 "<worksheet xmlns=\"m\"><sheetData/><drawing r:id=\"rId1\"/></worksheet>",
             ),
         ]);
-        let r = report(PkgKind::Xlsx, &orig, saved);
+        let r = report("a.xlsx", &orig, saved);
         assert_eq!(r.kept, vec!["print_setup"]);
         assert!(r.losses.is_empty(), "{:?}", r.losses);
         let out = zip_read(&r.bytes).unwrap_or_default();
@@ -1298,7 +1415,7 @@ mod tests {
                 "<Relationships></Relationships>",
             ),
         ]);
-        let r = report(PkgKind::Docx, &orig, saved);
+        let r = report("a.docx", &orig, saved);
         assert_eq!(
             r.kept,
             vec!["custom_xml", "core_properties", "custom_properties"]
@@ -1359,7 +1476,7 @@ mod tests {
             ("content.xml", "<office:document-content/>"),
             ("META-INF/manifest.xml", man),
         ]);
-        let r = report(PkgKind::Odt, &orig, saved);
+        let r = report("a.odt", &orig, saved);
         assert_eq!(r.kept, vec!["macros", "document_properties"]);
         assert!(r.losses.is_empty(), "{:?}", r.losses);
         let out = zip_read(&r.bytes).unwrap_or_default();
@@ -1413,14 +1530,14 @@ mod tests {
                     .map(|d| crate::doc::docx::write(&d))
                     .unwrap_or_default(),
             };
-            let r = report(kind, &orig, saved);
+            let r = report(name, &orig, saved);
             assert!(r.losses.is_empty(), "{name}: {:?}", r.losses);
         }
     }
 
     #[test]
     fn a_file_that_is_not_a_package_never_stops_the_save() {
-        let r = report(PkgKind::Docx, b"not a zip", vec![1, 2, 3]);
+        let r = report("a.docx", b"not a zip", vec![1, 2, 3]);
         assert_eq!(r.bytes, vec![1, 2, 3]);
         assert!(r.losses.is_empty() && r.kept.is_empty());
     }

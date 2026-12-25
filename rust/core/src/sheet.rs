@@ -225,6 +225,10 @@ pub struct Sheet {
     pub validations: Vec<Validation>,
     /// Hidden sheet (left out of the tab bar; a workbook keeps at least one visible sheet).
     pub hidden: bool,
+    /// Hidden so that only a macro can show it again ("very hidden" in Excel). Has a meaning only with `hidden`.
+    pub very_hidden: bool,
+    /// The name that the macros of the file have for this sheet; it stays when the user renames the sheet.
+    pub code_name: String,
     /// Tab colour ARGB (0 = none).
     pub tab_color: u32,
     /// Protected sheet: locked cells refuse edits in the UI (no password).

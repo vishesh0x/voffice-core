@@ -121,6 +121,7 @@ impl Workbook {
         let (old, new) = (s.name.clone(), copy.name.clone());
         copy.charts_rename(&old, &new);
         copy.parts.copied();
+        copy.code_name.clear();
         self.book.sheets.insert(i + 1, copy);
         self.current = i + 1;
         self.book.changed();

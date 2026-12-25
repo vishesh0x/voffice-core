@@ -165,6 +165,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         let target = if let Some(t) = target.strip_prefix('/') { t.to_string() } else { format!("xl/{target}") };
         let mut sh = Sheet::named(s.attr("name").unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
         sh.hidden = matches!(s.attr("state"), Some("hidden" | "veryHidden"));
+        sh.very_hidden = s.attr("state") == Some("veryHidden");
         sh.names = names.clone();
         if let Some(doc) = pkg.xml(&target) {
             // Sheet properties: tab colour, gridlines, protection.
@@ -172,6 +173,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             if let Some(tc) = doc.all("tabColor").first() {
                 sh.tab_color = color_of(tc, &theme);
             }
+            sh.code_name = doc.all("sheetPr").first().and_then(|p| p.attr("codeName")).unwrap_or_default().to_string();
             sh.print.fit = doc.all("pageSetUpPr").first().is_some_and(|p| matches!(p.attr("fitToPage"), Some("1" | "true")));
             sh.print.names = print_names.iter().filter(|n| n.0 == at).map(|n| (n.1.clone(), n.2.clone())).collect();
             for name in crate::save_loss::ORDER {
@@ -1519,9 +1521,11 @@ fn worksheet_xml(
     let mut sb = format!(
         "{HDR}<worksheet xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_R}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:x14ac=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac\" mc:Ignorable=\"x14ac\">"
     );
-    if s.tab_color != 0 || s.print.fit {
+    // Two sheets with one name for macros make a file that Excel repairs, so a copy of a sheet goes out without it.
+    let code = if s.code_name.is_empty() || book.iter().take_while(|o| !std::ptr::eq(*o, s)).any(|o| o.code_name.eq_ignore_ascii_case(&s.code_name)) { String::new() } else { format!(" codeName=\"{}\"", esc(&s.code_name)) };
+    if s.tab_color != 0 || s.print.fit || !code.is_empty() {
         let color = if s.tab_color != 0 { format!("<tabColor rgb=\"{:08X}\"/>", s.tab_color) } else { String::new() };
-        sb += &format!("<sheetPr>{color}{}</sheetPr>", if s.print.fit { "<pageSetUpPr fitToPage=\"1\"/>" } else { "" });
+        sb += &format!("<sheetPr{code}>{color}{}</sheetPr>", if s.print.fit { "<pageSetUpPr fitToPage=\"1\"/>" } else { "" });
     }
     if s.freeze_rows > 0 || s.freeze_cols > 0 || s.hide_gridlines {
         let (fr, fc) = (s.freeze_rows, s.freeze_cols);
@@ -1981,7 +1985,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
             "<sheet name=\"{}\" sheetId=\"{}\"{} r:id=\"rId{}\"/>",
             esc(&sheet_title(&s.name)),
             i + 1,
-            if s.hidden { " state=\"hidden\"" } else { "" },
+            match (s.hidden, s.very_hidden) { (true, true) => " state=\"veryHidden\"", (true, false) => " state=\"hidden\"", _ => "" },
             i + 1
         );
     }

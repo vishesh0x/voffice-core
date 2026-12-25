@@ -25,10 +25,7 @@ pub struct SaveCheck {
 /// unchanged with no losses, so the check never stops a save.
 #[uniffi::export]
 pub fn save_check(file_name: String, original: Vec<u8>, saved: Vec<u8>) -> SaveCheck {
-    let Some(kind) = s::PkgKind::from_name(&file_name) else {
-        return SaveCheck { bytes: saved, losses: Vec::new(), kept: Vec::new() };
-    };
-    let r = s::report(kind, &original, saved);
+    let r = s::report(&file_name, &original, saved);
     SaveCheck {
         bytes: r.bytes,
         losses: r.losses.into_iter().map(|l| SaveLoss { id: l.id.to_string(), before: l.before, after: l.after }).collect(),
