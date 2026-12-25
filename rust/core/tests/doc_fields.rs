@@ -1,7 +1,7 @@
 //! The fields and bookmarks of Word files: contents, references, dates, form fields. They show their result, and a save puts
 //! them back, also after an edit near them.
 
-use documents_core::doc::{docx, Doc, Para};
+use documents_core::doc::{docx, odt, Doc, Para};
 use documents_core::edit::word::{Kind, WordEdit};
 use documents_core::edit::{Addr, Pos};
 use std::io::{Cursor, Read, Write};
@@ -185,4 +185,20 @@ fn half_a_field_that_was_copied_is_plain_text() {
     e.select(Pos::new(Addr::body(1), 1), Pos::new(Addr::body(1), 1));
     e.insert_paras(some, Kind::Other);
     assert_eq!(story(&body(&e.doc)), "{ REF x |chapter one}-chapter");
+}
+
+#[test]
+fn small_letters_over_asian_text_stay_with_their_text() {
+    let ruby = format!("<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val=\"center\"/><w:hps w:val=\"12\"/></w:rubyPr><w:rt>{}</w:rt><w:rubyBase>{}{}</w:rubyBase></w:ruby></w:r>", t("にほん"), t("日"), t("本"));
+    let d = read(&p(&format!("{}{ruby}{}", t("a"), t("b"))));
+    assert_eq!(texts(&d.paras), ["a日本b"]);
+    assert_eq!(d.paras[0].runs[1].code.as_ref().and_then(|c| c.ruby_text()), Some("にほん"));
+    let x = body(&d);
+    assert!(x.contains("<w:ruby><w:rubyPr><w:rubyAlign w:val=\"center\"/><w:hps w:val=\"12\"/></w:rubyPr><w:rt>") && x.contains("日本</w:t></w:r></w:rubyBase></w:ruby></w:r>"), "{x}");
+    // Through an OpenDocument file and back.
+    let o = odt::read(&odt::write(&d), false).unwrap();
+    assert_eq!(texts(&o.paras), ["a日本b"]);
+    let again = docx::read(&docx::write(&o), false, true).unwrap();
+    assert_eq!(texts(&again.paras), ["a日本b"]);
+    assert_eq!(again.paras[0].runs[1].code.as_ref().and_then(|c| c.ruby_text()), Some("にほん"));
 }

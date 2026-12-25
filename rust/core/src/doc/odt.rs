@@ -1236,7 +1236,17 @@ impl<'a> Reader<'a> {
                     self.deleted(id, out);
                 }
             }
-            // The text under ruby letters (small letters over Japanese and Chinese text).
+            // Text with ruby letters over it (small letters over Japanese and Chinese text).
+            "text:ruby" => {
+                let from = out.len();
+                for b in c.kids("text:ruby-base") {
+                    self.inline(b, f, out);
+                }
+                let small = c.child("text:ruby-text").map(|t| t.text.clone()).filter(|t| !t.is_empty());
+                if let Some(code) = small.map(|t| std::sync::Arc::new(super::Code::ruby(&t, String::new()))) {
+                    out[from..].iter_mut().for_each(|r| r.code = r.code.take().or_else(|| Some(code.clone())));
+                }
+            }
             "text:ruby-text" | "text:script" | "text:tracked-changes" => {}
             _ if unseen(c) => {}
             "text:hidden-text" if c.text.is_empty() => out.push(f.run(c.attr("text:string-value").unwrap_or_default().to_string())),
@@ -2647,12 +2657,21 @@ impl Writer {
     fn runs_xml(&mut self, doc: &Doc, runs: &[Run]) -> String {
         let mut sb = String::new();
         let mut after_space = true;
-        for r in runs {
+        // The ruby text that is open: its base text goes on over the runs that have the same one.
+        let mut ruby: Option<&std::sync::Arc<super::Code>> = None;
+        for r in runs.iter().filter(|r| r.object.is_none()) {
+            let own = r.code.as_ref().filter(|c| c.ruby_text().is_some());
+            if own.map(std::sync::Arc::as_ptr) != ruby.map(std::sync::Arc::as_ptr) {
+                if let Some(t) = ruby.and_then(|c| c.ruby_text()) {
+                    sb.push_str(&format!("</text:ruby-base><text:ruby-text>{}</text:ruby-text></text:ruby>", esc(t)));
+                }
+                if own.is_some() {
+                    sb.push_str("<text:ruby><text:ruby-base>");
+                }
+                ruby = own;
+            }
             if let Some(i) = &r.art {
                 sb.push_str(&self.inline_xml(doc, i));
-                continue;
-            }
-            if r.object.is_some() {
                 continue;
             }
             for (piece, note) in endnotes::split_all(&r.text, doc.footnotes.len(), doc.endnotes.len()) {
@@ -2691,6 +2710,9 @@ impl Writer {
                     None => sb.push_str(&inner),
                 }
             }
+        }
+        if let Some(t) = ruby.and_then(|c| c.ruby_text()) {
+            sb.push_str(&format!("</text:ruby-base><text:ruby-text>{}</text:ruby-text></text:ruby>", esc(t)));
         }
         sb
     }

@@ -150,6 +150,16 @@ pub struct Code {
 }
 
 impl Code {
+    /// Small letters over the text of the runs, which say how it is read (ruby text of Japanese and Chinese). `xml`: how Word sets it.
+    pub fn ruby(text: &str, xml: String) -> Code {
+        Code { instr: format!("RUBY {text}"), xml, ..Default::default() }
+    }
+
+    /// The small letters over the text, for ruby text.
+    pub fn ruby_text(&self) -> Option<&str> {
+        self.instr.strip_prefix("RUBY ")
+    }
+
     /// The name of the field in capital letters: `TOC`, `REF`.
     pub fn name(&self) -> String {
         self.instr.split_whitespace().next().unwrap_or("").to_uppercase()

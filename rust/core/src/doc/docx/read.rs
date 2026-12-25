@@ -873,7 +873,7 @@ pub(super) fn field_text(p: &Node) -> String {
         for c in &n.children {
             match c.name.as_str() {
                 // Tab stops in the paragraph's properties are not tabs in the text.
-                "w:pPr" | "w:rPr" => {}
+                "w:pPr" | "w:rPr" | "w:rt" => {}
                 "w:fldSimple" => match token(c.attr("w:instr").unwrap_or("")) {
                     Some(t) => sb.push_str(t),
                     None => walk(c, sb, fields, depth + 1),
@@ -1256,7 +1256,16 @@ impl<'a> Reader<'a> {
         }
         for c in &n.children {
             match c.name.as_str() {
-                "w:r" => out.push(Item::Run(c, link.clone(), rev, self.inline.borrow().clone())),
+                "w:r" => {
+                    if c.children.iter().any(|k| !matches!(k.name.as_str(), "w:rPr" | "w:ruby")) {
+                        out.push(Item::Run(c, link.clone(), rev, self.inline.borrow().clone()));
+                    }
+                    for (r, base) in c.kids("w:ruby").filter_map(|r| Some((r, r.child("w:rubyBase")?))) {
+                        out.push(Item::Field(r));
+                        self.linked(base, link, rev, out, depth + 1);
+                        out.push(Item::FieldEnd);
+                    }
+                }
                 "w:hyperlink" => {
                     let l = c
                         .attr("r:id")
