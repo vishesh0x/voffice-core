@@ -149,7 +149,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     const MAX_TEXTS: usize = 256 << 20;
     let mut texts = 0usize;
     let styles = read_styles(&mut pkg);
-    let dxfs = read_dxfs(&mut pkg);
+    let dxfs = &styles.dxfs;
+    let basics: Vec<(u32, u32, bool)> = dxfs.iter().map(|d| crate::sheet_rules::dxf_basics(d, styles.book.colors())).collect();
     // Defined names (named ranges / constants / LAMBDAs) of the workbook and of single sheets. The built-in
     // _xlnm.* names (print titles, _FilterDatabase, …) are not workbook names in the model; the filter
     // itself is read from the worksheet's autoFilter element.
@@ -418,7 +419,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                             f.cols.push((f.c1 + id, vals));
                         }
                         if let Some(cf) = fc.all("colorFilter").first().copied() {
-                            if let Some((fill, color, _)) = cf.attr("dxfId").and_then(|d| d.parse::<usize>().ok()).and_then(|d| dxfs.get(d).copied()) {
+                            if let Some((fill, color, _)) = cf.attr("dxfId").and_then(|d| d.parse::<usize>().ok()).and_then(|d| basics.get(d).copied()) {
                                 // cellColor="0" filters by font colour; otherwise by cell fill.
                                 if matches!(cf.attr("cellColor"), Some("0" | "false")) {
                                     f.color_cols.push((f.c1 + id, color, true));
@@ -447,8 +448,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     sh.hidden_rows.insert(r);
                 }
             }
-            read_cond(&doc, &dxfs, &theme, &mut sh);
-            read_validations(&doc, &mut sh);
+            crate::sheet_rules::read(&doc, dxfs, styles.book.colors(), &mut sh);
             read_comments(&mut pkg, &target, &mut sh);
             read_sparklines(&doc, &theme, &mut sh);
             read_charts(&mut pkg, &target, &theme, &mut sh);
@@ -779,226 +779,6 @@ fn tinted(argb: u32, t: f64) -> u32 {
     (argb & 0xFF00_0000) | (to(r1) << 16) | (to(g1) << 8) | to(b1)
 }
 
-/// Differential formats (<dxfs>), used by conditional formats: (fill, text colour, bold).
-fn read_dxfs(pkg: &mut Pkg) -> Vec<(u32, u32, bool)> {
-    let Some(root) = pkg.xml("xl/styles.xml") else { return Vec::new() };
-    let theme = pkg.xml("xl/theme/theme1.xml").map(|t| theme_colors(&t)).unwrap_or_default();
-    let Some(dx) = root.all("dxfs").first().copied() else { return Vec::new() };
-    dx.kids("dxf")
-        .map(|d| {
-            // In a dxf the solid fill's colour is bgColor (Excel), though some writers use fgColor.
-            let pf = d.child("fill").and_then(|f| f.child("patternFill"));
-            let fill = pf.and_then(|p| p.child("bgColor").or(p.child("fgColor"))).map(|c| color_of(c, &theme)).unwrap_or(0);
-            let font = d.child("font");
-            let color = font.and_then(|f| f.child("color")).map(|c| color_of(c, &theme)).unwrap_or(0);
-            let bold = font.and_then(|f| f.child("b")).is_some_and(|b| !matches!(b.attr("val"), Some("0") | Some("false")));
-            (fill, color, bold)
-        })
-        .collect()
-}
-
-/// A rule operand from a cfRule formula: a number or a quoted string become the constant; other expressions are kept with a leading '='.
-fn cond_operand(f: &str) -> String {
-    let f = f.trim();
-    if let Some(q) = f.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
-        q.replace("\"\"", "\"")
-    } else if f.parse::<f64>().is_ok() {
-        f.to_string()
-    } else {
-        format!("={}", formula_text::from_xlsx(f))
-    }
-}
-
-/// The formula text for a rule operand (the reverse of `cond_operand`).
-fn cond_formula(v: &str) -> String {
-    if let Some(e) = v.strip_prefix('=') {
-        formula_text::to_xlsx(e)
-    } else if v.trim().parse::<f64>().is_ok() {
-        v.trim().to_string()
-    } else {
-        format!("\"{}\"", v.replace('"', "\"\""))
-    }
-}
-
-/// Conditional formats of a worksheet, in priority order: cellIs / containsText / blanks rules,
-/// data bars, colour scales, icon sets and top/bottom/average rules.
-fn read_cond(doc: &Node, dxfs: &[(u32, u32, bool)], theme: &[u32], sh: &mut Sheet) {
-    let mut found: Vec<(i64, crate::sheet::CondRule)> = Vec::new();
-    // A cfvo value: blank for automatic min/max, otherwise its val.
-    let cfvo = |n: Option<&Node>| -> String {
-        match n {
-            Some(n) if matches!(n.attr("type"), Some("num" | "percent" | "percentile" | "formula")) => n.attr("val").unwrap_or("").to_string(),
-            _ => String::new(),
-        }
-    };
-    for cf in doc.all("conditionalFormatting") {
-        let Some(sq) = cf.attr("sqref") else { continue };
-        for rule in cf.kids("cfRule") {
-            let fs: Vec<String> = rule.kids("formula").map(|f| cond_operand(&f.text)).collect();
-            let (fill, color, bold) = rule.attr("dxfId").and_then(|d| d.parse::<usize>().ok()).and_then(|d| dxfs.get(d).copied()).unwrap_or((0, 0, false));
-            let mut base = crate::sheet::CondRule { fill, color, bold, ..Default::default() };
-            match rule.attr("type") {
-                Some("cellIs") => {
-                    base.op = match rule.attr("operator") {
-                        Some("greaterThan") => 0,
-                        Some("lessThan") => 1,
-                        Some("greaterThanOrEqual") => 2,
-                        Some("lessThanOrEqual") => 3,
-                        Some("equal") => 4,
-                        Some("notEqual") => 5,
-                        Some("between") => 6,
-                        Some("notBetween") => 7,
-                        _ => continue,
-                    };
-                    base.v1 = fs.first().cloned().unwrap_or_default();
-                    base.v2 = fs.get(1).cloned().unwrap_or_default();
-                }
-                Some("containsText") => {
-                    base.op = 8;
-                    base.v1 = rule.attr("text").unwrap_or("").to_string();
-                }
-                Some("containsBlanks") => base.op = 9,
-                // LibreOffice saves the blank rules as formulas: LEN(TRIM(A10))=0 / >0.
-                Some("expression") if fs.len() == 1 && fs[0].starts_with("=LEN(TRIM(") && fs[0].ends_with("))=0") => base.op = 9,
-                Some("expression") if fs.len() == 1 && fs[0].starts_with("=LEN(TRIM(") && fs[0].ends_with("))>0") => base.op = 10,
-                Some("expression") if fs.len() == 1 => {
-                    base.kind = 5;
-                    base.v1 = fs[0].clone();
-                }
-                Some("notContainsBlanks") => base.op = 10,
-                Some("dataBar") => {
-                    let Some(bar) = rule.child("dataBar") else { continue };
-                    let cfvos: Vec<&Node> = bar.kids("cfvo").collect();
-                    base.kind = 1;
-                    base.v1 = cfvo(cfvos.first().copied());
-                    base.v2 = cfvo(cfvos.get(1).copied());
-                    base.fill = bar.child("color").map(|c| color_of(c, theme)).unwrap_or(0);
-                    base.color = 0;
-                    base.bold = false;
-                }
-                Some("colorScale") => {
-                    let Some(scale) = rule.child("colorScale") else { continue };
-                    let cfvos: Vec<&Node> = scale.kids("cfvo").collect();
-                    let colors: Vec<u32> = scale.kids("color").map(|c| color_of(c, theme)).collect();
-                    if colors.len() < 2 {
-                        continue;
-                    }
-                    base.kind = 2;
-                    base.fill = colors[0];
-                    base.color = 0;
-                    base.bold = false;
-                    if colors.len() >= 3 {
-                        base.color2 = colors[1];
-                        base.color3 = colors[2];
-                        // The middle cfvo is a percentile (50 by default) in the model.
-                        base.v1 = cfvos.get(1).and_then(|n| n.attr("val")).unwrap_or("50").to_string();
-                    } else {
-                        base.color3 = colors[1];
-                    }
-                }
-                Some("iconSet") => {
-                    let Some(set) = rule.child("iconSet") else { continue };
-                    base.kind = 3;
-                    base.fill = 0;
-                    base.color = 0;
-                    base.bold = false;
-                    base.op = match set.attr("iconSet").unwrap_or("3Arrows") {
-                        n if n.contains("Flag") => 2,
-                        n if n.contains("Arrow") => 0,
-                        _ => 1, // traffic lights, symbols, signs, … are the model's circles
-                    };
-                    // cfvos hold one threshold per icon, the first usually 0; the model keeps the rest,
-                    // blank for the equal-bucket defaults.
-                    let vals: Vec<String> = set.kids("cfvo").map(|n| n.attr("val").unwrap_or("0").to_string()).collect();
-                    let rest: Vec<&str> = vals.iter().skip(1).map(String::as_str).collect();
-                    let is_default = rest == ["33", "67"] || rest == ["25", "50", "75"] || rest == ["20", "40", "60", "80"];
-                    base.v1 = if is_default { String::new() } else { rest.join(",") };
-                }
-                Some("top10") => {
-                    base.kind = 4;
-                    base.op = if matches!(rule.attr("bottom"), Some("1" | "true")) { 1 } else { 0 };
-                    base.v1 = rule.attr("rank").unwrap_or("10").to_string();
-                    base.v2 = if matches!(rule.attr("percent"), Some("1" | "true")) { "%".to_string() } else { String::new() };
-                }
-                Some("aboveAverage") => {
-                    base.kind = 4;
-                    base.op = if matches!(rule.attr("aboveAverage"), Some("0" | "false")) { 3 } else { 2 };
-                }
-                _ => continue,
-            }
-            let prio = rule.attr("priority").and_then(|p| p.parse().ok()).unwrap_or(i64::MAX);
-            for part in sq.split_whitespace() {
-                let (a, b) = match part.split_once(':') {
-                    Some((a, b)) => (parse_ref(a), parse_ref(b)),
-                    None => (parse_ref(part), parse_ref(part)),
-                };
-                let (Some(a), Some(b)) = (a, b) else { continue };
-                found.push((prio, crate::sheet::CondRule { r1: a.0.min(b.0), c1: a.1.min(b.1), r2: a.0.max(b.0), c2: a.1.max(b.1), ..base.clone() }));
-            }
-        }
-    }
-    found.sort_by_key(|f| f.0);
-    sh.cond = found.into_iter().map(|f| f.1).collect();
-}
-
-/// Splits a list validation's quoted formula ("Yes,No,\"A, B\"") into its items.
-fn list_items(f: &str) -> Vec<String> {
-    f.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
-}
-
-/// Data validations of a worksheet (list, whole, decimal, textLength); other kinds (date, time, custom) are not kept.
-fn read_validations(doc: &Node, sh: &mut Sheet) {
-    for dv in doc.all("dataValidation") {
-        let kind = match dv.attr("type") {
-            Some("list") => 0,
-            Some("whole") => 1,
-            Some("decimal") => 2,
-            Some("textLength") => 3,
-            _ => continue,
-        };
-        let f1 = dv.child("formula1").map(|f| f.text.trim().to_string()).unwrap_or_default();
-        let f2 = dv.child("formula2").map(|f| f.text.trim().to_string()).unwrap_or_default();
-        let (mut v1, mut items) = (String::new(), Vec::new());
-        if kind == 0 {
-            match f1.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
-                Some(q) => items = list_items(q),
-                None => v1 = format!("={}", formula_text::from_xlsx(&f1)),
-            }
-        } else {
-            v1 = cond_operand(&f1);
-        }
-        let op = match dv.attr("operator").unwrap_or("between") {
-            "greaterThan" => 0,
-            "lessThan" => 1,
-            "greaterThanOrEqual" => 2,
-            "lessThanOrEqual" => 3,
-            "equal" => 4,
-            "notEqual" => 5,
-            "notBetween" => 7,
-            _ => 6,
-        };
-        let base = crate::sheet::Validation {
-            kind,
-            op: if kind == 0 { 0 } else { op },
-            v1,
-            v2: if kind != 0 && op >= 6 { cond_operand(&f2) } else { String::new() },
-            items,
-            allow_blank: matches!(dv.attr("allowBlank"), Some("1") | Some("true")),
-            error_title: dv.attr("errorTitle").unwrap_or("").to_string(),
-            error: dv.attr("error").unwrap_or("").to_string(),
-            ..Default::default()
-        };
-        for part in dv.attr("sqref").unwrap_or("").split_whitespace() {
-            let (a, b) = match part.split_once(':') {
-                Some((a, b)) => (parse_ref(a), parse_ref(b)),
-                None => (parse_ref(part), parse_ref(part)),
-            };
-            let (Some(a), Some(b)) = (a, b) else { continue };
-            sh.validations.push(crate::sheet::Validation { r1: a.0.min(b.0), c1: a.1.min(b.1), r2: a.0.max(b.0), c2: a.1.max(b.1), ..base.clone() });
-        }
-    }
-}
-
 /// cellXfs index -> (appearance, custom number-format text when the format code is 16).
 fn read_styles(pkg: &mut Pkg) -> crate::cell_look::Styles {
     let Some(root) = pkg.xml("xl/styles.xml") else { return Default::default() };
@@ -1162,22 +942,11 @@ fn look_key(s: &Sheet, r: u32, c: u32) -> crate::cell_look::Key {
     (f, if f.num == 16 { s.num_text(r, c).cloned() } else { None }, s.raw(r, c).starts_with('\''))
 }
 
-fn dxfs_xml(dxfs: &[(u32, u32, bool)], more: &[String]) -> String {
+fn dxfs_xml(dxfs: &[String], more: &[String]) -> String {
     if dxfs.is_empty() && more.is_empty() {
         return String::new();
     }
-    let mut s = format!("<dxfs count=\"{}\">", dxfs.len() + more.len());
-    for (fill, color, bold) in dxfs {
-        s += "<dxf>";
-        if *bold || *color != 0 {
-            s += &format!("<font>{}{}</font>", if *bold { "<b/>" } else { "" }, if *color != 0 { format!("<color rgb=\"{color:08X}\"/>") } else { String::new() });
-        }
-        if *fill != 0 {
-            s += &format!("<fill><patternFill patternType=\"solid\"><bgColor rgb=\"{fill:08X}\"/></patternFill></fill>");
-        }
-        s += "</dxf>";
-    }
-    s + &more.concat() + "</dxfs>"
+    format!("<dxfs count=\"{}\">{}{}</dxfs>", dxfs.len() + more.len(), dxfs.concat(), more.concat())
 }
 
 fn quote_sheet(name: &str) -> String {
@@ -1452,6 +1221,8 @@ fn worksheet_xml(
                 sb += &format!("<c r=\"{reference}\"{sa}><v>{}</v></c>", t.trim());
             } else if t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("false") {
                 sb += &format!("<c r=\"{reference}\"{sa} t=\"b\"><v>{}</v></c>", u8::from(t.eq_ignore_ascii_case("true")));
+            } else if formula_text::ERRORS.contains(&t.as_str()) {
+                sb += &format!("<c r=\"{reference}\"{sa} t=\"e\"><v>{t}</v></c>");
             } else {
                 sb += &format!("<c r=\"{reference}\"{sa} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>", esc(&t));
             }
@@ -1498,119 +1269,10 @@ fn worksheet_xml(
         }
         sb += "</mergeCells>";
     }
-    // Schema order: mergeCells, phoneticPr, conditionalFormatting, ...; one element per rule, priority = list order.
-    for (i, cr) in s.cond.iter().enumerate() {
-        let range = if cr.r1 == cr.r2 && cr.c1 == cr.c2 { ref_name(cr.r1, cr.c1) } else { format!("{}:{}", ref_name(cr.r1, cr.c1), ref_name(cr.r2, cr.c2)) };
-        let tl = ref_name(cr.r1, cr.c1);
-        sb += &format!("<conditionalFormatting sqref=\"{range}\"><cfRule priority=\"{}\"", i + 1);
-        if let Some(dxf) = cond_dxfs.get(i).copied().flatten() {
-            sb += &format!(" dxfId=\"{dxf}\"");
-        }
-        let ops = ["greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual", "equal", "notEqual", "between", "notBetween"];
-        match cr.kind {
-            1 => {
-                // Data bar: blank bounds are automatic min/max.
-                let cfvo = |v: &str, auto: &str| {
-                    if v.trim().is_empty() {
-                        format!("<cfvo type=\"{auto}\"/>")
-                    } else {
-                        format!("<cfvo type=\"num\" val=\"{}\"/>", esc(v.trim()))
-                    }
-                };
-                let color = if cr.fill != 0 { cr.fill } else { 0xFF63_8EC6 };
-                sb += &format!(" type=\"dataBar\"><dataBar>{}{}<color rgb=\"{color:08X}\"/></dataBar>", cfvo(&cr.v1, "min"), cfvo(&cr.v2, "max"));
-            }
-            2 => {
-                sb += " type=\"colorScale\"><colorScale><cfvo type=\"min\"/>";
-                if cr.color2 != 0 || !cr.v1.trim().is_empty() {
-                    let mid = if cr.v1.trim().is_empty() { "50" } else { cr.v1.trim() };
-                    sb += &format!("<cfvo type=\"percentile\" val=\"{}\"/>", esc(mid));
-                }
-                sb += "<cfvo type=\"max\"/>";
-                sb += &format!("<color rgb=\"{:08X}\"/>", if cr.fill != 0 { cr.fill } else { 0xFFF8_696B });
-                if cr.color2 != 0 || !cr.v1.trim().is_empty() {
-                    sb += &format!("<color rgb=\"{:08X}\"/>", if cr.color2 != 0 { cr.color2 } else { 0xFFFF_EB84 });
-                }
-                sb += &format!("<color rgb=\"{:08X}\"/></colorScale>", if cr.color3 != 0 { cr.color3 } else { 0xFF63_BE7B });
-            }
-            3 => {
-                let name = ["3Arrows", "3TrafficLights1", "3Flags"][(cr.op as usize).min(2)];
-                let thresholds: Vec<String> = if cr.v1.trim().is_empty() {
-                    vec!["33".to_string(), "67".to_string()]
-                } else {
-                    cr.v1.split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect()
-                };
-                sb += &format!(" type=\"iconSet\"><iconSet iconSet=\"{name}\"><cfvo type=\"percent\" val=\"0\"/>");
-                for t in thresholds {
-                    sb += &format!("<cfvo type=\"percent\" val=\"{}\"/>", esc(&t));
-                }
-                sb += "</iconSet>";
-            }
-            4 => match cr.op {
-                2 => sb += " type=\"aboveAverage\" aboveAverage=\"1\">",
-                3 => sb += " type=\"aboveAverage\" aboveAverage=\"0\">",
-                op => {
-                    let rank = if cr.v1.trim().is_empty() { "10" } else { cr.v1.trim() };
-                    sb += &format!(
-                        " type=\"top10\" rank=\"{}\"{} {}>",
-                        esc(rank),
-                        if cr.v2.trim() == "%" { " percent=\"1\"" } else { "" },
-                        if op == 1 { "bottom=\"1\"" } else { "bottom=\"0\"" }
-                    );
-                }
-            },
-            5 => {
-                sb += &format!(" type=\"expression\"><formula>{}</formula>", esc(&formula_text::to_xlsx(&cr.v1)));
-            }
-            _ => {
-                sb += &match cr.op {
-                    0..=7 => {
-                        let mut x = format!(" type=\"cellIs\" operator=\"{}\"><formula>{}</formula>", ops[cr.op as usize], esc(&cond_formula(&cr.v1)));
-                        if cr.op >= 6 {
-                            x += &format!("<formula>{}</formula>", esc(&cond_formula(&cr.v2)));
-                        }
-                        x
-                    }
-                    8 => format!(" type=\"containsText\" operator=\"containsText\" text=\"{}\"><formula>NOT(ISERROR(SEARCH({},{tl})))</formula>", esc(&cr.v1), esc(&format!("\"{}\"", cr.v1.replace('"', "\"\"")))),
-                    9 => format!(" type=\"containsBlanks\"><formula>LEN(TRIM({tl}))=0</formula>"),
-                    _ => format!(" type=\"notContainsBlanks\"><formula>LEN(TRIM({tl}))&gt;0</formula>"),
-                };
-            }
-        }
-        sb += "</cfRule></conditionalFormatting>";
-    }
-    // Schema order: conditionalFormatting, dataValidations, hyperlinks, ..., drawing, legacyDrawing, extLst.
-    if !s.validations.is_empty() {
-        sb += &format!("<dataValidations count=\"{}\">", s.validations.len());
-        let ops = ["greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual", "equal", "notEqual", "between", "notBetween"];
-        for v in &s.validations {
-            let range = if v.r1 == v.r2 && v.c1 == v.c2 { ref_name(v.r1, v.c1) } else { format!("{}:{}", ref_name(v.r1, v.c1), ref_name(v.r2, v.c2)) };
-            let ty = ["list", "whole", "decimal", "textLength"][(v.kind as usize).min(3)];
-            sb += &format!("<dataValidation type=\"{ty}\"");
-            if v.kind != 0 {
-                sb += &format!(" operator=\"{}\"", ops[(v.op as usize).min(7)]);
-            }
-            sb += &format!(" allowBlank=\"{}\" showErrorMessage=\"1\"", if v.allow_blank { 1 } else { 0 });
-            if !v.error_title.is_empty() {
-                sb += &format!(" errorTitle=\"{}\"", esc(&v.error_title));
-            }
-            if !v.error.is_empty() {
-                sb += &format!(" error=\"{}\"", esc(&v.error));
-            }
-            sb += &format!(" sqref=\"{range}\">");
-            if v.kind == 0 {
-                let f = if let Some(r) = v.v1.strip_prefix('=') { formula_text::to_xlsx(r) } else { format!("\"{}\"", v.items.join(",")) };
-                sb += &format!("<formula1>{}</formula1>", esc(&f));
-            } else {
-                sb += &format!("<formula1>{}</formula1>", esc(&cond_formula(&v.v1)));
-                if v.op >= 6 {
-                    sb += &format!("<formula2>{}</formula2>", esc(&cond_formula(&v.v2)));
-                }
-            }
-            sb += "</dataValidation>";
-        }
-        sb += "</dataValidations>";
-    }
+    // Schema order: mergeCells, phoneticPr, conditionalFormatting, dataValidations, hyperlinks, ...; priority = list order.
+    let rules = crate::sheet_rules::write(s, cond_dxfs);
+    sb += &rules.conds;
+    sb += &rules.checks;
     sb += &s.print.xml;
     sb += &crate::sheet_kept::before_drawing(s);
     if let Some(id) = drawing_id {
@@ -1620,20 +1282,24 @@ fn worksheet_xml(
         sb += &format!("<legacyDrawing r:id=\"{id}\"/>");
     }
     sb += tables;
+    let mut ext = rules.ext;
     if !s.sparklines.is_empty() {
-        sb += "<extLst><ext uri=\"{05C9690B-825F-41B8-905F-8C0A5F1F1A9C}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\">";
-        sb += "<x14:sparklineGroups xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\">";
+        ext += "<ext uri=\"{05C9690B-825F-41B8-905F-8C0A5F1F1A9C}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\">";
+        ext += "<x14:sparklineGroups xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\">";
         for sp in &s.sparklines {
             let ty = ["line", "column", "stacked"][(sp.kind as usize).min(2)];
-            sb += &format!("<x14:sparklineGroup type=\"{ty}\" displayEmptyCellsAs=\"gap\"{markers} minAxisType=\"individual\" maxAxisType=\"individual\">",
+            ext += &format!("<x14:sparklineGroup type=\"{ty}\" displayEmptyCellsAs=\"gap\"{markers} minAxisType=\"individual\" maxAxisType=\"individual\">",
                 markers = if sp.markers { " markers=\"1\"" } else { "" });
             let color = if sp.color != 0 { sp.color } else { 0xFF37_64C8 };
-            sb += &format!("<x14:colorSeries rgb=\"{color:08X}\"/><x14:sparklines><x14:sparkline>");
-            sb += &format!("<xm:f>{}!{}:{}</xm:f><xm:sqref>{}</xm:sqref>",
+            ext += &format!("<x14:colorSeries rgb=\"{color:08X}\"/><x14:sparklines><x14:sparkline>");
+            ext += &format!("<xm:f>{}!{}:{}</xm:f><xm:sqref>{}</xm:sqref>",
                 esc(&quote_sheet(&sheet_title(&s.name))), abs_ref(sp.r1, sp.c1), abs_ref(sp.r2, sp.c2), ref_name(sp.r, sp.c));
-            sb += "</x14:sparkline></x14:sparklines></x14:sparklineGroup>";
+            ext += "</x14:sparkline></x14:sparklines></x14:sparklineGroup>";
         }
-        sb += "</x14:sparklineGroups></ext></extLst>";
+        ext += "</x14:sparklineGroups></ext>";
+    }
+    if !ext.is_empty() {
+        sb += &format!("<extLst>{ext}</extLst>");
     }
     sb + "</worksheet>"
 }
@@ -1731,18 +1397,16 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         }
     }
     // Differential formats: cell/top-bottom conditional rules and colour filters, in sheet order.
-    let mut dxfs: Vec<(u32, u32, bool)> = Vec::new();
+    let mut dxfs: Vec<String> = Vec::new();
     let mut cond_dxfs: Vec<Vec<Option<usize>>> = Vec::new();
     let mut color_dxfs: Vec<Vec<usize>> = Vec::new();
     for s in &wb.sheets {
         let mut per_rule = Vec::new();
         for cr in &s.cond {
-            if cr.kind == 0 || cr.kind == 4 || cr.kind == 5 {
-                per_rule.push(Some(dxfs.len()));
-                dxfs.push((cr.fill, cr.color, cr.bold));
-            } else {
-                per_rule.push(None);
-            }
+            per_rule.push(crate::sheet_rules::dxf(cr).map(|d| {
+                dxfs.push(d);
+                dxfs.len() - 1
+            }));
         }
         cond_dxfs.push(per_rule);
         let mut per_color = Vec::new();
@@ -1750,7 +1414,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
             for (_, colour, font) in &f.color_cols {
                 per_color.push(dxfs.len());
                 // A fill colour rides in the dxf fill, a font colour in the dxf font.
-                dxfs.push(if *font { (0, *colour, false) } else { (*colour, 0, false) });
+                dxfs.push(if *font { crate::sheet_rules::plain_dxf(0, *colour, false) } else { crate::sheet_rules::plain_dxf(*colour, 0, false) });
             }
         }
         color_dxfs.push(per_color);

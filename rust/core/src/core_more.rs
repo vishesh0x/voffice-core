@@ -2040,7 +2040,7 @@ pub fn validation_compare(op: i32, n: f64, a: &str, b: &str) -> bool {
 }
 
 /// The decision of `Sheet.refusal`: true when [text] may be entered under a validation of
-/// [kind] (0 list, 1 whole, 2 decimal, 3 text length). Clearing a cell and formulas pass.
+/// [kind] (0 list, 1 whole, 2 decimal, 3 text length, 4 date, 5 time; the caller calculates 6, a formula). Clearing a cell and formulas pass.
 pub fn validation_ok(kind: i32, op: i32, v1: &str, v2: &str, text: &str, choices: &[String]) -> bool {
     let t = trim_java(text);
     if t.is_empty() || t.starts_with('=') {
@@ -2049,7 +2049,9 @@ pub fn validation_ok(kind: i32, op: i32, v1: &str, v2: &str, text: &str, choices
     match kind {
         0 => choices.is_empty() || choices.iter().any(|c| eq_ignore_case(c, t)),
         1 => java_double(t).is_some_and(|n| n == n.floor() && validation_compare(op, n, v1, v2)),
-        2 => java_double(t).is_some_and(|n| validation_compare(op, n, v1, v2)),
+        // Dates and times are numbers here.
+        2 | 4 | 5 => java_double(t).is_some_and(|n| validation_compare(op, n, v1, v2)),
+        6 | 7 => true,
         _ => validation_compare(op, utf16_len(t) as f64, v1, v2),
     }
 }

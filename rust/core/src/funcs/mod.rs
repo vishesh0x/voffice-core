@@ -15,6 +15,8 @@ mod stat;
 pub(crate) mod text;
 mod text_regex;
 
+pub(crate) use date::ymd;
+
 use crate::parser::{Area, Grid, Lambda, Parser, Val, R};
 use crate::sheet::Sheet;
 

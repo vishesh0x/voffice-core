@@ -56,6 +56,7 @@ pub mod sheet_analysis;
 pub mod sheet_grid;
 pub mod sheet_kept;
 pub mod sheet_parts;
+pub mod sheet_rules;
 pub mod sheet_tools;
 pub mod slides;
 pub mod spreadsheetml;

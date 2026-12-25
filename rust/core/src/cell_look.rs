@@ -149,6 +149,8 @@ pub(crate) struct Named {
 pub(crate) struct Styles {
     /// The format of each number that a cell can have, with its text.
     pub cells: Vec<(CellFmt, Option<String>)>,
+    /// The differential formats, for conditional formats and filters.
+    pub dxfs: Vec<Node>,
     pub book: BookLooks,
 }
 
@@ -162,6 +164,12 @@ pub(crate) struct BookLooks {
     /// The colour list and the usual table styles of the styles part.
     color_list: Option<Node>,
     pub theme: Option<Arc<Vec<u8>>>,
+}
+
+impl BookLooks {
+    pub fn colors(&self) -> &Palette {
+        &self.colors
+    }
 }
 
 pub(crate) fn read(root: &Node, theme: Vec<u32>) -> Styles {
@@ -240,6 +248,7 @@ pub(crate) fn read(root: &Node, theme: Vec<u32>) -> Styles {
         Look { font, fill, border, attrs, alignment: al.map(plain), protection: xf.child("protection").map(plain), num: (id, code), style, colors: colors.clone(), fmt, custom }
     };
     let mut out = Styles { book: BookLooks { colors: colors.clone(), color_list: root.child("colors").map(plain), ..Default::default() }, ..Default::default() };
+    out.dxfs = list("dxfs", "dxf");
     let Some(xfs) = root.child("cellXfs") else { return out };
     let mut names: HashMap<String, String> = HashMap::new();
     for s in root.child("cellStyles").into_iter().flat_map(|l| l.kids("cellStyle")) {

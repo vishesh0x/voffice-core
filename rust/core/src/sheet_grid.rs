@@ -3,9 +3,8 @@
 //! Lengths are pixels of 1/96 inch at 100 % zoom, as Excel counts them. Only the app can measure text, so it gives a
 //! function for that.
 
-use crate::core_more::cond_meets;
 use crate::sheet_analysis as an;
-use crate::{Book, CellFmt, CondRule, Place, Sheet, SheetPic, Value};
+use crate::{Book, CellFmt, Place, Sheet, SheetPic, Value};
 use std::collections::HashMap;
 
 pub const ROWS: u32 = 1_048_576;
@@ -271,106 +270,104 @@ pub struct CellLook {
     pub bar: Option<(f64, f64, u32)>,
     /// (icon set, which of its three icons)
     pub icon: Option<(u8, usize)>,
+    /// Only the bar or the icon shows and not the value.
+    pub alone: bool,
+    pub strike: bool,
 }
 
 /// The conditional formats of a sheet. It keeps the sorted numbers of each rule between two cells.
 #[derive(Default)]
 pub struct CondLooks {
-    stats: HashMap<(usize, usize), Vec<f64>>,
+    facts: crate::sheet_rules::Facts,
 }
 
 impl CondLooks {
     /// Call after a change of cells or rules.
     pub fn clear(&mut self) {
-        self.stats.clear();
+        self.facts.clear();
     }
 
-    fn stats(&mut self, k: usize, rule: &CondRule, book: &Book, i: usize) -> &[f64] {
-        self.stats.entry((i, k)).or_insert_with(|| {
-            let s = &book.sheets[i];
-            let (r2, c2) = (rule.r2.min(s.rows()), rule.c2.min(s.cols()));
-            let mut v = Vec::new();
-            for r in rule.r1..=r2 {
-                for c in rule.c1..=c2 {
-                    if let Value::Number(n) = s.value_in(r, c, &book.sheets) {
-                        if n.is_finite() {
-                            v.push(n);
-                        }
-                    }
-                }
-            }
-            v.sort_by(f64::total_cmp);
-            v
-        })
-    }
-
-    /// The format of a cell with its conditional formats applied.
+    /// The format of a cell with its conditional formats applied. The first rule that gives a part of the look wins.
     pub fn look(&mut self, book: &Book, i: usize, r: u32, c: u32, v: &Value, shown: &str) -> CellLook {
-        let Some(s) = book.sheets.get(i) else { return CellLook { fmt: CellFmt::default(), fill: 0, bar: None, icon: None } };
+        let Some(s) = book.sheets.get(i) else { return CellLook { fmt: CellFmt::default(), fill: 0, bar: None, icon: None, alone: false, strike: false } };
         let fmt = s.fmt_of(r, c);
-        let mut out = CellLook { fill: fmt.fill, fmt, bar: None, icon: None };
+        let mut out = CellLook { fill: fmt.fill, fmt, bar: None, icon: None, alone: false, strike: fmt.look != 0 && crate::cell_look::look(fmt.look).is_some_and(|l| l.strike()) };
         let num = if let Value::Number(n) = v { Some(*n).filter(|n| n.is_finite()) } else { None };
-        let mut cell_rule = false;
+        let all = &book.sheets;
+        let (mut filled, mut inked) = (false, false);
         for (k, rule) in s.cond.iter().enumerate() {
             if r < rule.r1 || r > rule.r2 || c < rule.c1 || c > rule.c2 {
                 continue;
             }
-            let hit = match rule.kind {
-                0 => !cell_rule && cond_meets(i32::from(rule.op), &rule.v1, &rule.v2, num, shown),
-                1..=4 => {
-                    let Some(n) = num else { continue };
-                    let vals = self.stats(k, rule, book, i);
-                    let (Some(&lo), Some(&hi)) = (vals.first(), vals.last()) else { continue };
-                    match rule.kind {
-                        1 => {
-                            let lo = rule.v1.trim().parse().unwrap_or(lo);
-                            let hi = rule.v2.trim().parse().unwrap_or(hi);
-                            // Bars start at zero when the numbers are all on one side of it.
-                            let (lo, hi) = if rule.v1.trim().is_empty() && lo > 0.0 { (0.0, hi) } else { (lo, hi) };
-                            let f = |v: f64| if hi > lo { ((v - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.5 };
-                            let zero = f(0.0f64.clamp(lo.min(hi), hi.max(lo)));
-                            out.bar = Some((zero.min(f(n)), zero.max(f(n)), rule.fill));
-                            false
-                        }
-                        2 => {
-                            let rgb = an::Rgb::from_argb;
-                            let col = if rule.color2 == 0 {
-                                an::color_scale_2(n, lo, hi, rgb(rule.fill), rgb(rule.color3))
-                            } else {
-                                let p = rule.v1.trim().parse::<f64>().ok().filter(|p| (0.0..=100.0).contains(p)).unwrap_or(50.0);
-                                let mid = an::percentile(vals, p / 100.0).unwrap_or((lo + hi) / 2.0);
-                                an::color_scale_3(n, lo, mid, hi, rgb(rule.fill), rgb(rule.color2), rgb(rule.color3))
-                            };
-                            out.fill = col.to_argb() | 0xFF00_0000;
-                            false
-                        }
-                        3 => {
-                            let at = if hi > lo { (n - lo) / (hi - lo) * 100.0 } else { 50.0 };
-                            let own: Vec<f64> = rule.v1.split(',').filter_map(|t| t.trim().parse().ok()).collect();
-                            let own = if own.is_empty() { vec![33.0, 67.0] } else { own };
-                            out.icon = Some((rule.op, own.iter().filter(|t| at >= **t).count().min(2)));
-                            false
-                        }
-                        _ => {
-                            let avg = vals.iter().sum::<f64>() / vals.len() as f64;
-                            let count = rule.v1.trim().trim_end_matches('%').parse::<f64>().unwrap_or(10.0);
-                            let k = if rule.v2 == "%" { count / 100.0 * vals.len() as f64 } else { count };
-                            let k = (k.ceil().max(1.0) as usize).min(vals.len());
-                            match rule.op { 2 => n > avg, 3 => n < avg, 1 => n <= vals[k - 1], _ => n >= vals[vals.len() - k] }
-                        }
-                    }
+            if !(1..=3).contains(&rule.kind) {
+                if !self.facts.meets(i, k, (r, c), v, shown, all) {
+                    continue;
                 }
-                _ => false,
-            };
-            if hit {
-                cell_rule |= rule.kind == 0;
-                if rule.fill != 0 {
+                if rule.fill != 0 && !filled {
                     out.fill = rule.fill;
+                    filled = true;
                 }
-                if rule.color != 0 {
+                if rule.color != 0 && !inked {
                     out.fmt.color = rule.color;
+                    inked = true;
                 }
+                let more = rule.more();
                 out.fmt.bold |= rule.bold;
+                out.fmt.italic |= more.italic;
+                out.fmt.underline |= more.underline;
+                out.strike |= more.strike;
+                for (side, b) in out.fmt.border.iter_mut().zip(more.border).filter(|(_, b)| b.style != 0) {
+                    *side = b;
+                }
+                if rule.stops() {
+                    break;
+                }
+                continue;
+            }
+            let Some(n) = num else { continue };
+            let vals = self.facts.numbers(i, k, all);
+            let (Some(&lo), Some(&hi)) = (vals.first(), vals.last()) else { continue };
+            let limits: Vec<Option<(f64, bool)>> = (0..rule.limits()).map(|at| self.facts.limit(i, k, at, all)).collect();
+            let limit = |at: usize| limits.get(at).copied().flatten().map(|l| l.0);
+            match rule.kind {
+                1 if out.bar.is_none() => {
+                    let lo = limit(0).or(rule.v1.trim().parse().ok()).unwrap_or(lo);
+                    let hi = limit(1).or(rule.v2.trim().parse().ok()).unwrap_or(hi);
+                    // Bars start at zero when the numbers are all on one side of it.
+                    let (lo, hi) = if rule.v1.trim().is_empty() && lo > 0.0 { (0.0, hi) } else { (lo, hi) };
+                    let f = |v: f64| if hi > lo { ((v - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.5 };
+                    let zero = f(0.0f64.clamp(lo.min(hi), hi.max(lo)));
+                    out.bar = Some((zero.min(f(n)), zero.max(f(n)), rule.fill));
+                    out.alone |= rule.alone();
+                }
+                2 if !filled => {
+                    let rgb = an::Rgb::from_argb;
+                    let col = if rule.color2 == 0 {
+                        an::color_scale_2(n, limit(0).unwrap_or(lo), limit(1).unwrap_or(hi), rgb(rule.fill), rgb(rule.color3))
+                    } else {
+                        let p = rule.v1.trim().parse::<f64>().ok().filter(|p| (0.0..=100.0).contains(p)).unwrap_or(50.0);
+                        let mid = limit(1).or(an::percentile(&vals, p)).unwrap_or((lo + hi) / 2.0);
+                        an::color_scale_3(n, limit(0).unwrap_or(lo), mid, limit(2).unwrap_or(hi), rgb(rule.fill), rgb(rule.color2), rgb(rule.color3))
+                    };
+                    out.fill = col.to_argb() | 0xFF00_0000;
+                    filled = true;
+                }
+                3 if out.icon.is_none() => {
+                    let (step, steps) = if limits.len() > 2 {
+                        let over = |l: &Option<(f64, bool)>| l.is_some_and(|(v, with)| n > v || with && n == v);
+                        (limits[1..].iter().filter(|l| over(l)).count(), limits.len() - 1)
+                    } else {
+                        let at = if hi > lo { (n - lo) / (hi - lo) * 100.0 } else { 50.0 };
+                        let own: Vec<f64> = rule.v1.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+                        let own = if own.is_empty() { vec![33.0, 67.0] } else { own };
+                        (own.iter().filter(|t| at >= **t).count(), own.len())
+                    };
+                    let step = if rule.turned() { steps - step } else { step };
+                    // The apps have three icons for each set.
+                    out.icon = Some((rule.op, (step * 2 + steps / 2) / steps.max(1)));
+                    out.alone |= rule.alone();
+                }
+                _ => {}
             }
         }
         out

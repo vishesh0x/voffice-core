@@ -169,3 +169,117 @@ fn the_view_and_the_settings_of_sheet_and_workbook_stay() {
     let a = part(&xlsx::write(&wb).unwrap(), "xl/worksheets/sheet1.xml");
     assert!(a.contains(r#"<pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView>"#) && !a.contains("<sheetProtection"), "{a}");
 }
+
+/// A workbook with these elements after its cells A1:A6 (5, 5, "Alpha", empty, #N/A, 9) and B1:B3 (1, 2, 3).
+fn ruled(dxfs: &str, after: &str) -> Vec<u8> {
+    let cells = r#"<sheetData><row r="1"><c r="A1"><v>5</v></c><c r="B1"><v>1</v></c></row><row r="2"><c r="A2"><v>5</v></c><c r="B2"><v>2</v></c></row><row r="3"><c r="A3" t="str"><v>Alpha</v></c><c r="B3"><v>3</v></c></row><row r="5"><c r="A5" t="e"><v>#N/A</v></c></row><row r="6"><c r="A6"><v>9</v></c></row></sheetData>"#;
+    package(&[
+        ("[Content_Types].xml", "<Types/>"),
+        ("xl/workbook.xml", r#"<workbook xmlns="m" xmlns:r="r"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="t/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/styles.xml", &STYLES.replace("</styleSheet>", &format!("<dxfs>{dxfs}</dxfs></styleSheet>"))),
+        ("xl/theme/theme1.xml", THEME),
+        ("xl/worksheets/sheet1.xml", &format!(r#"<worksheet xmlns="m" xmlns:x14="{X14}" xmlns:xm="xm">{cells}{after}</worksheet>"#)),
+    ])
+}
+
+const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+const RED: &str = r#"<dxf><font><strike/><i/></font><border><bottom style="thin"><color rgb="FF0000FF"/></bottom></border><fill><patternFill><bgColor theme="5"/></patternFill></fill></dxf>"#;
+
+/// The rows of column A whose cell gets a fill from the rules.
+fn hits(rules: &str) -> Vec<u32> {
+    let wb = documents_core::file::workbook::Workbook::from_sheets(xlsx::read(&ruled(RED, rules)).unwrap().sheets);
+    let mut looks = documents_core::sheet_grid::CondLooks::default();
+    let s = &wb.book.sheets[0];
+    (0..6).filter(|r| looks.look(&wb.book, 0, *r, 0, &s.value_in(*r, 0, &wb.book.sheets), &s.shown_in(*r, 0, &wb.book.sheets)).fill != 0).collect()
+}
+
+#[test]
+fn each_kind_of_conditional_format_finds_its_cells() {
+    let rule = |a: &str, f: &str| format!(r#"<conditionalFormatting sqref="A1:A6"><cfRule dxfId="0" priority="1" {a}>{f}</cfRule></conditionalFormatting>"#);
+    for (a, f, want) in [
+        (r#"type="duplicateValues""#, "", vec![0, 1]),
+        (r#"type="uniqueValues""#, "", vec![2, 4, 5]),
+        (r#"type="beginsWith" operator="beginsWith" text="al""#, "<formula>LEFT(A1,2)=\"al\"</formula>", vec![2]),
+        (r#"type="endsWith" operator="endsWith" text="HA""#, "<formula>1</formula>", vec![2]),
+        (r#"type="notContainsText" operator="notContains" text="ph""#, "<formula>1</formula>", vec![0, 1, 3, 4, 5]),
+        (r#"type="containsErrors""#, "<formula>ISERROR(A1)</formula>", vec![4]),
+        (r#"type="notContainsErrors""#, "<formula>1</formula>", vec![0, 1, 2, 3, 5]),
+        (r#"type="expression""#, "<formula>AND(ISNUMBER(A1),A1&gt;B1+3)</formula>", vec![0, 5]),
+        (r#"type="cellIs" operator="greaterThan""#, "<formula>MAX($B$1:$B$3)+3</formula>", vec![5]),
+        (r#"type="aboveAverage""#, "", vec![5]),
+        (r#"type="top10" percent="1" rank="40""#, "", vec![5]),
+        (r#"type="top10" bottom="1" rank="1""#, "", vec![0, 1]),
+    ] {
+        assert_eq!(hits(&rule(a, f)), want, "{a} {f}");
+    }
+    // A formula is written for the first cell of all ranges.
+    let two = r#"<conditionalFormatting sqref="A5:A6 A1:A2"><cfRule dxfId="0" priority="1" type="expression"><formula>ROW(A1)&gt;1</formula></cfRule></conditionalFormatting>"#;
+    assert_eq!(hits(two), [1, 4, 5]);
+    // Equal values are looked for in all ranges of the rule.
+    let two = r#"<conditionalFormatting sqref="A1 A2:A6"><cfRule dxfId="0" priority="1" type="duplicateValues"/></conditionalFormatting>"#;
+    assert_eq!(hits(two), [0, 1]);
+}
+
+#[test]
+fn conditional_formats_and_validations_go_back_as_they_were() {
+    let after = format!(
+        r#"<conditionalFormatting sqref="A1:A2 A5:A6"><cfRule type="timePeriod" dxfId="0" priority="3" stopIfTrue="1" timePeriod="lastWeek"><formula>A1&gt;TODAY()</formula></cfRule><cfRule type="dataBar" priority="1"><dataBar showValue="0"><cfvo type="percentile" val="10"/><cfvo type="max"/><color theme="4"/></dataBar><extLst><ext uri="u"><x14:id>{{B}}</x14:id></ext></extLst></cfRule></conditionalFormatting>
+<dataValidations count="2"><dataValidation type="date" errorStyle="warning" operator="greaterThan" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Day" prompt="After B1" sqref="A1:A3 C9"><formula1>B1</formula1></dataValidation><dataValidation type="custom" showErrorMessage="1" error="No" sqref="D1"><formula1>D1&gt;B3</formula1></dataValidation></dataValidations>
+<extLst><ext uri="v"><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="dataBar" id="{{B}}"><x14:dataBar border="1"><x14:cfvo type="autoMin"/><x14:cfvo type="max"/><x14:negativeFillColor rgb="FFFF0000"/></x14:dataBar></x14:cfRule><xm:sqref>A1:A2 A5:A6</xm:sqref></x14:conditionalFormatting>
+<x14:conditionalFormatting><x14:cfRule type="iconSet" priority="2" id="{{I}}"><x14:iconSet iconSet="5Quarters" reverse="1"><x14:cfvo type="percent"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>5</xm:f></x14:cfvo><x14:cfvo type="num" gte="0"><xm:f>5</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>8</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>99</xm:f></x14:cfvo></x14:iconSet></x14:cfRule><xm:sqref>A1:A6</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext>
+<ext uri="w"><x14:dataValidations count="1"><x14:dataValidation xr:uid="{{9}}" type="list" showErrorMessage="1"><x14:formula1><xm:f>Other!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>E1</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"#
+    );
+    let mut wb = xlsx::read(&ruled(RED, &after)).unwrap();
+    let s = &mut wb.sheets[0];
+    assert_eq!(s.cond.iter().map(|c| (c.kind, c.r1)).collect::<Vec<_>>(), [(1, 0), (1, 4), (3, 0), (6, 0), (6, 4)]);
+    assert_eq!(s.validations.iter().map(|v| (v.kind, v.v1.as_str())).collect::<Vec<_>>(), [(4, "=B1"), (4, "=D9"), (6, "=D1>B3"), (0, "=Other!$A$1:$A$3")]);
+    assert_eq!(s.validations[0].hint(), Some(("Day", "After B1")));
+    s.insert_row(1);
+    let out = xlsx::write(&wb).unwrap();
+    let x = part(&out, "xl/worksheets/sheet1.xml");
+    for want in [
+        r#"<conditionalFormatting sqref="A1:A3 A6:A7"><cfRule priority="1" type="dataBar"><dataBar showValue="0"><cfvo type="percentile" val="10"/><cfvo type="max"/><color theme="4"/></dataBar><extLst>"#,
+        r#"<cfRule dxfId="0" priority="4" type="timePeriod" stopIfTrue="1" timePeriod="lastWeek"><formula>A1&gt;TODAY()</formula></cfRule>"#,
+        r#"promptTitle="Day" prompt="After B1" sqref="A1:A4 C10"><formula1>B1</formula1>"#,
+        r#"<formula1>D1&gt;B4</formula1>"#,
+        r#"<x14:dataBar border="1"><x14:cfvo type="autoMin"/>"#,
+        r#"<x14:iconSet iconSet="5Quarters" reverse="1">"#,
+        r#"<x14:formula1><xm:f>Other!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>E1</xm:sqref>"#,
+    ] {
+        assert!(x.contains(want), "{want} is not in {x}");
+    }
+    assert_eq!(x.matches("<extLst>").count(), 2, "one in the bar and one for the sheet: {x}");
+    assert!(part(&out, "xl/styles.xml").contains(RED));
+    // Icons: 5 is over the first limit and not over the second one, which wants more than 5. The set goes the other way.
+    let wb = documents_core::file::workbook::Workbook::from_sheets(xlsx::read(&out).unwrap().sheets);
+    let mut looks = documents_core::sheet_grid::CondLooks::default();
+    let mut icon = |r: u32, n: f64| looks.look(&wb.book, 0, r, 0, &documents_core::Value::Number(n), "").icon.map(|i| i.1);
+    assert_eq!((icon(0, 5.0), icon(6, 9.0), icon(3, 1.0)), (Some(2), Some(1), Some(2)));
+}
+
+#[test]
+fn a_changed_rule_is_written_from_what_it_says_now() {
+    let mut wb = xlsx::read(&ruled(RED, r#"<conditionalFormatting sqref="A1:A6"><cfRule type="beginsWith" dxfId="0" priority="1" operator="beginsWith" text="al"><formula>LEFT(A1,2)="al"</formula></cfRule></conditionalFormatting>"#)).unwrap();
+    wb.sheets[0].cond[0].v1 = "be".into();
+    let out = xlsx::write(&wb).unwrap();
+    let x = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(x.contains(r#"type="beginsWith" operator="beginsWith" text="be"><formula>LEFT(A1,2)=&quot;be&quot;</formula>"#), "{x}");
+    let o = documents_core::ods::read(&documents_core::ods::write(&wb).unwrap()).unwrap();
+    assert_eq!((o.sheets[0].cond[0].kind, o.sheets[0].cond[0].op, o.sheets[0].cond[0].v1.as_str()), (6, 3, "be"));
+}
+
+#[test]
+fn an_error_value_in_a_cell_is_an_error_and_its_text_is_a_text() {
+    let mut s = documents_core::Sheet::named("A");
+    s.set(0, 0, "#N/A");
+    s.set_text(1, 0, "#N/A");
+    s.set(2, 0, "=ISERROR(A1)&ISERROR(A2)");
+    s.set(3, 0, "=A1");
+    let wb = xlsx::Workbook { sheets: vec![s] };
+    let x = xlsx::write(&wb).unwrap();
+    assert!(part(&x, "xl/worksheets/sheet1.xml").contains(r#"<c r="A1" t="e"><v>#N/A</v></c><"#));
+    for b in [xlsx::read(&x).unwrap(), documents_core::ods::read(&documents_core::ods::write(&wb).unwrap()).unwrap()] {
+        assert_eq!((b.sheets[0].shown(2, 0).as_str(), b.sheets[0].shown(3, 0).as_str(), b.sheets[0].shown(1, 0).as_str()), ("TRUEFALSE", "#N/A", "#N/A"));
+    }
+}

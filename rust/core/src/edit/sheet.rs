@@ -2,7 +2,7 @@
 
 use crate::core_more::{self, CellWrite};
 use crate::sheet_analysis::{self, Agg, PivotSpec};
-use crate::{numfmt, refs, AutoFilter, Border, CellFmt, ChartSpec, CondRule, Place, Sheet, SheetPic, Validation};
+use crate::{numfmt, refs, AutoFilter, Border, CellFmt, ChartSpec, CondRule, Place, Sheet, SheetPic, Validation, Value};
 use std::collections::BTreeMap;
 use crate::sheet_grid::{self, Grid, Measure, COLS, ROWS};
 use crate::file::workbook::Workbook;
@@ -540,7 +540,32 @@ impl SheetEdit {
         let s = self.sheet();
         let v = s.validations.iter().find(|v| (v.r1..=v.r2).contains(&r) && (v.c1..=v.c2).contains(&c))?;
         let (raw, _) = typed(text);
-        if core_more::validation_ok(i32::from(v.kind), i32::from(v.op), &v.v1, &v.v2, &raw, &self.choices(v)) {
+        let book = &self.wb.book.sheets;
+        let ok = if v.kind == 6 {
+            // The formula looks at the cell with the new value in it.
+            let mut all = book.clone();
+            let i = self.wb.current.min(all.len().saturating_sub(1));
+            all[i].set(r, c, &raw);
+            all.iter().for_each(Sheet::forget);
+            let f = refs::offset(&v.v1, i64::from(r) - i64::from(v.r1), i64::from(c) - i64::from(v.c1));
+            raw.trim().is_empty()
+                || match all[i].calc(&f, r, c, Some(&all)) {
+                    Value::Bool(b) => b,
+                    Value::Number(n) => n != 0.0,
+                    _ => false,
+                }
+        } else {
+            // A limit can come from a cell.
+            let limit = |t: &str| match t.starts_with('=') && v.kind != 0 {
+                true => match s.calc(&refs::offset(t, i64::from(r) - i64::from(v.r1), i64::from(c) - i64::from(v.c1)), r, c, Some(book)) {
+                    Value::Number(n) => n.to_string(),
+                    _ => t.to_string(),
+                },
+                false => t.to_string(),
+            };
+            core_more::validation_ok(i32::from(v.kind), i32::from(v.op), &limit(&v.v1), &limit(&v.v2), &raw, &self.choices(v))
+        };
+        if ok || v.only_warns() {
             return None;
         }
         Some(if v.error.is_empty() { "This cell does not take this value.".into() } else { v.error.clone() })

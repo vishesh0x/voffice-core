@@ -183,7 +183,8 @@ pub struct FilterColumn {
 /// 7 not between, 8 contains, 9 blank, 10 not blank), 1 data bar (fill = bar colour, v1/v2 = min/max or blank),
 /// 2 colour scale (fill = low, color2 = mid, color3 = high, v1 = mid percentile or blank for 2-colour),
 /// 3 icon set (op = set id 0 arrows, 1 circles, 2 flags; v1 = comma thresholds or blank),
-/// 4 top/bottom (op 0 top, 1 bottom, 2 above average, 3 below average; v1 = count, v2 = "%" for percent).
+/// 4 top/bottom (op 0 top, 1 bottom, 2 above average, 3 below average; v1 = count, v2 = "%" for percent),
+/// 5 formula and 6 other tests (see the core): show them as rules that stay, and give them back as they are.
 /// fill/color/color2/color3 are ARGB (0 = unchanged/none).
 #[derive(uniffi::Record)]
 pub struct CondRec {
@@ -202,7 +203,7 @@ pub struct CondRec {
     pub color3: u32,
 }
 
-/// Data validation (see core::Validation): kind 0 list, 1 whole number, 2 decimal, 3 text length.
+/// Data validation (see core::Validation): kind 0 list, 1 whole number, 2 decimal, 3 text length, 4 date, 5 time, 6 formula, 7 only a hint.
 #[derive(uniffi::Record)]
 pub struct ValidationRec {
     pub r1: u32,
@@ -553,10 +554,12 @@ impl SheetEngine {
 
     pub fn set_cond(&self, rules: Vec<CondRec>) {
         self.with(|s| {
+            // A rule that is still the same keeps what the file says about it.
+            let old = std::mem::take(&mut s.cond);
             s.cond = rules
                 .into_iter()
-                .filter(|c| c.kind <= 4 && (c.kind != 0 || c.op <= 10))
-                .map(|c| core::CondRule { r1: c.r1.min(c.r2), c1: c.c1.min(c.c2), r2: c.r1.max(c.r2), c2: c.c1.max(c.c2), op: c.op, v1: c.v1, v2: c.v2, fill: c.fill, color: c.color, bold: c.bold, kind: c.kind, color2: c.color2, color3: c.color3 })
+                .filter(|c| c.kind != 0 || c.op <= 10)
+                .map(|c| core::CondRule { own: old.iter().find(|o| (o.kind, o.op, o.fill, o.color, o.bold, &o.v1, &o.v2) == (c.kind, c.op, c.fill, c.color, c.bold, &c.v1, &c.v2)).map(|o| o.own.clone()).unwrap_or_default(), r1: c.r1.min(c.r2), c1: c.c1.min(c.c2), r2: c.r1.max(c.r2), c2: c.c1.max(c.c2), op: c.op, v1: c.v1, v2: c.v2, fill: c.fill, color: c.color, bold: c.bold, kind: c.kind, color2: c.color2, color3: c.color3 })
                 .collect()
         })
     }
@@ -572,10 +575,11 @@ impl SheetEngine {
 
     pub fn set_validations(&self, list: Vec<ValidationRec>) {
         self.with(|s| {
+            let old = std::mem::take(&mut s.validations);
             s.validations = list
                 .into_iter()
-                .filter(|v| v.kind <= 3 && v.op <= 7)
-                .map(|v| core::Validation { r1: v.r1.min(v.r2), c1: v.c1.min(v.c2), r2: v.r1.max(v.r2), c2: v.c1.max(v.c2), kind: v.kind, op: v.op, v1: v.v1, v2: v.v2, items: v.items, allow_blank: v.allow_blank, error_title: v.error_title, error: v.error })
+                .filter(|v| v.kind <= 7 && v.op <= 7)
+                .map(|v| core::Validation { own: old.iter().find(|o| (o.kind, o.op, &o.v1, &o.v2, &o.items, &o.error) == (v.kind, v.op, &v.v1, &v.v2, &v.items, &v.error)).map(|o| o.own.clone()).unwrap_or_default(), r1: v.r1.min(v.r2), c1: v.c1.min(v.c2), r2: v.r1.max(v.r2), c2: v.c1.max(v.c2), kind: v.kind, op: v.op, v1: v.v1, v2: v.v2, items: v.items, allow_blank: v.allow_blank, error_title: v.error_title, error: v.error })
                 .collect()
         })
     }

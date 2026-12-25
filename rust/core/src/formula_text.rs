@@ -19,7 +19,7 @@ enum T<'a> {
     Sign(char),
 }
 
-const ERRORS: [&str; 10] = ["#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!", "#SPILL!", "#CALC!", "#GETTING_DATA"];
+pub(crate) const ERRORS: [&str; 10] = ["#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!", "#SPILL!", "#CALC!", "#GETTING_DATA"];
 
 /// The length of a quoted run at the start of `s` (its first character is the quote; two quotes are one inside).
 fn quoted_len(s: &str) -> usize {

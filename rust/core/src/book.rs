@@ -114,11 +114,8 @@ impl Book {
                     }
                 }
             }
-            for v in s.validations.iter_mut().flat_map(|v| [&mut v.v1, &mut v.v2]).chain(s.cond.iter_mut().flat_map(|c| [&mut c.v1, &mut c.v2])) {
-                if v.starts_with('=') && v.contains('!') {
-                    *v = fix(v);
-                }
-            }
+            s.validations.iter_mut().for_each(|v| v.fix(&fix));
+            s.cond.iter_mut().for_each(|c| c.fix(&fix));
         }
         if !self.names.is_empty() {
             let names = self.names.iter().map(|(n, f)| (n.clone(), fix(f))).collect();

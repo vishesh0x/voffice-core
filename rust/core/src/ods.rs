@@ -343,6 +343,7 @@ fn cell_text(cell: &Node) -> (String, Option<Value>) {
         return (from_odf_formula(f), typed_value(cell));
     }
     let raw = match cell.attr("office:value-type") {
+        _ if cell.attr("calcext:value-type") == Some("error") && crate::formula_text::ERRORS.contains(&paragraphs().as_str()) => paragraphs(),
         Some("float" | "percentage" | "currency") => cell.attr("office:value").unwrap_or("").trim().to_string(),
         Some("boolean") => (if cell.attr("office:boolean-value") == Some("true") { "TRUE" } else { "FALSE" }).to_string(),
         // Dates become day numbers (shown with the Date format), so formulas can calculate with them. All digits are
@@ -917,6 +918,11 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                         sh,
                     );
                 }
+                "calcext:date-is" => {
+                    let Some(p) = child.attr("calcext:date").and_then(|d| PERIODS.iter().find(|p| p.0 == d)) else { continue };
+                    let f = child.attr("calcext:style").map(|n| resolve_fmt(n, maps).0).unwrap_or_default();
+                    push(crate::sheet::CondRule { kind: 6, op: 7, v1: p.1.into(), fill: f.fill, color: f.color, bold: f.bold, ..Default::default() }, sh);
+                }
                 "calcext:condition" => {
                     let Some(v) = child.attr("calcext:value") else { continue };
                     let v = v.trim();
@@ -962,6 +968,10 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                                 base.v1 = from_odf_formula(&format!("of:={f}"));
                             }
                         }
+                    } else if let Some((op, a)) = [("not-contains-text(", 2), ("begins-with(", 3), ("ends-with(", 4), ("begins-with-text(", 3), ("ends-with-text(", 4)].iter().find_map(|(p, op)| Some((*op, v.strip_prefix(p)?.strip_suffix(')')?))) {
+                        (base.kind, base.op, base.v1) = (6, op, odf_operand(a));
+                    } else if let Some(op) = ["duplicate", "unique", "", "", "", "is-error", "is-no-error"].iter().position(|t| *t == v) {
+                        (base.kind, base.op) = (6, op as u8);
                     } else if v == "is-blank" || v == "is-no-blank" {
                         base.op = if v == "is-blank" { 9 } else { 10 };
                     } else {
@@ -1019,6 +1029,13 @@ fn validation_def(v: &Node) -> Option<crate::sheet::Validation> {
         (2, t)
     } else if cond.starts_with("cell-content-text-length") {
         (3, cond)
+    } else if let Some(t) = cond.strip_prefix("cell-content-is-date() and ") {
+        (4, t)
+    } else if let Some(t) = cond.strip_prefix("cell-content-is-time() and ") {
+        (5, t)
+    } else if let Some(f) = cond.strip_prefix("is-true-formula(").and_then(|f| f.strip_suffix(')')) {
+        (out.kind, out.v1) = (6, from_odf_formula(&format!("of:={f}")));
+        return Some(out);
     } else {
         return None;
     };
@@ -1080,6 +1097,10 @@ fn validations_xml(wb: &Workbook) -> String {
                 0 => format!("of:cell-content-is-in-list({})", v.items.iter().map(|i| format!("\"{}\"", i.replace('"', "\"\""))).collect::<Vec<_>>().join(";")),
                 1 => format!("of:cell-content-is-whole-number() and cell-content{test}"),
                 2 => format!("of:cell-content-is-decimal-number() and cell-content{test}"),
+                4 => format!("of:cell-content-is-date() and cell-content{test}"),
+                5 => format!("of:cell-content-is-time() and cell-content{test}"),
+                6 => format!("of:is-true-formula({})", to_odf_formula(&v.v1).trim_start_matches("of:=")),
+                7 => String::new(),
                 _ => format!("of:cell-content-text-length{test}"),
             };
             sb += &format!(
@@ -1093,9 +1114,23 @@ fn validations_xml(wb: &Workbook) -> String {
     if sb.is_empty() { sb } else { format!("<table:content-validations>{sb}</table:content-validations>") }
 }
 
+/// The periods of a rule for dates, as OpenDocument and Excel files name them.
+const PERIODS: [(&str, &str); 10] = [
+    ("today", "today"),
+    ("yesterday", "yesterday"),
+    ("tomorrow", "tomorrow"),
+    ("last-7-days", "last7Days"),
+    ("this-week", "thisWeek"),
+    ("last-week", "lastWeek"),
+    ("next-week", "nextWeek"),
+    ("this-month", "thisMonth"),
+    ("last-month", "lastMonth"),
+    ("next-month", "nextMonth"),
+];
+
 /// Whether a rule applies a named style (cell and top/bottom rules do; bars/scales/icons carry their colours).
 fn cond_styled(cr: &crate::sheet::CondRule) -> bool {
-    cr.kind == 0 || cr.kind == 4 || cr.kind == 5
+    matches!(cr.kind, 0 | 4 | 5 | 6) && !(cr.kind == 6 && cr.op == 255)
 }
 
 /// The conditional formats of sheet [s] as LibreOffice writes them; styled rules use VCond{n},
@@ -1111,6 +1146,12 @@ fn cond_xml(s: &Sheet, base: usize) -> String {
         let tl = ref_name(cr.r1, cr.c1);
         let head = format!("<calcext:conditional-format calcext:target-range-address=\"{n}.{tl}:{n}.{}\">", ref_name(cr.r2, cr.c2));
         match cr.kind {
+            6 if cr.op == 255 => {}
+            6 if cr.op == 7 => {
+                styled += 1;
+                let p = PERIODS.iter().find(|p| p.1 == cr.v1).map_or("today", |p| p.0);
+                sb += &format!("{head}<calcext:date-is calcext:style=\"VCond{styled}\" calcext:date=\"{p}\"/></calcext:conditional-format>");
+            }
             1 => {
                 let bound = |v: &str, side: &str| -> String {
                     if v.trim().is_empty() {
@@ -1160,6 +1201,17 @@ fn cond_xml(s: &Sheet, base: usize) -> String {
                 styled += 1;
                 let value = if cr.kind == 5 {
                     format!("formula-is({})", to_odf_formula(&cr.v1).strip_prefix("of:=").unwrap_or(&cr.v1))
+                } else if cr.kind == 6 {
+                    let text = odf_operand_out(&cr.v1);
+                    match cr.op {
+                        0 => "duplicate".into(),
+                        1 => "unique".into(),
+                        2 => format!("not-contains-text({text})"),
+                        3 => format!("begins-with({text})"),
+                        4 => format!("ends-with({text})"),
+                        6 => "is-no-error".into(),
+                        _ => "is-error".into(),
+                    }
                 } else if cr.kind == 4 {
                     match cr.op {
                         2 => "above-average".to_string(),

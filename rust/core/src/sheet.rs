@@ -132,15 +132,19 @@ pub struct CondRule {
     /// 2 colour scale (fill = low, color2 = mid, color3 = high, v1 = mid percentile or blank for a 2-colour scale),
     /// 3 icon set (op = icon set id 0 arrows, 1 circles, 2 flags; v1 = comma thresholds or blank for equal buckets),
     /// 4 top/bottom (op: 0 top, 1 bottom, 2 above average, 3 below average; v1 = count, v2 = "%" for percent),
-    /// 5 formula (v1 = "=…" relative to the top-left cell; kept for the file, not evaluated for display).
+    /// 5 formula (v1 = "=…" relative to the top-left cell),
+    /// 6 other tests (op: 0 values that are there more than once, 1 only once, 2 text without v1, 3 begins with v1, 4 ends with v1,
+    /// 5 errors, 6 no errors, 7 dates in the period v1 such as "lastWeek"; 255 a test that this version does not know).
     pub kind: u8,
     pub color2: u32,
     pub color3: u32,
+    /// What the file says about the rule.
+    pub own: crate::sheet_rules::RuleFile,
 }
 
 impl CondRule {
     pub fn cell(r1: u32, c1: u32, r2: u32, c2: u32, op: u8, v1: String, v2: String, fill: u32, color: u32, bold: bool) -> Self {
-        CondRule { r1, c1, r2, c2, op, v1, v2, fill, color, bold, kind: 0, color2: 0, color3: 0 }
+        CondRule { r1, c1, r2, c2, op, v1, v2, fill, color, bold, ..Default::default() }
     }
 }
 
@@ -159,7 +163,8 @@ pub struct Sparkline {
     pub markers: bool,
 }
 
-/// Data validation on r1..=r2 × c1..=c2. `kind`: 0 list, 1 whole number, 2 decimal, 3 text length. For a list, `items` holds the
+/// Data validation on r1..=r2 × c1..=c2. `kind`: 0 list, 1 whole number, 2 decimal, 3 text length, 4 date, 5 time, 6 a formula
+/// (v1) that must be true, 7 any value (the cell only has a hint). For a list, `items` holds the
 /// choices, or `v1` a range of cells that holds them ("=$F$1:$F$3"); otherwise the value is compared with `op` (0 >, 1 <, 2 >=, 3 <=,
 /// 4 =, 5 <>, 6 between, 7 not between) against v1 (and v2). `error` is the message shown when an entry is refused.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -176,6 +181,8 @@ pub struct Validation {
     pub allow_blank: bool,
     pub error_title: String,
     pub error: String,
+    /// What the file says about the rule.
+    pub own: crate::sheet_rules::RuleFile,
 }
 
 /// A chart over a cell range. `kind`: 0 column, 1 line, 2 pie, 3 bar, 4 area, 5 doughnut. With several columns the first one holds the category labels.
@@ -907,8 +914,25 @@ impl Sheet {
             Val::Bool(true)
         } else if t.eq_ignore_ascii_case("false") {
             Val::Bool(false)
+        } else if t.starts_with('#') && crate::formula_text::ERRORS.contains(&t) {
+            Val::Err(t.to_string())
         } else {
             Val::Text(t.to_string())
+        }
+    }
+
+    /// The value of a formula ("=...") as if it stood in the cell (r, c). An array gives its first value.
+    pub(crate) fn calc(&self, f: &str, r: u32, c: u32, book: Option<&[Sheet]>) -> Value {
+        let _work = crate::parser::work_begin();
+        if self.memo_book.get() != book.is_some() {
+            self.forget();
+            self.memo_book.set(book.is_some());
+        }
+        let out = crate::stack::guarded(|| Parser::at(f.strip_prefix('=').unwrap_or(f), self, book, r, c).run());
+        match out {
+            Ok(Val::Grid(g)) => g.get(0, 0).into_value(),
+            Ok(v) => v.into_value(),
+            Err(code) => Value::Error(code),
         }
     }
 
@@ -1031,11 +1055,7 @@ impl Sheet {
             let moved = if by_row { span(cr.r1, cr.r2).map(|(a, b)| { cr.r1 = a; cr.r2 = b; }) } else { span(cr.c1, cr.c2).map(|(a, b)| { cr.c1 = a; cr.c2 = b; }) };
             if moved.is_some() {
                 // The formula of a rule moves as the formulas in cells do.
-                for v in [&mut cr.v1, &mut cr.v2] {
-                    if v.starts_with('=') {
-                        *v = fix(v);
-                    }
-                }
+                cr.fix(&fix);
                 self.cond.push(cr);
             }
         }
@@ -1044,11 +1064,7 @@ impl Sheet {
             let moved = if by_row { span(v.r1, v.r2).map(|(a, b)| { v.r1 = a; v.r2 = b; }) } else { span(v.c1, v.c2).map(|(a, b)| { v.c1 = a; v.c2 = b; }) };
             if moved.is_some() {
                 // The cells that hold the choices of a list, or the limits, can move too.
-                for x in [&mut v.v1, &mut v.v2] {
-                    if x.starts_with('=') {
-                        *x = fix(x);
-                    }
-                }
+                v.fix(&fix);
                 self.validations.push(v);
             }
         }
@@ -1301,6 +1317,7 @@ pub fn text_raw(text: &str) -> std::borrow::Cow<'_, str> {
     let marked = text.starts_with(['=', '\''])
         || parse_number(text).is_some()
         || text.eq_ignore_ascii_case("true")
+        || crate::formula_text::ERRORS.contains(&text)
         || text.eq_ignore_ascii_case("false");
     if marked { format!("'{text}").into() } else { text.into() }
 }
