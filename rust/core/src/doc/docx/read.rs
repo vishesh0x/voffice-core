@@ -2,7 +2,7 @@
 use super::*;
 use crate::doc::geo::{self, Geo, HfBody, TablePlace};
 use crate::doc::object::{self, Held, Object};
-use crate::doc::Code;
+use crate::doc::{Code, More};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ reading
@@ -1093,6 +1093,24 @@ impl<'a> Reader<'a> {
         Some(if bullet { PStyle::Bullet } else { PStyle::Number })
     }
 
+    /// The settings of text that the app does not show.
+    fn more(&self, style: Option<&str>, rpr: Option<&Node>) -> Option<Arc<More>> {
+        const KNOWN: [&str; 24] = [
+            "rStyle", "rFonts", "b", "i", "caps", "smallCaps", "strike", "dstrike", "vanish", "specVanish", "color", "spacing", "sz", "szCs", "u", "highlight", "shd", "vertAlign", "rPrChange", "ins", "del", "moveFrom",
+            "moveTo", "noProof",
+        ];
+        let style = self.looks.kept_style(style);
+        let mut xml = String::new();
+        for c in rpr.map(|r| &r.children[..]).unwrap_or_default() {
+            if c.name.strip_prefix("w:").is_some_and(|n| !KNOWN.contains(&n)) {
+                let mut c = Node { children: Vec::new(), ..c.clone() };
+                c.attrs.retain(|(k, _)| k.starts_with("w:"));
+                c.to_xml(&mut xml);
+            }
+        }
+        (style.is_some() || !xml.is_empty()).then(|| Arc::new(More { style, xml }))
+    }
+
     /// The start or the end of a bookmark between paragraphs.
     fn mark(&mut self, n: &Node) {
         if n.name == "w:bookmarkStart" {
@@ -1269,7 +1287,9 @@ impl<'a> Reader<'a> {
         let mut objects: Vec<Held> = Vec::new();
         let mut run_list: Vec<Run> = Vec::new();
         let mut break_after = false;
-        let style_hidden = self.looks.para_hidden(style_raw);
+        let (all_fmt, style_fmt) = self.looks.para_fmt(style_raw);
+        let style_look = self.looks.look(style_raw);
+        let style_hidden = style_fmt.hidden.or(all_fmt.hidden).unwrap_or(false);
         for item in items {
             let (node, link, rev, control) = match item {
                 Item::Math(t, n, link, rev, control) => {
@@ -1303,7 +1323,8 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let rpr = node.child("w:rPr");
-            let ch = self.looks.char_look(rpr.and_then(|r| r.child("w:rStyle")).and_then(|n| n.attr("w:val")), rpr);
+            let char_id = rpr.and_then(|r| r.child("w:rStyle")).and_then(|n| n.attr("w:val"));
+            let fmt = Run { more: self.more(char_id, rpr), ..self.looks.char_look(char_id, rpr).run(&all_fmt, &style_fmt, &style_look) };
             let mut sb = String::new();
             // An object in the line of text is a run of its own.
             let mut parts: Vec<(String, Option<Arc<Object>>, Option<Arc<Code>>, Option<String>)> = Vec::new();
@@ -1383,38 +1404,11 @@ impl<'a> Reader<'a> {
                     object,
                     code,
                     marks: self.codes.marks(),
-                    b: ch.bold == Some(true),
-                    i: ch.italic == Some(true),
-                    u: on(rpr.and_then(|r| r.child("w:u"))),
-                    size: ch.size.unwrap_or(0.0),
-                    color: ch.color.unwrap_or(0),
-                    font: ch.font.clone(),
-                    // Word draws one of the two: double strikethrough wins when a file sets both.
-                    strike: on(rpr.and_then(|r| r.child("w:strike"))) && !on(rpr.and_then(|r| r.child("w:dstrike"))),
-                    hl: highlight_of(rpr),
-                    va: match rpr.and_then(|r| r.child("w:vertAlign")).and_then(|n| n.attr("w:val")) {
-                        Some("superscript") => 1,
-                        Some("subscript") => 2,
-                        _ => 0,
-                    },
                     link: link.clone().or(goes),
                     rev: self.rev_out(rev),
                     by: self.rev_by(rev),
-                    math: None,
-                    field: None,
                     control: control.clone(),
-                    u_style: match rpr.and_then(|r| r.child("w:u")).and_then(|n| n.attr("w:val")) {
-                        Some("double") => 1,
-                        Some("dotted") | Some("dottedHeavy") => 2,
-                        Some("wave") | Some("wavyHeavy") | Some("wavyDouble") => 3,
-                        Some("dash") | Some("dashedHeavy") | Some("dashLong") => 4,
-                        _ => 0,
-                    },
-                    spacing: f32_of(rpr.and_then(|r| r.child("w:spacing")).and_then(|n| n.attr("w:val"))).unwrap_or(0.0) / 20.0,
-                    small_caps: on(rpr.and_then(|r| r.child("w:smallCaps"))),
-                    double_strike: on(rpr.and_then(|r| r.child("w:dstrike"))),
-                    caps: on(rpr.and_then(|r| r.child("w:caps"))),
-                    hidden: ch.hidden.unwrap_or(style_hidden),
+                    ..fmt.clone()
                 });
             }
         }
@@ -2000,8 +1994,8 @@ impl<'a> Reader<'a> {
                 }
                 if let Some(f) = runs {
                     for r in &mut p.runs {
-                        r.b |= f.bold == Some(true);
-                        r.i |= f.italic == Some(true);
+                        r.b |= f.bold == Some(true) && r.off & Run::NOT_BOLD == 0;
+                        r.i |= f.italic == Some(true) && r.off & Run::NOT_ITALIC == 0;
                         if r.color == 0 {
                             r.color = f.color.unwrap_or(0);
                         }

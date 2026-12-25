@@ -1,5 +1,7 @@
 //! Formatting of paragraphs and runs as a .docx file holds it (`DocxLooks`): styles, run properties, page setup.
 use super::*;
+use crate::doc::CharStyle;
+use std::sync::Arc;
 
 // ------------------------------------------------------------------ looks (DocxLooks)
 
@@ -13,6 +15,9 @@ pub(super) struct DocxLooks {
     pub(super) default_id: Option<String>,
     pub(super) base: Look,
     pub(super) page: PageSetup,
+    /// What the document says for all text.
+    all_text: RunFmt,
+    kept: std::cell::RefCell<HashMap<String, Option<Arc<CharStyle>>>>,
 }
 
 impl DocxLooks {
@@ -55,13 +60,19 @@ impl DocxLooks {
             .find(|(_, n)| matches!(n.attr("w:default"), Some("1") | Some("true")))
             .map(|(id, _)| id.clone())
             .or_else(|| para_styles.iter().find(|(id, _)| id == "Normal").map(|(id, _)| id.clone()));
-        let mut looks = DocxLooks { major, minor, para_styles, char_styles, table_styles, lists: Lists::default(), default_id, base: Look::default(), page: PageSetup::default() };
+        let mut looks = DocxLooks { major, minor, para_styles, char_styles, table_styles, lists: Lists::default(), default_id, base: Look::default(), page: PageSetup::default(), all_text: RunFmt::default(), kept: Default::default() };
         let numbering = z.get("word/numbering.xml").and_then(|b| parse_part(b).ok());
         looks.lists = Lists::new(numbering.as_ref(), &looks);
         // Document defaults over Word's built-in defaults (10 pt minor font, no spacing).
         let mut base = Look { font: looks.minor.clone(), size_pt: 10.0, after: 0.0, line: 1.0, widow: true, geo: crate::doc::geo::Geo { kern: Some(false), ..Default::default() }.packed(), ..Look::default() };
         if let Some(d) = styles.as_ref().and_then(|s| s.child("w:docDefaults")) {
-            base = looks.apply_run(base, d.child("w:rPrDefault").and_then(|n| n.child("w:rPr")));
+            let all = d.child("w:rPrDefault").and_then(|n| n.child("w:rPr"));
+            base = looks.apply_run(base, all);
+            if let Some(r) = all {
+                let mut fmt = RunFmt::default();
+                looks.add_fmt(&mut fmt, r);
+                looks.all_text = fmt;
+            }
             base = looks.apply_para(base, d.child("w:pPrDefault").and_then(|n| n.child("w:pPr")));
         }
         looks.base = base;
@@ -106,10 +117,6 @@ impl DocxLooks {
             return Some((num.to_string(), level.or_else(|| chain[..=k].iter().find_map(of)).unwrap_or(0)));
         }
         None
-    }
-
-    pub(super) fn char_style(&self, id: &str) -> Option<&Node> {
-        self.char_styles.iter().find(|(k, _)| k == id).map(|(_, n)| n)
     }
 
     pub(super) fn font(&self, r_fonts: Option<&Node>) -> Option<String> {
@@ -237,56 +244,99 @@ impl DocxLooks {
         l
     }
 
-    /// Whether a paragraph style (or a style that it is based on) hides its text.
-    pub(super) fn para_hidden(&self, id: Option<&str>) -> bool {
-        let mut cur = id.or(self.default_id.as_deref()).and_then(|k| self.para_style(k));
-        for _ in 0..20 {
-            let Some(st) = cur else { break };
-            if let Some(h) = on_opt(st.child("w:rPr").and_then(|r| r.child("w:vanish"))) {
-                return h;
-            }
-            cur = st.child("w:basedOn").and_then(|n| n.attr("w:val")).and_then(|b| self.para_style(b));
+    /// A character style and the styles it is based on, itself last.
+    fn char_chain(&self, id: Option<&str>) -> Vec<(&str, &Node)> {
+        let mut chain: Vec<(&str, &Node)> = Vec::new();
+        let mut cur = id;
+        while let (Some(id), true) = (cur, chain.len() < 10) {
+            let Some((id, st)) = self.char_styles.iter().find(|(k, _)| k == id) else { break };
+            chain.insert(0, (id, st));
+            cur = st.child("w:basedOn").and_then(|n| n.attr("w:val"));
         }
-        false
+        chain
     }
 
-    /// Effective run formatting from a character style chain and direct w:rPr.
+    /// The format of text from a character style chain and direct w:rPr.
     pub(super) fn char_look(&self, style_id: Option<&str>, direct: Option<&Node>) -> RunFmt {
-        let mut chain: Vec<&Node> = Vec::new();
-        let mut cur = style_id.and_then(|id| self.char_style(id));
-        let mut guard = 0;
-        while let Some(st) = cur {
-            if guard >= 10 {
-                break;
-            }
-            guard += 1;
-            chain.insert(0, st);
-            cur = st.child("w:basedOn").and_then(|n| n.attr("w:val")).and_then(|b| self.char_style(b));
-        }
         let mut fmt = RunFmt::default();
-        let rprs: Vec<Option<&Node>> = chain.iter().map(|st| st.child("w:rPr")).chain(std::iter::once(direct)).collect();
-        for r in rprs.into_iter().flatten() {
-            if let Some(b) = on_opt(r.child("w:b")) {
-                fmt.bold = Some(b);
-            }
-            if let Some(i) = on_opt(r.child("w:i")) {
-                fmt.italic = Some(i);
-            }
-            if let Some(v) = f32_of(r.child("w:sz").and_then(|n| n.attr("w:val"))) {
-                fmt.size = Some(v / 2.0);
-            }
-            if let Some(c) = self.color(r.child("w:color")) {
-                fmt.color = Some(c);
-            }
-            if let Some(f) = self.font(r.child("w:rFonts")) {
-                fmt.font = Some(f);
-            }
-            // Word hides text with w:vanish. (w:webHidden hides it on web pages only.)
-            if let Some(h) = on_opt(r.child("w:vanish")).or_else(|| on_opt(r.child("w:specVanish"))) {
-                fmt.hidden = Some(h);
-            }
+        for r in self.char_chain(style_id).iter().map(|(_, st)| st.child("w:rPr")).chain(std::iter::once(direct)).flatten() {
+            self.add_fmt(&mut fmt, r);
         }
         fmt
+    }
+
+    fn add_fmt(&self, fmt: &mut RunFmt, r: &Node) {
+        fn set<T>(to: &mut Option<T>, v: Option<T>) {
+            if v.is_some() {
+                *to = v;
+            }
+        }
+        let val = |tag: &str| r.child(tag).and_then(|n| n.attr("w:val"));
+        set(&mut fmt.bold, on_opt(r.child("w:b")));
+        set(&mut fmt.italic, on_opt(r.child("w:i")));
+        set(&mut fmt.size, f32_of(val("w:sz")).map(|v| v / 2.0));
+        set(&mut fmt.color, self.color(r.child("w:color")));
+        set(&mut fmt.font, self.font(r.child("w:rFonts")));
+        // Word hides text with w:vanish. (w:webHidden hides it on web pages only.)
+        set(&mut fmt.hidden, on_opt(r.child("w:vanish")).or_else(|| on_opt(r.child("w:specVanish"))));
+        set(&mut fmt.strike, on_opt(r.child("w:strike")));
+        set(&mut fmt.dstrike, on_opt(r.child("w:dstrike")));
+        set(&mut fmt.caps, on_opt(r.child("w:caps")));
+        set(&mut fmt.small_caps, on_opt(r.child("w:smallCaps")));
+        set(&mut fmt.spacing, f32_of(val("w:spacing")).map(|v| v / 20.0));
+        if let Some(u) = r.child("w:u").filter(|u| u.attr("w:val").is_some()) {
+            let kind = match u.attr("w:val") {
+                Some("double") => 1,
+                Some("dotted" | "dottedHeavy") => 2,
+                Some("wave" | "wavyHeavy" | "wavyDouble") => 3,
+                Some("dash" | "dashedHeavy" | "dashLong") => 4,
+                _ => 0,
+            };
+            fmt.under = Some(if on(Some(u)) { Some(kind) } else { None });
+        }
+        set(&mut fmt.va, val("w:vertAlign").map(|v| match v { "superscript" => 1, "subscript" => 2, _ => 0 }));
+        if r.child("w:highlight").is_some() || r.child("w:shd").is_some() {
+            fmt.hl = Some(highlight_of(Some(r)));
+        }
+    }
+
+    /// The format of a paragraph style that its text takes and the look of the paragraph does not hold: capitals, lines, hidden
+    /// text. The first value: what the document says for all text.
+    pub(super) fn para_fmt(&self, id: Option<&str>) -> (RunFmt, RunFmt) {
+        let mut fmt = RunFmt::default();
+        let chain = id.or(self.default_id.as_deref()).map(|id| self.style_chain(id)).unwrap_or_default();
+        for r in chain.iter().rev().filter_map(|st| st.child("w:rPr")) {
+            self.add_fmt(&mut fmt, r);
+        }
+        (self.all_text.clone(), fmt)
+    }
+
+    /// The character style with what a save needs of it.
+    pub(super) fn kept_style(&self, id: Option<&str>) -> Option<Arc<CharStyle>> {
+        let id = id?;
+        if let Some(s) = self.kept.borrow().get(id) {
+            return s.clone();
+        }
+        let chain = self.char_chain(Some(id));
+        let made = chain.last().map(|(id, _)| {
+            let xml = chain
+                .iter()
+                .map(|(id, st)| {
+                    let mut n = (*st).clone();
+                    // Its paragraph style can have another name in the new file.
+                    n.children.retain(|c| c.name.starts_with("w:") && c.name != "w:link" && c.name != "w:rsid");
+                    if let Some(p) = n.children.iter_mut().find(|c| c.name == "w:rPr") {
+                        p.children.retain(|c| c.name.starts_with("w:"));
+                    }
+                    let mut xml = String::new();
+                    n.to_xml(&mut xml);
+                    (id.to_string(), xml)
+                })
+                .collect();
+            Arc::new(CharStyle { id: id.to_string(), xml, fmt: self.char_look(Some(id), None).run(&RunFmt::default(), &RunFmt::default(), &self.base) })
+        });
+        self.kept.borrow_mut().insert(id.to_string(), made.clone());
+        made
     }
 
     /// The file's style id for an app style, by the conventional ids and names Word and LibreOffice use.
@@ -369,7 +419,7 @@ impl DocxLooks {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct RunFmt {
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
@@ -377,6 +427,45 @@ pub(super) struct RunFmt {
     pub(super) color: Option<i32>,
     pub(super) font: Option<String>,
     pub(super) hidden: Option<bool>,
+    pub(super) strike: Option<bool>,
+    pub(super) dstrike: Option<bool>,
+    pub(super) caps: Option<bool>,
+    pub(super) small_caps: Option<bool>,
+    pub(super) spacing: Option<f32>,
+    /// The kind of the line under the text; Some(None) takes the line of a style away.
+    pub(super) under: Option<Option<i32>>,
+    pub(super) va: Option<i32>,
+    pub(super) hl: Option<i32>,
+}
+
+impl RunFmt {
+    /// The run with this format, of a character style and the text itself. `all` and `para`: what the document and the style of
+    /// the paragraph say; `look`: the look of the paragraph, which the app adds by itself.
+    pub(super) fn run(&self, all: &RunFmt, para: &RunFmt, look: &Look) -> Run {
+        let is = |f: fn(&RunFmt) -> Option<bool>| f(self).or(f(para)).or(f(all)).unwrap_or(false);
+        let under = self.under.or(para.under).or(all.under).flatten();
+        let dstrike = is(|f| f.dstrike);
+        Run {
+            b: self.bold == Some(true),
+            i: self.italic == Some(true),
+            off: if self.bold == Some(false) && look.bold { Run::NOT_BOLD } else { 0 } | if self.italic == Some(false) && look.italic { Run::NOT_ITALIC } else { 0 },
+            u: under.is_some(),
+            u_style: under.unwrap_or(0),
+            size: self.size.unwrap_or(0.0),
+            color: self.color.unwrap_or(0),
+            font: self.font.clone(),
+            // Word draws one of the two: double strikethrough wins when a file sets both.
+            strike: is(|f| f.strike) && !dstrike,
+            double_strike: dstrike,
+            hl: self.hl.or(para.hl).or(all.hl).unwrap_or(0),
+            va: self.va.or(para.va).or(all.va).unwrap_or(0),
+            spacing: self.spacing.or(para.spacing).or(all.spacing).unwrap_or(0.0),
+            small_caps: is(|f| f.small_caps),
+            caps: is(|f| f.caps),
+            hidden: is(|f| f.hidden),
+            ..Default::default()
+        }
+    }
 }
 
 /// Whether a picture (`w:drawing` / `w:pict`) comes before the first text of paragraph `p`.

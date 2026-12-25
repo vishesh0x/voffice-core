@@ -111,6 +111,8 @@ fn run_out(r: &Run) -> d::Run {
         object: None,
         code: None,
         marks: None,
+        off: 0,
+        more: None,
         control: None,
         spacing: r.spacing,
         small_caps: r.small_caps,

@@ -108,6 +108,29 @@ pub struct Run {
     pub code: Option<std::sync::Arc<Code>>,
     /// The bookmarks of a Word file that the text stands in, also the hidden ones that references and contents use.
     pub marks: Option<std::sync::Arc<Vec<String>>>,
+    /// Formats of the paragraph style that this text does not take: [Run::NOT_BOLD], [Run::NOT_ITALIC].
+    pub off: u8,
+    /// What a Word file says of the text and the app does not show, for the save.
+    pub more: Option<std::sync::Arc<More>>,
+}
+
+/// The settings of the text of a Word file that the app keeps and does not show.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct More {
+    /// The character style.
+    pub style: Option<std::sync::Arc<CharStyle>>,
+    /// The other settings: the language, raised letters, a border.
+    pub xml: String,
+}
+
+/// A character style of a Word file.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CharStyle {
+    pub id: String,
+    /// The style and those that it is based on, each with its id.
+    pub xml: Vec<(String, String)>,
+    /// The format that it gives.
+    pub fmt: Run,
 }
 
 /// A field of a Word file. Runs next to each other with the same field are its result.
@@ -169,6 +192,19 @@ impl Run {
         Run { text: text.into(), ..Default::default() }
     }
 
+    pub const NOT_BOLD: u8 = 1;
+    pub const NOT_ITALIC: u8 = 2;
+
+    /// Whether the text is bold in a paragraph with this look.
+    pub fn bold(&self, look: &Look) -> bool {
+        self.b || look.bold && self.off & Run::NOT_BOLD == 0
+    }
+
+    /// Whether the text is italic in a paragraph with this look.
+    pub fn italic(&self, look: &Look) -> bool {
+        self.i || look.italic && self.off & Run::NOT_ITALIC == 0
+    }
+
     pub fn same_fmt(&self, o: &Run) -> bool {
         self.b == o.b
             && self.i == o.i
@@ -203,6 +239,8 @@ impl Run {
                 _ => false,
             }
             && self.marks == o.marks
+            && self.off == o.off
+            && self.more == o.more
             && match (&self.field, &o.field) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),

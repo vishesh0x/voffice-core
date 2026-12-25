@@ -1245,7 +1245,12 @@ impl WordEdit {
 
     /// Takes every format off the selected letters.
     pub fn clear_format(&mut self) {
-        self.format(Kind::Other, |r| *r = Run { text: std::mem::take(&mut r.text), rev: r.rev, by: r.by.clone(), link: r.link.clone(), ..Run::default() });
+        self.format(Kind::Other, |r| {
+            let r0 = std::mem::take(r);
+            // Its format goes. What the text is (a link, a field, an equation) stays.
+            let Run { text, rev, by, link, math, field, control, object, code, marks, .. } = r0;
+            *r = Run { text, rev, by, link, math, field, control, object, code, marks, ..Run::default() };
+        });
     }
 
     /// Sentence, lower, UPPER, Title and tOGGLE case, by the core's numbers.

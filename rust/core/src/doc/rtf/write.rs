@@ -483,9 +483,13 @@ impl Writer<'_> {
         let mut g = String::from("{");
         if r.b {
             g.push_str("\\b");
+        } else if r.off & Run::NOT_BOLD != 0 {
+            g.push_str("\\b0");
         }
         if r.i {
             g.push_str("\\i");
+        } else if r.off & Run::NOT_ITALIC != 0 {
+            g.push_str("\\i0");
         }
         if r.u {
             g.push_str(match r.u_style { 1 => "\\uldb", 2 => "\\uld", 3 => "\\ulwave", 4 => "\\uldash", _ => "\\ul" });

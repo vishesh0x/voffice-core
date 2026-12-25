@@ -61,6 +61,20 @@ impl Reader {
         if self.show_back {
             looks.page.color = self.back;
         }
+        // The text says all of its format: what a bold style has and the text does not say is off.
+        fn off(ps: &mut [Para], looks: &Looks) {
+            for p in ps {
+                if !p.runs.is_empty() && p.table.is_none() {
+                    let look = looks.of(p);
+                    for r in &mut p.runs {
+                        r.off = if look.bold && !r.b { Run::NOT_BOLD } else { 0 } | if look.italic && !r.i { Run::NOT_ITALIC } else { 0 };
+                    }
+                }
+                p.table.iter_mut().flat_map(|t| &mut t.rich).for_each(|(_, ps)| off(ps, looks));
+            }
+        }
+        let mut paras = paras;
+        off(&mut paras, &looks);
         let mut doc = Doc::new(paras, looks);
         self.put_heads(&mut doc);
         doc.footnotes = std::mem::take(&mut self.footnotes);

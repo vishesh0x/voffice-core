@@ -202,7 +202,7 @@ pub(super) fn styles_xml(m: &Doc) -> String {
         sb.push_str(&style_xml_over(&body, "Caption", "Caption", &look));
     }
     // The file's own styles that paragraphs still use (Subtitle, Intense Quote...), with their looks.
-    for p in all_paras {
+    for p in &all_paras {
         let Some(own) = &p.style_id else { continue };
         let Some(l) = lk.id(own) else { continue };
         let id = style_id_for(m, p);
@@ -215,6 +215,16 @@ pub(super) fn styles_xml(m: &Doc) -> String {
             sb.push_str(&style_xml_over(&body, &id, &name, l));
         }
     }
+    // The character styles that text uses.
+    for st in all_paras.iter().flat_map(|p| &p.runs).filter_map(|r| r.more.as_ref()?.style.as_ref()) {
+        if !written.contains(&st.id) {
+            for (id, xml) in &st.xml {
+                if written.insert(id.clone()) {
+                    sb.push_str(xml);
+                }
+            }
+        }
+    }
     sb.push_str("</w:styles>");
     sb
 }
@@ -224,47 +234,49 @@ pub(super) fn run_xml(r: &Run) -> String {
         return m.xml.clone();
     }
     let mut pr = String::new();
-    if let Some(f) = &r.font {
+    // A character style gives its format, so the text says only where it differs.
+    let more = r.more.as_deref();
+    let style = more.and_then(|m| m.style.as_deref());
+    let plain = Run::default();
+    let s = style.map_or(&plain, |s| &s.fmt);
+    if let Some(s) = style {
+        pr.push_str(&format!("<w:rStyle w:val=\"{}\"/>", esc(&s.id)));
+    }
+    if let Some(f) = r.font.as_ref().filter(|_| r.font != s.font) {
         pr.push_str(&format!("<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"/>", esc(f)));
     }
-    if r.b {
-        pr.push_str("<w:b/>");
+    let mut flag = |tag: &str, on: bool, given: bool, off: bool| {
+        if on != given || off {
+            pr.push_str(&format!("<w:{tag}{}/>", if on { "" } else { " w:val=\"0\"" }));
+        }
+    };
+    flag("b", r.b, s.b, !r.b && r.off & Run::NOT_BOLD != 0);
+    flag("i", r.i, s.i, !r.i && r.off & Run::NOT_ITALIC != 0);
+    flag("caps", r.caps, s.caps, false);
+    flag("smallCaps", r.small_caps, s.small_caps, false);
+    flag("strike", r.strike && !r.double_strike, s.strike, false);
+    flag("dstrike", r.double_strike, s.double_strike, false);
+    flag("vanish", r.hidden, s.hidden, false);
+    if r.color != s.color {
+        pr.push_str(&format!("<w:color w:val=\"{}\"/>", if r.color == 0 { "auto".into() } else { hex(r.color) }));
     }
-    if r.i {
-        pr.push_str("<w:i/>");
-    }
-    if r.caps {
-        pr.push_str("<w:caps/>");
-    }
-    if r.small_caps {
-        pr.push_str("<w:smallCaps/>");
-    }
-    if r.strike && !r.double_strike {
-        pr.push_str("<w:strike/>");
-    }
-    if r.double_strike {
-        pr.push_str("<w:dstrike/>");
-    }
-    if r.hidden {
-        pr.push_str("<w:vanish/>");
-    }
-    if r.color != 0 {
-        pr.push_str(&format!("<w:color w:val=\"{}\"/>", hex(r.color)));
-    }
-    if r.spacing != 0.0 {
+    if r.spacing != s.spacing {
         pr.push_str(&format!("<w:spacing w:val=\"{}\"/>", round(r.spacing * 20.0)));
     }
-    if r.size > 0.0 {
+    if r.size > 0.0 && r.size != s.size {
         pr.push_str(&format!("<w:sz w:val=\"{0}\"/><w:szCs w:val=\"{0}\"/>", (r.size * 2.0) as i32));
     }
-    if r.u {
-        pr.push_str(&format!("<w:u w:val=\"{}\"/>", ["single", "double", "dotted", "wave", "dash"][r.u_style.clamp(0, 4) as usize]));
+    if (r.u, r.u_style) != (s.u, s.u_style) {
+        pr.push_str(&format!("<w:u w:val=\"{}\"/>", if r.u { ["single", "double", "dotted", "wave", "dash"][r.u_style.clamp(0, 4) as usize] } else { "none" }));
     }
-    if r.hl != 0 {
-        pr.push_str(&format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", hex(r.hl)));
+    if r.hl != s.hl {
+        pr.push_str(&format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", if r.hl == 0 { "auto".into() } else { hex(r.hl) }));
     }
-    if r.va != 0 {
-        pr.push_str(&format!("<w:vertAlign w:val=\"{}\"/>", if r.va == 1 { "superscript" } else { "subscript" }));
+    if r.va != s.va {
+        pr.push_str(&format!("<w:vertAlign w:val=\"{}\"/>", ["baseline", "superscript", "subscript"][r.va.clamp(0, 2) as usize]));
+    }
+    if let Some(m) = more {
+        pr.push_str(&m.xml);
     }
     let mut body = String::new();
     let parts: Vec<&str> = r.text.split('\n').collect();

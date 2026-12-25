@@ -876,6 +876,8 @@ struct F {
     caps: bool,
     /// Hidden text (`text:display="none"`), when the style says it.
     hidden: Option<bool>,
+    /// `Run::off`.
+    off: u8,
 }
 
 impl F {
@@ -906,14 +908,17 @@ impl F {
             double_strike: self.ds,
             caps: self.caps,
             hidden: self.hidden == Some(true),
+            off: self.off,
+            more: None,
         }
     }
 
     /// A nested span: its own settings win, the outer ones fill the rest.
     fn with(&self, o: &F) -> F {
         F {
-            b: self.b || o.b,
-            i: self.i || o.i,
+            // Normal letters in a bold span are not bold.
+            b: o.b || self.b && o.off & Run::NOT_BOLD == 0,
+            i: o.i || self.i && o.off & Run::NOT_ITALIC == 0,
             u: self.u || o.u,
             size: if o.size > 0.0 { o.size } else { self.size },
             color: if o.color != 0 { o.color } else { self.color },
@@ -928,6 +933,7 @@ impl F {
             ds: self.ds || o.ds,
             caps: self.caps || o.caps,
             hidden: o.hidden.or(self.hidden),
+            off: self.off | o.off,
         }
     }
 }
@@ -1518,6 +1524,7 @@ impl<'a> Reader<'a> {
                     va: position(tp.attr("style:text-position")),
                     link: None,
                     hidden: tp.attr("text:display").map(|v| v == "none"),
+                    off: if matches!(w, Some("normal" | "400")) { Run::NOT_BOLD } else { 0 } | if tp.attr("fo:font-style") == Some("normal") { Run::NOT_ITALIC } else { 0 },
                     u_style: if tp.attr("style:text-underline-type") == Some("double") {
                         1
                     } else if under == "dotted" {
@@ -2472,15 +2479,15 @@ impl Writer {
     }
 
     fn t_name(&mut self, r: &Run) -> Option<String> {
-        if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps || r.double_strike || r.caps || r.hidden) {
+        if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps || r.double_strike || r.caps || r.hidden || r.off != 0) {
             return None;
         }
         let props = self.text_props(
             r.font.as_deref(),
             r.size,
             r.color,
-            if r.b { Some(true) } else { None },
-            if r.i { Some(true) } else { None },
+            if r.b { Some(true) } else { (r.off & Run::NOT_BOLD != 0).then_some(false) },
+            if r.i { Some(true) } else { (r.off & Run::NOT_ITALIC != 0).then_some(false) },
             r.u,
             r.strike && !r.double_strike,
             r.hl,
