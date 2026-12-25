@@ -251,7 +251,7 @@ fn two_cell_picture_and_chart_share_a_drawing() {
     put(&mut s, "A2", "Jan");
     put(&mut s, "B2", "5");
     s.charts.push(ChartSpec { kind: 0, r1: 0, c1: 0, r2: 1, c2: 1, header: true, title: "T".into(), ..Default::default() });
-    s.pictures.push(documents_core::SheetPic { row: 3, col: 2, dx: 9525, dy: 0, cx: 914400, cy: 457200, data: vec![1, 2, 3], ext: "jpg".into() });
+    s.pictures.push(documents_core::SheetPic { row: 3, col: 2, dx: 9525, dy: 0, cx: 914400, cy: 457200, data: vec![1, 2, 3], ext: "jpg".into(), file: None });
     let wb = xlsx::read(&xlsx::write(&Workbook { sheets: vec![s] }).unwrap()).unwrap();
     assert_eq!(wb.sheets[0].charts.len(), 1);
     let p = &wb.sheets[0].pictures;

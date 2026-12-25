@@ -742,8 +742,18 @@ impl SheetEngine {
     }
     /// Replaces the pictures; one with no size or no bytes is dropped.
     pub fn set_pictures(&self, list: Vec<SheetPicRec>) {
-        self.with(|s| s.pictures = list.into_iter().filter(|p| p.cx > 0 && p.cy > 0 && !p.data.is_empty()).map(|p| core::SheetPic {
-            row: p.row, col: p.col, dx: p.dx.max(0), dy: p.dy.max(0), cx: p.cx, cy: p.cy, data: p.data, ext: p.ext }).collect())
+        self.with(|s| {
+            // A picture of the file that is still there keeps what the file says about it.
+            let mut old = std::mem::take(&mut s.pictures);
+            s.pictures = list
+                .into_iter()
+                .filter(|p| p.cx > 0 && p.cy > 0 && !p.data.is_empty())
+                .map(|p| {
+                    let file = old.iter().position(|o| o.file.is_some() && o.data == p.data).and_then(|k| old.remove(k).file);
+                    core::SheetPic { row: p.row, col: p.col, dx: p.dx.max(0), dy: p.dy.max(0), cx: p.cx, cy: p.cy, data: p.data, ext: p.ext, file }
+                })
+                .collect();
+        })
     }
 
     /// The workbook names this sheet evaluates with (the same list on every sheet of a workbook).

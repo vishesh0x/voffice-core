@@ -245,6 +245,8 @@ pub struct SheetPic {
     pub cy: i64,
     pub data: Vec<u8>,
     pub ext: String,
+    /// What the file says about it besides.
+    pub file: Option<std::sync::Arc<crate::sheet_objects::PictureFile>>,
 }
 
 /// Data behind a chart: category labels and named series.
@@ -271,6 +273,9 @@ pub struct Sheet {
     pub parts: crate::sheet_parts::SheetParts,
     /// Pictures over the grid (a logo and the like).
     pub pictures: Vec<SheetPic>,
+    /// Shapes, text boxes, SmartArt, form controls and embedded documents over the grid.
+    pub objects: Vec<crate::sheet_objects::SheetObject>,
+    pub(crate) around: std::sync::Arc<crate::sheet_objects::Around>,
     /// Column widths that differ from the default, in characters of the default font (Excel's unit).
     col_widths: HashMap<u32, f32>,
     /// Frozen rows at the top and columns at the left (they stay in view while scrolling).
@@ -1130,6 +1135,9 @@ impl Sheet {
         };
         for p in &mut self.pictures {
             place(&mut p.row, &mut p.col);
+        }
+        for o in &mut self.objects {
+            place(&mut o.place.row, &mut o.place.col);
         }
         self.parts.shift(by_row, at, insert, &fix);
         // The references inside the parts of the file have the name of the sheet.

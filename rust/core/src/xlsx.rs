@@ -113,6 +113,16 @@ impl<'a> Pkg<'a> {
         }
     }
 
+    /// The parts whose usual name is wanted, by that name.
+    fn all(&mut self, wanted: fn(&str) -> bool) -> HashMap<String, Vec<u8>> {
+        let names: Vec<String> = match self {
+            Pkg::Zip(_, names) => names.values().cloned().collect(),
+            Pkg::Salvaged(parts) => parts.keys().cloned().collect(),
+        };
+        let named: Vec<String> = names.into_iter().map(|n| n.replace('\\', "/")).filter(|n| wanted(n)).collect();
+        named.into_iter().filter_map(|n| Some((n.clone(), self.get(&n)?))).collect()
+    }
+
     fn xml(&mut self, name: &str) -> Option<Node> {
         self.get(name).and_then(|b| xml::parse(&b).ok()).map(unprefix)
     }
@@ -179,6 +189,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     let date1904 = wb.all("workbookPr").first().is_some_and(|p| matches!(p.attr("date1904").map(str::trim), Some("1" | "true")));
     let settings = crate::sheet_kept::read_book(&wb);
     let mut sheets: Vec<Sheet> = Vec::new();
+    let mut held: Option<HashMap<String, Vec<u8>>> = None;
     let mut paths: Vec<Option<String>> = Vec::new();
     for (at, s) in wb.all("sheet").into_iter().enumerate() {
         let Some(target) = s.attr("r:id").and_then(|id| rels.get(id)) else { continue };
@@ -468,6 +479,15 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             read_sparklines(&doc, &theme, &mut sh);
             read_charts(&mut pkg, &target, &theme, &mut sh);
             read_pictures(&mut pkg, &target, &mut sh);
+            if crate::sheet_objects::has_any(&doc) {
+                let z = held.get_or_insert_with(|| pkg.all(crate::sheet_objects::needs_part));
+                let (dir, file) = target.rsplit_once('/').unwrap_or(("", &target));
+                let rels = format!("{dir}/_rels/{file}.rels");
+                if let Some(b) = pkg.get(&rels) {
+                    z.insert(rels, b);
+                }
+                crate::sheet_objects::read(z, &target, &doc, &mut sh);
+            }
         }
         sh.active = sheets.len() == settings.active();
         if date1904 {
@@ -886,7 +906,7 @@ pub(crate) fn walk_to(sh: &Sheet, x: i64, y: i64) -> (u32, i64, u32, i64) {
 }
 
 /// Where an anchor puts its object. `xfrm`: the size that the object itself has.
-fn anchor_place(anchor: &Node, xfrm: Option<&Node>, sh: &Sheet) -> Option<Place> {
+pub(crate) fn anchor_place(anchor: &Node, xfrm: Option<&Node>, sh: &Sheet) -> Option<Place> {
     let local = |n: &Node| n.name.rsplit(':').next().unwrap_or("").to_string();
     let kind = local(anchor);
     if !matches!(kind.as_str(), "oneCellAnchor" | "twoCellAnchor" | "absoluteAnchor") {
@@ -941,7 +961,7 @@ fn read_pictures(pkg: &mut Pkg, sheet_path: &str, sh: &mut Sheet) {
         let ext = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
         let xfrm = pic.all_local("xfrm").first().and_then(|x| x.all_local("ext").first().copied()).cloned();
         let Some(p) = anchor_place(anchor, xfrm.as_ref(), sh) else { continue };
-        sh.pictures.push(SheetPic { row: p.row, col: p.col, dx: p.dx, dy: p.dy, cx: p.cx, cy: p.cy, data, ext });
+        sh.pictures.push(SheetPic { row: p.row, col: p.col, dx: p.dx, dy: p.dy, cx: p.cx, cy: p.cy, data, ext, file: None });
     }
 }
 
@@ -1049,7 +1069,13 @@ fn chart_part(sheet_name: &str, spec: &ChartSpec, book: Option<(&[Sheet], usize)
     format!("{HDR}<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"{NS_R}\"><c:chart>{title}<c:plotArea><c:layout/>{plot}{ax}</c:plotArea><c:legend><c:legendPos val=\"b\"/></c:legend><c:plotVisOnly val=\"1\"/></c:chart></c:chartSpace>")
 }
 
-fn drawing_xml(places: &[Option<Place>], first_row: u32, col: u32, pics: &[SheetPic]) -> String {
+/// Whether the sheet has a drawing part.
+fn has_drawing(s: &Sheet) -> bool {
+    s.chart_count() > 0 || !s.pictures.is_empty() || crate::sheet_objects::drawn(s)
+}
+
+fn drawing_xml(s0: &Sheet, places: &[Option<Place>], first_row: u32, col: u32, own: &[Option<String>], objects: &str) -> String {
+    let pics = &s0.pictures;
     let mut s = format!("{HDR}<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"{NS_R}\">");
     let count = places.len();
     for (k, place) in places.iter().enumerate() {
@@ -1068,11 +1094,15 @@ fn drawing_xml(places: &[Option<Place>], first_row: u32, col: u32, pics: &[Sheet
     // Pictures come after the charts; their relationship ids follow the charts' ids.
     for (k, p) in pics.iter().enumerate() {
         let id = count + k + 1;
+        if let Some(Some(x)) = own.get(k) {
+            s += x;
+            continue;
+        }
         s += &format!("<xdr:oneCellAnchor><xdr:from><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:from><xdr:ext cx=\"{}\" cy=\"{}\"/>", p.col, p.dx, p.row, p.dy, p.cx, p.cy);
         s += &format!("<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{}\" name=\"Picture {}\"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"rId{id}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>", count + k + 2, k + 1);
         s += &format!("<xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>", p.cx, p.cy);
     }
-    s + "</xdr:wsDr>"
+    s + objects + "</xdr:wsDr>"
 }
 
 /// The summary row/column after each outline run whose members are all hidden (Excel marks it collapsed).
@@ -1106,6 +1136,7 @@ fn worksheet_xml(
     color_dxfs: &[usize],
     drawing_id: Option<&str>,
     legacy_id: Option<&str>,
+    around: &str,
     tables: &str,
     active: bool,
 ) -> String {
@@ -1302,6 +1333,7 @@ fn worksheet_xml(
     if let Some(id) = legacy_id {
         sb += &format!("<legacyDrawing r:id=\"{id}\"/>");
     }
+    sb += around;
     sb += tables;
     let mut ext = rules.ext;
     if !s.sparklines.is_empty() {
@@ -1350,19 +1382,27 @@ fn comments_xml(s: &Sheet, si: usize, threads: &HashMap<(usize, (u32, u32)), (St
 }
 
 /// Minimal VML drawing so Excel shows the comment markers (one hidden note shape per comment).
-fn vml_xml(s: &Sheet) -> String {
+fn vml_xml(s: &Sheet, shapes: &str, first: u32, boxes: &[Option<String>]) -> String {
+    let last = first + s.comments.len() as u32;
+    let groups: Vec<String> = (1..=last / 1024).filter(|g| *g == first / 1024 || shapes.contains("_x0000_s") || *g == last / 1024).map(|g| g.to_string()).collect();
     let mut sb = String::from(
         "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\">\
 <o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"1\"/></o:shapelayout>\
 <v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" adj=\"10800\" path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>",
     );
+    sb = sb.replace("data=\"1\"", &format!("data=\"{}\"", groups.join(",")));
+    sb += shapes;
     for (i, ((r, c), _)) in s.comments.iter().enumerate() {
+        if let Some(Some(b)) = boxes.get(i) {
+            sb += b;
+            continue;
+        }
         sb += &format!(
             "<v:shape id=\"_x0000_s{}\" type=\"#_x0000_t202\" style=\"position:absolute;margin-left:{}pt;margin-top:{}pt;width:108pt;height:59.25pt;z-index:{};visibility:hidden\" fillcolor=\"#ffffe1\" o:insetmode=\"auto\">\
 <v:fill color2=\"#ffffe1\"/><v:shadow color=\"black\" obscured=\"t\"/><v:path o:connecttype=\"none\"/>\
 <v:textbox style=\"mso-direction-alt:auto\"><div style=\"text-align:left\"/></v:textbox>\
 <x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>{}, 15, {}, 2, {}, 31, {}, 16</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{r}</x:Row><x:Column>{c}</x:Column></x:ClientData></v:shape>",
-            1025 + i,
+            first as usize + i,
             (c + 1) * 48,
             r * 15,
             i + 1,
@@ -1390,9 +1430,11 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
 fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    // The list of parts comes first in the file, and the parts come first here.
+    let mut texts: Vec<(String, String)> = Vec::new();
     let mut put = |name: &str, body: &str| -> Result<(), String> {
-        z.start_file(name, opts).map_err(|e| e.to_string())?;
-        z.write_all(body.as_bytes()).map_err(|e| e.to_string())
+        texts.push((name.to_string(), body.to_string()));
+        Ok(())
     };
     let n = wb.sheets.len();
     let mut looks = crate::cell_look::Writer::new(crate::sheet_parts::looks(&wb.sheets));
@@ -1440,6 +1482,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         }
         color_dxfs.push(per_color);
     }
+    let mut objects = crate::sheet_objects::Out::default();
     let parts = crate::sheet_parts::write(&wb.sheets, dxfs.len());
     let ct = |part: &str, ty: &str| format!("<Override PartName=\"{part}\" ContentType=\"{ty}\"/>");
     let mut types = format!("{HDR}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>");
@@ -1454,7 +1497,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     }
     types += &ct("/xl/styles.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
     for (si, s) in wb.sheets.iter().enumerate() {
-        if s.chart_count() > 0 || !s.pictures.is_empty() {
+        if has_drawing(s) {
             types += &ct(&format!("/xl/drawings/drawing{}.xml", si + 1), "application/vnd.openxmlformats-officedocument.drawing+xml");
         }
         if !s.comments.is_empty() {
@@ -1471,8 +1514,6 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         types += &format!("<Default Extension=\"{e}\" ContentType=\"{}\"/>", pic_mime(e));
     }
     types += &parts.types;
-    types += "</Types>";
-    put("[Content_Types].xml", &types)?;
     put("_rels/.rels", &format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\"><Relationship Id=\"rId1\" Type=\"{NS_R}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"))?;
     let mut book = format!("{HDR}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_R}\">{}<sheets>", settings.head(active, n));
     for (i, s) in wb.sheets.iter().enumerate() {
@@ -1526,21 +1567,28 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     put("xl/styles.xml", &format!("{HDR}{}", looks.text(&dxfs_xml(&dxfs, &parts.dxfs), &parts.table_styles)))?;
     for (si, s) in wb.sheets.iter().enumerate() {
         let max_c = s.cols().max(s.fmt_entries().iter().map(|e| e.1 + 1).max().unwrap_or(0));
-        let has_drawing = s.chart_count() > 0 || !s.pictures.is_empty();
+        let has_drawing = has_drawing(s);
+        let old_shapes = crate::sheet_objects::old(s);
+        // Header pictures come before the lists of controls in the sheet part.
+        let (around, rels_around) = crate::sheet_objects::around(s, &mut objects);
+        let (controls, rels_controls) = crate::sheet_objects::controls(s, &mut objects);
         let drawing_id = if has_drawing { Some("rId1") } else { None };
-        let legacy_id = if s.comments.is_empty() { None } else { Some("rId3") };
+        let legacy_id = if s.comments.is_empty() && !old_shapes { None } else { Some("rId3") };
         put(
             &format!("xl/worksheets/sheet{}.xml", si + 1),
-            &worksheet_xml(s, &wb.sheets, &looks, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id, &parts.sheets[si].1, si == active),
+            &worksheet_xml(s, &wb.sheets, &looks, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id, &(around + &controls), &parts.sheets[si].1, si == active),
         )?;
         let links = crate::sheet_extra::links_xml(s).1;
-        if has_drawing || !s.comments.is_empty() || !parts.sheets[si].0.is_empty() || !links.is_empty() {
+        let links = links + &rels_around + &rels_controls;
+        if has_drawing || legacy_id.is_some() || !parts.sheets[si].0.is_empty() || !links.is_empty() {
             let mut rels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
             if has_drawing {
                 rels += &format!("<Relationship Id=\"rId1\" Type=\"{NS_R}/drawing\" Target=\"../drawings/drawing{}.xml\"/>", si + 1);
             }
             if !s.comments.is_empty() {
                 rels += &format!("<Relationship Id=\"rId2\" Type=\"{NS_R}/comments\" Target=\"../comments{}.xml\"/>", si + 1);
+            }
+            if legacy_id.is_some() {
                 rels += &format!("<Relationship Id=\"rId3\" Type=\"{NS_R}/vmlDrawing\" Target=\"../drawings/vmlDrawing{}.vml\"/>", si + 1);
             }
             rels += &parts.sheets[si].0;
@@ -1549,11 +1597,20 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         }
         if !s.comments.is_empty() {
             put(&format!("xl/comments{}.xml", si + 1), &comments_xml(s, si, &parts.threads))?;
-            put(&format!("xl/drawings/vmlDrawing{}.vml", si + 1), &vml_xml(s))?;
+        }
+        if legacy_id.is_some() {
+            let (shapes, mut vrels, first) = crate::sheet_objects::old_shapes(s, &mut objects);
+            let boxes: Vec<Option<String>> = (first..).zip(s.comments.keys()).map(|(id, at)| crate::sheet_objects::note_box(s, *at, id, &mut objects, &mut vrels)).collect();
+            put(&format!("xl/drawings/vmlDrawing{}.vml", si + 1), &vml_xml(s, &shapes, first, &boxes))?;
+            if !vrels.is_empty() {
+                put(&format!("xl/drawings/_rels/vmlDrawing{}.vml.rels", si + 1), &format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">{vrels}</Relationships>"))?;
+            }
         }
         if has_drawing {
             let places: Vec<Option<Place>> = s.charts.iter().map(|c| c.place).chain(s.kept_charts.iter().map(|k| Some(k.place))).collect();
-            put(&format!("xl/drawings/drawing{}.xml", si + 1), &drawing_xml(&places, 1, max_c + 1, &s.pictures))?;
+            let (shapes, mut more) = crate::sheet_objects::drawing(s, &mut objects);
+            let own: Vec<Option<String>> = s.pictures.iter().enumerate().map(|(k, p)| crate::sheet_objects::picture(s, p, &format!("rId{}", s.chart_count() + k + 1), &mut objects, &mut more)).collect();
+            put(&format!("xl/drawings/drawing{}.xml", si + 1), &drawing_xml(s, &places, 1, max_c + 1, &own, &shapes))?;
             let mut drels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
             for k in 0..s.chart_count() {
                 drels += &format!("<Relationship Id=\"rId{}\" Type=\"{NS_R}/chart\" Target=\"../charts/chart{}.xml\"/>", k + 1, chart_no[&(si, k)]);
@@ -1561,7 +1618,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
             for (k, p) in s.pictures.iter().enumerate() {
                 drels += &format!("<Relationship Id=\"rId{}\" Type=\"{NS_R}/image\" Target=\"../media/s{}p{}.{}\"/>", s.chart_count() + k + 1, si + 1, k + 1, pic_ext(&p.ext));
             }
-            put(&format!("xl/drawings/_rels/drawing{}.xml.rels", si + 1), &(drels + "</Relationships>"))?;
+            put(&format!("xl/drawings/_rels/drawing{}.xml.rels", si + 1), &(drels + &more + "</Relationships>"))?;
             let same_name = sheet_title(&s.name) == s.name;
             for (k, spec) in s.charts.iter().enumerate() {
                 let xml = match spec.own_part().filter(|_| same_name) {
@@ -1575,13 +1632,19 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
             }
         }
     }
+    types += &objects.types;
+    types += "</Types>";
+    for (name, body) in std::iter::once(("[Content_Types].xml".to_string(), types)).chain(texts) {
+        z.start_file(name, opts).map_err(|e| e.to_string())?;
+        z.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+    }
     for (si, s) in wb.sheets.iter().enumerate() {
         for (k, p) in s.pictures.iter().enumerate() {
             z.start_file(format!("xl/media/s{}p{}.{}", si + 1, k + 1, pic_ext(&p.ext)), opts).map_err(|e| e.to_string())?;
             z.write_all(&p.data).map_err(|e| e.to_string())?;
         }
     }
-    for (name, bytes) in &parts.files {
+    for (name, bytes) in parts.files.iter().chain(&objects.files) {
         z.start_file(name.as_str(), opts).map_err(|e| e.to_string())?;
         z.write_all(bytes).map_err(|e| e.to_string())?;
     }

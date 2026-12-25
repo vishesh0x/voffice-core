@@ -130,7 +130,7 @@ mod drawing;
 mod fonts;
 mod looks;
 mod made;
-mod objects;
+pub(crate) mod objects;
 mod place_xml;
 mod places;
 mod read;

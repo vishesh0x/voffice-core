@@ -70,6 +70,8 @@ pub struct NoteText {
     pub author: String,
     text: String,
     xml: String,
+    /// Its box, when the file came with one.
+    pub(crate) shape: Option<crate::sheet_objects::NoteBox>,
 }
 
 fn plain(n: &Node) -> Node {
@@ -195,7 +197,7 @@ pub(crate) fn links_xml(s: &Sheet) -> (String, String) {
 impl NoteText {
     pub(crate) fn read(comment: &Node, author: &str, text: &str) -> NoteText {
         let xml = comment.child("text").map(|t| content(&plain(t))).unwrap_or_default();
-        NoteText { author: author.to_string(), text: text.to_string(), xml }
+        NoteText { author: author.to_string(), text: text.to_string(), xml, shape: None }
     }
 
     /// The content of the text element, when the note still says `text`.

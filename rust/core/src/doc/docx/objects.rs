@@ -55,7 +55,7 @@ fn rels_of(z: &HashMap<String, Vec<u8>>, path: &str) -> Rels {
 }
 
 /// What the objects of one part (the document, a header) can need from the package.
-pub(super) struct Source<'a> {
+pub(crate) struct Source<'a> {
     z: &'a HashMap<String, Vec<u8>>,
     dir: String,
     rels: Rels,
@@ -67,7 +67,7 @@ pub(super) struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    pub(super) fn of(z: &'a HashMap<String, Vec<u8>>, path: &str, root: &Node) -> Source<'a> {
+    pub(crate) fn of(z: &'a HashMap<String, Vec<u8>>, path: &str, root: &Node) -> Source<'a> {
         let mut mimes = (HashMap::new(), HashMap::new());
         if let Some(t) = z.get("[Content_Types].xml").and_then(|b| parse_part(b).ok()) {
             for n in &t.children {
@@ -120,7 +120,43 @@ impl<'a> Source<'a> {
         self.part(&path_from(&self.dir, target), 0)
     }
 
-    fn link(&self, id: &str) -> Option<Link> {
+    /// The namespace that the part gives to a prefix.
+    pub(crate) fn space(&self, prefix: &str) -> Option<String> {
+        self.spaces.get(prefix).cloned()
+    }
+
+    /// The prefixes that elements use, without those that they declare themselves.
+    fn prefixes(n: &Node, out: &mut Vec<String>) {
+        for name in std::iter::once(&n.name).chain(n.attrs.iter().map(|a| &a.0)) {
+            if let Some((p, _)) = name.split_once(':').filter(|(p, _)| *p != "xml" && *p != "xmlns") {
+                if !out.iter().any(|o| o == p) {
+                    out.push(p.to_string());
+                }
+            }
+        }
+        if let Some(r) = n.attr("Requires").filter(|_| n.name.ends_with(":Choice")) {
+            out.extend(r.split_whitespace().map(str::to_string));
+        }
+        n.children.iter().for_each(|c| Self::prefixes(c, out));
+    }
+
+    /// Declares the namespaces that an element of the part uses, so that it can stand alone.
+    pub(crate) fn declare(&self, n: &mut Node) {
+        let mut used = Vec::new();
+        Self::prefixes(n, &mut used);
+        used.sort_unstable();
+        used.dedup();
+        for p in used {
+            let key = format!("xmlns:{p}");
+            if n.attr(&key).is_none() {
+                if let Some(uri) = self.space(&p).or_else(|| namespace(&p).map(str::to_string)) {
+                    n.attrs.push((key, uri));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn link(&self, id: &str) -> Option<Link> {
         let (kind, target, outside) = self.rels.get(id)?;
         let to = if *outside { Target::Outside(target.clone()) } else { Target::Part(self.part(&path_from(&self.dir, target), 0)?) };
         Some(Link { kind: kind.clone(), to })
@@ -416,21 +452,8 @@ impl Source<'_> {
             out.links[i].to = Target::Part(Arc::new(part));
         }
         // The namespaces that it uses.
-        fn prefixes(n: &Node, out: &mut Vec<String>) {
-            for name in std::iter::once(&n.name).chain(n.attrs.iter().map(|a| &a.0)) {
-                if let Some((p, _)) = name.split_once(':').filter(|(p, _)| *p != "xml" && *p != "xmlns") {
-                    if !out.iter().any(|o| o == p) {
-                        out.push(p.to_string());
-                    }
-                }
-            }
-            if let Some(r) = n.attr("Requires").filter(|_| n.name == "mc:Choice") {
-                out.push(r.to_string());
-            }
-            n.children.iter().for_each(|c| prefixes(c, out));
-        }
         let mut used = Vec::new();
-        prefixes(&node, &mut used);
+        Self::prefixes(&node, &mut used);
         for p in used {
             let uri = namespace(&p).map(str::to_string).or_else(|| out.spaces.get(&p).cloned()).or_else(|| self.spaces.get(&p).cloned())?;
             node.attrs.push((format!("xmlns:{p}"), uri));

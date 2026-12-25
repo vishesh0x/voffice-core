@@ -1333,7 +1333,7 @@ impl SheetEdit {
         let (row, col) = self.active;
         // At most 480 pixels wide at first.
         let k = (480.0 / f64::from(w.max(1))).min(1.0) * 9525.0;
-        let p = SheetPic { row, col, dx: 0, dy: 0, cx: (f64::from(w) * k) as i64, cy: (f64::from(h) * k) as i64, data, ext: ext.into() };
+        let p = SheetPic { row, col, dx: 0, dy: 0, cx: (f64::from(w) * k) as i64, cy: (f64::from(h) * k) as i64, data, ext: ext.into(), file: None };
         self.book(0, |e| e.sheet_mut().pictures.push(p));
     }
 
