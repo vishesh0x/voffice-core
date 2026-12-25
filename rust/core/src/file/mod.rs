@@ -8,7 +8,7 @@ pub mod word;
 pub mod workbook;
 
 use crate::error::{kind_of, ErrorKind};
-use crate::{detect, office_crypto, office_logic, save_loss};
+use crate::{detect, odf_crypto, office_crypto, office_logic, save_loss};
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -148,6 +148,10 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
         let p = password.filter(|p| !p.is_empty()).ok_or(Problem::PasswordNeeded)?;
         used = Some(p.to_string());
         office_crypto::decrypt(&bytes, p).map_err(Problem::core)?
+    } else if odf_crypto::is_encrypted(&bytes) {
+        let p = password.filter(|p| !p.is_empty()).ok_or(Problem::PasswordNeeded)?;
+        used = Some(p.to_string());
+        odf_crypto::decrypt(&bytes, p).map_err(Problem::core)?
     } else {
         bytes
     };
@@ -228,12 +232,16 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
         let locked = office_crypto::encrypt(&out.bytes, p).map_err(Problem::core)?;
         out.plain = Some(std::mem::replace(&mut out.bytes, locked));
     }
+    if let (Some(p), true) = (&origin.password, matches!(ext.as_str(), "odt" | "ods" | "odp")) {
+        let locked = odf_crypto::encrypt(&out.bytes, p).map_err(Problem::core)?;
+        out.plain = Some(std::mem::replace(&mut out.bytes, locked));
+    }
     Ok(out)
 }
 
 /// Whether a save under this name would drop the password that the file has now.
 pub fn drops_password(origin: &Origin, name: &str) -> bool {
-    origin.password.is_some() && !matches!(office_logic::format_ext(name).as_str(), "docx" | "xlsx" | "pptx" | "pdf")
+    origin.password.is_some() && !matches!(office_logic::format_ext(name).as_str(), "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "pdf")
 }
 
 /// The words for one kind of content that a save drops. The names are the same as in the Android and Mac apps.

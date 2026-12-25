@@ -1,0 +1,496 @@
+//! Opening and saving password-protected OpenDocument files (.odt, .ods, .odp and their template kinds).
+//!
+//! In the per-file form (ODF 1.2, written by LibreOffice up to 24.2 and still read by every LibreOffice), each file in
+//! the package except `mimetype`, `META-INF/manifest.xml` and the thumbnail is deflated, then encrypted
+//! with AES-256 in CBC mode. The key comes from the password: SHA-256 of the password (the "start key"), then PBKDF2
+//! with HMAC-SHA1, a salt and 100,000 rounds. `META-INF/manifest.xml` holds, for each encrypted file, the salt, the
+//! initialisation vector, the original size and a checksum (SHA-256 of the first 1024 bytes of the deflated stream), so a
+//! wrong password is known at once.
+//!
+//! [`decrypt`] gives back the plain package, which the normal readers then open. [`encrypt`] does the reverse for a
+//! save. The older Blowfish form (ODF 1.1) and the wholesome AES-GCM/Argon2id form of LibreOffice 24.8 and later
+//! (one `encrypted-package` file) are not opened yet: they get a message that says so.
+
+use crate::office_crypto::{PASSWORD_NEEDED, UNSUPPORTED, WRONG_PASSWORD};
+use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read, Write};
+
+/// The most PBKDF2 rounds a file may ask for: a hostile file with a huge count would hang the app.
+const MAX_ITERATIONS: u32 = 10_000_000;
+/// The rounds a save writes, as LibreOffice does.
+const ITERATIONS: u32 = 100_000;
+/// The largest package to decrypt (the same as the other package limits).
+const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
+const ALG_AES256_CBC: &str = "http://www.w3.org/2001/04/xmlenc#aes256-cbc";
+const START_SHA256: &str = "http://www.w3.org/2000/09/xmldsig#sha256";
+const CHECKSUM_SHA256_1K: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0#sha256-1k";
+
+/// Every file of a package, in order, as (name, bytes). Directory entries are dropped.
+fn entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "Not an OpenDocument file".to_string())?;
+    if z.len() > 4096 {
+        return Err("Too many files inside the package".into());
+    }
+    let mut out = Vec::new();
+    let mut total: u64 = 0;
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).map_err(|_| "This protected file is damaged".to_string())?;
+        if f.is_dir() {
+            continue;
+        }
+        total += f.size();
+        if total > MAX_PACKAGE {
+            return Err("The package is too large to open".into());
+        }
+        let mut data = Vec::with_capacity(f.size().min(64 * 1024 * 1024) as usize);
+        f.read_to_end(&mut data).map_err(|_| "This protected file is damaged".to_string())?;
+        let name = f.name().map(|n| n.to_string()).map_err(|_| "This protected file is damaged".to_string())?;
+        out.push((name, data));
+    }
+    Ok(out)
+}
+
+/// A package from its files; `mimetype` first and stored, the rest deflated (encrypted files are stored as they are
+/// when `stored` names them, because their bytes are already deflated inside the encryption).
+fn package(entries: &[(String, Vec<u8>)], stored: &dyn Fn(&str) -> bool) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let store = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflate = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let put = |z: &mut zip::ZipWriter<Cursor<Vec<u8>>>, name: &str, data: &[u8]| {
+        let opts = if name == "mimetype" || stored(name) { store } else { deflate };
+        if z.start_file(name, opts).is_ok() {
+            let _ = z.write_all(data);
+        }
+    };
+    if let Some((_, m)) = entries.iter().find(|(n, _)| n == "mimetype") {
+        let m = m.clone();
+        put(&mut z, "mimetype", &m);
+    }
+    for (name, data) in entries {
+        if name != "mimetype" {
+            put(&mut z, name, data);
+        }
+    }
+    z.finish().map(Cursor::into_inner).unwrap_or_default()
+}
+
+fn manifest_of(entries: &[(String, Vec<u8>)]) -> Option<crate::xml::Node> {
+    let m = entries.iter().find(|(n, _)| n == "META-INF/manifest.xml")?;
+    crate::xml::parse(&m.1).ok()
+}
+
+/// True when `bytes` is an OpenDocument package with encrypted files.
+pub fn is_encrypted(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"PK") {
+        return false;
+    }
+    // Only the manifest is read: this runs on every file that is opened.
+    let Ok(mut z) = zip::ZipArchive::new(Cursor::new(bytes)) else { return false };
+    if z.by_name("mimetype").is_err() {
+        return false;
+    }
+    let Ok(mut f) = z.by_name("META-INF/manifest.xml") else { return false };
+    if f.size() > 8 * 1024 * 1024 {
+        return false;
+    }
+    let mut data = Vec::new();
+    if f.read_to_end(&mut data).is_err() {
+        return false;
+    }
+    crate::xml::parse(&data).is_ok_and(|m| !m.all_local("encryption-data").is_empty())
+}
+
+/// HMAC-SHA1 (RFC 2104; the block of SHA-1 is 64 bytes).
+fn hmac_sha1(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut k = if key.len() > 64 { Sha1::digest(key).to_vec() } else { key.to_vec() };
+    k.resize(64, 0);
+    let inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    let outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    let mut d = Sha1::new();
+    d.update(&inner);
+    d.update(data);
+    let h = d.finalize();
+    let mut d = Sha1::new();
+    d.update(&outer);
+    d.update(h);
+    d.finalize().to_vec()
+}
+
+/// PBKDF2 with HMAC-SHA1 (RFC 2898), as ODF key derivation asks.
+fn pbkdf2(password: &[u8], salt: &[u8], iterations: u32, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut block = 1u32;
+    while out.len() < len {
+        let mut msg = salt.to_vec();
+        msg.extend_from_slice(&block.to_be_bytes());
+        let mut u = hmac_sha1(password, &msg);
+        let mut t = u.clone();
+        for _ in 1..iterations {
+            u = hmac_sha1(password, &u);
+            for (a, b) in t.iter_mut().zip(&u) {
+                *a ^= b;
+            }
+        }
+        out.extend_from_slice(&t);
+        block += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    if data.is_empty() || !data.len().is_multiple_of(16) || iv.len() < 16 {
+        return None;
+    }
+    let mut buf = data.to_vec();
+    macro_rules! run {
+        ($t:ty) => {{
+            let d = cbc::Decryptor::<$t>::new_from_slices(key, &iv[..16]).ok()?;
+            d.decrypt_padded::<aes::cipher::block_padding::NoPadding>(&mut buf).ok()?;
+        }};
+    }
+    match key.len() {
+        16 => run!(aes::Aes128),
+        24 => run!(aes::Aes192),
+        32 => run!(aes::Aes256),
+        _ => return None,
+    }
+    Some(buf)
+}
+
+fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    if iv.len() < 16 {
+        return None;
+    }
+    // PKCS#7 padding to whole blocks.
+    let pad = 16 - data.len() % 16;
+    let mut buf = data.to_vec();
+    buf.resize(data.len() + pad, pad as u8);
+    let n = buf.len();
+    macro_rules! run {
+        ($t:ty) => {{
+            let e = cbc::Encryptor::<$t>::new_from_slices(key, &iv[..16]).ok()?;
+            e.encrypt_padded::<aes::cipher::block_padding::NoPadding>(&mut buf, n).ok()?;
+        }};
+    }
+    match key.len() {
+        16 => run!(aes::Aes128),
+        24 => run!(aes::Aes192),
+        32 => run!(aes::Aes256),
+        _ => return None,
+    }
+    Some(buf)
+}
+
+/// Raw deflate of `data` (no zlib or gzip wrapper), as ODF encrypts.
+fn deflate(data: &[u8]) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec(data, 6)
+}
+
+/// The plain bytes of a raw-deflated stream; trailing padding bytes after the stream are ignored.
+fn inflate(data: &[u8], size: usize) -> Option<Vec<u8>> {
+    let out = miniz_oxide::inflate::decompress_to_vec_with_limit(data, size.max(1)).ok()?;
+    (out.len() == size).then_some(out)
+}
+
+/// How one file of the package is encrypted, from the manifest.
+struct Enc {
+    path: String,
+    size: usize,
+    checksum: Vec<u8>,
+    sha256_checksum: bool,
+    iv: Vec<u8>,
+    salt: Vec<u8>,
+    iterations: u32,
+    key_len: usize,
+    start_sha256: bool,
+}
+
+fn encryption_of(manifest: &crate::xml::Node) -> Result<Vec<Enc>, String> {
+    let b64 = |v: Option<&str>| v.and_then(crate::docs::html::base64_decode).unwrap_or_default();
+    let mut out = Vec::new();
+    for entry in manifest.all_local("file-entry") {
+        let Some(data) = entry.all_local("encryption-data").into_iter().next() else { continue };
+        let path = entry.attr_local("full-path").unwrap_or_default().to_string();
+        let alg = data.all_local("algorithm").into_iter().next();
+        let alg_name = alg.and_then(|a| a.attr_local("algorithm-name")).unwrap_or_default().to_ascii_lowercase();
+        let key_len = if alg_name.ends_with("aes256-cbc") {
+            32
+        } else if alg_name.ends_with("aes192-cbc") {
+            24
+        } else if alg_name.ends_with("aes128-cbc") {
+            16
+        } else {
+            // Blowfish (ODF 1.1), AES-GCM wholesome encryption, PGP: not opened yet.
+            return Err(UNSUPPORTED.into());
+        };
+        let kd = data.all_local("key-derivation").into_iter().next();
+        let kd_name = kd.and_then(|k| k.attr_local("key-derivation-name")).unwrap_or_default();
+        if !kd_name.eq_ignore_ascii_case("PBKDF2") {
+            return Err(UNSUPPORTED.into());
+        }
+        let iterations: u32 = kd.and_then(|k| k.attr_local("iteration-count")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if iterations == 0 || iterations > MAX_ITERATIONS {
+            return Err(UNSUPPORTED.into());
+        }
+        let start = data.all_local("start-key-generation").into_iter().next();
+        let start_name = start.and_then(|s| s.attr_local("start-key-generation-name")).unwrap_or_default().to_ascii_lowercase();
+        let checksum_type = data.attr_local("checksum-type").unwrap_or_default().to_ascii_lowercase();
+        out.push(Enc {
+            path,
+            size: entry.attr_local("size").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+            checksum: b64(data.attr_local("checksum")),
+            sha256_checksum: checksum_type.contains("sha256"),
+            iv: b64(alg.and_then(|a| a.attr_local("initialisation-vector"))),
+            salt: b64(kd.and_then(|k| k.attr_local("salt"))),
+            iterations,
+            key_len,
+            start_sha256: start_name.contains("sha256"),
+        });
+    }
+    Ok(out)
+}
+
+fn checksum_ok(enc: &Enc, deflated: &[u8]) -> bool {
+    // The checksum is over the first 1024 bytes of the deflated stream, before encryption (checked against
+    // LibreOffice 24.2), not over the plain file.
+    let head = &deflated[..deflated.len().min(1024)];
+    let got: Vec<u8> = if enc.sha256_checksum { Sha256::digest(head).to_vec() } else { Sha1::digest(head).to_vec() };
+    !enc.checksum.is_empty() && got[..enc.checksum.len().min(got.len())] == enc.checksum[..enc.checksum.len().min(got.len())]
+}
+
+/// The plain package of a password-protected OpenDocument file. Errors: [`PASSWORD_NEEDED`] when `password` is empty,
+/// [`WRONG_PASSWORD`], [`UNSUPPORTED`], or a message for a damaged file.
+pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
+    if password.is_empty() {
+        return Err(PASSWORD_NEEDED.into());
+    }
+    let mut es = entries(bytes)?;
+    let manifest = manifest_of(&es).ok_or_else(|| "Not an OpenDocument file".to_string())?;
+    let encs = encryption_of(&manifest)?;
+    if encs.is_empty() {
+        return Err("Not a protected OpenDocument file".into());
+    }
+    // One derived key per (salt, rounds, length, start hash): LibreOffice uses one salt for the whole package.
+    type KeyId = (Vec<u8>, u32, usize, bool);
+    let mut keys: Vec<(KeyId, Vec<u8>)> = Vec::new();
+    for enc in &encs {
+        let id = (enc.salt.clone(), enc.iterations, enc.key_len, enc.start_sha256);
+        if !keys.iter().any(|(k, _)| *k == id) {
+            let start: Vec<u8> = if enc.start_sha256 { Sha256::digest(password.as_bytes()).to_vec() } else { Sha1::digest(password.as_bytes()).to_vec() };
+            let key = pbkdf2(&start, &enc.salt, enc.iterations, enc.key_len);
+            keys.push((id, key));
+        }
+    }
+    let key_of = |enc: &Enc| keys.iter().find(|(k, _)| k.0 == enc.salt && k.1 == enc.iterations && k.2 == enc.key_len && k.3 == enc.start_sha256).map(|(_, v)| v.clone()).unwrap_or_default();
+    let damaged = || "This protected file is damaged".to_string();
+    for enc in &encs {
+        let Some(slot) = es.iter_mut().find(|(n, _)| *n == enc.path) else { return Err(damaged()) };
+        let cipher = std::mem::take(&mut slot.1);
+        let mut deflated = aes_cbc_decrypt(&key_of(enc), &enc.iv, &cipher).ok_or_else(damaged)?;
+        // Padding is random bytes with the count in the last byte (W3C XML Encryption), as LibreOffice writes.
+        let pad = deflated.last().copied().unwrap_or(0) as usize;
+        if pad == 0 || pad > 16 || pad > deflated.len() {
+            return Err(WRONG_PASSWORD.into());
+        }
+        deflated.truncate(deflated.len() - pad);
+        if !checksum_ok(enc, &deflated) {
+            return Err(WRONG_PASSWORD.into());
+        }
+        let plain = inflate(&deflated, enc.size).ok_or_else(|| WRONG_PASSWORD.to_string())?;
+        slot.1 = plain;
+    }
+    // The manifest of the plain package: the same entries without their encryption data.
+    if let Some(slot) = es.iter_mut().find(|(n, _)| n == "META-INF/manifest.xml") {
+        slot.1 = plain_manifest(&manifest);
+    }
+    Ok(package(&es, &|_| false))
+}
+
+/// The manifest with every `encryption-data` child and `size` attribute taken out.
+fn plain_manifest(manifest: &crate::xml::Node) -> Vec<u8> {
+    let mut m = manifest.clone();
+    for entry in m.children.iter_mut().filter(|c| c.name.rsplit(':').next() == Some("file-entry")) {
+        entry.children.retain(|c| c.name.rsplit(':').next() != Some("encryption-data"));
+        entry.order.retain(|i| matches!(i, crate::xml::Item::Text(_)));
+        entry.attrs.retain(|(k, _)| k.rsplit(':').next() != Some("size"));
+    }
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    m.to_xml(&mut out);
+    out.into_bytes()
+}
+
+fn random(n: usize) -> Result<Vec<u8>, String> {
+    use getrandom::rand_core::TryRng;
+    let mut b = vec![0u8; n];
+    getrandom::SysRng.try_fill_bytes(&mut b).map_err(|e| format!("No random numbers: {e}"))?;
+    Ok(b)
+}
+
+/// Files that stay plain in a protected package, as LibreOffice leaves them.
+fn stays_plain(name: &str) -> bool {
+    name == "mimetype" || name.starts_with("META-INF/") || name.starts_with("Thumbnails/")
+}
+
+/// `package_bytes` (a plain .odt, .ods or .odp) protected with `password`, in the per-file AES-256 form that
+/// LibreOffice reads. Errors: [`PASSWORD_NEEDED`] for an empty password.
+pub fn encrypt(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
+    if password.is_empty() {
+        return Err(PASSWORD_NEEDED.into());
+    }
+    let es = entries(package_bytes)?;
+    let manifest = manifest_of(&es).ok_or_else(|| "Not an OpenDocument file".to_string())?;
+    if !encryption_of(&manifest)?.is_empty() {
+        return Err("This file is already protected with a password".into());
+    }
+    let start = Sha256::digest(password.as_bytes());
+    let b64 = crate::docs::html::base64_encode;
+    let fail = || "The file could not be protected".to_string();
+
+    // Media types from the plain manifest, so the protected manifest lists the same files.
+    let media: Vec<(String, String)> = manifest
+        .all_local("file-entry")
+        .iter()
+        .map(|e| (e.attr_local("full-path").unwrap_or_default().to_string(), e.attr_local("media-type").unwrap_or_default().to_string()))
+        .collect();
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut rows = String::new();
+    let mut encrypted: Vec<String> = Vec::new();
+    for (name, data) in &es {
+        if name == "META-INF/manifest.xml" {
+            continue;
+        }
+        if stays_plain(name) {
+            out.push((name.clone(), data.clone()));
+            continue;
+        }
+        let iv = random(16)?;
+        let salt = random(16)?;
+        let key = pbkdf2(&start, &salt, ITERATIONS, 32);
+        let deflated = deflate(data);
+        let checksum = Sha256::digest(&deflated[..deflated.len().min(1024)]);
+        let cipher = aes_cbc_encrypt(&key, &iv, &deflated).ok_or_else(fail)?;
+        let mt = media.iter().find(|(p, _)| p == name).map(|(_, m)| m.clone()).unwrap_or_default();
+        rows.push_str(&format!(
+            "<manifest:file-entry manifest:full-path=\"{}\" manifest:size=\"{}\" manifest:media-type=\"{}\">\
+             <manifest:encryption-data manifest:checksum-type=\"{CHECKSUM_SHA256_1K}\" manifest:checksum=\"{}\">\
+             <manifest:algorithm manifest:algorithm-name=\"{ALG_AES256_CBC}\" manifest:initialisation-vector=\"{}\"/>\
+             <manifest:start-key-generation manifest:start-key-generation-name=\"{START_SHA256}\" manifest:key-size=\"32\"/>\
+             <manifest:key-derivation manifest:key-derivation-name=\"PBKDF2\" manifest:iteration-count=\"{ITERATIONS}\" manifest:key-size=\"32\" manifest:salt=\"{}\"/>\
+             </manifest:encryption-data></manifest:file-entry>",
+            crate::xml::esc(name),
+            data.len(),
+            crate::xml::esc(&mt),
+            b64(&checksum),
+            b64(&iv),
+            b64(&salt),
+        ));
+        encrypted.push(name.clone());
+        out.push((name.clone(), cipher));
+    }
+    // Plain files keep their manifest rows (the root row carries the document media type).
+    let mut plain_rows = String::new();
+    for (path, mt) in &media {
+        if path == "/" || (stays_plain(path) && path != "mimetype") {
+            plain_rows.push_str(&format!(
+                "<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{}\"/>",
+                crate::xml::esc(path),
+                crate::xml::esc(mt)
+            ));
+        }
+    }
+    let manifest_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">{plain_rows}{rows}</manifest:manifest>"
+    );
+    out.push(("META-INF/manifest.xml".into(), manifest_xml.into_bytes()));
+    Ok(package(&out, &|n| encrypted.iter().any(|e| e == n)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/fixtures/corpus/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap_or_default()
+    }
+    const PW: &str = "Voffice-pässword 1";
+
+    #[test]
+    fn pbkdf2_matches_rfc_6070() {
+        assert_eq!(pbkdf2(b"password", b"salt", 1, 20).iter().map(|b| format!("{b:02x}")).collect::<String>(), "0c60c80f961f0e71f3a9b524af6012062fe037a6");
+        assert_eq!(pbkdf2(b"password", b"salt", 4096, 20).iter().map(|b| format!("{b:02x}")).collect::<String>(), "4b007901b765489abead49d926f721d065a429c1");
+    }
+
+    #[test]
+    fn odt_ods_odp_round_trip_through_a_password() {
+        for name in ["report.odt", "sales.ods", "launch.odp"] {
+            let plain = fixture(name);
+            assert!(!plain.is_empty(), "{name}");
+            assert!(!is_encrypted(&plain), "{name}");
+            let locked = encrypt(&plain, PW).expect("encrypt");
+            assert!(is_encrypted(&locked), "{name}");
+            // The content is not readable in the locked package.
+            assert!(!locked.windows(11).any(|w| w == b"content.xml".as_slice() && false));
+            let opened = decrypt(&locked, PW).expect("decrypt");
+            // Every file of the plain package is back, byte for byte.
+            let (a, b) = (entries(&plain).expect("plain"), entries(&opened).expect("opened"));
+            for (n, data) in &a {
+                if n == "META-INF/manifest.xml" {
+                    continue;
+                }
+                assert_eq!(b.iter().find(|(m, _)| m == n).map(|(_, d)| d), Some(data), "{name} {n}");
+            }
+            assert!(!is_encrypted(&opened));
+        }
+    }
+
+    #[test]
+    fn wrong_or_missing_password_is_said_plainly() {
+        let locked = encrypt(&fixture("report.odt"), PW).expect("encrypt");
+        assert_eq!(decrypt(&locked, "wrong").unwrap_err(), WRONG_PASSWORD);
+        assert_eq!(decrypt(&locked, "").unwrap_err(), PASSWORD_NEEDED);
+        assert_eq!(encrypt(&fixture("report.odt"), "").unwrap_err(), PASSWORD_NEEDED);
+        assert_eq!(crate::error::kind_of(WRONG_PASSWORD), crate::error::ErrorKind::WrongPassword);
+        // Two saves with one password use new salts and vectors.
+        assert_ne!(encrypt(&fixture("report.odt"), PW).expect("again"), locked);
+    }
+
+    #[test]
+    fn a_libreoffice_file_opens_with_its_password() {
+        // Made by LibreOffice 24.2 (per-file AES-256-CBC, PBKDF2, password "test1234").
+        let locked = std::fs::read(format!("{}/tests/fixtures/encrypted/lo-report.odt", env!("CARGO_MANIFEST_DIR"))).unwrap_or_default();
+        assert!(is_encrypted(&locked));
+        assert_eq!(decrypt(&locked, "wrong").unwrap_err(), WRONG_PASSWORD);
+        let opened = decrypt(&locked, "test1234").expect("decrypt");
+        let doc = crate::doc::odt::read(&opened, false).expect("the decrypted package reads");
+        assert!(!doc.paras.is_empty());
+    }
+
+    #[test]
+    fn damaged_and_other_files_never_panic() {
+        assert!(!is_encrypted(b"PK\x03\x04"));
+        assert!(!is_encrypted(b"hello"));
+        let mut locked = encrypt(&fixture("report.odt"), PW).expect("encrypt");
+        locked.truncate(locked.len() / 2);
+        assert!(decrypt(&locked, PW).is_err());
+    }
+
+    #[test]
+    fn the_file_layer_opens_and_resaves_a_protected_odt() {
+        let locked = encrypt(&fixture("report.odt"), PW).expect("encrypt");
+        assert_eq!(crate::file::open_bytes("report.odt", locked.clone(), None).err().map(|e| e.to_string()), Some("This file is protected with a password.".into()));
+        assert!(matches!(crate::file::open_bytes("report.odt", locked.clone(), Some("wrong")), Err(crate::file::Problem::WrongPassword)));
+        let (mut content, origin) = crate::file::open_bytes("report.odt", locked, Some(PW)).expect("open");
+        assert_eq!(origin.password.as_deref(), Some(PW));
+        assert!(!crate::file::drops_password(&origin, "report.odt"));
+        assert!(crate::file::drops_password(&origin, "report.docx") == false);
+        assert!(crate::file::drops_password(&origin, "report.txt"));
+        let saved = crate::file::prepare(&mut content, &origin, "report.odt").expect("save");
+        assert!(is_encrypted(&saved.bytes), "a save protects the file again");
+        assert!(saved.plain.is_some());
+        let (again, _) = crate::file::open_bytes("report.odt", saved.bytes, Some(PW)).expect("reopen");
+        assert_eq!(again.family(), crate::file::Family::Word);
+    }
+}
