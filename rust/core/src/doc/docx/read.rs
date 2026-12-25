@@ -1,5 +1,6 @@
 //! Reading a .docx package into the document model.
 use super::*;
+use std::sync::Arc;
 
 // ------------------------------------------------------------------ reading
 
@@ -21,6 +22,7 @@ pub(super) const DOCX_NS: &[(&str, &str)] = &[
     ("http://schemas.openxmlformats.org/markup-compatibility/2006", "mc"),
     ("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", "wps"),
     ("http://schemas.microsoft.com/office/word/2010/wordml", "w14"),
+    ("http://schemas.microsoft.com/office/word/2012/wordml", "w15"),
     ("urn:schemas-microsoft-com:vml", "v"),
     // Word 2003 XML uses the same names for paragraphs, runs and tables.
     ("http://schemas.microsoft.com/office/word/2003/wordml", "w"),
@@ -107,6 +109,10 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         (n, bad)
     }).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
     let damaged = bad_xml || bad_parts.iter().any(|p| p.eq_ignore_ascii_case("word/document.xml") || p.ends_with("document.xml"));
+    let mut document = document;
+    let data_parts = controls::Data::of(&z);
+    controls::settle(&mut document, &data_parts, 0);
+    let document = document;
     let Some(body) = document.child("w:body") else {
         let mut d = Doc::new(Vec::new(), Looks::default_looks());
         d.damaged = damaged;
@@ -342,6 +348,8 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         section_widths: body.all("w:sectPr").iter().map(|s| page_of_section(Some(s)).text_width() * EMU_PER_PT).collect(),
         break_next: false,
         table_depth: 0,
+        block: None,
+        inline: Default::default(),
         bullet_uses: HashMap::new(),
         num_start: &num_start,
         word_counts: HashMap::new(),
@@ -353,6 +361,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let Reader { notes, mut out, para_of, bookmark_src, section_src, bullet_uses, endnotes, .. } = reader;
     // Each numbered item holds Word's number for now: keep it only where counting on would give another number.
     lists::drop_needless_starts(&mut out);
+    controls::seal(&mut out);
 
     let mut doc = Doc::new(out, looks.looks());
     doc.looks.bullets = file_bullets(&bullet_uses, &abstract_fmt, &abstract_text);
@@ -619,9 +628,10 @@ pub(super) fn hf_text(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Strin
     let Some(bytes) = part_bytes(z, target) else {
         return String::new();
     };
-    let Ok(root) = parse_part(bytes) else {
+    let Ok(mut root) = parse_part(bytes) else {
         return String::new();
     };
+    controls::settle(&mut root, &controls::Data::of(z), 0);
     let text = root.all("w:p").iter().map(|p| field_text(p)).collect::<Vec<_>>().join("\n");
     // Tabs stay: they put the text at the left, centre or right (a logo before a tab is not kept).
     let text = text.trim_matches(|c: char| c != '\t' && c.is_whitespace());
@@ -860,6 +870,9 @@ pub(super) struct Reader<'a> {
     pub(super) section_widths: Vec<f32>,
     pub(super) break_next: bool,
     pub(super) table_depth: usize,
+    /// The content control around the paragraphs that are read now, and the one around the runs.
+    pub(super) block: Option<Arc<Control>>,
+    pub(super) inline: std::cell::RefCell<Option<Arc<Control>>>,
     /// How many bullet paragraphs use each abstract list, to find the file's main bullet marks.
     pub(super) bullet_uses: HashMap<String, usize>,
     /// The first number of each list level, by numId and level (the level's w:start, or the list's w:startOverride).
@@ -872,10 +885,10 @@ pub(super) struct Reader<'a> {
 
 /// One piece of a paragraph's inline content, with the hyperlink it sits in and its tracked-change mark.
 pub(super) enum Item<'a> {
-    Run(&'a Node, Option<String>, i32),
+    Run(&'a Node, Option<String>, i32, Option<Arc<Control>>),
     /// An equation: its plain text and its element.
-    Math(String, &'a Node, Option<String>, i32),
-    Text(String, Option<String>, i32),
+    Math(String, &'a Node, Option<String>, i32, Option<Arc<Control>>),
+    Text(String, Option<String>, i32, Option<Arc<Control>>),
 }
 
 impl<'a> Reader<'a> {
@@ -951,9 +964,25 @@ impl<'a> Reader<'a> {
             return;
         }
         match n.name.as_str() {
-            "w:p" => self.para(n),
-            "w:tbl" => self.table(n),
-            "w:altChunk" => self.alt_chunk(n),
+            "w:p" | "w:tbl" | "w:altChunk" => {
+                let from = self.out.len();
+                match n.name.as_str() {
+                    "w:p" => self.para(n),
+                    "w:tbl" => self.table(n),
+                    _ => self.alt_chunk(n),
+                }
+                if self.block.is_some() {
+                    self.out.iter_mut().skip(from).for_each(|p| p.control = self.block.clone());
+                }
+            }
+            "w:sdt" => {
+                let outer = self.block.clone();
+                self.block = controls::control_of(n, outer.clone());
+                for c in &n.children {
+                    self.walk(c, depth + 1);
+                }
+                self.block = outer;
+            }
             "w:sectPr" | "w:pPr" | "w:tblPr" | "w:sdtPr" | "mc:Fallback" => {}
             _ => {
                 for c in &n.children {
@@ -991,7 +1020,7 @@ impl<'a> Reader<'a> {
         }
         for c in &n.children {
             match c.name.as_str() {
-                "w:r" => out.push(Item::Run(c, link.clone(), rev)),
+                "w:r" => out.push(Item::Run(c, link.clone(), rev, self.inline.borrow().clone())),
                 "w:hyperlink" => {
                     let l = c
                         .attr("r:id")
@@ -1006,18 +1035,20 @@ impl<'a> Reader<'a> {
                 "m:oMath" | "m:oMathPara" => {
                     let t = omml_text(c);
                     if !t.is_empty() {
-                        out.push(Item::Math(t, c, link.clone(), rev));
+                        out.push(Item::Math(t, c, link.clone(), rev, self.inline.borrow().clone()));
                     }
                 }
                 "w:sdt" => {
+                    let outer = self.inline.borrow().clone();
+                    *self.inline.borrow_mut() = controls::control_of(c, outer.clone());
                     if let Some(glyph) = checkbox_glyph(c) {
                         // Word writes the glyph as the control's content too; keep one canonical glyph.
                         let content = c.child("w:sdtContent");
                         let text: String = content.map(|x| x.all("w:t").iter().map(|t| t.text.as_str()).collect()).unwrap_or_default();
                         if text.chars().all(|ch| "☐☑☒□■✓✔✗ ".contains(ch)) {
-                            out.push(Item::Text(glyph.to_string(), link.clone(), rev));
+                            out.push(Item::Text(glyph.to_string(), link.clone(), rev, self.inline.borrow().clone()));
                         } else {
-                            out.push(Item::Text(glyph.to_string(), link.clone(), rev));
+                            out.push(Item::Text(glyph.to_string(), link.clone(), rev, self.inline.borrow().clone()));
                             if let Some(content) = content {
                                 self.linked(content, link, rev, out, depth + 1);
                             }
@@ -1025,6 +1056,7 @@ impl<'a> Reader<'a> {
                     } else {
                         self.linked(c, link, rev, out, depth + 1);
                     }
+                    *self.inline.borrow_mut() = outer;
                 }
                 _ => self.linked(c, link, rev, out, depth + 1),
             }
@@ -1083,21 +1115,21 @@ impl<'a> Reader<'a> {
         let mut break_after = false;
         let style_hidden = self.looks.para_hidden(style_raw);
         for item in items {
-            let (node, link, rev) = match item {
-                Item::Math(t, n, link, rev) => {
+            let (node, link, rev, control) = match item {
+                Item::Math(t, n, link, rev, control) => {
                     if self.rev_visible(rev) {
                         let math = equation_xml(n).map(|xml| std::sync::Arc::new(Equation { text: t.clone(), xml }));
-                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), math, ..Run::default() });
+                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), math, control, ..Run::default() });
                     }
                     continue;
                 }
-                Item::Text(t, link, rev) => {
+                Item::Text(t, link, rev, control) => {
                     if self.rev_visible(rev) && !t.is_empty() {
-                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), ..Run::default() });
+                        run_list.push(Run { text: t, link, rev: self.rev_out(rev), by: self.rev_by(rev), control, ..Run::default() });
                     }
                     continue;
                 }
-                Item::Run(n, link, rev) => (n, link, rev),
+                Item::Run(n, link, rev, control) => (n, link, rev, control),
             };
             if !self.rev_visible(rev) {
                 continue;
@@ -1158,6 +1190,7 @@ impl<'a> Reader<'a> {
                     rev: self.rev_out(rev),
                     by: self.rev_by(rev),
                     math: None,
+                    control,
                     u_style: match rpr.and_then(|r| r.child("w:u")).and_then(|n| n.attr("w:val")) {
                         Some("double") => 1,
                         Some("dotted") | Some("dottedHeavy") => 2,
@@ -1530,7 +1563,9 @@ impl<'a> Reader<'a> {
                     .unwrap_or(1)
                     .clamp(1, MAX_SPAN) as usize;
                 let n0 = self.out.len();
+                let outer = self.block.take();
                 self.in_cell(tc, 0);
+                self.block = outer;
                 let ps: Vec<Para> = self.out.drain(n0..).collect();
                 if ps.iter().any(|p| p.image.is_none() && !p.text().is_empty()) {
                     rich.push(((r as u32, c as u32), ps.clone()));
@@ -1721,7 +1756,19 @@ impl<'a> Reader<'a> {
         }
         for k in &n.children {
             match k.name.as_str() {
-                "w:p" => self.para(k),
+ "w:p" => {
+                    let from = self.out.len();
+                    self.para(k);
+                    if self.block.is_some() {
+                        self.out.iter_mut().skip(from).for_each(|p| p.control = self.block.clone());
+                    }
+                }
+                "w:sdt" => {
+                    let outer = self.block.clone();
+                    self.block = controls::control_of(k, outer.clone());
+                    self.in_cell(k, depth + 1);
+                    self.block = outer;
+                }
                 "w:tcPr" | "w:tblPr" | "w:trPr" | "w:sdtPr" | "mc:Fallback" => {}
                 _ => self.in_cell(k, depth + 1),
             }

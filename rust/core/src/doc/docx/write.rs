@@ -375,7 +375,7 @@ pub(super) fn keeps_xml(p: &Para) -> (String, String) {
 }
 
 /// A formatted paragraph inside a table cell: its style, alignment, spacing and runs.
-pub(super) fn cell_para_xml(m: &Doc, p: &Para) -> String {
+pub(super) fn cell_para_xml(m: &Doc, p: &Para, now: &controls::Now) -> String {
     let mut sb = format!("<w:p><w:pPr><w:pStyle w:val=\"{}\"/>", esc(&style_id_for(m, p)));
     match p.style {
         PStyle::Bullet => sb.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"1\"/></w:numPr>", p.level.clamp(0, lists::MAX))),
@@ -411,8 +411,10 @@ pub(super) fn cell_para_xml(m: &Doc, p: &Para) -> String {
         sb.push_str("<w:rPr><w:vanish/></w:rPr>");
     }
     sb.push_str("</w:pPr>");
+    let mut open = controls::Open::default();
     for r in &p.runs {
         if !r.text.is_empty() {
+            open.go(&r.control, now, &mut sb);
             sb.push_str(&marked_runs_xml(&Run { link: None, rev: 0, ..r.clone() }, m.footnotes.len(), m.endnotes.len()));
         }
     }
@@ -572,7 +574,7 @@ fn page_xml(pg: &PageSetup) -> String {
     )
 }
 
-pub(super) fn table_xml(m: &Doc, t: &Table, page: &PageSetup) -> String {
+pub(super) fn table_xml(m: &Doc, t: &Table, page: &PageSetup, now: &controls::Now) -> String {
     let total = round(page.text_width() * 20.0);
     let cols = t.col_count().max(1);
     let ws: Vec<i32> = t.fractions().iter().map(|f| round(f * total as f32)).collect();
@@ -647,9 +649,12 @@ pub(super) fn table_xml(m: &Doc, t: &Table, page: &PageSetup) -> String {
             if covered.is_none() {
                 match t.rich_at(r, c) {
                     Some(ps) => {
+                        let mut open = controls::Open::default();
                         for p in ps.iter().filter(|p| p.image.is_none() && p.table.is_none()) {
-                            sb.push_str(&cell_para_xml(m, p));
+                            open.go(&p.control, now, &mut sb);
+                            sb.push_str(&cell_para_xml(m, p, now));
                         }
+                        open.go(&None, now, &mut sb);
                     }
                     None => {
                         let text = row.get(c).map(|s| s.as_str()).unwrap_or("");
@@ -1178,8 +1183,16 @@ pub fn write(m: &Doc) -> Vec<u8> {
     // word/document.xml
     let mut sb = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
-         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"",
     );
+    let now = controls::Now::of(m);
+    if now.newer(m) {
+        sb.push_str(
+            " xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" \
+             xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"w14 w15\"",
+        );
+    }
+    sb.push('>');
     // The page colour comes before the body; Word shows it with displayBackgroundShape in the settings.
     if page_color != 0 {
         sb.push_str(&format!("<w:background w:color=\"{}\"/>", hex(page_color)));
@@ -1190,7 +1203,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let mut image_no = 0usize;
     let mut sec_idx = 0usize;
     let (list_ids, list_extra) = list_instances(&m.paras);
+    let mut blocks = controls::Open::default();
     for (pi, p) in m.paras.iter().enumerate() {
+        blocks.go(&p.control, &now, &mut sb);
         // A section break on a block paragraph rides in its w:pPr (a table gets a following empty
         // paragraph with the sectPr, the only place Word allows it after a table).
         let block_ppr = |sec_idx: usize| -> String {
@@ -1243,7 +1258,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
             if p.page_break {
                 sb.push_str("<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>");
             }
-            sb.push_str(&table_xml(m, t, page_at(sec_idx)));
+            sb.push_str(&table_xml(m, t, page_at(sec_idx), &now));
             if p.section_break && multi_sec {
                 sb.push_str(&format!("<w:p><w:pPr><w:sectPr>{}{}</w:sectPr></w:pPr></w:p>", sec_refs(sec_idx), page_xml(page_at(sec_idx))));
             }
@@ -1318,9 +1333,16 @@ pub fn write(m: &Doc) -> Vec<u8> {
             sb.push_str(&mark_run(im, page_at(sec_idx).text_width() * EMU_PER_PT, image_no));
         }
         let mut open_link: Option<String> = None;
+        let mut inline = controls::Open::default();
         for r in &p.runs {
             if r.text.is_empty() {
                 continue;
+            }
+            if inline.changes(&r.control) {
+                if open_link.take().is_some() {
+                    sb.push_str("</w:hyperlink>");
+                }
+                inline.go(&r.control, &now, &mut sb);
             }
             for (t, note) in endnotes::split_all(&r.text, m.footnotes.len(), m.endnotes.len()) {
                 if let NoteRef::End(e) = note {
@@ -1376,12 +1398,14 @@ pub fn write(m: &Doc) -> Vec<u8> {
         if open_link.is_some() {
             sb.push_str("</w:hyperlink>");
         }
+        inline.go(&None, &now, &mut sb);
         sb.push_str(&marker_post);
         sb.push_str("</w:p>");
         if p.section_break {
             sec_idx += 1;
         }
     }
+    blocks.go(&None, &now, &mut sb);
     if m.paras.is_empty() || m.paras.last().is_some_and(|p| p.table.is_some()) {
         sb.push_str("<w:p/>");
     }

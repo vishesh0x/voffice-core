@@ -93,6 +93,28 @@ pub struct Run {
     pub by: Option<std::sync::Arc<RevBy>>,
     /// The equation of the file that this text stands for. A save writes it back as long as nobody changed the text.
     pub math: Option<std::sync::Arc<Equation>>,
+    /// The content control of the file (a form field, a date picker, a list) that the text is in.
+    pub control: Option<std::sync::Arc<Control>>,
+}
+
+/// A content control of a Word file. Runs or paragraphs next to each other with the same control are its content.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Control {
+    /// Its properties, as Word's XML.
+    pub xml: String,
+    /// The text that was in it when the file was read.
+    pub text: String,
+    /// The control that this one stands in.
+    pub parent: Option<std::sync::Arc<Control>>,
+}
+
+/// Whether two places are in the same control.
+pub fn same_control(a: &Option<std::sync::Arc<Control>>, b: &Option<std::sync::Arc<Control>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        _ => false,
+    }
 }
 
 /// An equation as Word's XML (`m:oMath` or `m:oMathPara`), with the plain text that shows for it.
@@ -139,6 +161,7 @@ impl Run {
             && self.double_strike == o.double_strike
             && self.caps == o.caps
             && self.hidden == o.hidden
+            && same_control(&self.control, &o.control)
     }
 }
 
@@ -418,6 +441,8 @@ pub struct Para {
     pub no_line_numbers: bool,
     /// The end of the paragraph is hidden text too, so a paragraph with only hidden text takes no place (see [`Para::is_hidden`]).
     pub hidden: bool,
+    /// The content control of the file that the paragraph, table or picture stands in.
+    pub control: Option<std::sync::Arc<Control>>,
 }
 
 impl Default for Para {
@@ -455,6 +480,7 @@ impl Para {
             widow: None,
             no_line_numbers: false,
             hidden: false,
+            control: None,
         }
     }
 

@@ -107,6 +107,7 @@ fn run_out(r: &Run) -> d::Run {
         rev: r.rev as i32,
         by: None,
         math: None,
+        control: None,
         spacing: r.spacing,
         small_caps: r.small_caps,
         double_strike: r.double_strike,

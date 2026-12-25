@@ -556,6 +556,13 @@ impl WordEdit {
         let (a, b) = self.range();
         let Some(p) = self.para(&a.at) else { return Run::default() };
         let mut f = format_at(&p.runs, if a != b { a.off + 1 } else { a.off });
+        // New letters after a content control are not in it.
+        if a.off > 0 && a == b && f.control.is_some() {
+            let next = split_runs(&p.runs, a.off).1.into_iter().next();
+            if !next.is_some_and(|n| crate::doc::same_control(&n.control, &f.control)) {
+                f.control = None;
+            }
+        }
         // New letters after a link, or after a note mark, are plain again.
         if a.off >= Self::len_of(&p) || !self.link_goes_on(&p, a.off) {
             f.link = None;

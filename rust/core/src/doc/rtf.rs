@@ -1068,6 +1068,7 @@ impl Reader {
                 rev: 0,
                 by: None,
                 math: None,
+        control: None,
                 u_style: c.u_style,
                 spacing: c.spacing,
                 small_caps: c.small_caps,
