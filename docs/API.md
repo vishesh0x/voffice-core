@@ -52,7 +52,7 @@ path as everything else (`file::open_bytes` / `file::prepare`, and so through th
 password at open, and a save of a file opened with a password stays encrypted. The per-file form (ODF 1.2,
 AES-256-CBC with PBKDF2, written by LibreOffice up to 24.2) opens and is what a save writes, so every
 LibreOffice reads the result. The wholesome form of LibreOffice 24.8 and later (one `encrypted-package` entry,
-AES-256-GCM with Argon2id) opens too; a save converts it to the per-file form. A wrong password gives
+AES-256-GCM with Argon2id) opens too, and a save keeps it in that form. A wrong password gives
 `CoreError.WrongPassword`; no password gives `CoreError.PasswordRequired`. The older Blowfish form (ODF 1.1)
 is not opened yet and gives `CoreError.Unsupported`. Hostile files are capped: PBKDF2 rounds and package size
 have hard limits so a crafted file cannot hang the app.

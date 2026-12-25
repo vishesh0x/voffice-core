@@ -134,6 +134,8 @@ pub struct Origin {
     pub original: std::sync::Arc<Vec<u8>>,
     /// The password that opened the file. A save in the same format protects the file with it again.
     pub password: Option<String>,
+    /// A protected OpenDocument file in the form of LibreOffice 24.8 and later. A save keeps the form.
+    pub wholesome: bool,
     /// Encoding, byte-order mark and line ends of a text file.
     pub text_form: i32,
     /// Save must ask for a new name: an old format, a template, or a damaged file of which only a part was read.
@@ -154,6 +156,7 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
         return Err(Problem::new("This file is empty."));
     }
     let mut used = None;
+    let mut wholesome = false;
     let bytes = if office_crypto::is_encrypted_package(&bytes) {
         let p = password.filter(|p| !p.is_empty()).ok_or(Problem::PasswordNeeded)?;
         used = Some(p.to_string());
@@ -161,6 +164,7 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     } else if odf_crypto::is_encrypted(&bytes) {
         let p = password.filter(|p| !p.is_empty()).ok_or(Problem::PasswordNeeded)?;
         used = Some(p.to_string());
+        wholesome = odf_crypto::is_wholesome(&bytes);
         odf_crypto::decrypt(&bytes, p).map_err(Problem::core)?
     } else {
         bytes
@@ -171,6 +175,7 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     let mut origin = Origin {
         as_copy: office_logic::format_opens_as_copy(name, &format) && !matches!(family, Family::Pdf | Family::Picture),
         format,
+        wholesome,
         ..Default::default()
     };
     let content = match family {
@@ -243,7 +248,7 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
         out.plain = Some(std::mem::replace(&mut out.bytes, locked));
     }
     if let (Some(p), true) = (&origin.password, matches!(ext.as_str(), "odt" | "ods" | "odp")) {
-        let locked = odf_crypto::encrypt(&out.bytes, p).map_err(Problem::core)?;
+        let locked = if origin.wholesome { odf_crypto::encrypt_wholesome(&out.bytes, p) } else { odf_crypto::encrypt(&out.bytes, p) }.map_err(Problem::core)?;
         out.plain = Some(std::mem::replace(&mut out.bytes, locked));
     }
     Ok(out)

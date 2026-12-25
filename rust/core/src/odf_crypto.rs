@@ -8,18 +8,22 @@
 //! wrong password is known at once.
 //!
 //! [`decrypt`] gives back the plain package, which the normal readers then open. [`encrypt`] does the reverse for a
-//! save, in the per-file form. The wholesome form of LibreOffice 24.8 and later (one `encrypted-package` entry
-//! holding the whole inner package, AES-256-GCM, Argon2id) is opened too; a save still writes the per-file form,
-//! which every LibreOffice reads. The older Blowfish form (ODF 1.1) is not opened yet.
+//! save, in the per-file form, which every LibreOffice reads. The wholesome form of LibreOffice 24.8 and later (one
+//! `encrypted-package` entry holding the whole inner package, AES-256-GCM, Argon2id) is opened too, and
+//! [`encrypt_wholesome`] writes it for a file that came in that form. The older Blowfish form (ODF 1.1) is not opened yet.
 
 use crate::office_crypto::{PASSWORD_NEEDED, UNSUPPORTED, WRONG_PASSWORD};
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
 /// The most PBKDF2 rounds a file may ask for: a hostile file with a huge count would hang the app.
 const MAX_ITERATIONS: u32 = 10_000_000;
+/// The most rounds for all files of one package together. Voffice 0.5.0 gave each file a salt of its own with 100,000
+/// rounds, so this opens such a package with 500 files.
+const MAX_ITERATIONS_TOTAL: u64 = 50_000_000;
 /// The rounds a save writes, as LibreOffice does.
 const ITERATIONS: u32 = 100_000;
 /// The largest package to decrypt (the same as the other package limits).
@@ -103,33 +107,28 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
     crate::xml::parse(&data).is_ok_and(|m| !m.all_local("encryption-data").is_empty())
 }
 
-/// HMAC-SHA1 (RFC 2104; the block of SHA-1 is 64 bytes).
-fn hmac_sha1(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut k = if key.len() > 64 { Sha1::digest(key).to_vec() } else { key.to_vec() };
-    k.resize(64, 0);
-    let inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
-    let outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
-    let mut d = Sha1::new();
-    d.update(&inner);
-    d.update(data);
-    let h = d.finalize();
-    let mut d = Sha1::new();
-    d.update(&outer);
-    d.update(h);
-    d.finalize().to_vec()
-}
-
-/// PBKDF2 with HMAC-SHA1 (RFC 2898), as ODF key derivation asks.
+/// PBKDF2 with HMAC-SHA1 (RFC 2898, RFC 2104), as ODF key derivation asks. The two pads of the key are hashed one time,
+/// and each round goes on from there.
 fn pbkdf2(password: &[u8], salt: &[u8], iterations: u32, len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len);
+    let mut k = if password.len() > 64 { Sha1::digest(password).to_vec() } else { password.to_vec() };
+    k.resize(64, 0);
+    let pad = |x: u8| Sha1::new_with_prefix(k.iter().map(|b| b ^ x).collect::<Vec<u8>>());
+    let (inner, outer) = (pad(0x36), pad(0x5c));
+    let hmac = |parts: &[&[u8]]| {
+        let mut d = inner.clone();
+        parts.iter().for_each(|p| d.update(p));
+        let h = d.finalize();
+        let mut d = outer.clone();
+        d.update(h);
+        d.finalize()
+    };
+    let mut out = Vec::with_capacity(len + 20);
     let mut block = 1u32;
     while out.len() < len {
-        let mut msg = salt.to_vec();
-        msg.extend_from_slice(&block.to_be_bytes());
-        let mut u = hmac_sha1(password, &msg);
-        let mut t = u.clone();
+        let mut u = hmac(&[salt, &block.to_be_bytes()]);
+        let mut t = u;
         for _ in 1..iterations {
-            u = hmac_sha1(password, &u);
+            u = hmac(&[&u]);
             for (a, b) in t.iter_mut().zip(&u) {
                 *a ^= b;
             }
@@ -309,29 +308,37 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
     if encs.is_empty() {
         return Err("Not a protected OpenDocument file".into());
     }
-    // One derived key per (salt, rounds, length, start hash): LibreOffice uses one salt for the whole package.
+    // One derived key per (salt, rounds, length, start hash): LibreOffice uses one salt for the whole package. A key is
+    // made when the first file needs it, so a wrong password costs one key.
     type KeyId = (Vec<u8>, u32, usize, bool, bool, (u32, u32, u32));
-    let mut keys: Vec<(KeyId, Vec<u8>)> = Vec::new();
-    for enc in &encs {
-        let id = (enc.salt.clone(), enc.iterations, enc.key_len, enc.start_sha256, enc.gcm, enc.argon);
-        if !keys.iter().any(|(k, _)| *k == id) {
-            let start: Vec<u8> = if enc.start_sha256 { Sha256::digest(password.as_bytes()).to_vec() } else { Sha1::digest(password.as_bytes()).to_vec() };
-            let key = if enc.gcm {
-                argon2id_key(&start, &enc.salt, enc.argon, enc.key_len).ok_or_else(|| UNSUPPORTED.to_string())?
-            } else {
-                pbkdf2(&start, &enc.salt, enc.iterations, enc.key_len)
-            };
-            keys.push((id, key));
-        }
+    let id_of = |enc: &Enc| -> KeyId { (enc.salt.clone(), enc.iterations, enc.key_len, enc.start_sha256, enc.gcm, enc.argon) };
+    // The work for all keys is counted first. Argon2 with much memory costs about as much as a million rounds.
+    let ids: HashSet<KeyId> = encs.iter().map(id_of).collect();
+    if ids.iter().map(|k| if k.4 { 1_000_000 } else { u64::from(k.1) }).sum::<u64>() > MAX_ITERATIONS_TOTAL {
+        return Err(UNSUPPORTED.into());
     }
-    let key_of = |enc: &Enc| keys.iter().find(|(k, _)| k.0 == enc.salt && k.1 == enc.iterations && k.2 == enc.key_len && k.3 == enc.start_sha256 && k.4 == enc.gcm && k.5 == enc.argon).map(|(_, v)| v.clone()).unwrap_or_default();
+    let mut keys: HashMap<KeyId, Vec<u8>> = HashMap::new();
+    let mut key_of = |enc: &Enc| -> Result<Vec<u8>, String> {
+        let id = id_of(enc);
+        if let Some(k) = keys.get(&id) {
+            return Ok(k.clone());
+        }
+        let start: Vec<u8> = if enc.start_sha256 { Sha256::digest(password.as_bytes()).to_vec() } else { Sha1::digest(password.as_bytes()).to_vec() };
+        let key = if enc.gcm {
+            argon2id_key(&start, &enc.salt, enc.argon, enc.key_len).ok_or_else(|| UNSUPPORTED.to_string())?
+        } else {
+            pbkdf2(&start, &enc.salt, enc.iterations, enc.key_len)
+        };
+        keys.insert(id, key.clone());
+        Ok(key)
+    };
     let damaged = || "This protected file is damaged".to_string();
     for enc in &encs {
         let Some(slot) = es.iter_mut().find(|(n, _)| *n == enc.path) else { return Err(damaged()) };
         let cipher = std::mem::take(&mut slot.1);
         if enc.gcm {
             // Authenticated: a wrong password fails the tag. Plaintext is the deflated entry, as with CBC.
-            let deflated = aes_gcm_decrypt(&key_of(enc), &enc.iv, &cipher).ok_or_else(|| WRONG_PASSWORD.to_string())?;
+            let deflated = aes_gcm_decrypt(&key_of(enc)?, &enc.iv, &cipher).ok_or_else(|| WRONG_PASSWORD.to_string())?;
             let plain = inflate(&deflated, enc.size).ok_or_else(damaged)?;
             if enc.path == "encrypted-package" {
                 // Wholesome: the entry is the whole inner package.
@@ -340,7 +347,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
             slot.1 = plain;
             continue;
         }
-        let mut deflated = aes_cbc_decrypt(&key_of(enc), &enc.iv, &cipher).ok_or_else(damaged)?;
+        let mut deflated = aes_cbc_decrypt(&key_of(enc)?, &enc.iv, &cipher).ok_or_else(damaged)?;
         // Padding is random bytes with the count in the last byte (W3C XML Encryption), as LibreOffice writes.
         let pad = deflated.last().copied().unwrap_or(0) as usize;
         if pad == 0 || pad > 16 || pad > deflated.len() {
@@ -385,6 +392,21 @@ fn stays_plain(name: &str) -> bool {
     name == "mimetype" || name.starts_with("META-INF/") || name.starts_with("Thumbnails/")
 }
 
+/// The `office:version` of the first element of a part. Only the start of the part is read.
+fn root_version(xml: &[u8]) -> Option<String> {
+    let head = String::from_utf8_lossy(xml.get(..xml.len().min(16 * 1024))?).into_owned();
+    let tag = &head[head.find("<office:document")?..];
+    let tag = &tag[..tag.find('>')?];
+    let v = &tag[tag.find("office:version=")? + 15..];
+    let quote = v.chars().next()?;
+    v[1..].split(quote).next().map(str::to_string)
+}
+
+/// True for a protected package in the form of LibreOffice 24.8 and later: one encrypted file with all others inside it.
+pub fn is_wholesome(bytes: &[u8]) -> bool {
+    zip::ZipArchive::new(Cursor::new(bytes)).is_ok_and(|mut z| z.by_name("encrypted-package").is_ok())
+}
+
 /// `package_bytes` (a plain .odt, .ods or .odp) protected with `password`, in the per-file AES-256 form that
 /// LibreOffice reads. Errors: [`PASSWORD_NEEDED`] for an empty password.
 pub fn encrypt(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
@@ -409,6 +431,9 @@ pub fn encrypt(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> 
     let mut out: Vec<(String, Vec<u8>)> = Vec::new();
     let mut rows = String::new();
     let mut encrypted: Vec<String> = Vec::new();
+    // One salt for one save, so one slow key; each file has a vector of its own.
+    let salt = random(16)?;
+    let key = pbkdf2(&start, &salt, ITERATIONS, 32);
     for (name, data) in &es {
         if name == "META-INF/manifest.xml" {
             continue;
@@ -418,8 +443,6 @@ pub fn encrypt(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> 
             continue;
         }
         let iv = random(16)?;
-        let salt = random(16)?;
-        let key = pbkdf2(&start, &salt, ITERATIONS, 32);
         let deflated = deflate(data);
         let checksum = Sha256::digest(&deflated[..deflated.len().min(1024)]);
         let cipher = aes_cbc_encrypt(&key, &iv, &deflated).ok_or_else(fail)?;
@@ -452,8 +475,16 @@ pub fn encrypt(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> 
             ));
         }
     }
+    // LibreOffice does not open a protected file when its manifest names another version of the format than its content.
+    let version = es
+        .iter()
+        .find(|(n, _)| n == "content.xml")
+        .and_then(|(_, b)| root_version(b))
+        .or_else(|| manifest.attr_local("version").map(str::to_string))
+        .unwrap_or_else(|| "1.2".into());
+    let version = crate::xml::esc(&version);
     let manifest_xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">{plain_rows}{rows}</manifest:manifest>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"{version}\">{plain_rows}{rows}</manifest:manifest>"
     );
     out.push(("META-INF/manifest.xml".into(), manifest_xml.into_bytes()));
     Ok(package(&out, &|n| encrypted.iter().any(|e| e == n)))
@@ -461,8 +492,8 @@ pub fn encrypt(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> 
 
 
 /// `package_bytes` protected in the wholesome form LibreOffice 24.8+ writes: one `encrypted-package` entry,
-/// AES-256-GCM, Argon2id (t=3, m=64 MiB, lanes=4). Not used for saves yet; it exists so the read path is tested
-/// against the real shape, and so a later save-format choice needs no new crypto.
+/// AES-256-GCM, Argon2id (t=3, m=64 MiB, lanes=4). A file that came in this form is saved in it again: it hides the names
+/// and sizes of the files inside, and shows when someone changed them.
 pub fn encrypt_wholesome(package_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
     encrypt_wholesome_params(package_bytes, password, (3, 65_536, 4))
 }
@@ -525,7 +556,6 @@ mod tests {
             let locked = encrypt(&plain, PW).expect("encrypt");
             assert!(is_encrypted(&locked), "{name}");
             // The content is not readable in the locked package.
-            assert!(!locked.windows(11).any(|w| w == b"content.xml".as_slice() && false));
             let opened = decrypt(&locked, PW).expect("decrypt");
             // Every file of the plain package is back, byte for byte.
             let (a, b) = (entries(&plain).expect("plain"), entries(&opened).expect("opened"));
@@ -536,6 +566,49 @@ mod tests {
                 assert_eq!(b.iter().find(|(m, _)| m == n).map(|(_, d)| d), Some(data), "{name} {n}");
             }
             assert!(!is_encrypted(&opened));
+        }
+    }
+
+    #[test]
+    fn many_files_need_one_key() {
+        let mut es = entries(&fixture("report.odt")).expect("entries");
+        for i in 0..200 {
+            es.push((format!("Pictures/{i}.png"), vec![i as u8; 50]));
+        }
+        let locked = encrypt(&package(&es, &|_| false), PW).expect("encrypt");
+        let m = manifest_of(&entries(&locked).expect("entries")).expect("manifest");
+        let encs = encryption_of(&m).expect("list");
+        assert!(encs.len() > 200);
+        assert_eq!(encs.iter().map(|e| e.salt.clone()).collect::<std::collections::HashSet<_>>().len(), 1);
+        assert_eq!(encs.iter().map(|e| e.iv.clone()).collect::<std::collections::HashSet<_>>().len(), encs.len());
+        assert!(decrypt(&locked, PW).is_ok());
+    }
+
+    #[test]
+    fn a_small_file_cannot_ask_for_hours_of_work() {
+        // Each file with a salt of its own and the most rounds that one file may have.
+        let locked = encrypt(&fixture("report.odt"), PW).expect("encrypt");
+        let mut es = entries(&locked).expect("entries");
+        for (n, d) in &mut es {
+            if n == "META-INF/manifest.xml" {
+                let mut k = 0;
+                *d = String::from_utf8_lossy(d).split("manifest:iteration-count=\"100000\"").map(str::to_string).reduce(|a, b| {
+                    k += 1;
+                    format!("{a}manifest:iteration-count=\"{}\"{b}", 9_999_900 + k)
+                }).unwrap_or_default().into_bytes();
+            }
+        }
+        assert_eq!(decrypt(&package(&es, &|_| true), PW).unwrap_err(), UNSUPPORTED);
+    }
+
+    #[test]
+    fn the_manifest_names_the_version_of_the_content() {
+        for name in ["report.odt", "sales.ods", "launch.odp"] {
+            let plain = fixture(name);
+            let es = entries(&plain).expect("entries");
+            let want = root_version(&es.iter().find(|(n, _)| n == "content.xml").expect("content").1).expect("version");
+            let m = manifest_of(&entries(&encrypt(&plain, PW).expect("encrypt")).expect("entries")).expect("manifest");
+            assert_eq!(m.attr_local("version"), Some(want.as_str()), "{name}");
         }
     }
 
@@ -575,6 +648,11 @@ mod tests {
         let (content, origin) = crate::file::open_bytes("report.odt", locked, Some(PW)).expect("open wholesome");
         assert_eq!(content.family(), crate::file::Family::Word);
         assert_eq!(origin.password.as_deref(), Some(PW));
+        // A save keeps the stronger form.
+        let mut content = content;
+        let saved = crate::file::prepare(&mut content, &origin, "report.odt").expect("save");
+        assert!(is_wholesome(&saved.bytes));
+        assert!(decrypt(&saved.bytes, PW).is_ok());
     }
 
     #[test]

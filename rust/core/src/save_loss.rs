@@ -1105,10 +1105,10 @@ mod tests {
     fn xlsx_unknown_parts_go_back_with_their_references() {
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         let wb = format!(
-            "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"{rel}\"><sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></sheets><pivotCaches><pivotCache cacheId=\"7\" r:id=\"rId9\"/></pivotCaches><calcPr/></workbook>"
+            "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"{rel}\"><sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></sheets><externalReferences><externalReference r:id=\"rIdE\"/></externalReferences><pivotCaches><pivotCache cacheId=\"7\" r:id=\"rId9\"/></pivotCaches><calcPr/></workbook>"
         );
         let wb_rels = format!(
-            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId9\" Type=\"{rel}/pivotCacheDefinition\" Target=\"pivotCache/pivotCacheDefinition1.xml\"/></Relationships>"
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rIdE\" Type=\"{rel}/externalLink\" Target=\"externalLinks/externalLink1.xml\"/><Relationship Id=\"rId9\" Type=\"{rel}/pivotCacheDefinition\" Target=\"pivotCache/pivotCacheDefinition1.xml\"/></Relationships>"
         );
         let sheet_rels = format!(
             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId2\" Type=\"{rel}/table\" Target=\"../tables/table1.xml\"/><Relationship Id=\"rId3\" Type=\"{rel}/pivotTable\" Target=\"../pivotTables/pivotTable1.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.microsoft.com/office/2017/10/relationships/threadedComment\" Target=\"../threadedComments/threadedComment1.xml\"/></Relationships>"

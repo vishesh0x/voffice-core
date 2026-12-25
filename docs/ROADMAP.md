@@ -18,8 +18,8 @@ Deliberately not in the current split; each item is a project of its own, in rou
 - Editing layer over UniFFI: `WordEditHandle`, `SheetEditHandle`, `DeckEditHandle` and `PdfEditHandle` give
   Android the same selection, commands and undo Linux uses. This is the command surface, not a rendering model.
 - Password-protected OpenDocument: per-file form (AES-256-CBC, PBKDF2) opens and saves; the wholesome form
-  of LibreOffice 24.8 and later (AES-256-GCM, Argon2id) opens, and a save writes the per-file form every
-  LibreOffice reads. The old Blowfish form (ODF 1.1) does not open yet.
+  of LibreOffice 24.8 and later (AES-256-GCM, Argon2id) opens and saves; a file keeps the form that it
+  had. The old Blowfish form (ODF 1.1) does not open yet.
 
 ## Platforms (after core/android are settled)
 - voffice-mac: platform UI over `rust/` through the UniFFI Swift bindings, following the connection
