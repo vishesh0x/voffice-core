@@ -56,18 +56,13 @@ pub fn text_of(doc: &Doc, footer: bool, kind: i32, section: usize) -> &str {
 
 /// A header or footer of a section as its file has it, while its text is the same.
 pub fn body_of(doc: &Doc, footer: bool, kind: i32, section: usize) -> Option<&HfBody> {
-    saved_of(doc, footer, kind, section).filter(|b| !b.boxes)
-}
-
-/// The same for a save, also with text boxes that the app does not show there.
-pub fn saved_of(doc: &Doc, footer: bool, kind: i32, section: usize) -> Option<&HfBody> {
     let text = text_of(doc, footer, kind, section);
     let known = section.checked_sub(1).and_then(|k| doc.sections.get(k)).is_some_and(|s| s.heads.is_some());
     if known && text.trim().is_empty() {
         // Nothing to compare: only the header of this section itself.
         return doc.hf_bodies.iter().find(|b| b.footer == footer && i32::from(b.kind) == kind && b.section == section && b.text == text);
     }
-    geo::hf_saved(&doc.hf_bodies, footer, kind as u8, section, text)
+    geo::hf_body(&doc.hf_bodies, footer, kind as u8, section, text)
 }
 
 /// The header text on page `page` of the document.

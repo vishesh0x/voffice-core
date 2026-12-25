@@ -537,18 +537,20 @@ impl Reader<'_> {
         let (Some(w), Some(h)) = (pt(fr.attr("svg:width")), pt(fr.attr("svg:height"))) else { return };
         let (w, h) = (clean(w, 0.5, 4000.0), clean(h, 0.5, 4000.0));
         if matches!(fr.attr("text:anchor-type"), Some("as-char")) {
-            out.push(f.run(geo::PIC.to_string()));
-            self.pics.push(geo::Inline { pic, w, h });
+            out.push(Run { art: Some(Arc::new(geo::Inline { art: geo::Art::Picture(pic), w, h })), ..f.run(geo::PIC.to_string()) });
             return;
         }
         let attr = |a: &str| self.graphic_attr(gs, a);
         let float = geo::Float {
-            pic,
+            kept: None,
+            art: geo::Art::Picture(pic),
             w,
             h,
             x: spot(attr("style:horizontal-pos").as_deref(), attr("style:horizontal-rel").as_deref(), pt(fr.attr("svg:x"))),
             y: spot(attr("style:vertical-pos").as_deref(), attr("style:vertical-rel").as_deref(), pt(fr.attr("svg:y"))),
             behind: attr("style:run-through").as_deref() == Some("background"),
+            wrap: geo::Wrap::None,
+            room: [0.0; 4],
         };
         self.floats.push(float);
     }

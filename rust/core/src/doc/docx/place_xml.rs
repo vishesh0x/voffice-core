@@ -1,6 +1,6 @@
 //! Writes what [`crate::doc::geo`] holds: indents, tab stops, lines, list definitions, cell space and complete headers.
 use super::*;
-use crate::doc::geo::{self, Float, Geo, HfBody, Inline, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind, PIC};
+use crate::doc::geo::{self, Art, Float, Geo, HfBody, Inline, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind, Wrap};
 use crate::doc::numerals;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -262,6 +262,35 @@ fn level_xml(l: i32, v: &ListLevel) -> String {
 /// between their paragraphs.
 pub(super) type Plain = bool;
 
+/// A place on the page as attributes: how far from its start, or the side.
+pub(super) fn spot_xml(s: &Spot, by: &str, side: &str, names: [&str; 3]) -> String {
+    match s.align {
+        0 => format!(" w:{by}=\"{}\"", round(s.by * 20.0)),
+        k => format!(" w:{side}=\"{}\"", names[usize::from(k.min(3)) - 1]),
+    }
+}
+
+/// The frame that a paragraph stands in.
+pub(super) fn text_frame_xml(g: &Geo) -> String {
+    let Some(f) = &g.frame else { return String::new() };
+    let tw = |v: f32| round(v * 20.0);
+    let anchor = |v: u8| ["page", "margin", "text", "page"][usize::from(v.min(3))];
+    let size = |a: &str, v: f32| if v > 0.0 { format!(" w:{a}=\"{}\"", tw(v)) } else { String::new() };
+    format!(
+        "<w:framePr{}{}{}{}{} w:wrap=\"{}\" w:vAnchor=\"{}\" w:hAnchor=\"{}\"{}{}/>",
+        size("w", f.w),
+        size("h", f.h),
+        if f.exact { " w:hRule=\"exact\"" } else { "" },
+        size("hSpace", f.gap.0),
+        size("vSpace", f.gap.1),
+        if f.alone { "notBeside" } else { "around" },
+        anchor(f.y.from),
+        anchor(f.x.from),
+        spot_xml(&f.x, "x", "xAlign", ["left", "center", "right"]),
+        spot_xml(&f.y, "y", "yAlign", ["top", "center", "bottom"])
+    )
+}
+
 /// Everything inside the w:pPr of a paragraph, in the order of the schema. `tail` goes last (w:sectPr).
 pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, tail: &str, now: &controls::Now) -> String {
     let none = Geo::default();
@@ -275,6 +304,8 @@ pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, 
     }
     if p.drop_cap {
         sb.push_str("<w:framePr w:dropCap=\"drop\" w:lines=\"3\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"text\"/>");
+    } else if !p.more.as_deref().is_some_and(|m| m.contains("<w:framePr")) {
+        sb.push_str(&text_frame_xml(g));
     }
     sb.push_str(&widow);
     if let Some((id, level)) = num {
@@ -348,6 +379,33 @@ impl Pics {
         Pics { prefix, list: RefCell::new(Vec::new()) }
     }
 
+    /// An object as the file had it.
+    fn kept(&self, o: &object::Object, art: Option<&Art>, now: &controls::Now) -> String {
+        let own = art.and_then(Art::picture).filter(|_| o.links.iter().any(|l| l.to == object::Target::Picture));
+        now.keeper.xml(o, &own.map(|p| self.add(p).0).unwrap_or_default())
+    }
+
+    /// The object of a run as the inside of the run.
+    pub(super) fn object(&self, m: &Doc, r: &Run, now: &controls::Now) -> String {
+        match (&r.object, &r.art) {
+            (Some(o), art) => self.kept(o, art.as_ref().map(|a| &a.art), now),
+            (None, Some(i)) => match &i.art {
+                Art::Picture(p) => inline_xml(i, p, self),
+                Art::Shapes(d) => framed_inline(i, now.keeper.graphic(d, i.w, i.h, &|ps| shape_text(m, ps, self, now)), now.keeper.number()),
+            },
+            (None, None) => String::new(),
+        }
+    }
+
+    /// An object on the page as the inside of a run.
+    pub(super) fn float(&self, m: &Doc, f: &Float, now: &controls::Now) -> String {
+        match (&f.kept, &f.art) {
+            (Some(o), art) => self.kept(o, Some(art), now),
+            (None, Art::Picture(p)) => float_xml(f, p, self),
+            (None, Art::Shapes(d)) => framed_float(f, now.keeper.graphic(d, f.w, f.h, &|ps| shape_text(m, ps, self, now)), now.keeper.number()),
+        }
+    }
+
     pub(super) fn in_header(&self) -> bool {
         self.prefix != "rIdCell"
     }
@@ -389,34 +447,68 @@ fn graphic(im: &Image, id: &str, n: usize, cx: i64, cy: i64) -> String {
     )
 }
 
-fn inline_xml(p: &Inline, pics: &Pics) -> String {
-    let (id, n) = pics.add(&p.pic);
-    let (cx, cy) = ((p.w * EMU_PER_PT).round() as i64, (p.h * EMU_PER_PT).round() as i64);
+fn inline_xml(p: &Inline, im: &Image, pics: &Pics) -> String {
+    let (id, n) = pics.add(im);
+    let (cx, cy) = emu_size(p.w, p.h);
+    framed_inline(p, graphic(im, &id, n, cx, cy), 9000 + n)
+}
+
+fn emu_size(w: f32, h: f32) -> (i64, i64) {
+    ((w * EMU_PER_PT).round() as i64, (h * EMU_PER_PT).round() as i64)
+}
+
+/// The text of a shape as the inside of a w:txbxContent.
+fn shape_text(m: &Doc, ps: &[Para], pics: &Pics, now: &controls::Now) -> String {
+    let mut out: String = ps
+        .iter()
+        .map(|p| match &p.table {
+            Some(t) => table_xml(m, &Numbering::new(m), t, &m.looks.page, pics, now),
+            None => cell_para_xml(m, &Numbering::new(m), p, false, &m.looks.page, pics, now),
+        })
+        .collect();
+    if ps.last().is_none_or(|p| p.table.is_some()) {
+        out.push_str("<w:p/>");
+    }
+    out
+}
+
+/// An a:graphic in a line of text.
+fn framed_inline(p: &Inline, graphic: String, id: usize) -> String {
+    let (cx, cy) = emu_size(p.w, p.h);
     format!(
-        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{}\" name=\"Picture {n}\"/>{}</wp:inline></w:drawing></w:r>",
-        9000 + n,
-        graphic(&p.pic, &id, n, cx, cy)
+        "<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{id}\" name=\"Object {id}\"/>{graphic}</wp:inline></w:drawing>"
     )
 }
 
-fn float_xml(f: &Float, pics: &Pics) -> String {
-    let (id, n) = pics.add(&f.pic);
-    let (cx, cy) = ((f.w * EMU_PER_PT).round() as i64, (f.h * EMU_PER_PT).round() as i64);
+fn float_xml(f: &Float, im: &Image, pics: &Pics) -> String {
+    let (id, n) = pics.add(im);
+    let (cx, cy) = emu_size(f.w, f.h);
+    framed_float(f, graphic(im, &id, n, cx, cy), 9000 + n)
+}
+
+/// An a:graphic that stands on the page.
+fn framed_float(f: &Float, graphic: String, id: usize) -> String {
+    let (cx, cy) = emu_size(f.w, f.h);
     let spot = |tag: &str, s: &Spot, own: &str, names: [&str; 3]| {
+        let far = if own == "column" { "rightMargin" } else { "bottomMargin" };
         let at = match s.align {
             0 => format!("<wp:posOffset>{}</wp:posOffset>", (s.by * EMU_PER_PT).round() as i64),
             k => format!("<wp:align>{}</wp:align>", names[usize::from(k.min(3)) - 1]),
         };
-        format!("<wp:{tag} relativeFrom=\"{}\">{at}</wp:{tag}>", match s.from { 0 => "page", 1 => "margin", _ => own })
+        format!("<wp:{tag} relativeFrom=\"{}\">{at}</wp:{tag}>", match s.from { 0 => "page", 1 => "margin", 3 => far, _ => own })
     };
     format!(
-        "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">\
-         <wp:simplePos x=\"0\" y=\"0\"/>{}{}<wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:wrapNone/><wp:docPr id=\"{}\" name=\"Picture {n}\"/><wp:cNvGraphicFramePr/>{}</wp:anchor></w:drawing></w:r>",
+        "<w:drawing><wp:anchor {} simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">\
+         <wp:simplePos x=\"0\" y=\"0\"/>{}{}<wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{}<wp:docPr id=\"{id}\" name=\"Object {id}\"/><wp:cNvGraphicFramePr/>{graphic}</wp:anchor></w:drawing>",
+        [("distL", 0), ("distT", 1), ("distR", 2), ("distB", 3)].map(|(a, k)| format!("{a}=\"{}\"", (f.room[k] * EMU_PER_PT).round() as i64)).join(" "),
         u8::from(f.behind),
         spot("positionH", &f.x, "column", ["left", "center", "right"]),
         spot("positionV", &f.y, "paragraph", ["top", "center", "bottom"]),
-        9000 + n,
-        graphic(&f.pic, &id, n, cx, cy)
+        match f.wrap {
+            Wrap::None => "<wp:wrapNone/>",
+            Wrap::Square => "<wp:wrapSquare wrapText=\"bothSides\"/>",
+            Wrap::TopBottom => "<wp:wrapTopAndBottom/>",
+        }
     )
 }
 
@@ -449,23 +541,16 @@ pub(super) fn hf_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, pic
     let g = p.geo.as_deref().unwrap_or(&none);
     let mut sb = format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), plain, "", now));
     sb.push_str(&now.keeper.hidden(p));
-    sb.extend(g.floats.iter().map(|f| float_xml(f, pics)));
-    let mut inline = g.pics.iter();
+    sb.extend(g.floats.iter().map(|f| format!("<w:r>{}</w:r>", pics.float(m, f, now))));
     for r in p.runs.iter().filter(|r| !r.text.is_empty()) {
         let around = now.at(r);
         sb.push_str(around.map_or("", |a| &a.before));
         if let Some(xml) = around.and_then(|a| a.instead.as_ref()) {
             sb.push_str(xml);
-            sb.push_str(around.map_or("", |a| &a.after));
-            continue;
-        }
-        for (k, part) in r.text.split(PIC).enumerate() {
-            if k > 0 {
-                if let Some(i) = inline.next() {
-                    sb.push_str(&inline_xml(i, pics));
-                }
-            }
-            let mut rest = part;
+        } else if r.is_object() {
+            sb.push_str(&format!("<w:r>{}</w:r>", pics.object(m, r, now)));
+        } else {
+            let mut rest = r.text.as_str();
             while !rest.is_empty() {
                 let next = [(notes::PAGE, "PAGE"), (notes::PAGES, "NUMPAGES")].into_iter().filter_map(|(t, f)| Some((rest.find(t)?, t, f))).min_by_key(|x| x.0);
                 let run = |t: &str| run_xml(&Run { text: t.to_string(), link: None, rev: 0, ..r.clone() });

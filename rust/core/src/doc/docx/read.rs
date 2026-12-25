@@ -1,6 +1,6 @@
 //! Reading a .docx package into the document model.
 use super::*;
-use crate::doc::geo::{self, Geo, HfBody, TablePlace};
+use crate::doc::geo::{self, Geo, HfBody, Inline, TableFloat, TablePlace};
 use crate::doc::object::{self, Held, Object};
 use crate::doc::{Code, More, SectionHeads};
 use std::sync::Arc;
@@ -26,7 +26,17 @@ pub(super) const DOCX_NS: &[(&str, &str)] = &[
     ("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", "wps"),
     ("http://schemas.microsoft.com/office/word/2010/wordml", "w14"),
     ("http://schemas.microsoft.com/office/word/2012/wordml", "w15"),
+    ("http://schemas.microsoft.com/office/word/2010/wordprocessingGroup", "wpg"),
+    ("http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas", "wpc"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas", "lc"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/chart", "c"),
+    ("http://purl.oclc.org/ooxml/drawingml/chart", "c"),
+    ("http://schemas.microsoft.com/office/drawing/2014/chartex", "cx"),
+    ("http://schemas.openxmlformats.org/drawingml/2006/diagram", "dgm"),
+    ("http://purl.oclc.org/ooxml/drawingml/diagram", "dgm"),
     ("urn:schemas-microsoft-com:vml", "v"),
+    ("urn:schemas-microsoft-com:office:office", "o"),
+    ("urn:schemas-microsoft-com:office:word", "w10"),
     // Word 2003 XML uses the same names for paragraphs, runs and tables.
     ("http://schemas.microsoft.com/office/word/2003/wordml", "w"),
     ("http://schemas.openxmlformats.org/package/2006/relationships", ""),
@@ -46,6 +56,30 @@ pub(super) const KNOWN_REQUIRES: &[&str] = &[
     "cx2", "cx3", "cx4", "cx5", "cx6", "cx7", "cx8", "aink", "am3d", "o", "w10",
 ];
 
+/// The names that stand for the charts since Word 2016 in an mc:Choice.
+const NEWER_CHARTS: &[(&str, &str)] = &[
+    ("cx", "http://schemas.microsoft.com/office/drawing/2014/chartex"),
+    ("cx1", "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"),
+    ("cx2", "http://schemas.microsoft.com/office/drawing/2015/10/21/chartex"),
+    ("cx3", "http://schemas.microsoft.com/office/drawing/2016/5/9/chartex"),
+    ("cx4", "http://schemas.microsoft.com/office/drawing/2016/5/10/chartex"),
+    ("cx5", "http://schemas.microsoft.com/office/drawing/2016/5/11/chartex"),
+    ("cx6", "http://schemas.microsoft.com/office/drawing/2016/5/12/chartex"),
+    ("cx7", "http://schemas.microsoft.com/office/drawing/2016/5/13/chartex"),
+    ("cx8", "http://schemas.microsoft.com/office/drawing/2016/5/14/chartex"),
+];
+
+/// Both branches that [`select_alternates`] kept, under their own names again.
+pub(super) fn both_branches(n: &Node) -> Option<Node> {
+    let [picture, chart] = n.children.as_slice() else { return None };
+    let uri = NEWER_CHARTS.iter().find(|p| Some(p.0) == chart.attr("Requires"))?;
+    let mut chart = Node { name: "mc:Choice".into(), ..chart.clone() };
+    chart.set_attr(&format!("xmlns:{}", uri.0), Some(uri.1));
+    let mut out = Node::new("mc:AlternateContent", &[]);
+    out.children = vec![chart, Node { name: "mc:Fallback".into(), ..picture.clone() }];
+    Some(out)
+}
+
 /// Keeps one branch of each mc:AlternateContent, as Word does: the first mc:Choice whose Requires it understands, else the
 /// mc:Fallback. The kept branch is named mc:Choice, which the readers walk into; the others are dropped. Before, the readers
 /// always walked the Choice and never the Fallback, so text that a file kept only in the Fallback was lost.
@@ -60,7 +94,14 @@ pub(super) fn select_alternates(n: &mut xml::Node, depth: usize) {
             .position(|c| c.name == "mc:Choice" && c.attr("Requires").is_some_and(|r| r.split_whitespace().all(|p| KNOWN_REQUIRES.contains(&p))))
             .or_else(|| n.children.iter().position(|c| c.name == "mc:Fallback"))
             .or_else(|| n.children.iter().position(|c| c.name == "mc:Choice"));
-        if let Some(k) = pick {
+        // Word stores the newer charts with a picture of them beside. The picture shows, and both stay for a save.
+        let newer = |c: &xml::Node| c.name == "mc:Choice" && c.attr("Requires").is_some_and(|r| r.starts_with("cx") && NEWER_CHARTS.iter().any(|p| p.0 == r));
+        if let (Some(a), Some(b)) = (pick.filter(|k| newer(&n.children[*k])), n.children.iter().position(|c| c.name == "mc:Fallback" && !c.children.is_empty())) {
+            let picture = xml::Node { name: "mc:Choice".into(), ..std::mem::take(&mut n.children[b]) };
+            let chart = xml::Node { name: "mc:Fallback".into(), ..std::mem::take(&mut n.children[a]) };
+            n.retain_children(|_| false);
+            n.children = vec![picture, chart];
+        } else if let Some(k) = pick {
             let mut i = 0;
             n.retain_children(|_| {
                 let keep = i == k;
@@ -89,7 +130,20 @@ pub(super) enum Mode {
 
 /// Reads a .docx; tracked changes are accepted, or rejected with `reject` (the document as it was before
 /// them), or kept marked in the runs with `keep`.
+///
+/// Pictures come as paragraphs of their own, and text boxes as their plain text; shapes and charts are left out. Programs
+/// that can show drawings in their place use [`read_whole`].
 pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
+    read_with(data, reject, keep, false)
+}
+
+/// Reads a .docx with its pictures, shapes and charts where the file has them: in the line of text ([`Run::object`]) or on the
+/// page ([`crate::doc::geo::Geo::floats`]). Only an inline picture that is alone in its paragraph is a picture paragraph.
+pub fn read_whole(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
+    read_with(data, reject, keep, true)
+}
+
+fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, DocError> {
     // A .docx with a password is not a zip: Word keeps it encrypted inside an OLE file (EncryptedPackage).
     if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         let cfb = crate::legacy::Cfb::new(data.to_vec()).ok();
@@ -115,6 +169,16 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let mut document = document;
     let data_parts = controls::Data::of(&z);
     controls::settle(&mut document, &data_parts, 0);
+    // A damaged file can have more bodies: the text of all of them shows.
+    if document.kids("w:body").nth(1).is_some() {
+        let mut more = Vec::new();
+        for b in document.children.iter_mut().filter(|c| c.name == "w:body").skip(1) {
+            more.append(&mut b.children);
+        }
+        if let Some(b) = document.children.iter_mut().find(|c| c.name == "w:body") {
+            b.children.append(&mut more);
+        }
+    }
     let document = document;
     let Some(body) = document.child("w:body") else {
         let mut d = Doc::new(Vec::new(), Looks::default_looks());
@@ -338,6 +402,8 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         word_counts: Default::default(),
         endnotes: Vec::new(),
         in_header: false,
+        objects,
+        art_depth: 0,
         old_tables: old_tables(&z),
     };
     for child in &body.children {
@@ -456,7 +522,7 @@ pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
                 if trim(&text).is_empty() || !doc.hf_bodies.iter().any(|b| b.footer == (f == 1) && b.kind == kind as u8 && b.text == text && b.paras == paras) {
                     let mut boxes = false;
                     each_para(&paras, &mut |p| boxes |= p.objects.iter().any(|h| h.object.xml.contains("<w:txbxContent")));
-                    doc.hf_bodies.push(HfBody { footer: f == 1, kind: kind as u8, section: k, text, paras, boxes });
+                    doc.hf_bodies.push(HfBody { footer: f == 1, kind: kind as u8, section: k, text, paras });
                 }
             }
         }
@@ -703,6 +769,8 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         word_counts: Default::default(),
         endnotes: Vec::new(),
         in_header: true,
+        objects: true,
+        art_depth: 0,
         old_tables: old_tables(z),
     };
     for c in &root.children {
@@ -909,6 +977,8 @@ impl ZipFiles {
         if self.out.len() >= Self::MAX_ENTRIES && !self.out.contains_key(&name) {
             return Err(DocError("Too many files inside the package".into()));
         }
+        // Some programs write the paths with back slashes.
+        let name = if name.contains('\\') { name.replace('\\', "/") } else { name };
         let mut bytes = Vec::new();
         // On a bad checksum or bad compressed data the bytes read up to the fault are kept (read_to_end keeps them).
         if entry.take(Self::MAX_ENTRY + 1).read_to_end(&mut bytes).is_err() {
@@ -962,10 +1032,24 @@ pub(super) struct Reader<'a> {
     pub(super) word_counts: WordCounts,
     /// Endnote texts in the order they are referenced.
     pub(super) endnotes: Vec<String>,
-    /// A header or footer: pictures stay in their line of text or at their place on the page.
     pub(super) in_header: bool,
+    /// Drawings stay in their line of text or at their place on the page.
+    pub(super) objects: bool,
+    /// How many shapes the text that is read now stands in.
+    pub(super) art_depth: usize,
     /// Word counts older documents' tables from the text in the first cell, and newer ones' from the edge of the table.
     pub(super) old_tables: bool,
+}
+
+/// A piece of the text of a run.
+struct Piece {
+    text: String,
+    art: Option<Arc<Inline>>,
+    object: Option<Arc<Object>>,
+    field: Option<Arc<Equation>>,
+    /// The field that is open here, and where it goes.
+    code: Option<Arc<Code>>,
+    link: Option<String>,
 }
 
 /// A bookmark without text, as a thing that goes with its paragraph.
@@ -1095,6 +1179,11 @@ impl<'a> Reader<'a> {
             }
         }
         (style.is_some() || !xml.is_empty()).then(|| Arc::new(More { style, xml }))
+    }
+
+    /// Text up to here, in the field that is open now.
+    fn piece(&self, sb: &mut String) -> Piece {
+        Piece { text: std::mem::take(sb), art: None, object: None, field: None, code: self.codes.code(), link: self.codes.link() }
     }
 
     /// The start or the end of a bookmark between paragraphs.
@@ -1269,7 +1358,7 @@ impl<'a> Reader<'a> {
 
         let mut items = Vec::new();
         self.linked(p, &None, 0, &mut items, 0);
-        let (mut pics, mut floats) = (Vec::new(), Vec::new());
+        let mut floats = Vec::new();
         let mut objects: Vec<Held> = Vec::new();
         let mut run_list: Vec<Run> = Vec::new();
         let mut break_after = false;
@@ -1312,18 +1401,21 @@ impl<'a> Reader<'a> {
             let char_id = rpr.and_then(|r| r.child("w:rStyle")).and_then(|n| n.attr("w:val"));
             let fmt = Run { more: self.more(char_id, rpr), ..self.looks.char_look(char_id, rpr).run(&all_fmt, &style_fmt, &style_look) };
             let mut sb = String::new();
-            // An object in the line of text is a run of its own.
-            let mut parts: Vec<(String, Option<Arc<Object>>, Option<Arc<Code>>, Option<String>)> = Vec::new();
+            // The text of the run in pieces: an object in the line of text and a reading over text are runs of their own.
+            let mut pieces: Vec<Piece> = Vec::new();
             for c in run_children(node) {
                 match c.name.as_str() {
                     "w:fldChar" => {
                         // The text up to here belongs to the field that was open.
                         if !sb.is_empty() {
-                            parts.push((std::mem::take(&mut sb), None, self.codes.code(), self.codes.link()));
+                            pieces.push(self.piece(&mut sb));
                         }
                         match self.codes.step(rpr, c) {
                             Step::Next => {}
-                            Step::Text(t, code) => parts.push((t, None, code.or_else(|| self.codes.code()), self.codes.link())),
+                            Step::Text(mut t, code) => {
+                                let p = self.piece(&mut t);
+                                pieces.push(Piece { code: code.or_else(|| p.code.clone()), ..p });
+                            }
                             Step::Hidden(xml) => objects.push(Held { object: Arc::new(Object { kind: object::ObjectKind::Field, floating: true, pieces: 1, xml, ..Default::default() }), shown: object::Shown::Not }),
                         }
                     }
@@ -1355,23 +1447,30 @@ impl<'a> Reader<'a> {
                     // A hyphen that keeps its words together is a character of its own; a soft hyphen shows only at a line end.
                     "w:noBreakHyphen" => sb.push('\u{2011}'),
                     "w:softHyphen" => sb.push('\u{AD}'),
-                    "w:drawing" | "w:pict" | "w:object" if self.in_header => {
-                        match shown_picture(c, &|id| self.rels.get(id).and_then(|t| part_bytes(self.z, t)).map(<[u8]>::to_vec)) {
-                            Some(Shown::Line(l)) => {
-                                pics.push(l);
-                                sb.push(crate::doc::geo::PIC);
+                    "w:drawing" | "w:pict" | "w:object" | "mc:AlternateContent" => {
+                        // The charts since Word 2016 come with a picture beside them, which shows.
+                        let both = both_branches(c);
+                        let c = if both.is_some() { c.children[0].children.first().unwrap_or(c) } else { c };
+                        let art = Art::of(c, rev).with(both);
+                        if self.objects {
+                            let shown = self.shown(c);
+                            // What stands in the text of a shape goes back with the shape.
+                            let keep = |own: bool| (self.art_depth == 0).then(|| self.source.object(&art, &self.looks.lists, own, 1)).flatten();
+                            let own = |a: &crate::doc::geo::Art| a.picture().is_some() && art.pictures().len() == 1;
+                            match shown {
+                                Some(Shown::Line(l)) => {
+                                    let object = keep(own(&l.art));
+                                    pieces.push(self.piece(&mut sb));
+                                    pieces.push(Piece { object, art: Some(Arc::new(l)), ..self.piece(&mut object::MARK.to_string()) });
+                                }
+                                Some(Shown::Page(f)) => floats.push(crate::doc::geo::Float { kept: keep(own(&f.art)), ..f }),
+                                None if is_watermark(c) => {}
+                                None => objects.extend(held(keep(false), object::Shown::Not)),
                             }
-                            Some(Shown::Page(f)) => floats.push(f),
-                            None if is_watermark(c) => {}
-                            None => objects.extend(held(self.source.object(&Art::of(c, rev), &self.looks.lists, false, 1), object::Shown::Not)),
-                        }
-                    }
-                    "w:drawing" | "w:pict" | "w:object" => {
-                        let art = Art::of(c, rev);
-                        if art.in_text() {
+                        } else if art.in_text() {
                             if let Some(o) = self.source.object(&art, &self.looks.lists, false, 1) {
-                                parts.push((std::mem::take(&mut sb), None, self.codes.code(), self.codes.link()));
-                                parts.push((object::MARK.to_string(), Some(o), self.codes.code(), self.codes.link()));
+                                pieces.push(self.piece(&mut sb));
+                                pieces.push(Piece { object: Some(o), ..self.piece(&mut object::MARK.to_string()) });
                             }
                         }
                     }
@@ -1380,28 +1479,44 @@ impl<'a> Reader<'a> {
                             sb.push(g);
                         }
                     }
+                    "w:ruby" => {
+                        if let Some(b) = ruby(c) {
+                            pieces.push(self.piece(&mut sb));
+                            pieces.push(Piece { field: Some(Arc::new(b.clone())), ..self.piece(&mut b.text.clone()) });
+                        }
+                    }
                     _ => {}
                 }
             }
-            parts.push((sb, None, self.codes.code(), self.codes.link()));
-            for (text, object, code, goes) in parts.into_iter().filter(|p| !p.0.is_empty()) {
+            pieces.push(self.piece(&mut sb));
+            for Piece { text, art, object, field, code, link: goes } in pieces.into_iter().filter(|p| !p.text.is_empty()) {
                 run_list.push(Run {
                     text,
+                    art,
                     object,
                     code,
                     marks: self.codes.marks(),
                     link: link.clone().or(goes),
                     rev: self.rev_out(rev),
                     by: self.rev_by(rev),
+                    field,
                     control: control.clone(),
                     ..fmt.clone()
                 });
             }
         }
 
+        // A picture that is alone in its line is a paragraph of its own, which the editor can change.
+        let alone = self.objects && !self.in_header && self.table_depth == 0 && self.art_depth == 0 && floats.is_empty() && {
+            let mut arts = run_list.iter().filter(|r| r.is_object());
+            matches!((arts.next().map(|r| r.art.as_ref().map(|a| &a.art)), arts.next()), (Some(Some(crate::doc::geo::Art::Picture(_))), None)) && run_list.iter().all(|r| r.is_object() || trim(&r.text).is_empty())
+        };
         let (mut images, mut boxes) = (Vec::new(), Vec::new());
-        if !self.in_header {
+        if !self.objects {
             self.drawings(p, &mut images, &mut boxes, &mut objects);
+        } else if alone {
+            self.drawings(p, &mut images, &mut Vec::new(), &mut Vec::new());
+            if images.len() == 1 { run_list.clear() } else { images.clear() }
         }
         let has_text_box = !boxes.is_empty();
         let sect_pr = ppr.and_then(|x| x.child("w:sectPr"));
@@ -1416,6 +1531,7 @@ impl<'a> Reader<'a> {
             && images.is_empty()
             && boxes.is_empty()
             && objects.is_empty()
+            && floats.is_empty()
             && self.break_next
             && p.all("w:br").iter().any(|b| b.attr("w:type") == Some("page"))
         {
@@ -1495,6 +1611,10 @@ impl<'a> Reader<'a> {
             }
             let mut geo = Geo::default();
             if let Some(ppr) = ppr {
+                // A frame says only where it is not as that of the style.
+                if ppr.child("w:framePr").is_some() {
+                    geo.frame = self.looks.look(style_raw).geo.and_then(|g| g.frame);
+                }
                 add_geo(&mut geo, ppr);
                 if para.runs.is_empty() {
                     // Only the end mark gives the height of a line without text.
@@ -1516,7 +1636,6 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
-            geo.pics = std::mem::take(&mut pics);
             geo.floats = std::mem::take(&mut floats);
             para.geo = geo.packed();
             if page_break {
@@ -1657,7 +1776,7 @@ impl<'a> Reader<'a> {
             let pics: Vec<Image> = art.pictures().iter().filter_map(|id| self.picture(&art, id)).collect();
             let pieces = pics.len() + usize::from(!text.is_empty());
             let own = art.kind == object::ObjectKind::Picture && pieces == 1 && text.is_empty();
-            let o = self.source.object(&art, &self.looks.lists, own, pieces.max(1));
+            let o = (self.art_depth == 0).then(|| self.source.object(&art, &self.looks.lists, own, pieces.max(1))).flatten();
             if pieces == 0 {
                 objects.extend(held(o, object::Shown::Not));
                 continue;
@@ -1752,7 +1871,7 @@ impl<'a> Reader<'a> {
         for row in &mut rows {
             row.resize(cols, String::new());
         }
-        // Lines: the table's own borders (or a "Grid" table style), unless every cell turns all four
+        // Lines: the table's own borders (or a "Grid" table style that the file does not define), unless every cell turns all four
         // of its sides off.
         fn visible(side: Option<&Node>) -> bool {
             side.is_some_and(|s| !matches!(s.attr("w:val"), Some("nil") | Some("none")) && s.attr("w:sz") != Some("0"))
@@ -1763,7 +1882,7 @@ impl<'a> Reader<'a> {
             None => tbl_pr
                 .and_then(|x| x.child("w:tblStyle"))
                 .and_then(|n| n.attr("w:val"))
-                .is_some_and(|v| v.to_lowercase().contains("grid")),
+                .is_some_and(|v| v.to_lowercase().contains("grid") && self.looks.table_style(v).is_none()),
         };
         let tcs: Vec<&Node> = trs.iter().flat_map(|tr| cells_of(tr)).collect();
         let cells_off = !tcs.is_empty()
@@ -1988,9 +2107,10 @@ impl<'a> Reader<'a> {
             _ => 0,
         };
         // The place of the table and its width.
-        let text_w = self.text_emu() / EMU_PER_PT;
-        let prop = |tag: &str| tbl_pr.and_then(|x| x.child(tag)).or_else(|| style.table_prop(tag));
+        // In a cell the width of the grid is the only one that is known.
         let grid: f32 = table.widths.iter().sum::<f32>() / 20.0;
+        let text_w = if self.table_depth > 0 && grid > 0.0 { grid } else { self.text_emu() / EMU_PER_PT };
+        let prop = |tag: &str| tbl_pr.and_then(|x| x.child(tag)).or_else(|| style.table_prop(tag));
         place.width = match prop("w:tblW").map(|w| (w.attr("w:type").unwrap_or("dxa"), w.attr("w:w").unwrap_or("0"))) {
             Some((_, v)) if v.ends_with('%') => v.trim_end_matches('%').parse::<f32>().unwrap_or(0.0) / 100.0 * text_w,
             Some(("pct", v)) => v.parse::<f32>().unwrap_or(0.0) / 5000.0 * text_w,
@@ -1998,6 +2118,7 @@ impl<'a> Reader<'a> {
             _ => grid,
         }
         .clamp(0.0, 4000.0);
+        place.rtl = on(prop("w:bidiVisual"));
         place.align = prop("w:jc").and_then(|n| n.attr("w:val")).map(jc).filter(|a| *a < 3).unwrap_or(0);
         place.x = prop("w:tblInd").filter(|n| matches!(n.attr("w:type"), None | Some("dxa"))).and_then(|n| f32_of(n.attr("w:w"))).unwrap_or(0.0) / 20.0;
         if self.old_tables && place.align == 0 {
@@ -2005,6 +2126,14 @@ impl<'a> Reader<'a> {
         }
         let known = ["tblStyle", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblInd", "tblBorders", "tblLayout", "tblCellMar", "tblLook", "tblPrChange"];
         place.more = rest(tbl_pr, &known).map_or(String::new(), |x| x.to_string());
+        if let Some(p) = tbl_pr.and_then(|x| x.child("w:tblpPr")).filter(|_| self.objects && self.table_depth == 0 && !self.in_header) {
+            let tw = |a: &str| f32_of(p.attr(a)).unwrap_or(0.0).clamp(-40_000.0, 40_000.0) / 20.0;
+            place.float = Some(TableFloat {
+                x: spot_of(p, ["w:horzAnchor", "w:tblpX", "w:tblpXSpec"], 2),
+                y: spot_of(p, ["w:vertAnchor", "w:tblpY", "w:tblpYSpec"], 0),
+                room: [tw("w:leftFromText"), tw("w:topFromText"), tw("w:rightFromText"), tw("w:bottomFromText")],
+            });
+        }
         table.place = Some(Arc::new(place));
         // The paragraph settings of the table style hold where the style of the paragraph leaves Word's own defaults.
         let base = &self.looks.base;
@@ -2070,6 +2199,7 @@ impl<'a> Reader<'a> {
                     self.in_cell(k, depth + 1);
                     self.block = outer;
                 }
+                "w:tbl" if self.objects && self.table_depth < 6 => self.table(k),
                 "w:tcPr" | "w:tblPr" | "w:trPr" | "w:sdtPr" | "mc:Fallback" => {}
                 "w:bookmarkStart" | "w:bookmarkEnd" => self.mark(k),
                 _ => self.in_cell(k, depth + 1),
@@ -2092,7 +2222,7 @@ pub(super) struct WordCounts {
 fn run_children(r: &Node) -> Vec<&Node> {
     fn go<'a>(n: &'a Node, out: &mut Vec<&'a Node>, depth: usize) {
         for c in &n.children {
-            if matches!(c.name.as_str(), "mc:AlternateContent" | "mc:Choice") && depth < 20 { go(c, out, depth + 1) } else { out.push(c) }
+            if matches!(c.name.as_str(), "mc:AlternateContent" | "mc:Choice") && depth < 20 && both_branches(c).is_none() { go(c, out, depth + 1) } else { out.push(c) }
         }
     }
     let mut out = Vec::new();
@@ -2206,6 +2336,14 @@ pub(super) fn sym_glyph(n: &Node) -> Option<char> {
         0xF0B7 | 0xB7 => Some('•'),
         _ => char::from_u32(v & 0xFF).filter(|c| !c.is_control()),
     }
+}
+
+/// Text with its reading over it (furigana): the text, then the reading in brackets, and the whole as XML for a save.
+fn ruby(n: &Node) -> Option<Equation> {
+    let text = |tag: &str| n.child(tag).map(|c| c.all("w:t").iter().map(|t| t.text.as_str()).collect::<String>()).unwrap_or_default();
+    let (base, over) = (text("w:rubyBase"), text("w:rt"));
+    let shown = if over.trim().is_empty() || base.is_empty() { format!("{base}{over}") } else { format!("{base}({over})") };
+    (!shown.is_empty()).then(|| Equation { text: shown, xml: equation_xml(n).map_or(String::new(), |x| format!("<w:r>{x}</w:r>")) })
 }
 
 /// The equation as XML that can stand in another document, or None when it uses a namespace that the writer does not declare.

@@ -1,7 +1,7 @@
 //! Where the file puts text: indents, tab stops, lines, list levels, table styles and cell space ([`crate::doc::geo`]).
 use super::*;
 use crate::doc::numerals;
-use crate::doc::geo::{Float, Geo, Inline, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind};
+use crate::doc::geo::{Geo, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind, TextFrame};
 use std::sync::Arc;
 
 fn twips(n: Option<&Node>, names: &[&str]) -> Option<f32> {
@@ -113,6 +113,51 @@ pub(super) fn add_geo(g: &mut Geo, p: &Node) {
     if let Some(c) = shade_of(p.child("w:shd")) {
         g.shade = Some(c);
     }
+    if let Some(f) = p.child("w:framePr") {
+        g.frame = frame_over(g.frame, f);
+    }
+}
+
+/// A frame with what an element says on top of that of the style.
+pub(super) fn frame_over(base: Option<TextFrame>, f: &Node) -> Option<TextFrame> {
+    if matches!(f.attr("w:dropCap"), Some("drop" | "margin")) {
+        return base;
+    }
+    // Word leaves out the column and the margin.
+    let b = base.unwrap_or(TextFrame { x: Spot { from: 2, ..Spot::default() }, y: Spot { from: 1, ..Spot::default() }, ..TextFrame::default() });
+    let tw = |a: &str| f32_of(f.attr(a)).map(|v| v.clamp(-40_000.0, 40_000.0) / 20.0);
+    let spot = |old: Spot, names: [&str; 3]| {
+        let s = spot_of(f, names, old.from);
+        if f.attr(names[1]).is_some() || f.attr(names[2]).is_some() { s } else { Spot { from: s.from, ..old } }
+    };
+    Some(TextFrame {
+        w: tw("w:w").unwrap_or(b.w).max(0.0),
+        h: tw("w:h").unwrap_or(b.h).max(0.0),
+        exact: f.attr("w:hRule").map_or(b.exact, |r| r == "exact"),
+        x: spot(b.x, ["w:hAnchor", "w:x", "w:xAlign"]),
+        y: spot(b.y, ["w:vAnchor", "w:y", "w:yAlign"]),
+        gap: (tw("w:hSpace").unwrap_or(b.gap.0).max(0.0), tw("w:vSpace").unwrap_or(b.gap.1).max(0.0)),
+        alone: f.attr("w:wrap").map_or(b.alone, |w| matches!(w, "notBeside" | "none")),
+    })
+}
+
+/// A place that three attributes give: from what, how far, and the side.
+pub(super) fn spot_of(n: &Node, [from, by, side]: [&str; 3], usual: u8) -> Spot {
+    Spot {
+        from: match n.attr(from) {
+            Some("page") => 0,
+            Some("margin") => 1,
+            Some("text") => 2,
+            _ => usual,
+        },
+        by: f32_of(n.attr(by)).unwrap_or(0.0).clamp(-40_000.0, 40_000.0) / 20.0,
+        align: match n.attr(side) {
+            Some("left" | "top" | "inside") => 1,
+            Some("center") => 2,
+            Some("right" | "bottom" | "outside") => 3,
+            _ => 0,
+        },
+    }
 }
 
 /// The definitions of the lists of numbering.xml, by numId.
@@ -182,7 +227,9 @@ fn level(l: &Node, looks: &DocxLooks) -> ListLevel {
     let format = format_of(l).unwrap_or("decimal").to_string();
     let raw = val("w:lvlText").unwrap_or("");
     let bullet = format == "bullet";
-    let text = if bullet { bullet_mark(raw) } else { raw.to_string() };
+    // The round letter of Courier is a mark of its own.
+    let letter = raw == "o" && l.child("w:rPr").and_then(|r| r.child("w:rFonts")).and_then(|f| f.attr("w:ascii")).is_some_and(|f| f.starts_with("Courier"));
+    let text = if bullet && letter { "o".into() } else if bullet { bullet_mark(raw) } else { raw.to_string() };
     let r = l.child("w:rPr");
     let fmt = looks.char_look(None, r);
     ListLevel {
@@ -194,7 +241,7 @@ fn level(l: &Node, looks: &DocxLooks) -> ListLevel {
         after: match val("w:suff") { Some("space") => 1, Some("nothing") => 2, _ => 0 },
         align: match val("w:lvlJc") { Some("center") => 1, Some("right") | Some("end") => 2, _ => 0 },
         // The marks of symbol fonts are read as common characters, which the font of the text has.
-        font: if bullet { String::new() } else { fmt.font.unwrap_or_default() },
+        font: if bullet && !letter { String::new() } else { fmt.font.unwrap_or_default() },
         size: fmt.size.unwrap_or(0.0),
         color: fmt.color.unwrap_or(0),
         bold: fmt.bold,
@@ -240,68 +287,6 @@ pub(super) fn with_page_tokens(n: &Node) -> Node {
         out
     }
     walk(n, 0)
-}
-
-/// The picture of a w:drawing or w:pict in a header: in the line of text, or on the page.
-pub(super) enum Shown {
-    Line(Inline),
-    Page(Float),
-}
-
-pub(super) fn shown_picture(n: &Node, picture: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Shown> {
-    const EMU: f32 = 12_700.0;
-    if let Some(d) = n.all("wp:inline").into_iter().chain(n.all("wp:anchor")).next() {
-        let blip = d.all("a:blip").into_iter().next()?;
-        let mut pic = Image::from_raw(picture(blip.attr("r:embed")?)?, 1.0)?;
-        if let Some(sr) = d.all("a:srcRect").into_iter().next() {
-            let f = |a: &str| (f32_of(sr.attr(a)).unwrap_or(0.0) / 100_000.0).clamp(0.0, 0.9);
-            (pic.crop_l, pic.crop_t, pic.crop_r, pic.crop_b) = (f("l"), f("t"), f("r"), f("b"));
-        }
-        let size = |a: &str| d.child("wp:extent").and_then(|e| f32_of(e.attr(a))).map(|v| (v / EMU).clamp(0.5, 4000.0));
-        let (w, h) = (size("cx")?, size("cy")?);
-        if d.name == "wp:inline" {
-            return Some(Shown::Line(Inline { pic, w, h }));
-        }
-        let spot = |tag: &str| -> Spot {
-            let Some(p) = d.child(tag) else { return Spot::default() };
-            Spot {
-                from: match p.attr("relativeFrom") {
-                    Some("page") => 0,
-                    Some("margin" | "leftMargin" | "topMargin") => 1,
-                    _ => 2,
-                },
-                by: p.child("wp:posOffset").and_then(|v| v.text.trim().parse::<f32>().ok()).unwrap_or(0.0) / EMU,
-                align: match p.child("wp:align").map(|a| a.text.trim()) {
-                    Some("left" | "top" | "inside") => 1,
-                    Some("center") => 2,
-                    Some("right" | "bottom" | "outside") => 3,
-                    _ => 0,
-                },
-            }
-        };
-        return Some(Shown::Page(Float { pic, w, h, x: spot("wp:positionH"), y: spot("wp:positionV"), behind: d.attr("behindDoc") == Some("1") }));
-    }
-    // The older form: a shape with its size as a style.
-    let im = n.all("v:imagedata").into_iter().next()?;
-    let style = n.all("v:shape").into_iter().next()?.attr("style")?.to_string();
-    let pic = Image::from_raw(picture(im.attr("r:id")?)?, 1.0)?;
-    let (w, h) = (style_len(&style, "width")?.clamp(0.5, 4000.0), style_len(&style, "height")?.clamp(0.5, 4000.0));
-    let value = |k: &str| style.split(';').filter_map(|p| p.split_once(':')).find(|(n, _)| n.trim() == k).map(|p| p.1.trim());
-    if value("position") != Some("absolute") {
-        return Some(Shown::Line(Inline { pic, w, h }));
-    }
-    let wrap = n.all_local("wrap");
-    let spot = |k: &str, side: &str, anchor: &str| Spot {
-        from: match value(&format!("mso-position-{k}-relative")).or_else(|| wrap.first().and_then(|w| w.attr(anchor))) {
-            Some("page") => 0,
-            Some("margin" | "left-margin-area" | "top-margin-area") => 1,
-            _ => 2,
-        },
-        by: style_len(&style, side).unwrap_or(0.0),
-        align: match value(&format!("mso-position-{k}")) { Some("left" | "top" | "inside") => 1, Some("center") => 2, Some("right" | "bottom" | "outside") => 3, _ => 0 },
-    };
-    let behind = value("z-index").is_some_and(|z| z.starts_with('-'));
-    Some(Shown::Page(Float { pic, w, h, x: spot("horizontal", "margin-left", "anchorx"), y: spot("vertical", "margin-top", "anchory"), behind }))
 }
 
 /// What the style of a table gives to one cell.

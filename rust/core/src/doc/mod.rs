@@ -3,6 +3,7 @@
 //! A port of the Kotlin document codecs (`Docx.kt`, `Odf.kt`, `Rtf.kt`, `DocLook.kt`). The model is plain data; the Android app
 //! copies it into its editable Compose model. Pictures are kept as the file holds them: the app re-encodes ones it cannot show.
 
+pub mod art;
 pub mod changes;
 pub mod docx;
 pub mod endnotes;
@@ -102,8 +103,10 @@ pub struct Run {
     pub field: Option<std::sync::Arc<Equation>>,
     /// The content control of the file (a form field, a date picker, a list) that the text is in.
     pub control: Option<std::sync::Arc<Control>>,
-    /// An object in the line of text, for a run of the one character [`object::MARK`].
+    /// An object in the line of text as the file has it, for a run of the one character [`object::MARK`].
     pub object: Option<std::sync::Arc<object::Object>>,
+    /// What such a run shows: a picture, a shape or a chart. The text of the run is [`art::PIC`], the same character.
+    pub art: Option<std::sync::Arc<art::Inline>>,
     /// The field of a Word file that this text is the result of (a table of contents, a reference, a date).
     pub code: Option<std::sync::Arc<Code>>,
     /// The bookmarks of a Word file that the text stands in, also the hidden ones that references and contents use.
@@ -188,6 +191,11 @@ pub struct RevBy {
 }
 
 impl Run {
+    /// It stands for an object and is no text.
+    pub fn is_object(&self) -> bool {
+        self.object.is_some() || self.art.is_some()
+    }
+
     pub fn plain(text: impl Into<String>) -> Run {
         Run { text: text.into(), ..Default::default() }
     }
@@ -231,8 +239,9 @@ impl Run {
             && self.caps == o.caps
             && self.hidden == o.hidden
             && same_control(&self.control, &o.control)
-            && self.object.is_none()
-            && o.object.is_none()
+            // Two objects next to each other are two runs.
+            && !self.is_object()
+            && !o.is_object()
             && match (&self.code, &o.code) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
@@ -325,7 +334,7 @@ pub mod picture {
         } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
             Some("webp")
         } else {
-            None
+            crate::metafile::type_of(b)
         }
     }
 
@@ -339,6 +348,7 @@ pub mod picture {
         let r = match type_of(b)? {
             "png" => (be32(16)?, be32(20)?),
             "gif" => (le16(6)?, le16(8)?),
+            "emf" | "wmf" => crate::metafile::pixels_of(b)?,
             "bmp" => (le32(18)?, le32(22)?.wrapping_abs()),
             "webp" => match b.get(12..16)? {
                 b"VP8 " => (le16(26)? & 0x3FFF, le16(28)? & 0x3FFF),
@@ -510,7 +520,7 @@ impl Table {
 
 /// A cell's text made from its paragraphs (pictures and tables in cells are not kept).
 pub fn rich_text(ps: &[Para]) -> String {
-    let text = |p: &Para| p.runs.iter().filter(|r| r.object.is_none()).map(|r| r.text.as_str()).collect::<String>();
+    let text = |p: &Para| p.runs.iter().filter(|r| !r.is_object()).map(|r| r.text.as_str()).collect::<String>();
     ps.iter().filter(|p| p.image.is_none() && p.table.is_none()).map(text).collect::<Vec<_>>().join("\n")
 }
 
@@ -632,7 +642,7 @@ impl Para {
 
     /// The text that shows: without the hidden parts.
     pub fn shown_text(&self) -> String {
-        self.runs.iter().filter(|r| !r.hidden && r.object.is_none()).map(|r| r.text.as_str()).collect()
+        self.runs.iter().filter(|r| !r.hidden && !r.is_object()).map(|r| r.text.as_str()).collect()
     }
 
     pub fn is_block(&self) -> bool {

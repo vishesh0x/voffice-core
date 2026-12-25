@@ -584,7 +584,7 @@ impl WordEdit {
         }
         f.math = None;
         f.field = None;
-        f.object = None;
+        (f.object, f.art) = (None, None);
         // A text field of a form keeps what people write in it; new letters belong to other fields and bookmarks only inside.
         if f.code.as_ref().is_none_or(|c| c.name() != "FORMTEXT" || c.made.is_some()) {
             (f.code, f.marks) = self.between(a, b);
@@ -848,7 +848,7 @@ impl WordEdit {
                 (Some(x), Some(y)) => {
                     // An empty start takes the look of the text that comes up to it.
                     let look = if x.is_empty() && !y.is_empty() { Para { page_break: p.page_break, ..q.clone() } } else { p.clone() };
-                    out.push(Para {
+                    let mut one = Para {
                         runs: runs::norm(x.into_iter().chain(y).collect()),
                         section_break: q.section_break,
                         section_page: q.section_page.clone(),
@@ -856,7 +856,9 @@ impl WordEdit {
                         end_by: q.end_by.clone(),
                         objects: if i == k { p.objects.clone() } else { p.objects.iter().chain(&q.objects).cloned().collect() },
                         ..look
-                    });
+                    };
+                    one.set_floats(p.floats().iter().chain(q.floats()).cloned().collect());
+                    out.push(one);
                     to = a;
                 }
                 (Some(x), None) => {
@@ -1025,6 +1027,7 @@ impl WordEdit {
             // At the start: an empty paragraph over the text, which keeps everything.
             let (end_rev, end_by) = self.tracked();
             let mut over = Para { runs: Vec::new(), section_break: false, end_rev, end_by, ..p.clone() };
+            over.set_floats(Vec::new());
             if p.style.is_heading() {
                 over.style = PStyle::Body;
                 over.style_id = None;
@@ -1201,7 +1204,9 @@ impl WordEdit {
             }
             if s != p.style || !list {
                 // Its place came from the style or the list that it had in the file.
+                let floats = p.floats().to_vec();
                 p.geo = None;
+                p.set_floats(floats);
             }
             p.style = s;
             p.style_id = id.map(Into::into);
@@ -1992,7 +1997,7 @@ impl WordEdit {
 
 /// A new paragraph after this one, with the same look.
 fn next_like(p: &Para) -> Para {
-    Para {
+    let mut next = Para {
         runs: Vec::new(),
         page_break: false,
         drop_cap: false,
@@ -2008,7 +2013,9 @@ fn next_like(p: &Para) -> Para {
         table: None,
         text_box: None,
         ..p.clone()
-    }
+    };
+    next.set_floats(Vec::new());
+    next
 }
 
 /// The cell that shows at a place: the merged cell over it, or itself.

@@ -17,6 +17,7 @@ pub fn join(ps: Vec<Para>, gone: &[bool]) -> (Vec<Para>, Vec<usize>) {
             Some(first) if !p.is_block() => {
                 let objects = first.objects.iter().chain(&p.objects).cloned().collect();
                 let (section_break, section_page) = (p.section_break, p.section_page.clone());
+                let floats: Vec<_> = first.floats().iter().chain(p.floats()).cloned().collect();
                 if runs::plain(&first.runs).is_empty() {
                     let page_break = first.page_break || p.page_break;
                     *first = Para { page_break, ..p };
@@ -27,10 +28,11 @@ pub fn join(ps: Vec<Para>, gone: &[bool]) -> (Vec<Para>, Vec<usize>) {
                     (first.end_rev, first.end_by, first.hidden) = (p.end_rev, p.end_by, p.hidden);
                 }
                 (first.section_break, first.section_page, first.objects) = (section_break, section_page, objects);
+                first.set_floats(floats);
             }
             Some(first) => {
                 // A table or a picture follows: nothing to join with, so only an empty paragraph goes.
-                if first.runs.is_empty() && !first.section_break {
+                if first.runs.is_empty() && !first.section_break && first.floats().is_empty() {
                     *first = p;
                 } else {
                     out.push(p);
@@ -41,7 +43,7 @@ pub fn join(ps: Vec<Para>, gone: &[bool]) -> (Vec<Para>, Vec<usize>) {
         place.push(out.len() - 1);
         open = !ends;
     }
-    if open && out.len() > 1 && out.last().is_some_and(|p| p.runs.is_empty() && !p.section_break) {
+    if open && out.len() > 1 && out.last().is_some_and(|p| p.runs.is_empty() && !p.section_break && p.floats().is_empty()) {
         out.pop();
         let last = out.len() - 1;
         place.iter_mut().for_each(|k| *k = (*k).min(last));

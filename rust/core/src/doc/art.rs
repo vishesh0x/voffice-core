@@ -1,0 +1,266 @@
+//! What is drawn in a document besides its text: pictures in a line or on the page, shapes with text in them, groups and
+//! charts. A thing in a line is a run of its own with one character ([`PIC`]); a thing on the page belongs to its paragraph.
+
+use super::{Image, Para};
+use crate::slides::model::SShape;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// The character of a run that stands for its object.
+pub const PIC: char = super::object::MARK;
+
+/// What an object shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Art {
+    Picture(Image),
+    Shapes(Arc<Drawing>),
+}
+
+/// Shapes, charts and pictures that belong together.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Drawing {
+    pub parts: Vec<Part>,
+    /// The words for a screen reader.
+    pub alt: String,
+}
+
+/// One shape of a drawing. Its box is a share (0 to 1) of the box of the drawing.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Part {
+    pub shape: SShape,
+    /// The text in the shape.
+    pub text: Vec<Para>,
+    /// The room around the text in points: left, top, right, bottom.
+    pub insets: [f32; 4],
+    /// Where the text stands: 0 at the top, 1 in the middle, 2 at the bottom.
+    pub anchor: i32,
+    /// The text runs from top to bottom: 0 no, 90 turned to the right, 270 to the left.
+    pub turn: i32,
+}
+
+/// An object in a line of text, with its size in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inline {
+    pub art: Art,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// An object that stands on the page and not in a line (the letterhead behind a header, a text box beside the text).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Float {
+    pub art: Art,
+    /// The size in points.
+    pub w: f32,
+    pub h: f32,
+    pub x: Spot,
+    pub y: Spot,
+    pub behind: bool,
+    pub wrap: Wrap,
+    /// The room between it and the text: left, top, right, bottom.
+    pub room: [f32; 4],
+    /// The object as a Word file has it. A program that changes one of the fields above sets this to None.
+    pub kept: Option<Arc<super::object::Object>>,
+}
+
+/// How the text goes around an object on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+pub enum Wrap {
+    /// The text does not see it.
+    #[default]
+    None,
+    /// The text stands on both sides, or on the side with more room.
+    Square,
+    /// The text goes on under it.
+    TopBottom,
+}
+
+/// The place of an object on the page in one direction.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Spot {
+    /// From what: 0 the page, 1 the margins, 2 the paragraph (or its column).
+    pub from: u8,
+    /// How far from there, in points; not used where `align` is set.
+    pub by: f32,
+    /// 0 none, 1 the start, 2 the middle, 3 the end.
+    pub align: u8,
+}
+
+impl Art {
+    pub fn picture(&self) -> Option<&Image> {
+        match self {
+            Art::Picture(p) => Some(p),
+            Art::Shapes(_) => None,
+        }
+    }
+
+    /// Everything that changes how it looks.
+    pub fn hash_into(&self, h: &mut impl Hasher) {
+        match self {
+            Art::Picture(p) => {
+                (0u8, p.bytes.len(), p.w, p.h, p.rotation).hash(h);
+                p.bytes.iter().step_by((p.bytes.len() / 512).max(1)).for_each(|b| b.hash(h));
+                [p.crop_l, p.crop_t, p.crop_r, p.crop_b].iter().for_each(|v| v.to_bits().hash(h));
+            }
+            Art::Shapes(d) => (1u8, d.parts.len(), Arc::as_ptr(d) as usize).hash(h),
+        }
+    }
+
+    /// The text in its shapes, one line for each paragraph.
+    pub fn text(&self) -> String {
+        match self {
+            Art::Picture(_) => String::new(),
+            Art::Shapes(d) => d.parts.iter().flat_map(|p| &p.text).map(Para::text).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n"),
+        }
+    }
+}
+
+impl Inline {
+    pub fn hash_into(&self, h: &mut impl Hasher) {
+        (self.w.to_bits(), self.h.to_bits()).hash(h);
+        self.art.hash_into(h);
+    }
+}
+
+impl Float {
+    pub fn hash_into(&self, h: &mut impl Hasher) {
+        let s = |s: &Spot| (s.from, s.by.to_bits(), s.align);
+        (self.w.to_bits(), self.h.to_bits(), s(&self.x), s(&self.y), self.behind, self.wrap).hash(h);
+        self.room.iter().for_each(|v| v.to_bits().hash(h));
+        self.art.hash_into(h);
+    }
+}
+
+/// Runs whose [`PIC`] letters stand for these objects in turn, each in a run of its own.
+pub fn with_objects(runs: Vec<super::Run>, objects: Vec<Inline>) -> Vec<super::Run> {
+    let mut left = objects.into_iter();
+    let mut out = Vec::with_capacity(runs.len());
+    for r in runs {
+        if r.is_object() || !r.text.contains(PIC) {
+            out.push(r);
+            continue;
+        }
+        for (k, part) in r.text.split(PIC).enumerate() {
+            if let Some(o) = (k > 0).then(|| left.next()).flatten() {
+                out.push(super::Run { text: PIC.to_string(), art: Some(Arc::new(o)), ..r.clone() });
+            }
+            if !part.is_empty() {
+                out.push(super::Run { text: part.into(), ..r.clone() });
+            }
+        }
+    }
+    out
+}
+
+impl Para {
+    /// The objects that stand on the page and move with this paragraph.
+    pub fn floats(&self) -> &[Float] {
+        self.geo.as_ref().map_or(&[], |g| &g.floats)
+    }
+
+    pub fn set_floats(&mut self, floats: Vec<Float>) {
+        if floats.is_empty() && self.floats().is_empty() {
+            return;
+        }
+        let mut g = self.geo.as_deref().cloned().unwrap_or_default();
+        g.floats = floats;
+        self.geo = g.packed();
+    }
+}
+
+impl Image {
+    /// The picture in a type that every program shows.
+    fn common(&self) -> Image {
+        if !matches!(self.ext.as_str(), "emf" | "wmf") {
+            return self.clone();
+        }
+        match crate::metafile::as_png(&self.bytes).and_then(|b| Image::from_raw(b, self.frac)) {
+            Some(p) => Image { bytes: p.bytes, ext: p.ext, w: p.w, h: p.h, ..self.clone() },
+            None => self.clone(),
+        }
+    }
+}
+
+impl super::Doc {
+    /// The document without its objects, for a format that cannot hold them: a picture becomes a picture paragraph, and the
+    /// text of a shape comes after the paragraph that has the shape. In a cell only the words stay. `nested`: the format has
+    /// tables in cells.
+    pub fn without_objects(&self, nested: bool) -> std::borrow::Cow<'_, super::Doc> {
+        fn arts(p: &Para) -> impl Iterator<Item = (&Art, f32)> {
+            p.runs.iter().filter_map(|r| r.art.as_ref()).map(|i| (&i.art, i.w)).chain(p.geo.iter().flat_map(|g| &g.floats).map(|f| (&f.art, f.w)))
+        }
+        let old = |p: &Para| p.image.as_ref().is_some_and(|i| matches!(i.ext.as_str(), "emf" | "wmf"));
+        fn any(ps: &[Para], nested: bool) -> bool {
+            ps.iter().any(|p| arts(p).next().is_some() || p.table.as_ref().is_some_and(|t| t.rich.iter().any(|(_, c)| any(c, nested) || (!nested && c.iter().any(|q| q.table.is_some())))))
+        }
+        fn clean(ps: &[Para], width: f32, body: bool, nested: bool, to: &mut Vec<usize>) -> Vec<Para> {
+            let mut out: Vec<Para> = Vec::with_capacity(ps.len());
+            for p in ps {
+                to.push(out.len());
+                let mut q = p.clone();
+                q.image = q.image.map(|i| i.common());
+                if let (Some(t), false, false) = (&p.table, body, nested) {
+                    // A table in a cell gives its text to the cell.
+                    for (r, row) in t.rows.iter().enumerate() {
+                        for c in 0..row.len() {
+                            let ps = crate::edit::place::cell_paras(t, r, c);
+                            out.extend(clean(&ps, width, false, nested, &mut Vec::new()).into_iter().filter(|p| !p.text().trim().is_empty()));
+                        }
+                    }
+                    continue;
+                }
+                if let Some(t) = &mut q.table {
+                    let kept: Vec<bool> = t.rich.iter().map(|((r, c), _)| t.rich_at(*r as usize, *c as usize).is_some()).collect();
+                    for (((r, c), cell), same) in t.rich.iter_mut().zip(kept) {
+                        if any(cell, nested) || (!nested && cell.iter().any(|q| q.table.is_some())) {
+                            *cell = clean(cell, width, false, nested, &mut Vec::new());
+                            if let Some(text) = t.rows.get_mut(*r as usize).and_then(|row| row.get_mut(*c as usize)).filter(|_| same) {
+                                *text = super::rich_text(cell);
+                            }
+                        }
+                    }
+                }
+                if arts(p).next().is_none() {
+                    out.push(q);
+                    continue;
+                }
+                q.runs.retain(|r| !r.is_object());
+                q.set_floats(Vec::new());
+                // A paragraph of objects alone would leave an empty line.
+                let mut more: Vec<Para> = Vec::new();
+                for (a, w) in arts(p) {
+                    let share = (w / width.max(1.0)).clamp(0.02, 1.0);
+                    match a {
+                        Art::Picture(im) if body => more.push(Para { image: Some(Image { frac: share, wrap: 0, ..im.common() }), align: p.align, ..Para::default() }),
+                        Art::Picture(_) => {}
+                        Art::Shapes(d) => {
+                            for part in &d.parts {
+                                if let Some(im) = part.shape.image.as_ref().filter(|_| body).and_then(|i| Image::from_raw(i.bytes.clone(), share * part.shape.w.clamp(0.02, 1.0))) {
+                                    more.push(Para { image: Some(im.common()), ..Para::default() });
+                                }
+                                more.extend(clean(&part.text, width, body, nested, &mut Vec::new()));
+                            }
+                        }
+                    }
+                }
+                if !q.text().trim().is_empty() || more.is_empty() || q.section_break {
+                    more.insert(0, q);
+                } else {
+                    more[0].page_break |= q.page_break;
+                }
+                out.extend(more);
+            }
+            out
+        }
+        if !any(&self.paras, nested) && !self.paras.iter().any(old) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut d = self.clone();
+        let mut to = Vec::new();
+        d.paras = clean(&self.paras, self.looks.page.text_width(), true, nested, &mut to);
+        let mv = |p: &mut Option<usize>| *p = p.and_then(|i| to.get(i).copied());
+        d.bookmarks.iter_mut().for_each(|b| mv(&mut b.para));
+        d.comments.iter_mut().for_each(|c| mv(&mut c.para));
+        std::borrow::Cow::Owned(d)
+    }
+}

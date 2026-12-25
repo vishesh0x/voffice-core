@@ -272,7 +272,7 @@ fn run_out(r: d::Run) -> DocRun {
 
 /// The runs that an app without objects in its text can show.
 fn runs_out(l: Vec<d::Run>) -> Vec<DocRun> {
-    l.into_iter().filter(|r| r.object.is_none()).map(run_out).collect()
+    l.into_iter().filter(|r| !r.is_object()).map(run_out).collect()
 }
 
 fn run_in(r: DocRun) -> d::Run {

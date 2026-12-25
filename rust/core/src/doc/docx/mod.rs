@@ -126,8 +126,10 @@ fn round(v: f32) -> i32 {
 
 mod codes;
 mod controls;
+mod drawing;
 mod fonts;
 mod looks;
+mod made;
 mod objects;
 mod place_xml;
 mod places;
@@ -137,6 +139,7 @@ mod write;
 mod tests;
 
 use codes::*;
+use drawing::*;
 use fonts::*;
 use looks::*;
 use objects::*;
@@ -146,5 +149,5 @@ use read::*;
 use write::*;
 pub(crate) use write::{bullet_mark, now_iso};
 
-pub use read::read;
+pub use read::{read, read_whole};
 pub use write::write;

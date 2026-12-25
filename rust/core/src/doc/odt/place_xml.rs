@@ -1,6 +1,6 @@
 //! Writes what [`crate::doc::geo`] holds as OpenDocument: margins, tab stops, lines, list styles, cells and complete headers.
 use super::*;
-use crate::doc::geo::{self, HfBody, Inline, LineRule, ListLevel, ListShape, Place, Spot, StopKind, PIC};
+use crate::doc::geo::{self, HfBody, Inline, LineRule, ListLevel, ListShape, Place, Spot, StopKind};
 use crate::doc::{numerals, Edge};
 use std::sync::Arc;
 
@@ -317,9 +317,13 @@ impl Writer {
     }
 
     /// A picture in a line of text.
-    pub(super) fn inline_xml(&mut self, i: &Inline) -> String {
-        let path = self.picture(&i.pic);
-        let gs = match clip_of(&i.pic) {
+    pub(super) fn inline_xml(&mut self, m: &Doc, i: &Inline) -> String {
+        let im = match &i.art {
+            geo::Art::Picture(im) => im,
+            geo::Art::Shapes(d) => return self.shapes_xml(m, d, i.w, i.h, None),
+        };
+        let path = self.picture(im);
+        let gs = match clip_of(im) {
             Some(c) => format!(" draw:style-name=\"{}\"", self.g_name(format!("<style:graphic-properties{c} style:vertical-pos=\"top\" style:vertical-rel=\"baseline\"/>"))),
             None => String::new(),
         };
@@ -333,18 +337,27 @@ impl Writer {
     }
 
     /// A picture that stands on the page.
-    fn float_xml(&mut self, f: &geo::Float) -> String {
-        let path = self.picture(&f.pic);
-        let part = |s: &Spot, names: [&str; 4], axis: &str| {
-            let rel = match s.from { 0 => "page", 1 => "page-content", _ => "paragraph" };
-            format!(" style:{axis}-pos=\"{}\" style:{axis}-rel=\"{rel}\"", names[usize::from(s.align.min(3))])
+    fn float_xml(&mut self, m: &Doc, f: &geo::Float) -> String {
+        let im = match &f.art {
+            geo::Art::Picture(im) => im,
+            geo::Art::Shapes(d) => return self.shapes_xml(m, d, f.w, f.h, Some(f)),
         };
+        let path = self.picture(im);
         let gs = self.g_name(format!(
-            "<style:graphic-properties{} style:wrap=\"run-through\" style:run-through=\"{}\"{}{}/>",
-            clip_of(&f.pic).unwrap_or_default(),
+            "<style:graphic-properties{} style:wrap=\"{}\" style:run-through=\"{}\" fo:margin-left=\"{}\" fo:margin-top=\"{}\" fo:margin-right=\"{}\" fo:margin-bottom=\"{}\"{}{}/>",
+            clip_of(im).unwrap_or_default(),
+            match f.wrap {
+                geo::Wrap::None => "run-through",
+                geo::Wrap::Square => "parallel",
+                geo::Wrap::TopBottom => "none",
+            },
             if f.behind { "background" } else { "foreground" },
-            part(&f.x, ["from-left", "left", "center", "right"], "horizontal"),
-            part(&f.y, ["from-top", "top", "middle", "bottom"], "vertical")
+            n_pt(f.room[0]),
+            n_pt(f.room[1]),
+            n_pt(f.room[2]),
+            n_pt(f.room[3]),
+            spot_xml(&f.x, ["from-left", "left", "center", "right"], "horizontal"),
+            spot_xml(&f.y, ["from-top", "top", "middle", "bottom"], "vertical")
         ));
         format!(
             "<draw:frame draw:name=\"{}Picture {}\" draw:style-name=\"{gs}\" text:anchor-type=\"paragraph\" svg:x=\"{}\" svg:y=\"{}\" svg:width=\"{}\" svg:height=\"{}\"><draw:image xlink:href=\"{path}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>",
@@ -363,20 +376,10 @@ impl Writer {
         path
     }
 
-    /// Puts the pictures of a header paragraph into the text of its runs.
-    pub(super) fn with_pictures(&mut self, p: &Para, xml: String) -> String {
-        let Some(g) = p.geo.clone().filter(|g| !g.pics.is_empty() || !g.floats.is_empty()) else { return xml };
-        let mut out: String = g.floats.iter().map(|f| self.float_xml(f)).collect();
-        let mut pics = g.pics.iter();
-        for (k, part) in xml.split(PIC).enumerate() {
-            if k > 0 {
-                if let Some(i) = pics.next() {
-                    out.push_str(&self.inline_xml(i));
-                }
-            }
-            out.push_str(part);
-        }
-        out
+    /// The objects of a paragraph that stand on the page, before its text.
+    pub(super) fn with_floats(&mut self, m: &Doc, p: &Para, xml: String) -> String {
+        let Some(g) = p.geo.clone().filter(|g| !g.floats.is_empty()) else { return xml };
+        g.floats.iter().map(|f| self.float_xml(m, f)).collect::<String>() + &xml
     }
 
     /// A header or footer element with everything that the file had in it.
@@ -410,10 +413,10 @@ impl Writer {
                 let level = p.style.outline();
                 let (tag, outline) = if level > 0 { ("text:h", format!(" text:outline-level=\"{level}\"")) } else { ("text:p", String::new()) };
                 let name = self.p_name(m, p, None);
-                let mark = self.mark_xml(p);
+                let mark = self.mark_xml(m, p);
                 let group: Vec<&Para> = ps[i..=end].iter().collect();
                 let runs = self.changed_xml(m, &group, ps.get(end + 1).is_none_or(|q| q.is_block()));
-                let runs = self.with_pictures(p, runs);
+                let runs = self.with_floats(m, p, runs);
                 self.body.push_str(&format!("<{tag} text:style-name=\"{name}\"{outline}>{mark}{runs}</{tag}>"));
             }
         }
@@ -422,11 +425,11 @@ impl Writer {
     }
 
     /// The small picture before the text of a paragraph.
-    pub(super) fn mark_xml(&mut self, p: &Para) -> String {
+    pub(super) fn mark_xml(&mut self, m: &Doc, p: &Para) -> String {
         let Some(im) = &p.mark else { return String::new() };
         let w = self.page.text_width() * im.frac;
         let h = w * im.h.max(1) as f32 / im.w.max(1) as f32;
-        self.inline_xml(&Inline { pic: im.clone(), w, h })
+        self.inline_xml(m, &Inline { art: geo::Art::Picture(im.clone()), w, h })
     }
 }
 
@@ -461,4 +464,10 @@ pub(super) fn settings_xml(looks: &Looks) -> String {
         "{HDR}<office:document-settings xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:config=\"urn:oasis:names:tc:opendocument:xmlns:config:1.0\" xmlns:ooo=\"http://openoffice.org/2004/office\" office:version=\"1.2\">\
          <office:settings><config:config-item-set config:name=\"ooo:configuration-settings\">{items}{free}</config:config-item-set></office:settings></office:document-settings>"
     )
+}
+
+/// The place of an object in one direction, as attributes of its style.
+pub(super) fn spot_xml(s: &Spot, names: [&str; 4], axis: &str) -> String {
+    let rel = match s.from { 0 => "page", 1 => "page-content", 3 => if axis == "horizontal" { "page-end-margin" } else { "page-content-bottom" }, _ => "paragraph" };
+    format!(" style:{axis}-pos=\"{}\" style:{axis}-rel=\"{rel}\"", names[usize::from(s.align.min(3))])
 }

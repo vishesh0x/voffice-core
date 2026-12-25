@@ -185,9 +185,9 @@ fn a_header_keeps_its_logo_tab_stop_line_and_page_field() {
         let b = geo::hf_body(&d.hf_bodies, false, 0, 0, &d.header).unwrap();
         assert_eq!(b.paras.len(), 1);
         assert_eq!(b.paras[0].text(), format!("{PIC}\tVS-NDA page {{PAGE}}"));
-        let g = b.paras[0].geo.as_deref().unwrap();
-        assert_eq!((g.pics.len(), g.pics[0].w, g.pics[0].h), (1, 88.0, 13.0));
-        assert_eq!(g.pics[0].pic.bytes, PNG);
+        let logo = b.paras[0].runs[0].art.as_ref().unwrap();
+        assert_eq!((logo.w, logo.h), (88.0, 13.0));
+        assert_eq!(logo.art.picture().unwrap().bytes, PNG);
         let at = geo::place(&b.paras[0], &d.looks.of(&b.paras[0]));
         assert!(near(at.stops[0].at, 481.9));
         assert_eq!((at.rules[geo::BOTTOM].width, at.rules[geo::BOTTOM].space), (0.5, 6.0));

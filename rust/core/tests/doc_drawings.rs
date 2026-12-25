@@ -1,0 +1,236 @@
+//! Pictures, shapes, charts, frames and tables in tables of a .docx: they show where Word has them, and a save keeps them.
+use documents_core::doc::geo::{Art, Float, Wrap, PIC};
+use documents_core::doc::{docx, Doc, Para};
+use std::io::{Cursor, Read, Write};
+
+const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+    xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+    xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" \
+    xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" \
+    xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\nIDATx\x9cc\0\x01\0\0\x05\0\x01\r\n-\xb4\0\0\0\0IEND\xaeB`\x82";
+const CHART: &str = "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:plotArea>\
+    <c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"clustered\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:cat><c:strLit><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>A</c:v></c:pt><c:pt idx=\"1\"><c:v>B</c:v></c:pt></c:strLit></c:cat>\
+    <c:val><c:numLit><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>3</c:v></c:pt><c:pt idx=\"1\"><c:v>4</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart></c:plotArea></c:chart></c:chartSpace>";
+
+fn file(body: &str) -> Vec<u8> {
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+    let rel = |id: &str, kind: &str, to: &str| format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{to}\"/>");
+    let rels = |s: String| format!("{head}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{s}</Relationships>");
+    let parts: Vec<(&str, Vec<u8>)> = vec![
+        ("[Content_Types].xml", format!("{head}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/></Types>").into()),
+        ("_rels/.rels", rels(rel("a", "officeDocument", "word/document.xml")).into()),
+        ("word/_rels/document.xml.rels", rels([rel("s", "styles", "styles.xml"), rel("rIdP", "image", "media/p.png"), rel("rIdC", "chart", "charts/chart1.xml")].concat()).into()),
+        ("word/media/p.png", PNG.to_vec()),
+        ("word/charts/chart1.xml", CHART.into()),
+        (
+            "word/styles.xml",
+            format!(
+                "{head}<w:styles {NS}><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>\
+                 <w:style w:type=\"paragraph\" w:styleId=\"Loud\"><w:name w:val=\"Loud\"/><w:pPr><w:framePr w:w=\"2000\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"margin\" w:y=\"100\"/></w:pPr>\
+                 <w:rPr><w:caps/><w:spacing w:val=\"40\"/><w:u w:val=\"double\"/></w:rPr></w:style></w:styles>"
+            )
+            .into(),
+        ),
+        ("word/document.xml", format!("{head}<w:document {NS}><w:body>{body}<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:body></w:document>").into()),
+    ];
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (n, d) in parts {
+        z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(&d).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+fn all(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).unwrap();
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            (f.name().unwrap().to_string(), b)
+        })
+        .collect()
+}
+
+/// The document as it is read, and as it is read after a save, and after a second save.
+fn thrice(body: &str) -> [Doc; 3] {
+    let read = |b: &[u8]| docx::read_whole(b, false, false).unwrap();
+    let a = read(&file(body));
+    let b = read(&docx::write(&a));
+    let c = read(&docx::write(&b));
+    [a, b, c]
+}
+
+fn p(inner: &str) -> String {
+    format!("<w:p>{inner}</w:p>")
+}
+
+fn t(text: &str) -> String {
+    format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
+}
+
+/// A drawing of 100 x 50 points in a line, or on the page 30 points to the right.
+fn drawing(line: bool, graphic: &str) -> String {
+    let (open, close) = if line {
+        ("<wp:inline>".to_string(), "</wp:inline>")
+    } else {
+        (
+            "<wp:anchor distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" behindDoc=\"1\"><wp:positionH relativeFrom=\"page\"><wp:posOffset>381000</wp:posOffset></wp:positionH>\
+             <wp:positionV relativeFrom=\"paragraph\"><wp:align>top</wp:align></wp:positionV>"
+                .to_string(),
+            "</wp:anchor>",
+        )
+    };
+    let wrap = if line { "" } else { "<wp:wrapSquare wrapText=\"bothSides\"/>" };
+    format!("<w:r><w:drawing>{open}<wp:extent cx=\"1270000\" cy=\"635000\"/>{wrap}<wp:docPr id=\"1\" name=\"x\" descr=\"A thing\"/><a:graphic>{graphic}</a:graphic>{close}</w:drawing></w:r>")
+}
+
+const PICTURE: &str = "<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:blipFill><a:blip r:embed=\"rIdP\"/></pic:blipFill>\
+    <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"635000\"/></a:xfrm><a:prstGeom prst=\"rect\"/></pic:spPr></pic:pic></a:graphicData>";
+
+fn shape(text: &str) -> String {
+    format!(
+        "<a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"635000\"/></a:xfrm>\
+         <a:prstGeom prst=\"rect\"/><a:noFill/></wps:spPr><wps:txbx><w:txbxContent>{}</w:txbxContent></wps:txbx><wps:bodyPr lIns=\"0\" anchor=\"ctr\"/></wps:wsp></a:graphicData>",
+        p(&t(text))
+    )
+}
+
+fn object(p: &Para, k: usize) -> &Art {
+    &p.runs[k].art.as_ref().unwrap().art
+}
+
+#[test]
+fn a_picture_in_a_line_stays_between_its_words() {
+    for d in thrice(&p(&(t("Before") + &drawing(true, PICTURE) + &t("after")))) {
+        assert_eq!(d.paras[0].text(), format!("Before{PIC}after"));
+        let o = d.paras[0].runs[1].art.as_ref().unwrap();
+        assert_eq!((o.w, o.h, o.art.picture().unwrap().bytes.as_slice()), (100.0, 50.0, PNG));
+    }
+}
+
+#[test]
+fn a_picture_on_the_page_keeps_its_place_and_wrap() {
+    for d in thrice(&p(&(drawing(false, PICTURE) + &t("Text")))) {
+        assert_eq!(d.paras[0].text(), "Text");
+        let [f] = d.paras[0].floats() else { panic!("one object") };
+        let Float { x, y, behind, wrap, room, w, .. } = f;
+        assert_eq!((x.from, x.by, y.from, y.align, *behind, *wrap, *w), (0, 30.0, 2, 1, true, Wrap::Square, 100.0));
+        assert_eq!(*room, [9.0, 0.0, 9.0, 0.0]);
+    }
+}
+
+#[test]
+fn a_text_box_without_lines_and_fill_shows_its_text() {
+    for d in thrice(&p(&(drawing(false, &shape("In the box")) + &t("Text")))) {
+        let Art::Shapes(s) = &d.paras[0].floats()[0].art else { panic!("a shape") };
+        assert_eq!(s.parts[0].text[0].text(), "In the box");
+        assert_eq!((s.parts[0].insets[0], s.parts[0].anchor), (0.0, 1));
+    }
+}
+
+#[test]
+fn a_chart_keeps_its_part_through_two_saves() {
+    let g = "<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart r:id=\"rIdC\"/></a:graphicData>";
+    for d in thrice(&p(&drawing(true, g))) {
+        let Art::Shapes(s) = object(&d.paras[0], 0) else { panic!("a chart") };
+        let c = s.parts[0].shape.chart.as_ref().unwrap();
+        assert_eq!((c.kind, c.categories.as_slice()), (1, ["A".to_string(), "B".to_string()].as_slice()));
+        assert!(c.look.is_some());
+        let out = all(&docx::write(&d));
+        assert!(out.iter().any(|e| e.1 == CHART.as_bytes()), "{:?}", out.iter().map(|e| &e.0).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_newer_chart_shows_its_picture_and_a_save_keeps_both() {
+    let newer = "<a:graphicData uri=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><c:chart r:id=\"rIdC\"/></a:graphicData>";
+    let one = |g: &str| drawing(true, g).replace("<w:r>", "").replace("</w:r>", "");
+    let body = format!("<w:r><mc:AlternateContent><mc:Choice Requires=\"cx1\">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent></w:r>", one(newer), one(PICTURE));
+    for d in thrice(&p(&body)) {
+        assert!(d.paras[0].image.is_some());
+        let out = all(&docx::write(&d));
+        let x = String::from_utf8(out.iter().find(|e| e.0 == "word/document.xml").unwrap().1.clone()).unwrap();
+        assert!(x.contains("Requires=\"cx1\"") && x.contains("xmlns:cx1=") && x.contains("mc:Fallback"), "{x}");
+        assert!(out.iter().any(|e| e.1 == CHART.as_bytes()) && out.iter().any(|e| e.1 == PNG));
+    }
+}
+
+#[test]
+fn old_shapes_and_word_art_show() {
+    let v = |inner: &str| format!("<w:r><w:pict>{inner}</w:pict></w:r>");
+    let frame = "<v:shapetype id=\"_x0000_t75\" o:spt=\"75\"/>";
+    let art = "<v:shapetype id=\"_x0000_t136\" o:spt=\"136\"/><v:shape type=\"#_x0000_t136\" style=\"width:120pt;height:30pt\" fillcolor=\"#0000ff\"><v:textpath string=\"Hello\"/></v:shape>";
+    let canvas = format!(
+        "<v:group style=\"width:100pt;height:50pt\" coordsize=\"1000,500\">{frame}<v:shape type=\"#_x0000_t75\" style=\"position:absolute;width:1000;height:500\"/>\
+         <v:rect style=\"position:absolute;left:100;top:100;width:500;height:300\"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:rect></v:group>",
+        p(&t("Inside"))
+    );
+    for d in thrice(&(p(&v(art)) + &p(&v(&canvas)))) {
+        assert_eq!(object(&d.paras[0], 0).text(), "Hello");
+        let Art::Shapes(s) = object(&d.paras[1], 0) else { panic!("shapes") };
+        assert_eq!((s.parts.len(), s.parts[0].text[0].text().as_str()), (1, "Inside"));
+    }
+}
+
+#[test]
+fn a_table_in_a_cell_and_a_table_on_the_page() {
+    let cell = |inner: &str| format!("<w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{inner}</w:tc>");
+    let table = |pr: &str, inner: &str| format!("<w:tbl><w:tblPr>{pr}<w:tblW w:w=\"3000\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr>{}</w:tr></w:tbl>", cell(inner));
+    let inner = p(&t("Over")) + &table("", &p(&t("Deep"))) + &p(&t("Under"));
+    let place = "<w:tblpPr w:leftFromText=\"180\" w:rightFromText=\"180\" w:vertAnchor=\"text\" w:horzAnchor=\"margin\" w:tblpXSpec=\"right\" w:tblpY=\"200\"/><w:bidiVisual/>";
+    for d in thrice(&(table(place, &inner) + &p(&t("Text")))) {
+        let t = d.paras[0].table.as_ref().unwrap();
+        let ps = &t.rich.iter().find(|r| r.0 == (0, 0)).unwrap().1;
+        assert_eq!(ps.iter().map(|p| p.table.as_ref().map_or(p.text(), |t| format!("[{}]", t.rows[0][0]))).collect::<Vec<_>>(), ["Over", "[Deep]", "Under"]);
+        let at = t.place.as_deref().unwrap();
+        let f = at.float.unwrap();
+        assert_eq!((f.x.from, f.x.align, f.y.from, f.y.by, f.room[0], at.rtl), (1, 3, 2, 10.0, 9.0, true));
+    }
+}
+
+#[test]
+fn a_paragraph_keeps_its_frame_and_a_style_its_capitals() {
+    let frame = |a: &str, text: &str| format!("<w:p><w:pPr><w:pStyle w:val=\"Loud\"/><w:framePr {a}/></w:pPr>{}</w:p>", t(text));
+    for d in thrice(&(frame("w:w=\"4000\" w:hAnchor=\"page\" w:x=\"400\"", "One") + &p(&t("Two")))) {
+        let f = documents_core::doc::geo::frame_of(&d.paras[0], &d.looks.of(&d.paras[0])).unwrap();
+        // The paragraph says the width and the horizontal place, the style the vertical one.
+        assert_eq!((f.w, f.x.from, f.x.by, f.y.from, f.y.by), (200.0, 0, 20.0, 2, 5.0));
+        let r = &d.paras[0].runs[0];
+        assert_eq!((r.caps, r.spacing, r.u, r.u_style), (true, 2.0, true, 1));
+        assert!(documents_core::doc::geo::frame_of(&d.paras[1], &d.looks.of(&d.paras[1])).is_none());
+    }
+}
+
+#[test]
+fn check_boxes_and_readings_stay_fields() {
+    let check = |on: &str| format!("<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:name w:val=\"C\"/><w:checkBox><w:default w:val=\"{on}\"/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>");
+    let ruby = "<w:r><w:ruby><w:rubyPr/><w:rt><w:r><w:t>over</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby></w:r>";
+    for d in thrice(&p(&(check("0") + &t(" no ") + &check("1") + ruby))) {
+        assert_eq!(d.paras[0].text(), "☐ no ☒base(over)");
+        let x = String::from_utf8(all(&docx::write(&d)).into_iter().find(|e| e.0 == "word/document.xml").unwrap().1).unwrap();
+        assert!(x.matches("w:checkBox>").count() == 4 && x.contains("w:rubyBase"), "{x}");
+    }
+}
+
+#[test]
+fn a_format_without_objects_gets_their_text_and_pictures() {
+    let d = docx::read_whole(&file(&(p(&(drawing(false, &shape("Box")) + &t("Text"))) + &p(&(t("A") + &drawing(true, PICTURE) + &t("B"))))), false, false).unwrap();
+    let plain = d.without_objects(false);
+    let show: Vec<String> = plain.paras.iter().map(|p| if p.image.is_some() { "#".into() } else { p.text() }).collect();
+    assert_eq!(show, ["Text", "Box", "AB", "#"]);
+    assert!(plain.paras.iter().all(|p| p.floats().is_empty() && p.runs.iter().all(|r| !r.is_object())));
+}
+
+#[test]
+fn an_object_goes_back_with_all_that_the_file_says_about_it() {
+    let gray = PICTURE.replace("<a:blip r:embed=\"rIdP\"/>", "<a:blip r:embed=\"rIdP\"><a:grayscl/></a:blip>");
+    for d in thrice(&(p(&(t("Before") + &drawing(true, &gray) + &t("after"))) + &p(&(drawing(false, &gray) + &t("Text"))))) {
+        let out = all(&docx::write(&d));
+        let x = String::from_utf8(out.iter().find(|e| e.0 == "word/document.xml").unwrap().1.clone()).unwrap();
+        assert_eq!(x.matches("<a:grayscl/>").count(), 2, "{x}");
+        assert!(d.paras[1].floats()[0].kept.is_some());
+    }
+}

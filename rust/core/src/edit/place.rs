@@ -52,7 +52,7 @@ pub fn cell_paras(t: &Table, r: usize, c: usize) -> Vec<Para> {
 /// parts the two.
 pub fn spaces(ps: &[Para], i: usize, look: &Look, looks: &Looks) -> (f64, f64) {
     let p = &ps[i];
-    let same = |o: Option<&Para>| o.is_some_and(|o| !o.is_block() && o.style == p.style && o.style_id == p.style_id);
+    let same = |o: Option<&Para>| o.is_some_and(|o| !o.is_block() && o.style_id == p.style_id && (o.style == p.style || p.style_id.is_some()));
     let before = if look.contextual && i > 0 && same(ps.get(i - 1)) { 0.0 } else { p.before.unwrap_or(look.before) };
     let after = if look.contextual && same(ps.get(i + 1)) { 0.0 } else { p.after.unwrap_or(look.after) };
     let last = |o: &Para| o.after.unwrap_or_else(|| looks.of(o).after);

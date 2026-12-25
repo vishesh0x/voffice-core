@@ -4,7 +4,8 @@
 //! from fixed rules. Real files say more: indents of the style and of the list level, tab stops, exact line heights, lines and
 //! colours around a paragraph, space inside a cell. All of it is optional here: a paragraph without it keeps the old rules.
 
-use super::{lists, numerals, Image, Look, Para, PStyle};
+pub use super::art::{Art, Drawing, Float, Inline, Part, Spot, Wrap, PIC};
+use super::{lists, numerals, Look, Para, PStyle};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -87,40 +88,6 @@ pub struct ListShape {
     pub levels: Vec<ListLevel>,
 }
 
-/// A picture that stands on the page and not in the text (the letterhead behind a header).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Float {
-    pub pic: Image,
-    /// The size in points.
-    pub w: f32,
-    pub h: f32,
-    pub x: Spot,
-    pub y: Spot,
-    pub behind: bool,
-}
-
-/// The place of a floating picture in one direction.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct Spot {
-    /// From what: 0 the page, 1 the margins, 2 the paragraph (or its column).
-    pub from: u8,
-    /// How far from there, in points; not used where `align` is set.
-    pub by: f32,
-    /// 0 none, 1 the start, 2 the middle, 3 the end.
-    pub align: u8,
-}
-
-/// A picture in a line of text, with its size in points.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Inline {
-    pub pic: Image,
-    pub w: f32,
-    pub h: f32,
-}
-
-/// The character in the text of a header that stands for the next picture of [`Geo::pics`].
-pub const PIC: char = '\u{FFFC}';
-
 /// What a file says about the place of a paragraph, or of every paragraph of a style.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Geo {
@@ -142,9 +109,26 @@ pub struct Geo {
     pub numbered: u8,
     /// The size of the paragraph's end mark: the height of a paragraph without text (0: that of the style).
     pub end_size: f32,
-    /// The pictures in the text, one for each [`PIC`] (in headers and footers only).
-    pub pics: Vec<Inline>,
+    /// Objects that stand on the page beside this paragraph.
     pub floats: Vec<Float>,
+    /// The paragraph stands in a frame on the page. Neighbours with the same frame share it.
+    pub frame: Option<TextFrame>,
+}
+
+/// A frame of Word: a box on the page that holds paragraphs, and the text goes around it.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct TextFrame {
+    /// In points; 0: as its text needs.
+    pub w: f32,
+    pub h: f32,
+    /// `h` holds also for higher text.
+    pub exact: bool,
+    pub x: Spot,
+    pub y: Spot,
+    /// The room to the text beside it and over and under it.
+    pub gap: (f32, f32),
+    /// No text beside it.
+    pub alone: bool,
 }
 
 impl Geo {
@@ -193,10 +177,12 @@ impl Geo {
         put(self.kern.map_or(2, u32::from));
         put(u32::from(self.numbered));
         put(self.end_size.to_bits());
-        for p in &self.pics {
-            put(p.w.to_bits());
-            put(p.h.to_bits());
-            put(p.pic.bytes.len() as u32);
+        for f in &self.floats {
+            f.hash_into(h);
+        }
+        if let Some(f) = &self.frame {
+            [f.w, f.h, f.x.by, f.y.by, f.gap.0, f.gap.1].map(f32::to_bits).hash(h);
+            (f.exact, f.alone, f.x.from, f.x.align, f.y.from, f.y.align).hash(h);
         }
     }
 }
@@ -266,6 +252,15 @@ pub fn place(p: &Para, look: &Look) -> Place {
         shade: own.shade.or(style.shade).unwrap_or(0),
         level,
     }
+}
+
+/// The frame that a paragraph stands in, its own or that of its style.
+pub fn frame_of(p: &Para, look: &Look) -> Option<TextFrame> {
+    if p.is_block() || p.drop_cap {
+        return None;
+    }
+    let of = |g: &Option<Arc<Geo>>| g.as_ref().and_then(|g| g.frame);
+    of(&p.geo).or_else(|| of(&look.geo))
 }
 
 /// The numbers of the levels of its list at each paragraph that has a number or a bullet (0: that level has none yet).
@@ -371,6 +366,10 @@ pub struct TablePlace {
     pub whole: Vec<u32>,
     /// Lines of single cells: top, left, bottom, right (None: the line of the table).
     pub edges: Vec<((u32, u32), [Option<super::Edge>; 4])>,
+    /// The table stands on the page like a picture, and the text goes around it.
+    pub float: Option<TableFloat>,
+    /// The first column is at the right (Arabic, Hebrew).
+    pub rtl: bool,
     /// Rows that start later or end earlier than the others: (row, its first column, the column after its last). An empty cell
     /// without lines fills each gap.
     pub gaps: Vec<(u32, u32, u32)>,
@@ -378,6 +377,14 @@ pub struct TablePlace {
     pub more: String,
     pub row_more: Vec<(u32, String)>,
     pub cell_more: Vec<((u32, u32), String)>,
+}
+
+/// The place of a table that stands on the page, and the room around it: left, top, right, bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct TableFloat {
+    pub x: Spot,
+    pub y: Spot,
+    pub room: [f32; 4],
 }
 
 impl TablePlace {
@@ -418,17 +425,10 @@ pub struct HfBody {
     pub section: usize,
     pub text: String,
     pub paras: Vec<Para>,
-    /// It has text boxes, which `paras` do not show: the app shows `text`, and a save writes the paragraphs.
-    pub boxes: bool,
 }
 
-/// The body of a header to show for `text`.
+/// The body of a header that is shown as `text`: that of the same section and kind first, else another with the same words.
 pub fn hf_body<'a>(all: &'a [HfBody], footer: bool, kind: u8, section: usize, text: &str) -> Option<&'a HfBody> {
-    hf_saved(all, footer, kind, section, text).filter(|b| !b.boxes)
-}
-
-/// The body of a header with this text: that of the same section and kind first, else another with the same words.
-pub fn hf_saved<'a>(all: &'a [HfBody], footer: bool, kind: u8, section: usize, text: &str) -> Option<&'a HfBody> {
     let same = |b: &&HfBody| b.footer == footer && b.text == text;
     all.iter()
         .filter(same)

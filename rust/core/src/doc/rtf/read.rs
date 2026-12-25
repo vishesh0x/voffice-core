@@ -789,9 +789,9 @@ impl Reader {
         let pf = self.st.pf.clone();
         let Some(st) = self.stories.last_mut() else { return Para::default() };
         let (runs, label, max_fs) = (runs::norm(std::mem::take(&mut st.runs)), st.label.take(), std::mem::take(&mut st.max_fs));
-        let pics = std::mem::take(&mut st.pics);
+        let runs = crate::doc::art::with_objects(runs, std::mem::take(&mut st.pics));
         let mut style = self.style_of(&pf);
-        let mut g = Geo { right: (pf.right != 0.0).then_some(pf.right), stops: pf.stops.clone(), rules: pf.rules, pics, ..Default::default() };
+        let mut g = Geo { right: (pf.right != 0.0).then_some(pf.right), stops: pf.stops.clone(), rules: pf.rules, ..Default::default() };
         if !pf.stops.is_empty() {
             g.stops.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
@@ -880,7 +880,7 @@ impl Reader {
         p.page_break = std::mem::take(&mut st.page_break) || pf.page_break;
         let mut blocks = std::mem::take(&mut st.blocks);
         let after = blocks.split_off(std::mem::take(&mut st.ahead).min(blocks.len()));
-        let empty = p.runs.is_empty() && p.geo.as_ref().is_none_or(|g| g.pics.is_empty());
+        let empty = p.runs.is_empty();
         let align = p.align;
         blocks.iter_mut().for_each(|b| b.align = align);
         let mut all = blocks;
@@ -1171,7 +1171,7 @@ impl Reader {
                 if self.in_head() {
                     self.put(&geo::PIC.to_string());
                     if let Some(s) = self.stories.last_mut() {
-                        s.pics.push(Inline { pic: im, w, h });
+                        s.pics.push(Inline { art: geo::Art::Picture(im), w, h });
                     }
                 } else if let Some(s) = self.stories.last_mut() {
                     s.block(Para { image: Some(im), ..Para::default() });
@@ -1225,7 +1225,7 @@ impl Reader {
             for p in &mut out {
                 if let Some(im) = p.image.take() {
                     let w = im.frac * 450.0;
-                    st.pics.push(Inline { h: if im.w > 0 { w * im.h as f32 / im.w as f32 } else { w }, w, pic: im });
+                    st.pics.push(Inline { h: if im.w > 0 { w * im.h as f32 / im.w as f32 } else { w }, w, art: geo::Art::Picture(im) });
                     st.sb.push(geo::PIC);
                 }
             }
@@ -1276,7 +1276,7 @@ impl Reader {
 
 /// A paragraph with nothing in it.
 fn blank(p: &Para) -> bool {
-    p.runs.is_empty() && !p.is_block() && p.geo.as_ref().is_none_or(|g| g.pics.is_empty() && g.rules.iter().all(Option::is_none))
+    p.runs.is_empty() && !p.is_block() && p.geo.as_ref().is_none_or(|g| g.rules.iter().all(Option::is_none))
 }
 
 fn symbol_field(inst: &str) -> Option<String> {

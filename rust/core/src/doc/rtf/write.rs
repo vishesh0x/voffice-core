@@ -349,18 +349,17 @@ impl Writer<'_> {
             self.picture(im);
         }
         for f in p.geo.iter().flat_map(|g| &g.floats) {
-            self.picture(&f.pic);
+            self.object(&f.art, f.w);
         }
         let mut ins = ins.into_iter().peekable();
         let mut at = 0;
-        let mut pics = p.geo.as_ref().map_or(&[][..], |g| &g.pics[..]).iter();
-        for r in p.runs.iter().filter(|r| r.object.is_none()) {
+        for r in p.runs.iter().filter(|r| r.object.is_none() || r.art.is_some()) {
             let mut rest = r.text.as_str();
             while let Some((k, _)) = ins.peek().filter(|(k, _)| *k < at + rest.len() || (*k == at && rest.is_empty())) {
                 let cut = k.saturating_sub(at);
                 let (a, b) = rest.split_at_checked(cut).unwrap_or((rest, ""));
                 if !a.is_empty() {
-                    self.run(r, a, &mut pics);
+                    self.run(r, a);
                 }
                 at += a.len();
                 rest = b;
@@ -368,7 +367,7 @@ impl Writer<'_> {
                     self.put(&x);
                 }
             }
-            self.run(r, rest, &mut pics);
+            self.run(r, rest);
             at += rest.len();
         }
         ins.for_each(|(_, x)| self.put(&x));
@@ -489,7 +488,7 @@ impl Writer<'_> {
         if rev == 2 { format!("\\deleted\\revauthdel{a}\\revdttmdel{at}") } else { format!("\\revised\\revauth{a}\\revdttm{at}") }
     }
 
-    fn run<'p>(&mut self, r: &Run, text: &str, pics: &mut impl Iterator<Item = &'p geo::Inline>) {
+    fn run(&mut self, r: &Run, text: &str) {
         if text.is_empty() {
             return;
         }
@@ -539,8 +538,8 @@ impl Writer<'_> {
         self.put(&g);
         for (k, part) in text.split(PIC).enumerate() {
             if k > 0 {
-                match pics.next() {
-                    Some(i) => self.picture(&i.pic),
+                match &r.art {
+                    Some(i) => self.object(&i.art, i.w),
                     None => self.put("\\u-4?"),
                 }
             }
@@ -595,6 +594,14 @@ impl Writer<'_> {
     }
 
     // ------------------------------------------------------------------ pictures and boxes
+
+    /// A picture of this width in points; of shapes the words.
+    fn object(&mut self, a: &geo::Art, w: f32) {
+        match a {
+            geo::Art::Picture(im) => self.picture(&Image { frac: (w / self.width.max(1.0)).clamp(0.01, 1.0), ..im.clone() }),
+            geo::Art::Shapes(_) => self.put(&esc(&a.text())),
+        }
+    }
 
     fn picture(&mut self, im: &Image) {
         let w = kt::round(self.width * im.frac * 20.0).max(1);

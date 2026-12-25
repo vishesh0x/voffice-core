@@ -1,6 +1,7 @@
 //! Writing the document model as a .docx package.
 use super::*;
 use crate::doc::hf;
+use crate::doc::geo::{Art, Float};
 
 // ------------------------------------------------------------------ writing
 
@@ -91,6 +92,7 @@ pub(super) fn style_xml(id: &str, name: &str, l: &Look, default: bool) -> String
     if l.keep_lines {
         sb.push_str("<w:keepLines/>");
     }
+    sb.push_str(&text_frame_xml(l.geo.as_deref().unwrap_or(&Default::default())));
     if l.widow {
         sb.push_str("<w:widowControl/>");
     } else if default {
@@ -196,7 +198,7 @@ pub(super) fn styles_xml(m: &Doc) -> String {
     }
     let stories = || m.paras.iter().chain(m.hf_bodies.iter().flat_map(|b| &b.paras));
     let all_paras: Vec<&Para> = stories()
-        .chain(stories().filter_map(|p| p.table.as_ref()).flat_map(|t| t.rich.iter().flat_map(|(_, ps)| ps.iter())))
+        .chain(stories().flat_map(cell_stories))
         .collect();
     if all_paras.iter().any(|p| p.style_id.as_deref() == Some(CAPTION_ID)) && written.insert("Caption".to_string()) {
         let look = lk.id(CAPTION_ID).cloned().unwrap_or(Look { size_pt: 10.0, italic: true, align: 1, ..body.clone() });
@@ -230,9 +232,14 @@ pub(super) fn styles_xml(m: &Doc) -> String {
     sb
 }
 
+/// The kinds of `Run::u_style` in Word's names.
 pub(super) fn run_xml(r: &Run) -> String {
     if let Some(m) = r.math.as_ref().filter(|m| m.text == r.text) {
         return m.xml.clone();
+    }
+    // The field of an OpenDocument file has other XML.
+    if let Some(f) = r.field.as_ref().filter(|f| f.text == r.text && f.xml.starts_with("<w:")) {
+        return f.xml.clone();
     }
     let mut pr = String::new();
     // A character style gives its format, so the text says only where it differs.
@@ -417,7 +424,7 @@ pub(super) fn end_xml(m: &Doc, p: &Para, now: &controls::Now) -> String {
 }
 
 /// The runs of a paragraph, with its links, content controls, notes and recorded changes.
-fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
+fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, pics: &Pics, sb: &mut String) {
     let mut open_link: Option<String> = None;
     let mut inline = controls::Open::default();
     // A header has no relationships for links, so its links are plain text.
@@ -441,7 +448,7 @@ fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
             }
             sb.push_str(&a.before);
         }
-        run_into(m, r, now, around.and_then(|a| a.instead.as_deref()), &link_of, &mut open_link, &mut inline, sb);
+        run_into(m, r, now, pics, around.and_then(|a| a.instead.as_deref()), &link_of, &mut open_link, &mut inline, sb);
         if let Some(a) = around.filter(|a| !a.after.is_empty()) {
             let next = runs[k + 1..].iter().find(|r| !r.text.is_empty());
             if open_link.is_some() && next.and_then(link_of) != open_link {
@@ -459,17 +466,17 @@ fn runs_into(m: &Doc, runs: &[Run], now: &controls::Now, sb: &mut String) {
 
 /// One run, with the start and the end of the link and the content controls where they change.
 #[allow(clippy::too_many_arguments)]
-fn run_into(m: &Doc, r: &Run, now: &controls::Now, instead: Option<&str>, link_of: &dyn Fn(&Run) -> Option<String>, link: &mut Option<String>, inline: &mut controls::Open, sb: &mut String) {
+fn run_into(m: &Doc, r: &Run, now: &controls::Now, pics: &Pics, instead: Option<&str>, link_of: &dyn Fn(&Run) -> Option<String>, link: &mut Option<String>, inline: &mut controls::Open, sb: &mut String) {
     let mut open_link = link.take();
     {
-        if let Some(o) = r.object.as_ref().filter(|_| r.text.contains(object::MARK)) {
+        if r.is_object() && r.text.contains(object::MARK) {
             if open_link.take().is_some() {
                 sb.push_str("</w:hyperlink>");
             }
             if inline.changes(&r.control) {
                 inline.go(&r.control, now, sb);
             }
-            let xml = format!("<w:r>{}</w:r>", now.keeper.xml(o, ""));
+            let xml = format!("<w:r>{}</w:r>", pics.object(m, r, now));
             let attrs = |by| change_attrs(m, by, now);
             sb.push_str(&match r.rev {
                 1 => format!("<w:ins {}>{xml}</w:ins>", attrs(r.by.as_deref())),
@@ -557,7 +564,8 @@ pub(super) fn cell_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, p
         let (id, n) = pics.add(im);
         sb.push_str(&mark_run(im, page.text_width() * EMU_PER_PT, 5000 + n).replace(&format!("rIdImg{}\"", 5000 + n), &format!("{id}\"")));
     }
-    runs_into(m, &p.runs, now, &mut sb);
+    sb.extend(floats_of(p).map(|f| format!("<w:r>{}</w:r>", pics.float(m, f, now))));
+    runs_into(m, &p.runs, now, pics, &mut sb);
     sb.push_str("</w:p>");
     sb
 }
@@ -750,7 +758,23 @@ pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, 
     };
     let pad = round(t.cell_pad * 20.0);
     let pad_v = round(t.cell_pad * 10.0);
-    let mut sb = format!("<w:tblW w:w=\"{total}\" w:type=\"dxa\"/>");
+    let float = place.filter(|p| !p.more.contains("<w:tblpPr")).and_then(|p| p.float).map_or(String::new(), |f| {
+        let tw = |v: f32| round(v * 20.0);
+        let anchor = |s: u8| ["page", "margin", "text"][usize::from(s.min(2))];
+        format!(
+            "<w:tblpPr w:leftFromText=\"{}\" w:rightFromText=\"{}\" w:topFromText=\"{}\" w:bottomFromText=\"{}\" w:vertAnchor=\"{}\" w:horzAnchor=\"{}\"{}{}/>",
+            tw(f.room[0]),
+            tw(f.room[2]),
+            tw(f.room[1]),
+            tw(f.room[3]),
+            anchor(f.y.from),
+            anchor(f.x.from),
+            spot_xml(&f.x, "tblpX", "tblpXSpec", ["left", "center", "right"]),
+            spot_xml(&f.y, "tblpY", "tblpYSpec", ["top", "center", "bottom"])
+        )
+    });
+    let rtl = place.is_some_and(|p| p.rtl && !p.more.contains("<w:bidiVisual"));
+    let mut sb = format!("{float}{}<w:tblW w:w=\"{total}\" w:type=\"dxa\"/>", if rtl { "<w:bidiVisual/>" } else { "" });
     if let Some(p) = place {
         match p.align {
             1 => sb.push_str("<w:jc w:val=\"center\"/>"),
@@ -1116,14 +1140,36 @@ pub(crate) fn bullet_mark(t: &str) -> String {
     }
 }
 
+/// The paragraphs in the cells of a table, also those of the tables in it and of the shapes in the text.
+fn cell_stories(p: &Para) -> Vec<&Para> {
+    fn go<'a>(p: &'a Para, out: &mut Vec<&'a Para>, depth: usize) {
+        if depth > 12 {
+            return;
+        }
+        let cells = p.table.iter().flat_map(|t| &t.rich).flat_map(|(_, ps)| ps);
+        let arts = p.runs.iter().filter_map(|r| r.art.as_ref()).map(|o| &o.art).chain(floats_of(p).map(|f| &f.art));
+        let shapes = arts.filter_map(|a| if let Art::Shapes(d) = a { Some(d) } else { None }).flat_map(|d| &d.parts).flat_map(|p| &p.text);
+        for q in cells.chain(shapes) {
+            out.push(q);
+            go(q, out, depth + 1);
+        }
+    }
+    let mut out = Vec::new();
+    go(p, &mut out, 0);
+    out
+}
+
+/// The objects of a paragraph that stand on the page.
+fn floats_of(p: &Para) -> impl Iterator<Item = &Float> {
+    p.geo.iter().flat_map(|g| &g.floats)
+}
+
 /// The pictures inside a paragraph that are no picture paragraph of the body: in cells and in the text of headers.
 fn inner_images<'a>(p: &'a Para, all: bool, out: &mut Vec<&'a Image>) {
     if all {
         out.extend(p.image.iter().chain(&p.mark));
-        if let Some(g) = &p.geo {
-            out.extend(g.pics.iter().map(|i| &i.pic).chain(g.floats.iter().map(|f| &f.pic)));
-        }
     }
+    out.extend(p.runs.iter().filter_map(|r| r.art.as_ref()?.art.picture()).chain(floats_of(p).filter_map(|f| f.art.picture())));
     if let Some(t) = &p.table {
         t.rich.iter().flat_map(|(_, ps)| ps).for_each(|p| inner_images(p, true, out));
     }
@@ -1168,10 +1214,10 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let multi_sec = n_sec > 1;
     let art_used = |a: &HfArt| !multi_sec && (a.pic.is_some() || !a.rule.is_empty());
     // The complete header or footer of a section, where its text is still that of the file.
-    let body = |footer: bool, kind: u8, section: usize, text: &str| match hf::saved_of(m, footer, i32::from(kind), section) {
+    let body = |footer: bool, kind: u8, section: usize, text: &str| match hf::body_of(m, footer, i32::from(kind), section) {
         Some(b) if b.text == text => Some(b),
         _ if section > 0 && m.sections.get(section - 1).is_some_and(|s| s.heads.is_some()) => None,
-        _ => crate::doc::geo::hf_saved(&m.hf_bodies, footer, kind, section, text),
+        _ => crate::doc::geo::hf_body(&m.hf_bodies, footer, kind, section, text),
     };
     let own_heads = |i: usize| i.checked_sub(1).and_then(|k| m.sections.get(k)).and_then(|s| s.heads.as_deref());
     let filled = |footer: bool, i: usize| {
@@ -1536,7 +1582,8 @@ pub fn write(m: &Doc) -> Vec<u8> {
             image_no += 1;
             sb.push_str(&mark_run(im, page_at(sec_idx).text_width() * EMU_PER_PT, image_no));
         }
-        runs_into(m, &p.runs, &now, &mut sb);
+        sb.extend(floats_of(p).map(|f| format!("<w:r>{}</w:r>", cell_pics.float(m, f, &now))));
+        runs_into(m, &p.runs, &now, &cell_pics, &mut sb);
         sb.push_str(&marker_post);
         sb.push_str("</w:p>");
         if p.section_break {

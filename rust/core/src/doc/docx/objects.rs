@@ -22,6 +22,7 @@ fn namespace(prefix: &str) -> Option<&'static str> {
         ("c", "http://schemas.openxmlformats.org/drawingml/2006/chart"),
         ("dgm", "http://schemas.openxmlformats.org/drawingml/2006/diagram"),
         ("a14", "http://schemas.microsoft.com/office/drawing/2010/main"),
+        ("mc", "http://schemas.openxmlformats.org/markup-compatibility/2006"),
     ];
     let known = read::DOCX_NS.iter().find(|(u, p)| *p == prefix && u.starts_with("http://schemas.") || *p == prefix && u.starts_with("urn:"));
     known.map(|(u, _)| *u).or_else(|| MORE.iter().find(|(p, _)| *p == prefix).map(|(_, u)| *u))
@@ -141,9 +142,15 @@ pub(super) struct Art<'a> {
     pub(super) kind: ObjectKind,
     pub(super) floating: bool,
     pub(super) size: Option<(f32, f32)>,
+    /// A chart of the newer kind with the picture that stands for it, which is `node`: both go back into the file.
+    pub(super) both: Option<Node>,
 }
 
 impl<'a> Art<'a> {
+    pub(super) fn with(self, both: Option<Node>) -> Art<'a> {
+        Art { both, ..self }
+    }
+
     pub(super) fn of(node: &'a Node, rev: i32) -> Art<'a> {
         if let Some(d) = node.children.iter().find(|c| matches!(c.name.as_str(), "wp:inline" | "wp:anchor")) {
             let uri = d.all_local("graphicData").first().and_then(|g| g.attr("uri")).unwrap_or("");
@@ -157,7 +164,7 @@ impl<'a> Art<'a> {
                 ObjectKind::Shape
             };
             let emu = |a: &str| d.child("wp:extent").and_then(|e| f32_of(e.attr(a))).map(|v| (v / EMU).clamp(0.0, 4000.0));
-            return Art { node, rev, kind, floating: d.name == "wp:anchor", size: emu("cx").zip(emu("cy")) };
+            return Art { node, rev, kind, floating: d.name == "wp:anchor", size: emu("cx").zip(emu("cy")), both: None };
         }
         let shape = node.children.iter().find(|c| c.name.starts_with("v:") && c.name != "v:shapetype");
         let style = shape.and_then(|s| s.attr("style")).unwrap_or("");
@@ -175,7 +182,7 @@ impl<'a> Art<'a> {
             tw("w:dxaOrig").zip(tw("w:dyaOrig"))
         });
         let apart = node.name != "w:object" && style.split(';').any(|p| p.split_once(':').is_some_and(|(k, v)| k.trim() == "position" && v.trim() == "absolute"));
-        Art { node, rev, kind, floating: apart, size: size.map(|(w, h)| (w.clamp(0.0, 4000.0), h.clamp(0.0, 4000.0))) }
+        Art { node, rev, kind, floating: apart, size: size.map(|(w, h)| (w.clamp(0.0, 4000.0), h.clamp(0.0, 4000.0))), both: None }
     }
 
     /// It is a character of the text here. A shape that floats, a picture and a text box are not.
@@ -268,6 +275,10 @@ pub(super) fn arts(p: &Node) -> Vec<Art<'_>> {
                 "w:drawing" | "w:pict" | "w:object" => out.push(Art::of(c, rev)),
                 "mc:Fallback" | "w:pPr" | "w:rPr" | "w:txbxContent" => {}
                 _ if depth > 100 => {}
+                "mc:AlternateContent" => match both_branches(c) {
+                    Some(both) => out.extend(c.children[0].children.iter().filter(|n| matches!(n.name.as_str(), "w:drawing" | "w:pict" | "w:object")).map(|n| Art::of(n, rev).with(Some(both.clone())))),
+                    None => go(c, rev, out, depth + 1),
+                },
                 "w:ins" | "w:moveTo" => go(c, 1, out, depth + 1),
                 "w:del" | "w:moveFrom" => go(c, 2, out, depth + 1),
                 _ => go(c, rev, out, depth + 1),
@@ -300,10 +311,19 @@ impl Source<'_> {
                 if depth > 200 || GONE.contains(&n.name.as_str()) {
                     return Vec::new();
                 }
-                if matches!(n.name.as_str(), "mc:AlternateContent" | "mc:Choice") {
+                let newer = n.name == "mc:AlternateContent" && n.child("mc:Choice").is_some_and(|c| c.attr("Requires").is_some_and(|r| r.starts_with("cx")));
+                if matches!(n.name.as_str(), "mc:AlternateContent" | "mc:Choice") && !newer {
                     return n.children.iter().flat_map(|c| self.clean(c, depth + 1)).collect();
                 }
                 let mut new = Node { name: n.name.clone(), ..Default::default() };
+                if newer {
+                    for c in &n.children {
+                        let inside: Vec<Node> = c.children.iter().flat_map(|c| self.clean(c, depth + 1)).collect();
+                        new.children.push(Node { name: c.name.clone(), attrs: c.attrs.iter().filter(|a| a.0 == "Requires").cloned().collect(), children: inside, ..Default::default() });
+                        self.spaces.extend(c.attrs.iter().filter_map(|(k, v)| Some((k.strip_prefix("xmlns:")?.to_string(), v.clone()))));
+                    }
+                    return vec![new];
+                }
                 for (k, v) in &n.attrs {
                     if let Some(p) = k.strip_prefix("xmlns:") {
                         self.spaces.entry(p.to_string()).or_insert_with(|| v.clone());
@@ -339,6 +359,11 @@ impl Source<'_> {
                     };
                     new.attrs.push((k.clone(), v));
                 }
+                if n.order.is_empty() {
+                    // A part that this program made.
+                    new.text = n.text.clone();
+                    new.children = n.children.iter().flat_map(|c| self.clean(c, depth + 1)).collect();
+                }
                 for item in &n.order {
                     match item {
                         xml::Item::Text(t) => {
@@ -371,7 +396,7 @@ impl Source<'_> {
             }
         }
         let mut out = Out { src: self, lists_of: lists, own_picture, links: Vec::new(), ids: Vec::new(), lists: Vec::new(), spaces: HashMap::new(), broken: false };
-        let mut node = out.clean(art.node, 0).into_iter().next()?;
+        let mut node = out.clean(art.both.as_ref().unwrap_or(art.node), 0).into_iter().next()?;
         if out.broken || node.children.is_empty() {
             return None;
         }
@@ -398,6 +423,9 @@ impl Source<'_> {
                         out.push(p.to_string());
                     }
                 }
+            }
+            if let Some(r) = n.attr("Requires").filter(|_| n.name == "mc:Choice") {
+                out.push(r.to_string());
             }
             n.children.iter().for_each(|c| prefixes(c, out));
         }
@@ -439,6 +467,8 @@ pub(super) struct Keeper {
     /// How many paragraphs show each object as the file had it.
     intact: HashMap<usize, usize>,
     done: RefCell<HashMap<usize, usize>>,
+    /// The objects that a save made itself, which stay as long as their addresses are in use.
+    pub(super) made: RefCell<Vec<Arc<Object>>>,
     /// The bookmarks without text that are written.
     names: RefCell<std::collections::HashSet<String>>,
 }
@@ -544,6 +574,8 @@ impl Keeper {
         let (dir, file) = p.path.rsplit_once('/').unwrap_or(("word", &p.path));
         let (stem, end) = file.rsplit_once('.').unwrap_or((file, "bin"));
         // The pictures of the app are media/image1.png and so on, and a header can have parts with the names of others.
+        // The writer of presentations makes the objects of other formats.
+        let dir = &dir.replacen("ppt/", "word/", 1);
         let start = if dir == "word/media" { "kept_" } else { "" };
         let more = if self.part.is_empty() { String::new() } else { format!("_{}", self.part) };
         let mut at = format!("{dir}/{start}{stem}{more}.{end}");
@@ -617,7 +649,7 @@ pub(super) const KEPT: &str = "rIdKept";
 pub(super) fn lists_in(ps: &[Para]) -> Vec<Arc<ListShape>> {
     let mut out: Vec<Arc<ListShape>> = Vec::new();
     each_para(ps, &mut |p| {
-        for o in p.runs.iter().filter_map(|r| r.object.as_ref()).chain(p.objects.iter().map(|h| &h.object)) {
+        for o in p.runs.iter().filter_map(|r| r.object.as_ref()).chain(p.objects.iter().map(|h| &h.object)).chain(p.floats().iter().filter_map(|f| f.kept.as_ref())) {
             for s in &o.lists {
                 if !out.iter().any(|q| Arc::ptr_eq(q, s)) {
                     out.push(s.clone());

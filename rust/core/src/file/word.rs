@@ -23,7 +23,7 @@ pub fn read(bytes: &[u8], format: &str) -> Result<Doc, Problem> {
     let e = |e: crate::doc::DocError| Problem::core(e.0);
     match office_more::read_doc_kind(format) {
         // Tracked changes stay marked, so that the person decides about them.
-        0 => docx::read(bytes, false, true).map_err(e),
+        0 => docx::read_whole(bytes, false, true).map_err(e),
         1 => odt::read_kept(&odf_package(bytes)?).map_err(e),
         2 => rtf::read(bytes).map_err(e),
         3 => legacy::read_doc(bytes).map_err(Problem::core),
@@ -51,6 +51,13 @@ pub fn write(doc: &Doc, format: &str, form: i32, name: &str) -> Result<Vec<u8>, 
     let doc = if matches!(plan.action, 0 | 1 | 4 | 5) {
         shown = doc.without_hidden();
         shown.as_ref()
+    } else {
+        doc
+    };
+    let flat;
+    let doc = if matches!(plan.action, 0 | 1 | 3 | 4 | 5) {
+        flat = doc.without_objects(plan.action == 3);
+        flat.as_ref()
     } else {
         doc
     };

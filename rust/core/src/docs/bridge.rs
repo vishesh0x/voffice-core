@@ -85,6 +85,7 @@ fn run_in(r: &d::Run) -> Run {
 
 fn run_out(r: &Run) -> d::Run {
     d::Run {
+        object: None,
         text: r.text.clone(),
         b: r.bold,
         i: r.italic,
@@ -108,7 +109,7 @@ fn run_out(r: &Run) -> d::Run {
         by: None,
         math: None,
         field: None,
-        object: None,
+        art: None,
         code: None,
         marks: None,
         off: 0,
@@ -129,7 +130,7 @@ fn para_in(p: &d::Para) -> Paragraph {
     };
     Paragraph {
         style,
-        runs: p.runs.iter().filter(|r| r.object.is_none()).map(run_in).collect(),
+        runs: p.runs.iter().filter(|r| !r.is_object()).map(run_in).collect(),
         align: p.align.clamp(0, 3) as u8,
         level: p.level.clamp(0, 8) as u8,
         before: p.before,

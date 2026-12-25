@@ -26,6 +26,7 @@ use std::io::{Cursor, Read, Write};
 
 mod place;
 mod place_xml;
+mod shapes;
 use place_xml::{cell_props, clip_of, para_props, settings_xml, with_kern, Margins, Used};
 use place::{Cells, Counting, List, ListItem, LEVELS};
 
@@ -883,6 +884,7 @@ struct F {
 impl F {
     fn run(&self, t: String) -> Run {
         Run {
+            object: None,
             text: t,
             b: self.b,
             i: self.i,
@@ -898,7 +900,7 @@ impl F {
             by: None,
             math: None,
         field: None,
-            object: None,
+            art: None,
             code: None,
             marks: None,
         control: None,
@@ -1041,7 +1043,6 @@ struct Reader<'a> {
     item: ListItem,
     /// A header or footer is read: pictures stay in their line, and page fields are {PAGE} and {PAGES}.
     in_header: bool,
-    pics: Vec<super::geo::Inline>,
     floats: Vec<super::geo::Float>,
     /// The header has a text box with text, which only the plain text shows.
     boxed: bool,
@@ -1424,7 +1425,6 @@ impl<'a> Reader<'a> {
             counting: Counting::default(),
             item: ListItem::default(),
             in_header: false,
-            pics: Vec::new(),
             floats: Vec::new(),
             boxed: false,
             looks: OdtLooks::new(roots, relative_tabs),
@@ -1826,10 +1826,10 @@ impl<'a> Reader<'a> {
             let mut p = make_text_para(self, runs);
             p.stand_in = waits || (text_blank && !imgs.is_empty());
             p.mark = mark;
-            let (pics, floats) = (std::mem::take(&mut self.pics), std::mem::take(&mut self.floats));
-            if !pics.is_empty() || !floats.is_empty() {
+            let floats = std::mem::take(&mut self.floats);
+            if !floats.is_empty() {
                 let mut g = p.geo.as_deref().cloned().unwrap_or_default();
-                (g.pics, g.floats) = (pics, floats);
+                g.floats = floats;
                 p.geo = g.packed();
             }
             let sn = last.node.attr("text:style-name").unwrap_or("");
@@ -2300,7 +2300,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         }
         hf.page_now = Some(m.and_then(|m| m.attr("style:name")).and_then(|n| hf.looks.masters.get(n)).unwrap_or(&hf.looks.page).clone());
         if let Some(paras) = hf.header_paras(h) {
-            bodies.push(super::geo::HfBody { footer, kind, section, text: text.to_string(), paras, boxes: false });
+            bodies.push(super::geo::HfBody { footer, kind, section, text: text.to_string(), paras });
         }
     }
     // The looks of the styles that only the headers use. The two parts can use one name for two styles.
@@ -2362,6 +2362,9 @@ struct Writer {
     g_index: HashMap<String, usize>,
     c_index: HashMap<String, usize>,
     pictures: Vec<(String, Vec<u8>)>,
+    /// How many drawings are written, and the styles of their shapes.
+    drawings: usize,
+    drawn_styles: String,
     tables: Vec<(usize, Vec<f32>)>, // column count and fractions, for the automatic table styles
     table_masters: Vec<String>,
     /// The width of the text at each table.
@@ -2644,7 +2647,14 @@ impl Writer {
     fn runs_xml(&mut self, doc: &Doc, runs: &[Run]) -> String {
         let mut sb = String::new();
         let mut after_space = true;
-        for r in runs.iter().filter(|r| r.object.is_none()) {
+        for r in runs {
+            if let Some(i) = &r.art {
+                sb.push_str(&self.inline_xml(doc, i));
+                continue;
+            }
+            if r.object.is_some() {
+                continue;
+            }
             for (piece, note) in endnotes::split_all(&r.text, doc.footnotes.len(), doc.endnotes.len()) {
                 if let NoteRef::End(e) = note {
                     // an endnote mark: the endnote itself, numbered i, ii, iii as Writer numbers endnotes
@@ -2747,6 +2757,7 @@ impl Writer {
         for (props, name) in &w.r_styles {
             auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"table-row\">{props}</style:style>"));
         }
+        auto.push_str(&w.drawn_styles);
         // Each table spans the text width; its columns keep the widths they had in the file.
         for (i, (_, fractions)) in w.tables.iter().enumerate() {
             let tn = format!("{}Table{}", w.prefix, i + 1);
@@ -3065,7 +3076,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             let bookmarks: String = (pi..=ge).map(|k| w.bookmarks_xml(&m, k)).collect();
             let group: Vec<&Para> = m.paras[pi..=ge].iter().collect();
             let last = p.section_break || m.paras.get(ge + 1).is_none_or(|q| q.is_block());
-            let runs = w.mark_xml(&p) + &w.changed_xml(&m, &group, last);
+            let runs = w.mark_xml(&m, &p) + &w.changed_xml(&m, &group, last);
+            let runs = w.with_floats(&m, &p, runs);
             let outline = if level > 0 { format!(" text:outline-level=\"{level}\"") } else { String::new() };
             let x = format!("<{tag} text:style-name=\"{style_name}\"{outline}>{bookmarks}{anns}{runs}{ann_ends}</{tag}>");
             w.body.push_str(&x);
@@ -3565,6 +3577,14 @@ fn zip_odf(mime: &str, content_xml: &str, styles_xml: Option<&str>, settings_xml
     }
     for (path, _) in pictures {
         let ext = path.rsplit('.').next().unwrap_or("");
+        if ext == "xml" {
+            // An embedded chart: its folder has an entry too.
+            if let Some(dir) = path.strip_suffix("content.xml") {
+                manifest.push_str(&format!("<manifest:file-entry manifest:full-path=\"{dir}\" manifest:media-type=\"application/vnd.oasis.opendocument.chart\"/>"));
+            }
+            manifest.push_str(&format!("<manifest:file-entry manifest:full-path=\"{path}\" manifest:media-type=\"text/xml\"/>"));
+            continue;
+        }
         manifest.push_str(&format!("<manifest:file-entry manifest:full-path=\"{path}\" manifest:media-type=\"image/{ext}\"/>"));
     }
     for i in 0..fonts.len() {
