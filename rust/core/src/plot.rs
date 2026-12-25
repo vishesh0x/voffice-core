@@ -183,6 +183,8 @@ pub struct Axis {
     pub no_text: bool,
     pub grid: Option<Ink<Stroke>>,
     pub line: Ink<Stroke>,
+    /// Small lines at the marks: 0 none, 1 out of the plot, 2 into it, 3 both.
+    pub ticks: u8,
     pub letters: Letters,
     pub format: String,
     pub title: Option<Words>,
@@ -383,8 +385,14 @@ impl Reader<'_> {
             reversed: sc.and_then(|s| val(s, "orientation")) == Some("maxMin"),
             hidden: flag(a, "delete"),
             no_text: val(a, "tickLblPos") == Some("none"),
-            grid: kid(a, "majorGridlines").map(|g| self.stroke(kid(g, "spPr"))),
-            line: self.stroke(kid(a, "spPr")),
+            grid: kid(a, "majorGridlines").map(|g| usual_rule(self.stroke(kid(g, "spPr")))),
+            line: usual_rule(self.stroke(kid(a, "spPr"))),
+            ticks: match val(a, "majorTickMark") {
+                Some("none") => 0,
+                Some("in") => 2,
+                Some("cross") => 3,
+                _ => 1,
+            },
             letters: self.letters(kid(a, "txPr")),
             format: kid(a, "numFmt").filter(|f| !matches!(f.attr_local("sourceLinked"), Some("1" | "true"))).and_then(|f| f.attr_local("formatCode")).unwrap_or("").into(),
             title: kid(a, "title").and_then(|t| self.title(t)),
@@ -400,6 +408,16 @@ impl Reader<'_> {
             None => cells(tx).values.into_iter().flatten().collect::<Vec<_>>().join(" "),
         };
         Some(Words { text, letters: self.letters(rich.or_else(|| kid(t, "txPr"))), at: layout(t).map(|(p, _)| (p[0], p[1])) })
+    }
+}
+
+/// Office draws the lines of a chart gray when the file says nothing about them.
+fn usual_rule(s: Ink<Stroke>) -> Ink<Stroke> {
+    const GRAY: u32 = 0xFF86_8686;
+    match s {
+        Ink::Usual => Ink::Own(Stroke { color: GRAY, width: 0.75, dash: Vec::new() }),
+        Ink::Own(s) if s.color == 0 => Ink::Own(Stroke { color: GRAY, ..s }),
+        s => s,
     }
 }
 
