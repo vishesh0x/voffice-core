@@ -883,7 +883,7 @@ fn insert_in_part(e: &mut Entries, part: &str, marks: &[&str], close: &str, add:
 
 /// The parts of a workbook that no sheet holds and that can go back unchanged: external links and data connections, with
 /// the references of the workbook to them. Excel Tables, pivot tables and comment threads are in the model of their
-/// sheet (see [`crate::sheet_parts`]). What cannot go back safely (SmartArt, slicers, embedded objects, the data model)
+/// sheet (see [`crate::sheet_parts`]). What cannot go back safely (slicers and timelines)
 /// stays out and is reported as a loss.
 fn keep_xlsx_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'static str>) {
     if !has(saved, "[Content_Types].xml") || !has(saved, "xl/workbook.xml") {
@@ -956,6 +956,78 @@ fn keep_xlsx_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'sta
             kept.push("external_links");
         }
     }
+}
+
+/// The data model of Power Pivot: its part, and the list of its tables in the workbook. The tables of the sheets, the
+/// connections and the names that it uses are in the file without this.
+fn keep_xlsx_model(original: &Entries, saved: &mut Entries) {
+    const URI: &str = "{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}";
+    let (wb, wb_rels) = ("xl/workbook.xml", "xl/_rels/workbook.xml.rels");
+    let list = get(original, wb_rels).map(|b| rel_entries(b)).unwrap_or_default();
+    let Some(r) = list.iter().find(|r| r.kind.ends_with("/powerPivotData")) else { return };
+    let ext = get(original, wb).and_then(|b| xml::parse_lenient(b).ok()).and_then(|w| {
+        let mut n = (*w.all_local("ext").iter().find(|e| e.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(URI)))?).clone();
+        let model = n.children.iter().find(|c| c.name.ends_with(":dataModel"))?.name.clone();
+        let prefix = model.split(':').next()?;
+        n.set_attr(&format!("xmlns:{prefix}"), Some("http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"));
+        let mut t = String::new();
+        n.to_xml(&mut t);
+        Some(t)
+    });
+    let (Some(ext), Some(part)) = (ext, resolve("xl", &r.target)) else { return };
+    if has(saved, &part) || !has(saved, "xl/connections.xml") {
+        return;
+    }
+    // One list of extensions can be there already.
+    let done = match get(saved, wb).map(|b| text(b).into_owned()) {
+        Some(t) if t.contains("</extLst>") => {
+            set(saved, wb, insert_before_close(&t, "</extLst>", &ext).into_bytes());
+            true
+        }
+        Some(_) => insert_in_part(saved, wb, &[], "</workbook>", &format!("<extLst>{ext}</extLst>")),
+        None => false,
+    };
+    if done && copy_part(original, saved, &part, "application/vnd.openxmlformats-officedocument.model+data") {
+        add_rel(saved, wb_rels, &r.kind, part.strip_prefix("xl/").unwrap_or(&part));
+    }
+}
+
+/// What the workbook says about its names besides their formulas: a hidden one, a comment, a name of a macro.
+fn keep_name_marks(original: &Entries, saved: &mut Entries) {
+    const MARKS: &[&str] = &["comment", "customMenu", "description", "help", "statusBar", "hidden", "function", "vbProcedure", "xlm", "functionGroupId", "shortcutKey", "publishToServer", "workbookParameter"];
+    let Some(old) = get(original, "xl/workbook.xml").and_then(|b| xml::parse_lenient(b).ok()) else { return };
+    let (was, now) = (sheet_names(original), sheet_names(saved));
+    // A name belongs to the workbook or to a sheet, which can have another place now.
+    let key = |sheets: &[String], n: &Node| -> Option<(String, Option<String>)> {
+        let sheet = match n.attr_local("localSheetId") {
+            Some(i) => Some(sheets.get(i.parse::<usize>().ok()?)?.to_lowercase()),
+            None => None,
+        };
+        Some((n.attr("name")?.to_lowercase(), sheet))
+    };
+    let marks: BTreeMap<(String, Option<String>), String> = old
+        .all_local("definedName")
+        .into_iter()
+        .filter_map(|n| {
+            let m: String = MARKS.iter().filter_map(|k| Some((k, n.attr(k)?))).filter(|m| !matches!(m.1, "" | "0" | "false")).map(|(k, v)| format!(" {k}=\"{}\"", xml::esc(v))).collect();
+            (!m.is_empty()).then_some((key(&was, n)?, m))
+        })
+        .collect();
+    if marks.is_empty() {
+        return;
+    }
+    let Some(t) = get(saved, "xl/workbook.xml").map(|b| text(b).into_owned()) else { return };
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t.as_str();
+    while let Some(i) = rest.find("<definedName ") {
+        let Some(end) = rest[i..].find('>').map(|e| i + e) else { break };
+        let mark = xml::parse(format!("{}/>", &rest[i..end]).as_bytes()).ok().filter(|n| MARKS.iter().all(|k| n.attr(k).is_none())).and_then(|n| marks.get(&key(&now, &n)?));
+        out += &rest[..end];
+        out += mark.map_or("", String::as_str);
+        rest = &rest[end..];
+    }
+    out += rest;
+    set(saved, "xl/workbook.xml", out.into_bytes());
 }
 
 /// The glossary (building blocks) of a document: word/glossary/* with the reference from the document part.
@@ -1180,6 +1252,8 @@ pub fn keep(kind: PkgKind, name: &str, original: &Entries, saved: &mut Entries) 
             if kind == PkgKind::Xlsx {
                 keep_xlsx_print_setup(original, saved, &mut kept);
                 keep_xlsx_parts(original, saved, &mut kept);
+                keep_xlsx_model(original, saved);
+                keep_name_marks(original, saved);
             } else {
                 keep_docx_parts(original, saved, &mut kept);
             }
@@ -1349,6 +1423,37 @@ mod tests {
         );
         // The saved package still opens as a workbook.
         assert!(crate::xlsx::read(&r.bytes).is_ok());
+    }
+
+    #[test]
+    fn the_data_model_and_the_marks_of_names_are_kept() {
+        let rel = REL_NS;
+        let book = |extra: &str, sheets: &str| format!("<workbook xmlns=\"m\" xmlns:r=\"{rel}\"><sheets>{sheets}</sheets>{extra}</workbook>");
+        let types = "<Types><Default Extension=\"data\" ContentType=\"application/vnd.openxmlformats-officedocument.model+data\"/></Types>";
+        let orig = zip(&[
+            ("[Content_Types].xml", types),
+            ("xl/workbook.xml", &book("<definedNames><definedName name=\"_xlcn.T\" hidden=\"1\">T[]</definedName><definedName name=\"Rate\" localSheetId=\"1\" comment=\"The tax &amp; more\">1</definedName></definedNames><extLst><ext uri=\"{0}\"/><ext uri=\"{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}\" xmlns:x15=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\"><x15:dataModel><x15:modelTables><x15:modelTable id=\"T\" name=\"T\" connection=\"C\"/></x15:modelTables></x15:dataModel></ext></extLst>", "<sheet name=\"A\"/><sheet name=\"B\"/>")),
+            ("xl/_rels/workbook.xml.rels", &format!("<Relationships><Relationship Id=\"rId6\" Type=\"{rel}/powerPivotData\" Target=\"model/item.data\"/></Relationships>")),
+            ("xl/model/item.data", "the model"),
+            ("xl/connections.xml", "<connections/>"),
+        ]);
+        // The sheet B is the first one now.
+        let saved = zip(&[
+            ("[Content_Types].xml", "<Types></Types>"),
+            ("xl/workbook.xml", &book("<definedNames><definedName name=\"_xlcn.T\">T[]</definedName><definedName name=\"Rate\" localSheetId=\"0\">1</definedName><definedName name=\"Rate\">2</definedName></definedNames>", "<sheet name=\"B\"/><sheet name=\"A\"/>")),
+            ("xl/_rels/workbook.xml.rels", "<Relationships></Relationships>"),
+        ]);
+        let r = report("a.xlsx", &orig, saved);
+        assert!(r.losses.is_empty(), "{:?}", r.losses);
+        let out = zip_read(&r.bytes).unwrap_or_default();
+        let part = |n: &str| text(get(&out, n).map(|b| b.as_slice()).unwrap_or_default()).into_owned();
+        assert_eq!(part("xl/model/item.data"), "the model");
+        assert!(part("[Content_Types].xml").contains("model+data") && part("xl/_rels/workbook.xml.rels").contains("model/item.data"));
+        let wb = part("xl/workbook.xml");
+        for t in ["<definedName name=\"_xlcn.T\" hidden=\"1\">", "localSheetId=\"0\" comment=\"The tax &amp; more\">1<", "<definedName name=\"Rate\">2<", "<x15:modelTable id=\"T\""] {
+            assert!(wb.contains(t), "{t} in {wb}");
+        }
+        assert!(xml::parse(wb.as_bytes()).is_ok(), "{wb}");
     }
 
     #[test]
