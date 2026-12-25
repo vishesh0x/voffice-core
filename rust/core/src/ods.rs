@@ -18,8 +18,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
 const MAX_PART: u64 = 512 * 1024 * 1024; // guards against zip bombs
+/// A run of empty cells with a format is kept cell by cell up to this size. Cells with content are always kept.
 const MAX_COL_REPEAT: usize = 64;
 const MAX_ROW_REPEAT: usize = 500;
+/// The most cells with content that a file may have. Two attributes in a small file can ask for 17 billion cells.
+const MAX_FILLED: usize = 3_000_000;
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
 
 // ------------------------------------------------------------------ formulas
@@ -752,6 +755,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         None => content.all("table:table"),
     };
     let mut sheets: Vec<Sheet> = Vec::new();
+    let mut room = MAX_FILLED;
     for t in tables {
         let mut sh = Sheet::named(t.attr("table:name").unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
         // Sheet state: hidden/tab colour ride on the table style, protection on the table itself.
@@ -821,7 +825,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                 let crep = attr_count(cell, "table:number-columns-repeated");
                 if let Some(vn) = cell.attr("table:content-validation-name") {
                     if r < 1_048_576 && c < 16_384 {
-                        let (r2, c2) = ((r + rep.min(MAX_ROW_REPEAT) - 1) as u32, (c + crep.min(MAX_COL_REPEAT) - 1) as u32);
+                        let (r2, c2) = (r.saturating_add(rep - 1).min(1_048_575) as u32, c.saturating_add(crep - 1).min(16_383) as u32);
                         vspans.push((vn.to_string(), r as u32, r2, c as u32, c2));
                     }
                 }
@@ -862,15 +866,19 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                 // A styled empty run of more than a screen is a column- or row-wide format, which the engine cannot represent.
                 let keep = !text.is_empty() || (!fmt.is_plain() && crep <= MAX_COL_REPEAT && rep <= MAX_ROW_REPEAT);
                 if keep {
-                    for k in 0..crep.min(MAX_COL_REPEAT) {
-                        if c + k < 16_384 {
-                            cells.push((c + k, text.clone(), fmt, custom.clone(), saved.clone()));
-                        }
+                    let last = c.saturating_add(crep).min(16_384);
+                    if !text.is_empty() {
+                        // An equal run is never cut short: the rest of the data would be lost at the next save.
+                        let filled = last.saturating_sub(c).saturating_mul(rep.min(1_048_576usize.saturating_sub(r)));
+                        room = room.checked_sub(filled).ok_or("This workbook has too many filled cells for Voffice.")?;
+                    }
+                    for cc in c..last {
+                        cells.push((cc, text.clone(), fmt, custom.clone(), saved.clone()));
                     }
                 }
                 c = c.saturating_add(crep);
             }
-            for k in 0..rep.min(MAX_ROW_REPEAT) {
+            for k in 0..rep {
                 if r.saturating_add(k) >= 1_048_576 {
                     break;
                 }
