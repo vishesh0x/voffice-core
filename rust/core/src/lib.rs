@@ -83,6 +83,7 @@ mod funcs;
 mod locale_names;
 mod odf_numfmt;
 mod parser;
+pub mod sheet_whatif;
 mod xml;
 
 pub use book::Book;

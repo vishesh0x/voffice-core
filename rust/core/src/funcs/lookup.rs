@@ -105,6 +105,7 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
         "COLUMN" => |a, cx| row_col(a, cx, false),
         "ADDRESS" => |a, _| address(a),
         "OFFSET" => offset,
+        "MULTIPLE.OPERATIONS" => crate::sheet_whatif::operations,
         "INDIRECT" => indirect,
         "AREAS" => areas,
         "FORMULATEXT" => |a, cx| formula_info(a, cx, true),

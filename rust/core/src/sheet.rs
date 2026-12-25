@@ -398,6 +398,15 @@ impl Hasher for CellHasher {
     }
 }
 
+/// The calculated values of a sheet while they are put aside (see [`Sheet::cache_out`]).
+pub(crate) struct CacheOut {
+    memo: CellMap<Val>,
+    areas: (AreaMap, usize),
+    arrays: CellMap<Grid>,
+    spills: CellMap<(u32, u32)>,
+    warm: bool,
+}
+
 thread_local! {
     /// Formulas being evaluated on this thread, across all sheets (a chain through several sheets is one chain). Same as Kotlin.
     static DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -703,6 +712,9 @@ impl Sheet {
 
     /// A cell as a formula reads it: Blank when it is empty and no array covers it.
     pub(crate) fn cell_val(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
+        if let Some(v) = crate::sheet_whatif::other(self, r, c) {
+            return v;
+        }
         if !self.has(r, c) && !self.spills.borrow().contains_key(&(r, c)) && !self.saved_values.contains_key(&(r, c)) {
             return Val::Blank;
         }
@@ -850,6 +862,26 @@ impl Sheet {
     /// Runs `f`, and runs it once more with a much bigger stack when a formula was too deep for the caller's stack (see `stack`).
     pub fn deep<T: Send>(&mut self, f: impl Fn(&mut Sheet) -> T + Sync) -> T {
         crate::stack::deep_run(self, Sheet::forget, f)
+    }
+
+    /// Takes the calculated values away, for a calculation with other values in some cells. The arrays stay as they are.
+    pub(crate) fn cache_out(&self) -> CacheOut {
+        CacheOut {
+            memo: self.memo.take(),
+            areas: self.areas.take(),
+            arrays: self.arrays.borrow().clone(),
+            spills: self.spills.borrow().clone(),
+            warm: self.warm.replace(true),
+        }
+    }
+
+    /// Puts the calculated values back.
+    pub(crate) fn cache_in(&self, k: CacheOut) {
+        self.memo.replace(k.memo);
+        self.areas.replace(k.areas);
+        self.arrays.replace(k.arrays);
+        self.spills.replace(k.spills);
+        self.warm.set(k.warm);
     }
 
     pub(crate) fn forget(&self) {

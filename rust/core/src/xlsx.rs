@@ -241,6 +241,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             let mut masters: HashMap<String, (u32, u32, String)> = HashMap::new();
             // The array formulas whose cells can still come: first row and column, last row and column, and whether the size is fixed.
             let mut arrays: Vec<([u32; 4], bool)> = Vec::new();
+            let mut what_if: Vec<Node> = Vec::new();
             // Rows and cells may leave out their reference ("r"): then each follows the one before it.
             let rows = sheet_rows(&doc);
             for (r, row) in &rows {
@@ -262,6 +263,10 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     let v = c.child("v").map(|n| n.text.as_str()).unwrap_or("");
                     let fnode = c.child("f");
                     let mut f = fnode.map(|n| n.text.clone());
+                    if let Some(n) = fnode.filter(|n| n.attr("t") == Some("dataTable")) {
+                        what_if.push(n.clone());
+                        f = None;
+                    }
                     if let Some(n) = fnode.filter(|n| n.attr("t") == Some("shared")) {
                         if let Some(si) = n.attr("si") {
                             if !n.text.trim().is_empty() {
@@ -367,6 +372,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                 sh.usual_col = size("defaultColWidth", 255.0).or_else(|| size("baseColWidth", 255.0).filter(|w| *w != 8.0).map(|w| w + 5.0 / 7.0));
                 sh.usual_row = size("defaultRowHeight", 409.0).filter(|h| *h != 15.0);
             }
+            crate::sheet_whatif::read(&mut sh, &what_if);
             // Columns (<cols><col min max width hidden outlineLevel>) and a frozen pane.
             for col in doc.all("col") {
                 let (Some(a), Some(b)) = (col.attr("min").and_then(|v| v.parse::<u32>().ok()), col.attr("max").and_then(|v| v.parse::<u32>().ok())) else { continue };
@@ -1206,6 +1212,7 @@ fn worksheet_xml(
     let fmt_keys: std::collections::HashSet<(u32, u32)> = s.fmt_entries().iter().map(|e| (e.0, e.1)).collect();
     let mut used = s.used_cells();
     let covered = s.array_cells(Some(book));
+    let what_if = crate::sheet_whatif::tables(s);
     for (r, c) in covered.keys().filter(|k| k.1 < max_c.max(16_384)) {
         let cols = used.entry(*r).or_default();
         if let Err(at) = cols.binary_search(c) {
@@ -1259,6 +1266,8 @@ fn worksheet_xml(
                 sb += &valued(&format!("<c r=\"{reference}\"{sa}"), "", v);
             } else if t.is_empty() {
                 sb += &format!("<c r=\"{reference}\"{sa}/>");
+            } else if let Some(f) = what_if.get(&(r, c)) {
+                sb += &valued(&format!("<c r=\"{reference}\"{sa}"), f.as_deref().unwrap_or(""), &s.value_in(r, c, book));
             } else if t.starts_with('=') {
                 let whole = |size: (u32, u32)| format!("{reference}:{}", ref_name(r + size.0 - 1, c + size.1 - 1));
                 let (cm, f) = match s.stored(r, c, &t, Some(book)) {

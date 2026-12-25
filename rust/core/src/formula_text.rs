@@ -125,7 +125,6 @@ const OTHER_NAMES: &[(&str, &str)] = &[
     ("FLOOR", "FLOOR.MATH"),
     ("BINOM.DIST.RANGE", "BINOM.DIST.RANGE"),
     ("B", "BINOM.DIST.RANGE"),
-    ("MULTIPLE.OPERATIONS", "TABLE"),
 ];
 
 /// Names that OpenDocument has only with "COM.MICROSOFT." before them. CEILING and FLOOR are here because the ones without
@@ -185,7 +184,7 @@ fn excel_name(name: &str, old: bool) -> String {
     }
     if old {
         return match up.as_str() {
-            "CEILING" | "FLOOR" | "FORMULA" | "SKEWP" | "B" | "MULTIPLE.OPERATIONS" | "CHISQDIST" | "CHISQINV" => {
+            "CEILING" | "FLOOR" | "FORMULA" | "SKEWP" | "B" | "CHISQDIST" | "CHISQINV" => {
                 OTHER_NAMES.iter().find(|n| n.0 == up).map_or(up.clone(), |n| n.1.to_string())
             }
             "ZGZ" => "RRI".into(),
