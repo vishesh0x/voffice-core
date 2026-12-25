@@ -81,18 +81,41 @@ impl Axis {
     }
 }
 
-pub fn col_px(chars: f32) -> f64 {
-    (f64::from(chars.clamp(0.0, 255.0)) * 7.0 + 5.0).round()
+/// The width of a digit in the usual font of a sheet, in pixels: the unit of the column widths. The digits here are as wide as
+/// the drawn ones, and not rounded to pixels as on the screen in Excel, so a column holds the same text.
+pub fn digit_px(s: &Sheet) -> f64 {
+    let (name, size) = s.usual_font();
+    let part = match name.to_lowercase().as_str() {
+        "calibri" | "carlito" => 0.5068,
+        "cambria" | "caladea" => 0.5542,
+        "times new roman" | "liberation serif" | "times" | "garamond" => 0.5,
+        "verdana" | "dejavu sans" => 0.6357,
+        "tahoma" => 0.5459,
+        "segoe ui" | "aptos narrow" | "aptos" => 0.539,
+        "courier new" | "courier" | "liberation mono" | "consolas" => 0.6001,
+        "arial narrow" | "liberation sans narrow" => 0.456,
+        "georgia" => 0.6138,
+        _ => 0.5562,
+    };
+    f64::from(size) / 2.0 * 4.0 / 3.0 * part
 }
 
-pub fn px_col(px: f64) -> f32 {
-    ((px - 5.0) / 7.0).clamp(0.0, 255.0) as f32
+/// The width in pixels of a column of so many characters. The number of a file has the space around the text in it.
+pub fn col_px(s: &Sheet, chars: f32) -> f64 {
+    f64::from(chars.clamp(0.0, 255.0)) * digit_px(s)
 }
+
+pub fn px_col(s: &Sheet, px: f64) -> f32 {
+    (px / digit_px(s)).clamp(0.0, 255.0) as f32
+}
+
+/// The width of a column when the file gives none: 8.43 characters and the space around them.
+pub const USUAL_COL: f32 = 9.140_625;
 
 /// Measures a text in the look of a cell, in pixels: (text, format, width to wrap at or None) gives (width, height).
 pub type Measure<'a> = &'a mut dyn FnMut(&str, &CellFmt, Option<f64>) -> (f64, f64);
 
-/// The size of the letters of a cell, in pixels.
+/// The size of the letters of a cell, in pixels. See [`Sheet::drawn`].
 pub fn font_px(f: &CellFmt) -> f64 {
     f64::from(if f.size > 0 { f.size } else { 22 }) / 2.0 * 4.0 / 3.0
 }
@@ -111,17 +134,20 @@ impl Grid {
     }
 
     pub fn of(s: &Sheet, measure: Measure) -> Grid {
-        let mut cw: HashMap<u32, f64> = s.col_width_entries().into_iter().map(|(c, w)| (c, col_px(w))).collect();
+        let digit = digit_px(s);
+        let usual = s.usual_font().1;
+        let mut cw: HashMap<u32, f64> = s.col_width_entries().into_iter().map(|(c, w)| (c, f64::from(w.clamp(0.0, 255.0)) * digit)).collect();
         s.hidden_cols.iter().for_each(|c| _ = cw.insert(*c, 0.0));
-        let cols = Axis::new(s.usual_col.map_or(COL_W, col_px), COLS, cw);
+        let cols = Axis::new(f64::from(s.usual_col.unwrap_or(USUAL_COL)) * digit, COLS, cw);
         let row_h = s.usual_row.map_or(ROW_H, |h| f64::from(h) * 4.0 / 3.0);
         let mut rh: HashMap<u32, f64> = s.row_heights.iter().map(|(r, h)| (*r, f64::from(*h) * 4.0 / 3.0)).collect();
         // Rows without a height of their own grow with their text, as in Excel.
         let mut need: HashMap<u32, f64> = HashMap::new();
         for (r, c, f) in s.fmt_entries() {
-            if rh.contains_key(&r) || (!f.wrap && f.size <= 24) || need.len() > 5000 {
+            if rh.contains_key(&r) || (!f.wrap && f.size <= usual.max(22) + 2) || need.len() > 5000 {
                 continue;
             }
+            let f = s.drawn(f);
             let mut h = font_px(&f) * 1.36;
             // Excel leaves merged cells out when it fits a row.
             if f.wrap && !s.merges.iter().any(|m| (m[0]..=m[2]).contains(&r) && (m[1]..=m[3]).contains(&c)) {
@@ -254,7 +280,7 @@ pub fn fit_col(book: &Book, i: usize, c: u32, measure: Measure) -> f64 {
     for r in (0..s.rows()).take(20_000) {
         let t = s.shown_in(r, c, &book.sheets);
         if !t.is_empty() && !s.merges.iter().any(|m| m[0] <= r && r <= m[2] && m[1] <= c && c <= m[3] && m[1] != m[3]) {
-            w = w.max(measure(&t, &s.fmt_of(r, c), None).0);
+            w = w.max(measure(&t, &s.drawn(s.fmt_of(r, c)), None).0);
         }
     }
     if w == 0.0 { COL_W } else { (w + 10.0).clamp(20.0, 700.0) }

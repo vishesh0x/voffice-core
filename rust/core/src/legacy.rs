@@ -838,6 +838,8 @@ fn doc_char_flags(wd: &[u8], tbl: &[u8], pieces: &[Piece], total: usize) -> Opti
 
 /// The shared-string table being read across CONTINUE records.
 struct Sst {
+    /// The fonts of the last text: the letter, the font.
+    runs: Vec<(usize, usize)>,
     chunks: Vec<Vec<u8>>,
     ci: usize,
     p: usize,
@@ -906,12 +908,13 @@ impl Sst {
             self.p += take as usize * per;
             left -= take;
         }
-        self.skip(rich as i64 * 4 + ext as i64);
+        self.runs = (0..rich).map_while(|_| Some((self.u16()? as usize, self.u16()? as usize))).collect();
+        self.skip(ext as i64);
         Some(sb)
     }
 }
 
-fn rk(v: i32) -> f64 {
+pub(crate) fn rk(v: i32) -> f64 {
     let mut d = if v & 2 != 0 {
         (v >> 2) as f64
     } else {
@@ -923,194 +926,14 @@ fn rk(v: i32) -> f64 {
     d
 }
 
-// BIFF8 formula tokens (ptg) -> formula text the Sheet engine understands. Returns None for anything unsupported
-// (shared formulas, 3-D refs, names, array formulas, unknown functions): the caller then keeps the cached value.
-fn xls_func(id: i32) -> Option<&'static str> {
-    Some(match id {
-        0 => "COUNT",
-        1 => "IF",
-        4 => "SUM",
-        5 => "AVERAGE",
-        6 => "MIN",
-        7 => "MAX",
-        20 => "SQRT",
-        24 => "ABS",
-        27 => "ROUND",
-        32 => "LEN",
-        36 => "AND",
-        37 => "OR",
-        38 => "NOT",
-        39 => "MOD",
-        112 => "LOWER",
-        113 => "UPPER",
-        169 => "COUNTA",
-        336 => "CONCATENATE",
-        337 => "POWER",
-        _ => return None,
-    })
-}
-
-fn xls_fixed_args(id: i32) -> Option<usize> {
-    Some(match id {
-        20 | 24 | 32 | 38 | 112 | 113 => 1,
-        27 | 39 | 337 => 2,
-        _ => return None,
-    })
-}
-
+/// A formula of an .xls file as text. None when it names something of the workbook, or a part of it cannot be read here:
+/// `read_xls` knows the sheets and the names.
 pub fn decode_xls_formula(b: &[u8], start: i32, cce: i32) -> Option<String> {
-    struct E {
-        s: String,
-        prec: i32,
-    }
-    if start < 0 || cce < 0 {
-        return None;
-    }
-    let mut st: Vec<E> = Vec::new();
-    let mut p = start as i64;
-    let end = start as i64 + cce as i64;
-    let at = |o: i64| -> Option<usize> { usize::try_from(o).ok().filter(|&o| o < b.len()) };
-    let u16b = |o: i64| -> Option<i32> { u16_at(b, at(o)?) };
-    let reference = |o: i64| -> Option<String> {
-        let row = u16b(o)?;
-        let col = u16b(o + 2)?;
-        Some(format!(
-            "{}{}{}{}",
-            if col & 0x4000 != 0 { "" } else { "$" },
-            crate::refs::col_name((col & 0x3FFF) as u32),
-            if col & 0x8000 != 0 { "" } else { "$" },
-            row + 1
-        ))
-    };
-    while p < end {
-        let t = *b.get(at(p)?)? as i32;
-        p += 1;
-        match t {
-            0x1E => {
-                st.push(E { s: u16b(p)?.to_string(), prec: 9 });
-                p += 2;
-            }
-            0x1F => {
-                let lo = i32_at(b, at(p)?)? as i64 & 0xFFFF_FFFF;
-                let hi = i32_at(b, at(p + 4)?)? as i64;
-                st.push(E { s: crate::numfmt::fmt(f64::from_bits((lo | (hi << 32)) as u64)), prec: 9 });
-                p += 8;
-            }
-            0x1D => {
-                st.push(E { s: if *b.get(at(p)?)? != 0 { "TRUE".into() } else { "FALSE".into() }, prec: 9 });
-                p += 1;
-            }
-            0x17 => {
-                let n = *b.get(at(p)?)? as usize;
-                let hi = *b.get(at(p + 1)?)? & 1 != 0;
-                let from = at(p + 2)?;
-                let bytes = b.get(from..from + if hi { n * 2 } else { n })?;
-                let txt = if hi { utf16le(bytes) } else { latin1(bytes) };
-                if txt.contains('"') {
-                    return None;
-                }
-                st.push(E { s: format!("\"{txt}\""), prec: 9 });
-                p += 2 + if hi { n as i64 * 2 } else { n as i64 };
-            }
-            0x16 => st.push(E { s: String::new(), prec: 9 }),
-            0x24 | 0x44 | 0x64 => {
-                st.push(E { s: reference(p)?, prec: 9 });
-                p += 4;
-            }
-            0x25 | 0x45 | 0x65 => {
-                let one = |r: i32, c: i32| {
-                    format!(
-                        "{}{}{}{}",
-                        if c & 0x4000 != 0 { "" } else { "$" },
-                        crate::refs::col_name((c & 0x3FFF) as u32),
-                        if c & 0x8000 != 0 { "" } else { "$" },
-                        r + 1
-                    )
-                };
-                let s = format!("{}:{}", one(u16b(p)?, u16b(p + 4)?), one(u16b(p + 2)?, u16b(p + 6)?));
-                st.push(E { s, prec: 9 });
-                p += 8;
-            }
-            0x15 => {
-                let e = st.pop()?;
-                st.push(E { s: format!("({})", e.s), prec: 9 });
-            }
-            0x12 => {
-                let e = st.pop()?;
-                st.push(E { s: format!("+{}", e.s), prec: 6 });
-            }
-            0x13 => {
-                let e = st.pop()?;
-                st.push(E { s: format!("-{}", e.s), prec: 6 });
-            }
-            0x14 => {
-                let e = st.pop()?;
-                st.push(E { s: format!("({}/100)", e.s), prec: 9 });
-            }
-            0x03..=0x0E => {
-                let (op, prec) = match t {
-                    0x03 => ("+", 3),
-                    0x04 => ("-", 3),
-                    0x05 => ("*", 4),
-                    0x06 => ("/", 4),
-                    0x07 => ("^", 5),
-                    0x08 => ("&", 2),
-                    0x09 => ("<", 1),
-                    0x0A => ("<=", 1),
-                    0x0B => ("=", 1),
-                    0x0C => (">=", 1),
-                    0x0D => (">", 1),
-                    _ => ("<>", 1),
-                };
-                let r = st.pop()?;
-                let l = st.pop()?;
-                let ls = if l.prec < prec { format!("({})", l.s) } else { l.s };
-                let rs = if r.prec <= prec { format!("({})", r.s) } else { r.s };
-                st.push(E { s: format!("{ls}{op}{rs}"), prec });
-            }
-            0x19 => {
-                let k = *b.get(at(p)?)? as i32;
-                if k & 0x10 != 0 {
-                    let e = st.pop()?;
-                    st.push(E { s: format!("SUM({})", e.s), prec: 9 });
-                    p += 3;
-                } else if k & 0x04 != 0 {
-                    p += 3 + (u16b(p + 1)? as i64 + 1) * 2;
-                } else {
-                    p += 3;
-                }
-            }
-            0x21 | 0x22 => {
-                let (id, argc) = if t == 0x21 {
-                    let id = u16b(p)?;
-                    p += 2;
-                    // The Kotlin reader let id 19 through to the name lookup, which then refused it: same result.
-                    (id, xls_fixed_args(id)?)
-                } else {
-                    let argc = (*b.get(at(p)?)? & 0x7F) as usize;
-                    let id = u16b(p + 1)? & 0x7FFF;
-                    p += 3;
-                    (id, argc)
-                };
-                let name = xls_func(id)?;
-                if st.len() < argc {
-                    return None;
-                }
-                let args: Vec<E> = st.drain(st.len() - argc..).collect();
-                st.push(E { s: format!("{}({})", name, args.iter().map(|a| a.s.as_str()).collect::<Vec<_>>().join(",")), prec: 9 });
-            }
-            _ => return None,
-        }
-    }
-    if st.len() == 1 && p == end {
-        st.pop().map(|e| e.s)
-    } else {
-        None
-    }
+    crate::xls_formula::Links::default().formula(b.get(usize::try_from(start).ok()?..)?, usize::try_from(cce).ok()?, (0, 0))
 }
 
 /// BIFF error codes; an error cell keeps its code as text, as the .xlsx reader does.
-fn xls_error(code: i32) -> Option<&'static str> {
+pub(crate) fn xls_error(code: i32) -> Option<&'static str> {
     Some(match code {
         0x00 => "#NULL!",
         0x07 => "#DIV/0!",
@@ -1183,13 +1006,26 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     // store them with a flags byte, as Latin-1 or UTF-16.
     let biff5 = u16_at(&wbs, 0) == Some(0x0809) && u16_at(&wbs, 4).is_some_and(|v| v < 0x0600);
     // Sheets from BOUNDSHEET: offset of their BOF, name, hidden, kind (0 worksheet, 1 macro sheet, 2 chart, 6 VB module).
+    let mut very_hidden: Vec<usize> = Vec::new();
     let mut bounds: Vec<(usize, String, bool, u8)> = Vec::new();
     let mut used_bounds: Vec<bool> = Vec::new();
     let mut date1904 = false;
     let mut sst: Vec<String> = Vec::new();
+    // The fonts of the pieces of a text (the letter that each starts at, the font), and the cells that have one.
+    let mut runs: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    let mut rich_cells: Vec<(usize, u32, u32, usize)> = Vec::new();
     let mut sheets: Vec<Sheet> = Vec::new();
     let mut bound_of: Vec<Option<usize>> = Vec::new();
     let mut pages = crate::xls_page::XlsPages::default();
+    let mut drawings = crate::xls_draw::XlsDraw::default();
+    // The names of the workbook, and the formulas that more than one cell has: by sheet and first cell.
+    let mut links = crate::xls_formula::Links::default();
+    let mut more = crate::xls_more::XlsMore::default();
+    // The sheets that are only a chart.
+    let mut chart_sheets: Vec<(usize, crate::xls_chart::Chart)> = Vec::new();
+    let mut names: Option<(std::sync::Arc<Vec<(String, String)>>, Vec<(usize, String, String)>)> = None;
+    let mut shared: HashMap<(usize, u32, u32), (usize, usize)> = HashMap::new();
+    let mut filled: HashMap<(usize, u32, u32), [u32; 4]> = HashMap::new();
     let mut stack: Vec<i32> = Vec::new();
     let mut cur: Option<usize> = None;
     let mut pending: Option<(usize, u32, u32, bool)> = None;
@@ -1228,19 +1064,41 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
         let in_sheet = cur.is_some() && stack.last() == Some(&0x0010);
         // The current sheet; only read in arms guarded by `in_sheet`, where `cur` is set.
         let ci = cur.unwrap_or(0);
+        if !biff5 && (in_sheet || stack.len() == 1 || stack == [0x0010, 0x0020]) {
+            if in_sheet || stack.len() == 1 {
+                drawings.record(cur.filter(|_| in_sheet), op, &wbs[d..d + len]);
+            }
+            if stack.last() == Some(&0x0020) {
+                let chart = if stack.len() == 1 { chart_sheets.last_mut().map(|c| &mut c.1) } else { cur.and_then(|s| drawings.chart(s, false)) };
+                if let Some(c) = chart {
+                    c.record(op, &wbs[d..d + len], &links, &looks.formats);
+                }
+            } else if !in_sheet {
+                links.record(op, &wbs[d..d + len]);
+            } else {
+                more.record(ci, op, &wbs[d..d + len], &links, &looks);
+            }
+        }
         match op {
             0x0809 => {
                 let t = u16_at(&wbs, d + 2).ok_or_else(broken)?;
                 stack.push(t);
-                if t == 0x0010 {
+                if t == 0x0020 && !biff5 {
+                    if let Some(s) = cur {
+                        drawings.chart(s, true);
+                    }
+                }
+                let alone = t == 0x0020 && !biff5 && stack.len() == 1;
+                if t == 0x0010 || alone {
                     // The BOUNDSHEET that points at this BOF names the sheet; else the next worksheet in the list.
                     // Chart and macro sheets have their own BOUNDSHEET, so counting all of them would shift the names.
-                    let k = bounds.iter().position(|b| b.0 == pos).or_else(|| (0..bounds.len()).find(|&k| !used_bounds[k] && bounds[k].3 == 0));
+                    let k = bounds.iter().position(|b| b.0 == pos).or_else(|| (0..bounds.len()).find(|&k| !used_bounds[k] && bounds[k].3 == if alone { 2 } else { 0 }));
                     let mut sh = match k {
                         Some(k) => {
                             used_bounds[k] = true;
                             let mut sh = Sheet::named(&bounds[k].1);
                             sh.hidden = bounds[k].2;
+                            sh.very_hidden = very_hidden.contains(&k);
                             sh
                         }
                         None => Sheet::named(&format!("Sheet{}", sheets.len() + 1)),
@@ -1248,9 +1106,20 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     if sh.name.is_empty() {
                         sh.name = format!("Sheet{}", sheets.len() + 1);
                     }
+                    let (all, own) = names.get_or_insert_with(|| {
+                        links.tabs = bounds.iter().map(|b| b.1.clone()).collect();
+                        let (all, own) = links.names();
+                        (std::sync::Arc::new(all), own)
+                    });
+                    sh.names = all.clone();
+                    sh.own_names = own.iter().filter(|n| Some(n.0) == k).map(|n| (n.1.clone(), n.2.clone())).collect();
                     sheets.push(sh);
                     bound_of.push(k);
-                    cur = Some(sheets.len() - 1);
+                    if alone {
+                        chart_sheets.push((sheets.len() - 1, Default::default()));
+                    } else {
+                        cur = Some(sheets.len() - 1);
+                    }
                 }
             }
             0x000A => {
@@ -1273,6 +1142,9 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     let bytes = wbs.get(from..from + n).ok_or_else(broken)?;
                     if fl & 1 != 0 { utf16le(bytes) } else { latin1(bytes) }
                 };
+                if wbs[d + 4] & 3 == 2 {
+                    very_hidden.push(bounds.len());
+                }
                 bounds.push((offset, name, hidden, kind));
                 used_bounds.push(false);
             }
@@ -1346,11 +1218,16 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     q += 4 + l2;
                 }
                 let total = i32_at(&wbs, d + 4).ok_or_else(broken)?;
-                let mut r = Sst { chunks, ci: 0, p: 0 };
+                let mut r = Sst { chunks, ci: 0, p: 0, runs: Vec::new() };
                 if total > 0 {
                     for _ in 0..total {
                         match r.string() {
-                            Some(s) => sst.push(s),
+                            Some(s) => {
+                                if !r.runs.is_empty() {
+                                    runs.insert(sst.len(), std::mem::take(&mut r.runs));
+                                }
+                                sst.push(s);
+                            }
                             None => break,
                         }
                     }
@@ -1372,6 +1249,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     looks.xf(&wbs[d..d + len], biff5);
                 }
             }
+            0x003D if stack.len() == 1 => more.window(&wbs[d..d + len]),
             0x0018 => pages.name(&wbs[d..d + len], biff5),
             // DEFCOLWIDTH and STANDARDWIDTH: characters, and 1/256 of a character. DEFAULTROWHEIGHT: twips.
             0x0055 if in_sheet && len >= 2 && sheets[ci].usual_col.is_none() => {
@@ -1392,7 +1270,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     sheets[ci].usual_row = Some(h);
                 }
             }
-            0x0031 | 0x0231 if len >= 6 => looks.font(&wbs[d..d + len]),
+            0x0031 | 0x0231 if len >= 6 => looks.font(&wbs[d..d + len], biff5),
             0x0092 if len >= 2 => looks.palette(&wbs[d..d + len]),
             // BLANK and MULBLANK: cells with a look and no value.
             0x0201 if in_sheet && len >= 6 => {
@@ -1410,6 +1288,9 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let idx = i32_at(&wbs, d + 6).ok_or_else(broken)?;
                 let text = if idx >= 0 { sst.get(idx as usize).cloned().unwrap_or_default() } else { String::new() };
                 sheets[ci].set_text(r, c, &text);
+                if runs.contains_key(&(idx as usize)) {
+                    rich_cells.push((ci, r, c, idx as usize));
+                }
                 styled.push((ci, r, c, u16_at(&wbs, d + 4).unwrap_or(0) as u16, true));
             }
             0x0203 if in_sheet => {
@@ -1454,10 +1335,29 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let cce = if len >= 22 { u16_at(&wbs, d + 20).ok_or_else(broken)? } else { 0 };
                 // BIFF5 formula tokens are laid out in another way: their saved results are shown instead.
-                let ftxt = if !biff5 && cce > 0 && d + 22 + cce as usize <= d + len {
-                    decode_xls_formula(&wbs, (d + 22) as i32, cce)
-                } else {
+                let cce = usize::try_from(cce).unwrap_or(0);
+                let mut array = None;
+                let ftxt = if biff5 || cce == 0 || 22 + cce > len {
                     None
+                } else if let (1, 5, Some(r1), Some(c1)) = (wbs[d + 22], cce, u16_at(&wbs, d + 23), u16_at(&wbs, d + 25)) {
+                    // The formula is with the first cell: SHRFMLA or ARRAY, after the FORMULA record.
+                    let key = (ci, r1 as u32, c1 as u32);
+                    let next = d + len;
+                    if let (Some(op @ (0x04BC | 0x0221)), Some(n)) = (u16_at(&wbs, next), u16_at(&wbs, next + 2)) {
+                        let (o, n) = (next + 4, n as usize);
+                        let at = if op == 0x04BC { 8 } else { 12 };
+                        if let Some(rec) = wbs.get(o..o + n).filter(|_| n > at + 2) {
+                            shared.insert(key, (o + at, o + n));
+                            if op == 0x0221 {
+                                let v = |k: usize| u16_at(rec, k).unwrap_or(0) as u32;
+                                filled.insert(key, [v(0), u32::from(rec[4]), v(2), u32::from(rec[5])]);
+                            }
+                        }
+                    }
+                    array = filled.get(&key).copied();
+                    shared.get(&key).and_then(|&(from, to)| links.formula(&wbs[from + 2..to], u16_at(&wbs, from)? as usize, (r, c)))
+                } else {
+                    links.formula(&wbs[d + 22..d + len], cce, (r, c))
                 };
                 styled.push((ci, r, c, u16_at(&wbs, d + 4).ok_or_else(broken)? as u16, true));
                 // The saved result: a number, or (when bytes 6 and 12-13 say so) text in a STRING record that follows,
@@ -1477,7 +1377,12 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let sh = &mut sheets[ci];
                 pending = None;
                 if let Some(ftxt) = ftxt {
-                    sh.set_plain_formula(r, c, &format!("={ftxt}"));
+                    match array {
+                        Some([r1, c1, r2, c2]) if (r, c) == (r1, c1) => sh.set_array_formula(r, c, &format!("={ftxt}"), r2.saturating_sub(r1) + 1, c2.saturating_sub(c1) + 1),
+                        // The other cells of an array have only their value.
+                        Some(_) => {}
+                        None => sh.set_plain_formula(r, c, &format!("={ftxt}")),
+                    }
                     if let Some(v) = result {
                         sh.saved_values.insert((r, c), v);
                     }
@@ -1506,7 +1411,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 }
                 pending = None;
             }
-            _ if in_sheet => pages.record(ci, op, &wbs[d..d + len], biff5, || {
+            _ if in_sheet || !biff5 && stack == [0x0020] => pages.record(if in_sheet { ci } else { sheets.len() - 1 }, op, &wbs[d..d + len], biff5, || {
                 if len == 0 {
                     return None;
                 }
@@ -1519,7 +1424,9 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     if sheets.is_empty() {
         sheets.push(Sheet::named("Sheet1"));
     }
-    let looks = looks.resolve();
+    let read = looks;
+    let (looks, usual) = read.resolve();
+    sheets.iter_mut().for_each(|s| s.usual_look = usual);
     for (sheet, r, c, xf, filled) in styled {
         let Some((fmt, custom)) = looks.get(usize::from(xf)) else { continue };
         // An empty cell keeps only a look that shows.
@@ -1534,7 +1441,21 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     if date1904 {
         sheets.iter_mut().for_each(Sheet::from_1904_dates);
     }
+    let mut kept: HashMap<usize, std::sync::Arc<crate::sheet_extra::Rich>> = HashMap::new();
+    for (sheet, r, c, i) in rich_cells {
+        let k = kept.entry(i).or_insert_with(|| std::sync::Arc::new(crate::sheet_extra::Rich::of(&sst[i], runs[&i].iter().map(|(at, f)| (*at, read.text_font(*f)))))).clone();
+        sheets[sheet].extras.entry((r, c)).or_default().rich = Some(k);
+    }
+    more.put(&mut sheets, &bound_of, &links, &read);
+    drawings.put(&mut sheets, &read);
+    let chart_lies = std::mem::take(&mut pages.lies);
     pages.put(&mut sheets, &bound_of);
+    for (i, c) in chart_sheets {
+        let s = &mut sheets[i];
+        s.hide_gridlines = true;
+        let place = crate::xls_chart::whole_page(s, chart_lies.contains(&i));
+        c.put(s, place, &read);
+    }
     sheets.iter_mut().for_each(Sheet::keep_in_range);
     Ok(sheets)
 }
@@ -2151,7 +2072,7 @@ fn swap_rb(v: i32) -> i32 {
 }
 
 /// A device-independent bitmap as a .bmp file (adds the 14-byte file header).
-fn bmp(d: &[u8]) -> Vec<u8> {
+pub(crate) fn bmp(d: &[u8]) -> Vec<u8> {
     if d.len() < 40 {
         return d.to_vec();
     }

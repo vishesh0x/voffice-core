@@ -80,6 +80,14 @@ struct StyleDef {
     border: [Option<crate::sheet::Border>; 4],
     /// Font size in half points.
     size: Option<u16>,
+    font: Option<String>,
+    strike: Option<bool>,
+    double: Option<bool>,
+    raised: Option<i8>,
+    justify: Option<bool>,
+    /// The space before the text in points.
+    indent: Option<f32>,
+    diagonal: [Option<crate::sheet::Border>; 2],
 }
 
 /// A data (number/date/time/…) style: the model format code, plus custom text when the code is 16.
@@ -94,7 +102,13 @@ struct NumStyle {
 struct StyleMaps {
     cells: HashMap<String, StyleDef>,
     numbers: HashMap<String, NumStyle>,
-    /// Column style name -> width in characters.
+    /// The family of each font name of the file.
+    faces: HashMap<String, String>,
+    /// The usual font: its name, its size in half points, and the look of it (see `cell_look::usual`).
+    usual: (Option<String>, Option<u16>, u32),
+    /// Styles that are looked up already.
+    done: std::cell::RefCell<HashMap<String, (CellFmt, Option<String>)>>,
+    /// Column style name -> width in points.
     col_widths: HashMap<String, f32>,
     /// Row style name -> height in points.
     row_heights: HashMap<String, f32>,
@@ -172,12 +186,21 @@ fn collect_styles(root: &Node, maps: &mut StyleMaps) {
     for (name, def) in &defs {
         maps.numbers.insert(name.clone(), num_style_of(def, &defs));
     }
+    for f in root.all("style:font-face") {
+        if let (Some(n), Some(family)) = (f.attr("style:name"), f.attr("svg:font-family")) {
+            maps.faces.insert(n.to_string(), first_family(family));
+        }
+    }
+    for t in root.all("style:default-style").iter().filter(|d| d.attr("style:family") == Some("table-cell")).filter_map(|d| d.child("style:text-properties")) {
+        let (font, size) = (font_of(t, maps), half_size(t));
+        maps.usual = (font.or(maps.usual.0.take()), size.or(maps.usual.1), 0);
+    }
     for st in root.all("style:style") {
         let Some(name) = st.attr("style:name") else { continue };
         match st.attr("style:family") {
             Some("table-column") => {
                 if let Some(w) = st.child("style:table-column-properties").and_then(|p| p.attr("style:column-width")).and_then(length_pt) {
-                    maps.col_widths.insert(name.to_string(), w / POINTS_PER_CHAR);
+                    maps.col_widths.insert(name.to_string(), w);
                 }
             }
             Some("table-row") => {
@@ -203,13 +226,19 @@ fn collect_styles(root: &Node, maps: &mut StyleMaps) {
                     d.italic = t.attr("fo:font-style").map(|s| s == "italic" || s == "oblique");
                     d.underline = t.attr("style:text-underline-style").map(|u| u != "none");
                     d.color = t.attr("fo:color").and_then(hex_color);
-                    // The "Default" style's size is the workbook's own default, not a size of the cell.
+                    d.strike = t.attr("style:text-line-through-style").or(t.attr("style:text-line-through-type")).map(|s| s != "none");
+                    d.double = t.attr("style:text-underline-type").map(|s| s == "double");
+                    d.raised = t.attr("style:text-position").map(|p| {
+                        let p = p.split_whitespace().next().unwrap_or("");
+                        if p == "super" { 1 } else if p == "sub" { -1 } else { p.trim_end_matches('%').parse::<f32>().map_or(0, |v| if v > 0.0 { 1 } else { -i8::from(v < 0.0) }) }
+                    });
+                    // The font of the "Default" style is the workbook's own, and not one of the cell.
                     if name != "Default" {
-                        d.size = t
-                            .attr("fo:font-size")
-                            .and_then(|v| v.strip_suffix("pt"))
-                            .and_then(|v| v.parse::<f32>().ok())
-                            .map(|v| (v * 2.0).round().clamp(2.0, 818.0) as u16);
+                        d.size = half_size(t);
+                        d.font = font_of(t, maps);
+                    } else {
+                        let (font, size) = (font_of(t, maps), half_size(t));
+                        maps.usual = (font.or(maps.usual.0.take()), size.or(maps.usual.1), 0);
                     }
                 }
                 if let Some(p) = st.child("style:paragraph-properties") {
@@ -219,6 +248,8 @@ fn collect_styles(root: &Node, maps: &mut StyleMaps) {
                         "end" | "right" => 3,
                         _ => 0,
                     });
+                    d.justify = p.attr("fo:text-align").map(|a| a == "justify");
+                    d.indent = p.attr("fo:margin-left").map(|m| length_pt(m).unwrap_or(0.0));
                     if let Some(w) = p.attr("fo:wrap-option") {
                         d.wrap = Some(w == "wrap");
                     }
@@ -246,6 +277,9 @@ fn collect_styles(root: &Node, maps: &mut StyleMaps) {
                         }
                     }
                     d.unlocked = p.attr("style:cell-protect").map(|v| v == "none");
+                    for (i, k) in ["style:diagonal-tl-br", "style:diagonal-bl-tr"].iter().enumerate() {
+                        d.diagonal[i] = p.attr(k).map(|b| border_of(b).unwrap_or_default());
+                    }
                     if let Some(b) = p.attr("fo:border").and_then(border_of) {
                         d.border = [Some(b); 4];
                     }
@@ -266,8 +300,32 @@ fn collect_styles(root: &Node, maps: &mut StyleMaps) {
     }
 }
 
+/// The first name of a list of families, without its marks.
+fn first_family(t: &str) -> String {
+    t.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string()
+}
+
+fn font_of(t: &Node, maps: &StyleMaps) -> Option<String> {
+    let named = t.attr("style:font-name").map(|n| maps.faces.get(n).cloned().unwrap_or_else(|| n.to_string()));
+    named.or_else(|| t.attr("fo:font-family").map(first_family)).filter(|f| !f.is_empty())
+}
+
+fn half_size(t: &Node) -> Option<u16> {
+    let v: f32 = t.attr("fo:font-size")?.strip_suffix("pt")?.parse().ok()?;
+    Some((v * 2.0).round().clamp(2.0, 818.0) as u16)
+}
+
 /// A cell style resolved through its parents: (format, custom number-format text when the code is 16).
 fn resolve_fmt(name: &str, maps: &StyleMaps) -> (CellFmt, Option<String>) {
+    if let Some(f) = maps.done.borrow().get(name) {
+        return f.clone();
+    }
+    let f = find_fmt(name, maps);
+    maps.done.borrow_mut().insert(name.to_string(), f.clone());
+    f
+}
+
+fn find_fmt(name: &str, maps: &StyleMaps) -> (CellFmt, Option<String>) {
     let mut chain: Vec<&StyleDef> = Vec::new();
     let mut cur = Some(name);
     while let Some(n) = cur {
@@ -280,13 +338,15 @@ fn resolve_fmt(name: &str, maps: &StyleMaps) -> (CellFmt, Option<String>) {
     }
     let mut f = CellFmt::default();
     let mut custom = None;
+    let mut more = crate::cell_look::More::default();
+    let mut double = false;
     // The most distant ancestor first, so nearer styles override it.
     for d in chain.iter().rev() {
         if let Some(b) = d.bold {
             f.bold = b;
         }
         if let Some(z) = d.size {
-            f.size = z;
+            f.size = if Some(z) == maps.usual.1 { 0 } else { z };
         }
         if let Some(i) = d.italic {
             f.italic = i;
@@ -327,8 +387,29 @@ fn resolve_fmt(name: &str, maps: &StyleMaps) -> (CellFmt, Option<String>) {
             f.num = n.code;
             custom = if n.code == 16 { n.text.clone() } else { None };
         }
+        if let Some(n) = &d.font {
+            more.font = Some(n.clone()).filter(|n| Some(n) != maps.usual.0.as_ref());
+        }
+        more.strike = d.strike.unwrap_or(more.strike);
+        more.raised = d.raised.unwrap_or(more.raised);
+        double = d.double.unwrap_or(double);
+        if let Some(j) = d.justify {
+            more.horizontal = j.then_some("justify");
+        }
+        if let Some(i) = d.indent {
+            more.indent = (i / 10.0).round().clamp(0.0, 250.0) as u32;
+        }
+        for (i, b) in d.diagonal.iter().enumerate() {
+            if let Some(b) = b {
+                let (down, up, old) = more.diagonal.unwrap_or_default();
+                let on = b.style != 0;
+                let (down, up) = if i == 0 { (on, up) } else { (down, on) };
+                more.diagonal = (down || up).then_some((down, up, if on { *b } else { old }));
+            }
+        }
     }
-    (f, custom)
+    more.double_underline = double && f.underline;
+    (crate::cell_look::with(f, &custom, &more, maps.usual.2), custom)
 }
 
 fn attr_count(n: &Node, key: &str) -> usize {
@@ -469,6 +550,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     }
     let pages = crate::ods_page::Pages::new(styles.as_ref(), &content);
     collect_styles(&content, &mut maps);
+    if maps.usual.0.is_some() || maps.usual.1.is_some() {
+        maps.usual.2 = crate::cell_look::usual(maps.usual.0.as_deref().unwrap_or("Liberation Sans"), maps.usual.1.unwrap_or(20));
+    }
 
     let vdefs: HashMap<String, crate::sheet::Validation> = content.all("table:content-validation").iter().filter_map(|v| Some((v.attr("table:name")?.to_string(), validation_def(v)?))).collect();
     let tables: Vec<&Node> = match content.all("office:spreadsheet").first() {
@@ -481,6 +565,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     for t in tables {
         let mut sh = Sheet::named(t.attr("table:name").unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
         sh.names = names.clone();
+        sh.usual_look = maps.usual.2;
+        let char_pt = (crate::sheet_grid::digit_px(&sh) * 0.75) as f32;
         sh.own_names = read_names(&name_nodes(t, true));
         // Sheet state: hidden/tab colour ride on the table style, protection on the table itself.
         if let Some((hidden, tab)) = t.attr("table:style-name").and_then(|n| maps.tables.get(n)) {
@@ -506,7 +592,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             if width.is_some() || hidden || depth > 0 {
                 for k in 0..n.min(16384u32.saturating_sub(col)) {
                     if let Some(w) = width {
-                        sh.set_col_width(col + k, Some(w));
+                        sh.set_col_width(col + k, Some(w / char_pt));
                     }
                     if hidden {
                         sh.hidden_cols.insert(col + k);
@@ -1281,10 +1367,10 @@ fn cond_xml(s: &Sheet, base: usize) -> String {
 /// The named cell styles that conditional formats apply (office:styles in styles.xml).
 fn styles_xml(wb: &Workbook, (layouts, masters): (String, String)) -> Option<String> {
     let rules: Vec<&crate::sheet::CondRule> = wb.sheets.iter().flat_map(|s| s.cond.iter()).filter(|c| cond_styled(c)).collect();
-    if rules.is_empty() && layouts.is_empty() {
-        return None;
-    }
-    let mut st = String::new();
+    // The usual font of the workbook.
+    let (font, size) = wb.sheets.first()?.usual_font();
+    let face = format!("<style:text-properties fo:font-family=\"'{}'\" fo:font-size=\"{}pt\"/>", esc(&font.replace('\'', "")), f32::from(size) / 2.0);
+    let mut st = format!("<style:default-style style:family=\"table-cell\">{face}</style:default-style><style:style style:name=\"Default\" style:family=\"table-cell\">{face}</style:style>");
     for (i, cr) in rules.iter().enumerate() {
         st += &format!("<style:style style:name=\"VCond{}\" style:family=\"table-cell\">", i + 1);
         if cr.fill != 0 {
@@ -1585,7 +1671,8 @@ fn cell_style_xml(name: &str, f: &CellFmt, num_style: Option<&str>) -> String {
     }
     s.push('>');
     let has_borders = f.border.iter().any(|b| b.style != 0);
-    if f.fill != 0 || has_borders || f.valign != 0 || f.wrap || f.shrink || f.rotation != 0 || f.unlocked {
+    let diagonal = crate::cell_look::look(f.look).and_then(|l| l.diagonal());
+    if f.fill != 0 || has_borders || diagonal.is_some() || f.valign != 0 || f.wrap || f.shrink || f.rotation != 0 || f.unlocked {
         s += "<style:table-cell-properties";
         if f.fill != 0 {
             s += &format!(" fo:background-color=\"#{:06X}\"", f.fill & 0x00FF_FFFF);
@@ -1608,6 +1695,13 @@ fn cell_style_xml(name: &str, f: &CellFmt, num_style: Option<&str>) -> String {
         if f.unlocked {
             s += " style:cell-protect=\"none\"";
         }
+        if let Some((down, up, b)) = diagonal {
+            for (k, on) in [("style:diagonal-tl-br", down), ("style:diagonal-bl-tr", up)] {
+                if on {
+                    s += &format!(" {k}=\"{}\"", border_value(&b));
+                }
+            }
+        }
         if has_borders {
             if f.border.iter().all(|b| *b == f.border[0]) {
                 s += &format!(" fo:border=\"{}\"", border_value(&f.border[0]));
@@ -1621,12 +1715,39 @@ fn cell_style_xml(name: &str, f: &CellFmt, num_style: Option<&str>) -> String {
         }
         s += "/>";
     }
-    if f.align != 0 {
-        s += &format!("<style:paragraph-properties fo:text-align=\"{}\"/>", ["start", "start", "center", "end"][(f.align as usize).min(3)]);
+    let look = crate::cell_look::look(f.look);
+    let justify = f.align == 0 && look.as_ref().is_some_and(|l| matches!(l.horizontal(), Some("justify" | "distributed")));
+    let indent = look.as_ref().map_or(0, |l| l.indent());
+    if f.align != 0 || justify || indent > 0 {
+        s += "<style:paragraph-properties";
+        if justify {
+            s += " fo:text-align=\"justify\"";
+        } else if f.align != 0 {
+            s += &format!(" fo:text-align=\"{}\"", ["start", "start", "center", "end"][(f.align as usize).min(3)]);
+        }
+        if indent > 0 {
+            s += &format!(" fo:margin-left=\"{}pt\"", indent * 10);
+        }
+        s += "/>";
     }
-    if f.bold || f.italic || f.underline || f.color != 0 || f.size != 0 {
+    let mut more = String::new();
+    if let Some(l) = &look {
+        if let Some(n) = l.font_name() {
+            more += &format!(" fo:font-family=\"'{}'\"", esc(&n.replace('\'', "")));
+        }
+        if l.strike() {
+            more += " style:text-line-through-style=\"solid\" style:text-line-through-type=\"single\"";
+        }
+        if l.raised() != 0 {
+            more += if l.raised() > 0 { " style:text-position=\"super 58%\"" } else { " style:text-position=\"sub 58%\"" };
+        }
+        if f.underline && l.double_underline() {
+            more += " style:text-underline-type=\"double\"";
+        }
+    }
+    if f.bold || f.italic || f.underline || f.color != 0 || f.size != 0 || !more.is_empty() {
         s += &format!(
-            "<style:text-properties{}{}{}{}{}/>",
+            "<style:text-properties{}{}{}{}{}{more}/>",
             if f.bold { " fo:font-weight=\"bold\"" } else { "" },
             if f.italic { " fo:font-style=\"italic\"" } else { "" },
             if f.underline { " style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"" } else { "" },
@@ -2101,9 +2222,6 @@ fn chart_frames(sheet: &Sheet, first: usize, data_cols: u32) -> String {
     s + "</table:shapes>"
 }
 
-/// Points per character of column width (Excel's default 8.43 characters is 64 px = 48 pt).
-const POINTS_PER_CHAR: f32 = 5.69;
-
 /// A length such as "2.258cm", "0.889in", "64pt" or "16mm" in points.
 fn length_pt(v: &str) -> Option<f32> {
     let v = v.trim();
@@ -2186,11 +2304,12 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
     let style_of: HashMap<FmtKey, usize> = fmts.iter().enumerate().map(|(i, f)| (f.clone(), i + 1)).collect();
     let mut auto = String::new();
     let mut seen = HashSet::new();
+    let char_pt = wb.sheets.first().map_or(5.25, |s| (crate::sheet_grid::digit_px(s) * 0.75) as f32);
     for sh in &wb.sheets {
         for (_, w) in sh.col_width_entries() {
             let name = col_style(w);
             if seen.insert(name.clone()) {
-                auto += &format!("<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{:.3}pt\"/></style:style>", w * POINTS_PER_CHAR);
+                auto += &format!("<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{:.3}pt\"/></style:style>", w * char_pt);
             }
         }
         for h in sh.row_heights.values() {
@@ -2218,7 +2337,7 @@ pub fn write(wb: &Workbook) -> Result<Vec<u8>, String> {
             let w = sh.col_width(*c);
             let name = col_break_style(w);
             if seen.insert(name.clone()) {
-                auto += &format!("<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties fo:break-before=\"page\"{}/></style:style>", w.map_or_else(String::new, |w| format!(" style:column-width=\"{:.3}pt\"", w * POINTS_PER_CHAR)));
+                auto += &format!("<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties fo:break-before=\"page\"{}/></style:style>", w.map_or_else(String::new, |w| format!(" style:column-width=\"{:.3}pt\"", w * char_pt)));
             }
         }
     }

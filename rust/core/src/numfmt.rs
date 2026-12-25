@@ -138,6 +138,36 @@ pub fn fmt(v: f64) -> String {
     }
 }
 
+/// A number of the General format in a cell that is too narrow for its usual text: with fewer decimals, and then with an
+/// exponent, as the programs do. None when nothing fits.
+pub fn fmt_narrow(v: f64, mut fits: impl FnMut(&str) -> bool) -> Option<String> {
+    let usual = fmt(v);
+    let trim = |s: String| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    let zero = |s: &str| !s.bytes().any(|b| (b'1'..=b'9').contains(&b));
+    if !usual.contains('E') {
+        if let Some((_, d)) = usual.split_once('.') {
+            for n in (0..d.len()).rev() {
+                let s = trim(fixed(v, n));
+                // A small number does not become 0.
+                if zero(&s) {
+                    break;
+                }
+                if fits(&s) {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    if !v.is_finite() {
+        return None;
+    }
+    (0..=5).rev().map(|n| format!("{v:.n$e}")).filter_map(|s| {
+        let (m, e) = s.split_once('e')?;
+        let e: i32 = e.parse().ok()?;
+        Some(format!("{}E{}{:02}", trim(m.to_string()), if e < 0 { '-' } else { '+' }, e.abs()))
+    }).find(|s| fits(s))
+}
+
 /// A number as text in a formula (=A1&""): up to 15 digits as in Excel, not the 10 of a cell with the General format. The
 /// form with an exponent is only for texts that would be longer than 21 characters.
 pub fn fmt_full(v: f64) -> String {
@@ -246,6 +276,16 @@ pub fn date_serial(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_general_number_gets_shorter_to_fit() {
+        let at = |v: f64, n: usize| super::fmt_narrow(v, |s| s.len() <= n);
+        assert_eq!(at(259203.234567, 8).as_deref(), Some("259203.2"));
+        assert_eq!(at(259203.99, 7).as_deref(), Some("259204"));
+        assert_eq!(at(0.000123456, 7).as_deref(), Some("0.00012"));
+        assert_eq!(at(1234567890.0, 7).as_deref(), Some("1.2E+09"));
+        assert_eq!(at(1234567890.0, 3), None);
+    }
 
     #[test]
     fn general_format() {

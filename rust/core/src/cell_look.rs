@@ -127,6 +127,94 @@ impl Look {
     }
 }
 
+/// What a cell can have besides its `CellFmt`, for the readers and writers of other files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct More {
+    pub font: Option<String>,
+    pub strike: bool,
+    pub double_underline: bool,
+    /// 1 raised, -1 lowered.
+    pub raised: i8,
+    pub indent: u32,
+    /// "justify", "fill", "centerContinuous" or "distributed".
+    pub horizontal: Option<&'static str>,
+    pub diagonal: Option<(bool, bool, Border)>,
+}
+
+/// The look of a cell without a format in a workbook with this usual font (its size in half points).
+pub(crate) fn usual(font: &str, size: u16) -> u32 {
+    let mut n = Node::new("font", &[]);
+    n.children = vec![Node::new("sz", &[("val", &half_points(size.clamp(2, 818)))]), Node::new("name", &[("val", font)])];
+    let border = ["left", "right", "top", "bottom", "diagonal"].map(|s| Node::new(s, &[])).to_vec();
+    let mut fill = Node::new("fill", &[]);
+    fill.children = vec![Node::new("patternFill", &[("patternType", "none")])];
+    keep(Look { font: n, fill, border: Node { children: border, ..Node::new("border", &[]) }, ..Default::default() })
+}
+
+/// The format with more on it. `normal` is the look from [`usual`].
+pub(crate) fn with(mut fmt: CellFmt, custom: &Option<String>, m: &More, normal: u32) -> CellFmt {
+    if *m == More::default() {
+        return fmt;
+    }
+    fmt.look = 0;
+    let colors = Palette::default();
+    let p = parts(&fmt, custom, None, look(normal).as_deref(), &colors);
+    let node = |t: &str| crate::xml::parse(t.as_bytes()).unwrap_or_default();
+    let xf = node(&format!("<xf{}>{}</xf>", p.attrs, p.inside));
+    let (mut font, mut border) = (node(&p.font), node(&p.border));
+    if let Some(name) = &m.font {
+        font.children.retain(|c| !matches!(c.name.as_str(), "family" | "charset" | "scheme"));
+        put(&mut font, &FONT_ORDER, Node::new("name", &[("val", name)]));
+    }
+    if m.strike {
+        put(&mut font, &FONT_ORDER, Node::new("strike", &[]));
+    }
+    if m.double_underline && fmt.underline {
+        put(&mut font, &FONT_ORDER, Node::new("u", &[("val", "double")]));
+    }
+    if m.raised != 0 {
+        put(&mut font, &FONT_ORDER, Node::new("vertAlign", &[("val", if m.raised > 0 { "superscript" } else { "subscript" })]));
+    }
+    if let Some((down, up, b)) = m.diagonal {
+        border.set_attr("diagonalUp", up.then_some("1"));
+        border.set_attr("diagonalDown", down.then_some("1"));
+        let mut n = Node::new("diagonal", &[]);
+        n.set_attr("style", crate::xlsx::border_style_name(b.style));
+        if b.color != 0 {
+            n.children.push(Node::new("color", &[("rgb", &format!("{:08X}", b.color))]));
+        }
+        border.children.retain(|c| c.name != "diagonal");
+        border.children.push(n);
+    }
+    let mut alignment = xf.child("alignment").cloned();
+    if m.indent > 0 || m.horizontal.is_some() {
+        let a = alignment.get_or_insert_with(|| Node::new("alignment", &[]));
+        if let Some(h) = m.horizontal {
+            a.set_attr("horizontal", Some(h));
+        }
+        if m.indent > 0 {
+            a.set_attr("indent", Some(&m.indent.min(250).to_string()));
+            if a.attr("horizontal").is_none() {
+                a.set_attr("horizontal", Some("left"));
+            }
+        }
+    }
+    let mut attrs = xf.attrs.clone();
+    if alignment.is_some() && !attrs.iter().any(|a| a.0 == "applyAlignment") {
+        attrs.push(("applyAlignment".into(), "1".into()));
+    }
+    let num = match p.num { Ok(id) => (id, None), Err(code) => (164, Some(code)) };
+    fmt.look = keep(Look { font, fill: node(&p.fill), border, attrs, alignment, protection: xf.child("protection").cloned(), num, style: None, colors: Arc::new(colors), fmt, custom: custom.clone() });
+    fmt
+}
+
+impl Look {
+    /// The size of the letters in half points; 0 when the file does not say it.
+    pub fn font_size(&self) -> u16 {
+        self.font.child("sz").and_then(|s| s.attr("val")).and_then(|v| v.parse::<f32>().ok()).map_or(0, |v| (v * 2.0).round().clamp(2.0, 818.0) as u16)
+    }
+}
+
 fn side(border: &Node, name: &str, colors: &Palette) -> Border {
     let Some(el) = border.child(name) else { return Border::default() };
     match crate::xlsx::border_style_of(el.attr("style")) {
@@ -169,6 +257,15 @@ pub(crate) struct BookLooks {
 impl BookLooks {
     pub fn colors(&self) -> &Palette {
         &self.colors
+    }
+
+    pub fn normal(&self) -> u32 {
+        self.normal
+    }
+
+    /// For a workbook of another file type.
+    pub fn plain(normal: u32) -> BookLooks {
+        BookLooks { normal, ..Default::default() }
     }
 }
 

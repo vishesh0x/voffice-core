@@ -83,8 +83,8 @@ fn a_fitted_sheet_has_the_largest_scale_that_fits() {
     let mut s = sheet(&(0..100).map(|r| (r, 0, "x")).chain([(0, 12, "end")]).collect::<Vec<_>>(), &format!(r#"{MARGINS}<pageSetup fitToHeight="0"/>"#), &[]);
     s.print.fit = true;
     let (p, l) = cut(s.clone());
-    // 13 columns are 832 pixels; 624 / 832 is 0.75.
-    assert!((p.sheets[0].scale - 0.75).abs() < 1e-9);
+    // 13 columns of 9.14 digits of 7.43 pixels are 883 pixels; 624 / 883 is 0.706.
+    assert!((p.sheets[0].scale - 0.70).abs() < 1e-9, "{}", p.sheets[0].scale);
     assert_eq!(l.len(), 2);
     s.print.xml = format!("{MARGINS}<pageSetup/>");
     assert_eq!(cut(s).1.len(), 1);

@@ -1104,7 +1104,7 @@ impl SheetEdit {
         let last = self.sheet().cols().max(c + 1) - 1;
         let (a, b) = if g.whole_cols() && (g.c1..=g.c2).contains(&c) { (g.c1, g.c2.min(last)) } else { (c, c) };
         let i = self.wb.current;
-        let w: Vec<(u32, f32)> = (a..=b).map(|c| (c, sheet_grid::px_col(sheet_grid::fit_col(&self.wb.book, i, c, &mut *measure)))).collect();
+        let w: Vec<(u32, f32)> = (a..=b).map(|c| (c, sheet_grid::px_col(self.sheet(), sheet_grid::fit_col(&self.wb.book, i, c, &mut *measure)))).collect();
         self.book(0, |e| w.into_iter().for_each(|(c, w)| e.sheet_mut().set_col_width(c, Some(w))));
     }
 

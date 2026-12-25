@@ -199,9 +199,9 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     if cc >= MAX_COLS {
                         break;
                     }
-                    // Width in points; a character is about 7 points wide at the default size.
+                    // Width in points; a character is about 7 pixels wide at the default size.
                     if let Some(w) = attr(cn, "Width").and_then(|v| v.trim().parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.0) {
-                        sh.set_col_width(cc, Some(w / 7.0));
+                        sh.set_col_width(cc, Some(w / 5.25));
                     }
                     if attr(cn, "Hidden") == Some("1") {
                         sh.hidden_cols.insert(cc);

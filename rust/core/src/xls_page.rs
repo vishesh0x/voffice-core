@@ -18,6 +18,8 @@ fn f64_at(b: &[u8], o: usize) -> Option<f64> {
 pub(crate) struct XlsPages {
     setups: HashMap<usize, (PageSetup, bool, (u32, u32))>,
     names: Vec<(usize, bool, Vec<[u32; 4]>)>,
+    /// The sheets that say how their paper lies.
+    pub lies: std::collections::HashSet<usize>,
 }
 
 impl XlsPages {
@@ -69,6 +71,9 @@ impl XlsPages {
                 let code = match v(0) { 0 | 2 | 18 => 1, 10 => 9, 17 => 3, c => c };
                 if let Some(k) = PAPERS.iter().find(|k| k.0 == code) {
                     p.size = (k.2 * MM, k.3 * MM);
+                }
+                if flags & 0x40 == 0 {
+                    self.lies.insert(sheet);
                 }
                 if flags & 0x42 == 0 {
                     p.size = (p.size.1, p.size.0);

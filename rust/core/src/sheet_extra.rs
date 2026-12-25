@@ -127,7 +127,52 @@ pub(crate) fn text_look(p: &Node, colors: &Palette) -> TextLook {
     }
 }
 
+impl TextLook {
+    fn xml(&self) -> String {
+        let mut s = String::from("<rPr>");
+        for (on, e) in [(self.bold, "<b/>"), (self.italic, "<i/>"), (self.strike, "<strike/>"), (self.underline, "<u/>")] {
+            if on {
+                s += e;
+            }
+        }
+        if self.raised != 0 {
+            s += if self.raised > 0 { "<vertAlign val=\"superscript\"/>" } else { "<vertAlign val=\"subscript\"/>" };
+        }
+        if self.size > 0 {
+            s += &format!("<sz val=\"{}\"/>", f32::from(self.size) / 2.0);
+        }
+        if self.color != 0 {
+            s += &format!("<color rgb=\"{:08X}\"/>", self.color);
+        }
+        if let Some(f) = &self.font {
+            s += &format!("<rFont val=\"{}\"/>", crate::xml::esc(f));
+        }
+        s + "</rPr>"
+    }
+}
+
 impl Rich {
+    /// A text with a look from each of these letters on (counted in UTF-16 units).
+    pub(crate) fn of(text: &str, looks: impl Iterator<Item = (usize, TextLook)>) -> Rich {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut cuts: Vec<(usize, Option<TextLook>)> = vec![(0, None)];
+        for (at, l) in looks.filter(|l| l.0 < units.len()) {
+            if cuts.last().is_some_and(|c| c.0 >= at) {
+                cuts.pop();
+            }
+            cuts.push((at, Some(l)));
+        }
+        let mut runs = Vec::new();
+        let mut xml = String::new();
+        for (k, (from, look)) in cuts.iter().enumerate() {
+            let to = cuts.get(k + 1).map_or(units.len(), |c| c.0);
+            let t = String::from_utf16_lossy(&units[*from..to.max(*from)]);
+            xml += &format!("<r>{}<t xml:space=\"preserve\">{}</t></r>", look.as_ref().map(TextLook::xml).unwrap_or_default(), crate::xml::esc(&t));
+            runs.push((t, look.clone()));
+        }
+        Rich { text: text.to_string(), runs, xml }
+    }
+
     /// The text of a shared or an inline string, when it has more than its letters.
     pub(crate) fn read(n: &Node, colors: &Palette) -> Option<Rich> {
         if !n.children.iter().any(|c| matches!(c.name.as_str(), "r" | "rPh")) {

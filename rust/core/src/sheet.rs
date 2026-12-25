@@ -277,6 +277,8 @@ pub struct Sheet {
     pub charts: Vec<ChartSpec>,
     /// Charts of the file that have no [`ChartSpec`].
     pub kept_charts: Vec<crate::charts::KeptChart>,
+    /// The look of a cell without a format: its font is the usual one of the workbook. 0: Calibri 11.
+    pub usual_look: u32,
     /// The width (characters) and the height (points) of columns and rows without a size of their own, when the file gives them.
     pub usual_col: Option<f32>,
     pub usual_row: Option<f32>,
@@ -414,6 +416,24 @@ impl Sheet {
 
     pub fn fmt_of(&self, r: u32, c: u32) -> CellFmt {
         self.fmts.get(&(r, c)).copied().unwrap_or_else(|| self.band_fmt(r, c))
+    }
+
+    /// The usual font of the workbook: its name and its size in half points.
+    pub fn usual_font(&self) -> (String, u16) {
+        let l = crate::cell_look::look(self.usual_look);
+        let size = l.as_ref().map_or(0, |l| l.font_size());
+        (l.and_then(|l| l.font_name().map(str::to_string)).unwrap_or_else(|| "Calibri".into()), if size == 0 { 22 } else { size })
+    }
+
+    /// A format of this sheet with all that it leaves to the workbook: the size of the letters and the look with the font.
+    pub fn drawn(&self, mut f: CellFmt) -> CellFmt {
+        if f.size == 0 {
+            f.size = self.usual_font().1;
+        }
+        if f.look == 0 {
+            f.look = self.usual_look;
+        }
+        f
     }
 
     fn band_fmt(&self, r: u32, c: u32) -> CellFmt {

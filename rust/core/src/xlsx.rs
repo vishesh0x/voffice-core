@@ -198,6 +198,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         sh.hidden = matches!(s.attr("state"), Some("hidden" | "veryHidden"));
         sh.very_hidden = s.attr("state") == Some("veryHidden");
         sh.names = names.clone();
+        sh.usual_look = styles.book.normal();
         if let Some(doc) = pkg.xml(&target) {
             // Sheet properties: tab colour, gridlines, protection.
             let theme = pkg.xml("xl/theme/theme1.xml").map(|t| theme_colors(&t)).unwrap_or_default();
@@ -362,7 +363,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             }
             if let Some(p) = doc.all("sheetFormatPr").first() {
                 let size = |k: &str, most: f32| p.attr(k).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0 && *v <= most);
-                sh.usual_col = size("defaultColWidth", 255.0);
+                // Without a width there is a number of characters, and the space around them.
+                sh.usual_col = size("defaultColWidth", 255.0).or_else(|| size("baseColWidth", 255.0).filter(|w| *w != 8.0).map(|w| w + 5.0 / 7.0));
                 sh.usual_row = size("defaultRowHeight", 409.0).filter(|h| *h != 15.0);
             }
             // Columns (<cols><col min max width hidden outlineLevel>) and a frozen pane.
@@ -455,6 +457,17 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             crate::sheet_extra::read_links(&doc, &|id| links.get(id).cloned(), &mut sh);
             read_sparklines(&doc, &theme, &mut sh);
             read_charts(&mut pkg, &target, &theme, &mut sh);
+            if doc.name.ends_with("chartsheet") {
+                // The chart is the whole page.
+                sh.hide_gridlines = true;
+                let lies = doc.all("pageSetup").first().is_some_and(|p| matches!(p.attr("orientation"), Some("portrait" | "landscape")));
+                let place = crate::xls_chart::whole_page(&mut sh, lies);
+                if let Some(c) = sh.charts.first_mut() {
+                    c.place = Some(place);
+                } else if let Some(c) = sh.kept_charts.first_mut() {
+                    c.place = place;
+                }
+            }
             read_pictures(&mut pkg, &target, &mut sh);
             if crate::sheet_objects::has_any(&doc) {
                 let z = held.get_or_insert_with(|| pkg.all(crate::sheet_objects::needs_part));
@@ -852,8 +865,8 @@ fn read_charts(pkg: &mut Pkg, sheet_path: &str, theme: &[u32], sh: &mut Sheet) {
 
 /// Column width in EMU (Excel's default column is 8.43 characters, about 64 px).
 pub(crate) fn col_emu(sh: &Sheet, c: u32) -> i64 {
-    let chars = sh.col_width(c).or(sh.usual_col).unwrap_or(8.43);
-    ((chars * 7.0 + 5.0).round() as i64) * 9525
+    let chars = sh.col_width(c).or(sh.usual_col).unwrap_or(crate::sheet_grid::USUAL_COL);
+    (crate::sheet_grid::col_px(sh, chars) * 9525.0).round() as i64
 }
 
 /// Row height in EMU (the default row is 15 pt).
@@ -1151,7 +1164,7 @@ fn worksheet_xml(
     for (c, to, style) in spans {
         let (width, custom) = match s.col_width(c) {
             Some(w) => (w, 1),
-            None => (s.usual_col.unwrap_or(8.43), 0),
+            None => (s.usual_col.unwrap_or(crate::sheet_grid::USUAL_COL), 0),
         };
         let mut x = format!(" width=\"{width}\"");
         if style > 0 {
@@ -1389,7 +1402,8 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         Ok(())
     };
     let n = wb.sheets.len();
-    let mut looks = crate::cell_look::Writer::new(crate::sheet_parts::looks(&wb.sheets));
+    let plain = wb.sheets.iter().map(|s| s.usual_look).find(|l| *l != 0).map(crate::cell_look::BookLooks::plain);
+    let mut looks = crate::cell_look::Writer::new(crate::sheet_parts::looks(&wb.sheets).or(plain.as_ref()));
     for s in &wb.sheets {
         for (r, c, _) in s.fmt_entries() {
             looks.add(look_key(s, r, c));

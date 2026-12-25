@@ -480,10 +480,10 @@ fn xls_sheet_names_with_a_chart_sheet_first() {
     );
     let wb = legacy::read_xls(&book).unwrap();
     let names: Vec<&str> = wb.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["Numbers", "Hidden one"]);
-    assert_eq!(at(&wb[0], "A1"), Value::Number(1.0));
-    assert!(!wb[0].hidden);
-    assert!(wb[1].hidden);
+    assert_eq!(names, ["My chart", "Numbers", "Hidden one"]);
+    assert_eq!(at(&wb[1], "A1"), Value::Number(1.0));
+    assert!(!wb[1].hidden);
+    assert!(wb[2].hidden);
 }
 
 #[test]
@@ -836,4 +836,193 @@ fn range_compared_with_a_value() {
     // "ABC" < "b"; "" < "b"; "äb" > "b"; a number sorts before text.
     assert_eq!(col(4), vec![b(true), b(true), b(false), b(true)]);
     assert_eq!(col(5), vec![b(false), b(true), b(false), b(false)]);
+}
+
+/// The tokens of a formula as a FORMULA record: cell, saved number, tokens.
+fn formula8(r: u16, c: u16, saved: f64, tokens: &[u8]) -> Vec<u8> {
+    let mut b = [r.to_le_bytes(), c.to_le_bytes(), [0, 0]].concat();
+    b.extend(saved.to_le_bytes());
+    b.extend([0u8; 6]);
+    b.extend((tokens.len() as u16).to_le_bytes());
+    b.extend_from_slice(tokens);
+    rec(0x0006, &b)
+}
+
+fn words(v: &[u16]) -> Vec<u8> {
+    v.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// A NAME record: options, sheet from 1, text, tokens.
+fn name8(options: u16, sheet: u16, name: &str, tokens: &[u8]) -> Vec<u8> {
+    let mut b = options.to_le_bytes().to_vec();
+    b.extend([0, name.len() as u8]);
+    b.extend(words(&[tokens.len() as u16, 0, sheet, 0, 0]));
+    b.push(0);
+    b.extend(name.as_bytes());
+    b.extend_from_slice(tokens);
+    rec(0x0018, &b)
+}
+
+#[test]
+fn xls_formulas_name_sheets_and_names_and_share_their_text() {
+    let area = |link: u16, a: [u16; 4]| [vec![0x3B], words(&[link, a[0], a[1], a[2], a[3]])].concat();
+    let globals = [
+        rec(0x01AE, &[2, 0, 1, 4]),
+        rec(0x0017, &words(&[2, 0, 1, 1, 0, 0, 1])),
+        name8(0, 0, "Rate", &area(0, [0, 0, 0, 0])),
+        name8(0, 1, "Own", &[0x1E, 7, 0]),
+        name8(0x20, 1, "\r", &area(1, [0, 3, 0, 1])),
+    ];
+    // SUM(Data 2!$A$1:$A$3), then Rate*2, a shared formula in C2 and C3, an array in D1:D2, and IF with its jumps.
+    let sum = [area(0, [0, 2, 0, 0]), vec![0x22, 1, 4, 0]].concat();
+    let shared = |r: u16| formula8(r, 2, 1.0, &[0x01, 1, 0, 2, 0]);
+    let mut shrfmla = words(&[1, 2]);
+    shrfmla.extend([2, 2, 0, 2]);
+    let tokens = [vec![0x2C], words(&[0, 0xC0FF]), vec![0x1E, 1, 0, 0x03]].concat();
+    shrfmla.extend(words(&[tokens.len() as u16]));
+    shrfmla.extend(&tokens);
+    let mut array = words(&[0, 1]);
+    array.extend([3, 3]);
+    array.extend([0u8; 6]);
+    let tokens = [vec![0x25], words(&[0, 1, 0xC000, 0xC000]), vec![0x1E, 2, 0, 0x05]].concat();
+    array.extend(words(&[tokens.len() as u16]));
+    array.extend(&tokens);
+    let choice = [vec![0x44], words(&[0, 0xC000]), vec![0x19, 2, 7, 0, 0x17, 1, 0, b'y', 0x19, 8, 3, 0, 0x22, 2, 1, 0]].concat();
+    let one = vec![
+        number(0, 0, 0, 1.0),
+        formula8(0, 1, 6.0, &sum),
+        formula8(1, 1, 2.0, &[0x23, 1, 0, 0, 0, 0x1E, 2, 0, 0x05]),
+        formula8(2, 1, 0.07, &[0x23, 2, 0, 0, 0, 0x14]),
+        formula8(3, 1, 0.0, &choice),
+        shared(1),
+        rec(0x04BC, &shrfmla),
+        shared(2),
+        formula8(0, 3, 2.0, &[0x01, 0, 0, 3, 0]),
+        rec(0x0221, &array),
+        formula8(1, 3, 0.0, &[0x01, 0, 0, 3, 0]),
+        rec(0x009D, &[2, 0]),
+        rec(0x009E, &[words(&[1, 1]), vec![4, 4], 1.5f64.to_le_bytes().to_vec(), vec![0; 10]].concat()),
+        rec(0x023E, &words(&[0x01BC, 0, 0, 0, 0, 0, 0, 0, 0])),
+        rec(0x0041, &[words(&[1, 2, 2, 1]), vec![0, 0]].concat()),
+    ];
+    let book = biff8(&globals, &[("One", 0, 0, 0x0010, one), ("Data 2", 2, 0, 0x0010, vec![number(0, 0, 0, 1.0), number(1, 0, 0, 2.0), number(2, 0, 0, 3.0)])]);
+    let w = legacy::read_xls(&book).unwrap();
+    let s = &w[0];
+    let raw = |r, c| s.raw(r, c);
+    assert_eq!((raw(0, 1).as_str(), raw(1, 1).as_str(), raw(2, 1).as_str()), ("=SUM('Data 2'!$A$1:$A$3)", "=Rate*2", "=Own%"));
+    assert_eq!(raw(3, 1), "=IF(A1,\"y\")");
+    assert_eq!((raw(1, 2).as_str(), raw(2, 2).as_str()), ("=B2+1", "=B3+1"));
+    assert_eq!((raw(0, 3).as_str(), raw(1, 3).as_str(), s.fixed.get(&(0, 3))), ("=A1:A2*2", "", Some(&(2, 1))));
+    assert_eq!(s.names.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["Rate"]);
+    assert_eq!(s.own_names, [("Own".to_string(), "7".to_string())]);
+    // The view, the filter and the sheet that only macros show.
+    assert_eq!((s.freeze_cols, s.freeze_rows, s.hide_gridlines, s.active), (1, 2, true, true));
+    let f = s.filter.as_ref().unwrap();
+    assert_eq!((f.row, f.c1, f.c2, f.last), (0, 0, 1, Some(3)));
+    assert!(w[1].very_hidden);
+    // Everything goes into the new file.
+    let x = xlsx::read(&xlsx::write(&xlsx::Workbook { sheets: w }).unwrap()).unwrap();
+    assert_eq!((x.sheets[0].raw(0, 1).as_str(), x.sheets[0].raw(2, 2).as_str(), x.sheets[0].raw(2, 1).as_str()), ("=SUM('Data 2'!$A$1:$A$3)", "=B3+1", "=Own%"));
+    assert_eq!((x.sheets[0].freeze_rows, x.sheets[0].hide_gridlines, x.sheets[1].very_hidden), (2, true, true));
+}
+
+#[test]
+fn xls_links_rules_and_checks_are_read() {
+    let wide = |s: &str| s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let mut link = words(&[0, 0, 0, 0]);
+    link.extend([0u8; 16]);
+    link.extend([2, 0, 0, 0, 3, 0, 0, 0]);
+    link.extend([0xE0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0, 0xAA, 0, 0x4B, 0xA9, 0x0B]);
+    let address = wide("https://example.org/?a=1&b=2");
+    link.extend((address.len() as u32).to_le_bytes());
+    link.extend(&address);
+    let tip = [words(&[0x0800, 0, 0, 0, 0]), wide("Go there")].concat();
+    let place = [words(&[1, 0, 0, 3, 0, 0, 1, 0, 3, 0, 0])].concat();
+    // A value above 2: bold red letters on a yellow cell.
+    let mut font = vec![0u8; 118];
+    font[72..74].copy_from_slice(&700u16.to_le_bytes());
+    font[80..84].copy_from_slice(&10u32.to_le_bytes());
+    font[88..92].copy_from_slice(&0xFFu32.to_le_bytes());
+    font[96..100].copy_from_slice(&1u32.to_le_bytes());
+    let mut rule = vec![1, 5, 3, 0, 0, 0];
+    rule.extend(0x2404_0000u32.to_le_bytes());
+    rule.extend([0, 0]);
+    rule.extend(&font);
+    rule.extend(words(&[1 << 10, 13]));
+    rule.extend([0x1E, 2, 0]);
+    // A list "Yes,No" with a hint.
+    let text = |s: &str| [words(&[s.len() as u16]), vec![0], s.as_bytes().to_vec()].concat();
+    let list = [vec![0x17, 6, 0], b"Yes\0No".to_vec()].concat();
+    let check = [
+        (3u32 | 0x80 | 0x100 | 0x4_0000 | 0x8_0000).to_le_bytes().to_vec(),
+        text("Hint"),
+        text("\0"),
+        text("Say yes or no"),
+        text("Not that"),
+        words(&[list.len() as u16, 0]),
+        list,
+        words(&[0, 0, 1, 1, 4, 1, 1]),
+    ]
+    .concat();
+    let book = biff8(&[], &[("S", 0, 0, 0x0010, vec![number(0, 0, 0, 3.0), rec(0x01B8, &link), rec(0x0800, &tip), rec(0x01B0, &place), rec(0x01B1, &rule), rec(0x01BE, &check)])]);
+    let w = legacy::read_xls(&book).unwrap();
+    let s = &w[0];
+    let l = s.extras[&(0, 0)].link.clone().unwrap();
+    assert_eq!((l.address.as_str(), l.tip.as_str()), ("https://example.org/?a=1&b=2", "Go there"));
+    let c = &s.cond[0];
+    assert_eq!((c.r1, c.r2, c.c1, c.kind, c.v1.as_str(), c.fill, c.color, c.bold), (0, 3, 0, 0, "2", 0xFFFF_FF00, 0xFFFF_0000, true));
+    let v = &s.validations[0];
+    assert_eq!((v.kind, v.items.join("|"), v.r2, v.c1, v.error.as_str(), v.hint()), (0, "Yes|No".to_string(), 4, 1, "Not that", Some(("Hint", "Say yes or no"))));
+}
+
+#[test]
+fn xls_charts_become_charts() {
+    let ai = |part: u8, a: Option<[u16; 4]>| {
+        let t = a.map(|a| [vec![0x3B], words(&[0, a[0], a[1], a[2], a[3]])].concat()).unwrap_or_default();
+        rec(0x1051, &[vec![part, if t.is_empty() { 1 } else { 2 }], words(&[0, 0, t.len() as u16]), t].concat())
+    };
+    let (begin, end) = (|| rec(0x1033, &[]), || rec(0x1034, &[]));
+    let axis = |k: u16| [rec(0x101D, &[words(&[k]), vec![0; 16]].concat()), begin(), end()].concat();
+    let chart: Vec<Vec<u8>> = vec![
+        rec(0x1002, &[0; 16]),
+        begin(),
+        rec(0x1003, &words(&[1, 1, 2, 2, 1, 0])),
+        begin(),
+        ai(0, Some([0, 0, 1, 1])),
+        ai(1, Some([1, 2, 1, 1])),
+        ai(2, Some([1, 2, 0, 0])),
+        rec(0x1006, &words(&[0xFFFF, 0, 0, 0])),
+        begin(),
+        rec(0x100A, &[vec![0x12, 0x34, 0x56, 0, 0, 0, 0, 0], words(&[1, 0, 0, 0])].concat()),
+        end(),
+        rec(0x1045, &words(&[0])),
+        end(),
+        rec(0x1041, &[0; 18]),
+        begin(),
+        axis(0),
+        axis(1),
+        rec(0x1014, &[0; 20]),
+        begin(),
+        rec(0x1017, &words(&[0, 150, 1])),
+        end(),
+        end(),
+        rec(0x1025, &[0; 32]),
+        begin(),
+        ai(0, None),
+        rec(0x100D, &[vec![0, 0, 5, 0], b"Sales".to_vec()].concat()),
+        rec(0x1027, &words(&[1, 0, 0])),
+        end(),
+        end(),
+    ];
+    let globals = [rec(0x01AE, &[2, 0, 1, 4]), rec(0x0017, &words(&[1, 0, 1, 1]))];
+    let cells = vec![label8(0, 1, "This year"), label8(1, 0, "North"), label8(2, 0, "South"), number(1, 1, 0, 4.0), number(2, 1, 0, 6.0)];
+    let w = legacy::read_xls(&biff8(&globals, &[("Picture", 0, 2, 0x0020, chart), ("Data", 0, 0, 0x0010, cells)])).unwrap();
+    assert_eq!((w[0].name.as_str(), w[0].chart_count(), w[1].chart_count()), ("Picture", 1, 0));
+    let k = &w[0].kept_charts[0];
+    assert_eq!((k.kind, k.title.as_str(), k.colors.as_slice()), (Some(3), "Sales", &[0xFF12_3456][..]));
+    for t in ["<c:f>Data!$B$2:$B$3</c:f>", "<c:f>Data!$A$2:$A$3</c:f>", "<c:strRef><c:f>Data!$B$1:$B$1</c:f>", "<c:gapWidth val=\"150\"/>"] {
+        assert!(k.xml.contains(t), "{t} in {}", k.xml);
+    }
+    let x = xlsx::read(&xlsx::write(&xlsx::Workbook { sheets: w }).unwrap()).unwrap();
+    assert_eq!(x.sheets[0].kept_charts[0].title, "Sales");
 }

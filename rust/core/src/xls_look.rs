@@ -1,6 +1,7 @@
 //! How the cells of an Excel 5 to 2003 workbook (.xls) look: the FONT, FORMAT, PALETTE and XF records, and Excel's colour
 //! numbers, which .xlsx files use too.
 
+use crate::cell_look::More;
 use crate::sheet::{Border, CellFmt};
 use std::collections::HashMap;
 
@@ -53,8 +54,10 @@ pub(crate) fn pattern_kind(name: &str) -> u8 {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Font {
+    name: String,
+    more: More,
     bold: bool,
     italic: bool,
     underline: bool,
@@ -64,6 +67,7 @@ struct Font {
 }
 
 struct Xf {
+    more: More,
     font: usize,
     format: i32,
     fmt: CellFmt,
@@ -106,11 +110,31 @@ fn border_kind(line: u32) -> u8 {
 }
 
 impl Looks {
-    pub(crate) fn font(&mut self, b: &[u8]) {
+    pub(crate) fn font(&mut self, b: &[u8], biff5: bool) {
         // The bold weight is 700; 400 is normal.
         let flags = u16_at(b, 2);
         let weight = if b.len() >= 8 { u16_at(b, 6) } else { 400 };
+        // The name: its length, and in newer files a mark for letters of two bytes.
+        let n = usize::from(b.get(14).copied().unwrap_or(0));
+        let name: String = if biff5 {
+            b.get(15..).unwrap_or(&[]).iter().take(n).map(|c| crate::office_logic::cp1252(*c)).collect()
+        } else if b.get(15).is_some_and(|f| f & 1 != 0) {
+            char::decode_utf16(b.get(16..).unwrap_or(&[]).chunks_exact(2).take(n).map(|c| u16::from_le_bytes([c[0], c[1]]))).filter_map(Result::ok).collect()
+        } else {
+            b.get(16..).unwrap_or(&[]).iter().take(n).map(|c| char::from(*c)).collect()
+        };
         self.fonts.push(Font {
+            name: name.chars().filter(|c| !c.is_control()).collect(),
+            more: More {
+                strike: flags & 8 != 0,
+                raised: match u16_at(b, 8) {
+                    1 => 1,
+                    2 => -1,
+                    _ => 0,
+                },
+                double_underline: b.get(10).is_some_and(|u| matches!(u, 0x02 | 0x22)),
+                ..Default::default()
+            },
             bold: weight >= 600 || flags & 1 != 0,
             italic: flags & 2 != 0,
             underline: flags & 4 != 0 || b.get(10).is_some_and(|u| *u != 0),
@@ -180,19 +204,47 @@ impl Looks {
                 ],
             )
         };
-        self.xfs.push(Xf { font: n(u16_at(b, 0)), format: u16_at(b, 2) as i32, fmt, fill, lines });
+        let mut more = More {
+            horizontal: match align & 7 {
+                4 => Some("fill"),
+                5 => Some("justify"),
+                6 => Some("centerContinuous"),
+                7 => Some("distributed"),
+                _ => None,
+            },
+            indent: if biff5 { 0 } else { u32::from(b.get(8).copied().unwrap_or(0) & 15) },
+            ..Default::default()
+        };
+        if !biff5 {
+            let (a, c) = (u32_at(b, 10), u32_at(b, 14));
+            let style = border_kind(c >> 21 & 15);
+            if a >> 30 != 0 && style != 0 {
+                more.diagonal = Some((a >> 30 & 1 != 0, a >> 31 != 0, Border { style, color: c >> 14 & 0x7F }));
+            }
+        }
+        self.xfs.push(Xf { more, font: n(u16_at(b, 0)), format: u16_at(b, 2) as i32, fmt, fill, lines });
     }
 
-    fn color(&self, i: usize) -> u32 {
+    /// The font with this number, for text in shapes.
+    pub(crate) fn text_font(&self, i: usize) -> crate::sheet_extra::TextLook {
+        let f = self.fonts.get(if i > 4 { i - 1 } else { i }).cloned().unwrap_or(Font { size: 20, ..Default::default() });
+        let color = if f.color >= 64 { 0 } else { self.color(f.color) };
+        crate::sheet_extra::TextLook { font: Some(f.name).filter(|n| !n.is_empty()), size: f.size, bold: f.bold, italic: f.italic, underline: f.underline, strike: f.more.strike, raised: f.more.raised, color }
+    }
+
+    pub(crate) fn color(&self, i: usize) -> u32 {
         i.checked_sub(8).and_then(|k| self.palette.get(k)).map_or_else(|| indexed(i), |c| c | 0xFF00_0000)
     }
 
     /// Every cell style: the look, and the format code when it is a custom one.
-    pub(crate) fn resolve(&self) -> Vec<(CellFmt, Option<String>)> {
+    /// And the look of a cell without a format.
+    pub(crate) fn resolve(&self) -> (Vec<(CellFmt, Option<String>)>, u32) {
         // Font number 4 does not exist in these files: number 5 is the fifth record.
-        let font = |i: usize| self.fonts.get(if i > 4 { i - 1 } else { i }).copied().unwrap_or_default();
+        let font = |i: usize| self.fonts.get(if i > 4 { i - 1 } else { i }).cloned().unwrap_or_default();
         let normal = font(self.xfs.first().map_or(0, |x| x.font));
-        self.xfs
+        let base = if normal.name.is_empty() { 0 } else { crate::cell_look::usual(&normal.name, normal.size) };
+        let all = self
+            .xfs
             .iter()
             .map(|x| {
                 let f = font(x.font);
@@ -212,8 +264,13 @@ impl Looks {
                         *side = Border { style: kind, color: if color == 0xFF00_0000 { 0 } else { color } };
                     }
                 }
+                let mut more = More { horizontal: x.more.horizontal, indent: x.more.indent, ..f.more.clone() };
+                more.diagonal = x.more.diagonal.map(|(d, u, b)| (d, u, Border { color: self.color(b.color as usize), ..b }));
+                more.font = Some(f.name).filter(|n| !n.is_empty() && *n != normal.name);
+                let fmt = crate::cell_look::with(fmt, &custom, &more, base);
                 (fmt, custom)
             })
-            .collect()
+            .collect();
+        (all, base)
     }
 }
