@@ -2084,9 +2084,11 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
         return Err(DocError(crate::office_crypto::PASSWORD_NEEDED.into()));
     }
     // The main part is read even when it is damaged: the text up to the fault is shown, and the document is marked damaged.
-    let (root, bad_xml) = crate::xml::parse_marked(content).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
+    let (mut root, bad_xml) = crate::xml::parse_marked(content).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
     let damaged = bad_xml || z.contains_key(&format!("{DAMAGED_MARK}content.xml"));
-    let styles_root = z.get("styles.xml").and_then(|b| crate::xml::parse(b).ok());
+    let mut styles_root = z.get("styles.xml").and_then(|b| crate::xml::parse(b).ok());
+    crate::xml::odf_spaces(&mut root);
+    styles_root.iter_mut().for_each(crate::xml::odf_spaces);
     let tracked_changes = root.all("text:changed-region").len() as i32;
     let changes: HashMap<String, Change> = root.all("text:changed-region").into_iter().filter_map(change_of).collect();
     let author = changes.values().map(|c| &c.by).min_by(|a, b| a.date.cmp(&b.date)).map(|b| b.author.clone()).unwrap_or_default();

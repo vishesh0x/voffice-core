@@ -354,7 +354,8 @@ pub fn read(data: &[u8]) -> Result<Deck, String> {
     if encrypted(&entries) {
         return Err(crate::office_crypto::PASSWORD_NEEDED.into());
     }
-    let root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an OpenDocument file")?)?;
+    let mut root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an OpenDocument file")?)?;
+    crate::xml::odf_spaces(&mut root);
     let pages: Vec<(Option<Vec<usize>>, &Node)> =
         all_paths(&root, "draw:page").into_iter().filter_map(|p| node_at(&root, &p).map(|n| (Some(p), n))).collect();
     Ok(odp_deck(&entries, &root, &pages, false).0)
@@ -530,7 +531,8 @@ impl OdpDoc {
             return Err(crate::office_crypto::PASSWORD_NEEDED.into());
         }
         // A content part that is cut short or damaged keeps the pages before the damage.
-        let root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an .odp file")?)?;
+        let mut root = crate::xml::parse_lenient(entry(&entries, "content.xml").ok_or("Not an .odp file")?)?;
+        crate::xml::odf_spaces(&mut root);
         let holder_path = find_path(&root, "office:presentation").ok_or("This presentation has no slides.")?;
         let holder = node_at(&root, &holder_path).ok_or("This presentation has no slides.")?;
         let pages: Vec<&Node> = holder.children.iter().filter(|c| c.name == "draw:page").collect();

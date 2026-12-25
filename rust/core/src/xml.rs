@@ -87,6 +87,53 @@ impl Node {
     }
 }
 
+/// White space in the paragraphs of an OpenDocument file: line ends and tabs are spaces, more than one of them is one, and at
+/// the start of a paragraph there is none. A file that a program wrote with one element on a line has them.
+pub fn odf_spaces(n: &mut Node) {
+    fn text(n: &mut Node, after_space: &mut bool) {
+        let mut changed = false;
+        for item in &mut n.order {
+            match item {
+                Item::Text(t) => {
+                    let plain = !t.contains(['\n', '\t', '\r']) && !t.contains("  ") && !(*after_space && t.starts_with(' '));
+                    if !plain {
+                        let mut out = String::with_capacity(t.len());
+                        for c in t.chars() {
+                            let white = matches!(c, ' ' | '\n' | '\t' | '\r');
+                            if !(white && *after_space) {
+                                out.push(if white { ' ' } else { c });
+                            }
+                            *after_space = white;
+                        }
+                        *t = out;
+                        changed = true;
+                    } else if !t.is_empty() {
+                        *after_space = t.ends_with(' ');
+                    }
+                }
+                Item::Child(i) => {
+                    let Some(c) = n.children.get_mut(*i) else { continue };
+                    match c.name.as_str() {
+                        // These have paragraphs of their own, or are no text.
+                        "text:note" | "office:annotation" | "text:ruby-text" | "svg:title" | "svg:desc" => odf_spaces(c),
+                        name if name.starts_with("draw:") => odf_spaces(c),
+                        "text:s" | "text:tab" | "text:line-break" => *after_space = false,
+                        _ => text(c, after_space),
+                    }
+                }
+            }
+        }
+        if changed {
+            n.text = n.order.iter().filter_map(|i| if let Item::Text(t) = i { Some(t.as_str()) } else { None }).collect();
+        }
+    }
+    if matches!(n.name.as_str(), "text:p" | "text:h") {
+        text(n, &mut true);
+    } else {
+        n.children.iter_mut().for_each(odf_spaces);
+    }
+}
+
 fn element(e: &BytesStart) -> Node {
     let mut n = Node { name: e.name().as_ref().to_string(), ..Default::default() };
     for a in e.attributes().flatten() {
