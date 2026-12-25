@@ -1636,15 +1636,23 @@ pub fn zip_package_kind(names: &[String], contents: &[String]) -> Option<&'stati
                 };
             }
             "[Content_Types].xml" => {
-                return if content.contains("wordprocessingml") || content.contains("ms-word.") {
-                    Some("docx")
-                } else if content.contains("presentationml") || content.contains("ms-powerpoint.") {
-                    Some("pptx")
-                } else if content.contains("spreadsheetml") || content.contains("ms-excel.") {
-                    Some("xlsx")
-                } else {
-                    None
+                // The main part says what the file is. Other parts can be of another program: a deck with sheets and documents
+                // in it names all three, also as the type of a file name ending.
+                let main = content.split("<Override").skip(1).map(|o| o.split('>').next().unwrap_or(o)).find(|o| {
+                    o.contains(".main+xml") || o.contains("macroEnabled.main") || o.contains("template.main")
+                });
+                let kind = |t: &str| {
+                    if t.contains("wordprocessingml") || t.contains("ms-word.") {
+                        Some("docx")
+                    } else if t.contains("presentationml") || t.contains("ms-powerpoint.") {
+                        Some("pptx")
+                    } else if t.contains("spreadsheetml") || t.contains("ms-excel.") {
+                        Some("xlsx")
+                    } else {
+                        None
+                    }
                 };
+                return main.and_then(kind).or_else(|| kind(content));
             }
             _ if name.starts_with("word/") => return Some("docx"),
             _ if name.starts_with("ppt/") => return Some("pptx"),
@@ -2399,6 +2407,10 @@ mod tests {
         assert_eq!(zip_package_kind(&names(&["[Content_Types].xml"]), &names(&["...wordprocessingml..."])), Some("docx"));
         assert_eq!(zip_package_kind(&names(&["docProps/core.xml", "xl/workbook.xml"]), &names(&["", ""])), Some("xlsx"));
         assert_eq!(zip_package_kind(&names(&["a.txt"]), &names(&[""])), None);
+        // A deck with a Word file in it.
+        let types = "<Default Extension=\"docx\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document\"/>\
+                     <Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/>";
+        assert_eq!(zip_package_kind(&names(&["[Content_Types].xml"]), &names(&[types])), Some("pptx"));
         assert_eq!(ole_package_kind(&names(&["Workbook"])), Some("xls"));
         assert_eq!(ole_package_kind(&names(&["Book", "WordDocument"])), Some("doc"));
         assert_eq!(ole_package_kind(&names(&["Other"])), None);
