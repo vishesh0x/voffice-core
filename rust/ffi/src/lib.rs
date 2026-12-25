@@ -363,6 +363,17 @@ impl CoreError {
     }
 }
 
+impl From<core::file::Problem> for CoreError {
+    fn from(p: core::file::Problem) -> Self {
+        let message = p.to_string();
+        match p {
+            core::file::Problem::PasswordNeeded => CoreError::PasswordRequired { message },
+            core::file::Problem::WrongPassword => CoreError::WrongPassword { message },
+            core::file::Problem::Message(m) => CoreError::new(m),
+        }
+    }
+}
+
 impl From<String> for CoreError {
     fn from(message: String) -> CoreError {
         CoreError::new(message)

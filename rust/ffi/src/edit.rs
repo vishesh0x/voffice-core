@@ -18,7 +18,7 @@ use documents_core::edit::deck::DeckEdit;
 use documents_core::edit::pdf::PdfEdit;
 use documents_core::edit::sheet::{Paste, Range, SheetEdit};
 use documents_core::edit::word::{Kind, WordEdit};
-use documents_core::edit::{Addr, Pos};
+use documents_core::edit::{text, Addr, Pos};
 use documents_core::file::{self, Content, Origin};
 use documents_core::slides::arrange::Align;
 use documents_core::slides::model::LineFmt;
@@ -33,10 +33,13 @@ pub struct PreparedSave {
     pub as_copy: bool,
     /// The format the file was opened as ("docx", "xlsx", ...).
     pub format: String,
+    /// The file has a password now, and a file of this name cannot have one: ask before the save.
+    pub drops_password: bool,
 }
 
 /// A place in a document: paragraph `para` of the body, or paragraph `sub` of cell (`cell_row`, `cell_col`) of the
-/// table in body paragraph `para` when `cell_row` is not -1. `off` counts bytes of the paragraph's text.
+/// table in body paragraph `para` when `cell_row` is not -1. `off` counts UTF-16
+/// units of the paragraph's text, as Kotlin and Swift do.
 #[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
 pub struct EditPos {
     pub para: i32,
@@ -46,34 +49,17 @@ pub struct EditPos {
     pub off: i32,
 }
 
-impl From<Pos> for EditPos {
-    fn from(p: Pos) -> Self {
-        let (r, c) = p.at.cell.map_or((-1, -1), |(r, c)| (r as i32, c as i32));
-        EditPos {
-            para: p.at.para as i32,
-            cell_row: r,
-            cell_col: c,
-            sub: p.at.sub as i32,
-            off: p.off as i32,
-        }
-    }
+fn shown(edit: &WordEdit, p: Pos) -> EditPos {
+    let (r, c) = p.at.cell.map_or((-1, -1), |(r, c)| (r as i32, c as i32));
+    let off = text::units(&edit.text_at(&p.at), p.off) as i32;
+    EditPos { para: p.at.para as i32, cell_row: r, cell_col: c, sub: p.at.sub as i32, off }
 }
 
-impl From<EditPos> for Pos {
-    fn from(p: EditPos) -> Self {
-        let para = p.para.max(0) as usize;
-        let at = if p.cell_row < 0 {
-            Addr::body(para)
-        } else {
-            Addr::cell(
-                para,
-                p.cell_row.max(0) as usize,
-                p.cell_col.max(0) as usize,
-                p.sub.max(0) as usize,
-            )
-        };
-        Pos::new(at, p.off.max(0) as usize)
-    }
+fn place(edit: &WordEdit, p: EditPos) -> Pos {
+    let n = |v: i32| v.max(0) as usize;
+    let at = if p.cell_row < 0 { Addr::body(n(p.para)) } else { Addr::cell(n(p.para), n(p.cell_row), n(p.cell_col), n(p.sub)) };
+    let off = text::bytes(&edit.text_at(&at), n(p.off));
+    Pos::new(at, off)
 }
 
 /// One find hit in a document, sheet or deck, as plain numbers the app can highlight.
@@ -92,7 +78,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn prepared(mut content: Content, origin: &Origin, name: &str) -> Result<PreparedSave, CoreError> {
-    let p = file::prepare(&mut content, origin, name).map_err(|e| CoreError::new(e.to_string()))?;
+    let p = file::prepare(&mut content, origin, name).map_err(CoreError::from)?;
     Ok(PreparedSave {
         bytes: p.bytes,
         losses: p
@@ -106,6 +92,7 @@ fn prepared(mut content: Content, origin: &Origin, name: &str) -> Result<Prepare
             .collect(),
         as_copy: origin.as_copy,
         format: origin.format.clone(),
+        drops_password: file::drops_password(origin, name),
     })
 }
 
@@ -114,7 +101,7 @@ fn open(
     bytes: Vec<u8>,
     password: Option<String>,
 ) -> Result<(Content, Origin), CoreError> {
-    file::open_bytes(name, bytes, password.as_deref()).map_err(|e| CoreError::new(e.to_string()))
+    file::open_bytes(name, bytes, password.as_deref()).map_err(CoreError::from)
 }
 
 fn wrong(what: &str) -> CoreError {
@@ -236,14 +223,14 @@ impl WordEditHandle {
     /// (anchor, head) of the selection.
     pub fn selection(&self) -> Vec<EditPos> {
         let s = lock(&self.inner);
-        vec![s.edit.anchor.into(), s.edit.head.into()]
+        vec![shown(&s.edit, s.edit.anchor), shown(&s.edit, s.edit.head)]
     }
     pub fn has_selection(&self) -> bool {
         lock(&self.inner).edit.has_selection()
     }
     pub fn select(&self, anchor: EditPos, head: EditPos) {
         let mut s = lock(&self.inner);
-        let (a, h) = (anchor.into(), head.into());
+        let (a, h) = (place(&s.edit, anchor), place(&s.edit, head));
         let (a, h) = (s.edit.fit(a), s.edit.fit(h));
         s.edit.select(a, h);
     }
@@ -253,7 +240,7 @@ impl WordEditHandle {
     /// The place one step from `from`: a letter, or a word when `word` is set.
     pub fn step(&self, from: EditPos, forward: bool, word: bool) -> EditPos {
         let s = lock(&self.inner);
-        s.edit.step(from.into(), forward, word).into()
+        shown(&s.edit, s.edit.step(place(&s.edit, from), forward, word))
     }
 
     pub fn insert_text(&self, text: String) {
@@ -364,7 +351,7 @@ impl WordEditHandle {
         s.edit
             .find(&what, case, whole)
             .into_iter()
-            .flat_map(|(a, b)| [a.into(), b.into()])
+            .flat_map(|(a, b)| [shown(&s.edit, a), shown(&s.edit, b)])
             .collect()
     }
     pub fn replace_all(&self, what: String, with: String, case: bool, whole: bool) -> i32 {
@@ -520,28 +507,26 @@ impl SheetEditHandle {
         }
     }
     pub fn add_sheet(&self) {
-        lock(&self.inner).edit.wb.add_sheet();
+        lock(&self.inner).edit.add_sheet();
     }
     pub fn duplicate_sheet(&self, index: i32) {
         if index >= 0 {
-            lock(&self.inner).edit.wb.duplicate_sheet(index as usize);
+            lock(&self.inner).edit.duplicate_sheet(index as usize);
         }
     }
     pub fn delete_sheet(&self, index: i32) -> bool {
-        index >= 0 && lock(&self.inner).edit.wb.delete_sheet(index as usize)
+        index >= 0 && lock(&self.inner).edit.delete_sheet(index as usize)
     }
     pub fn rename_sheet(&self, index: i32, name: String) -> bool {
         index >= 0
             && lock(&self.inner)
                 .edit
-                .wb
                 .rename_sheet(index as usize, &name)
     }
     pub fn move_sheet(&self, from: i32, to: i32) {
         if from >= 0 && to >= 0 {
             lock(&self.inner)
                 .edit
-                .wb
                 .move_sheet(from as usize, to as usize);
         }
     }
@@ -588,18 +573,17 @@ impl SheetEditHandle {
     }
 
     pub fn toggle_bold(&self) {
-        lock(&self.inner).edit.format(0, |f| f.bold = !f.bold);
+        lock(&self.inner).edit.flip(0, |f| f.bold, |f, on| f.bold = on);
     }
     pub fn toggle_italic(&self) {
-        lock(&self.inner).edit.format(0, |f| f.italic = !f.italic);
+        lock(&self.inner).edit.flip(0, |f| f.italic, |f, on| f.italic = on);
     }
     pub fn toggle_underline(&self) {
         lock(&self.inner)
-            .edit
-            .format(0, |f| f.underline = !f.underline);
+            .edit.flip(0, |f| f.underline, |f, on| f.underline = on);
     }
     pub fn toggle_wrap(&self) {
-        lock(&self.inner).edit.format(0, |f| f.wrap = !f.wrap);
+        lock(&self.inner).edit.flip(0, |f| f.wrap, |f, on| f.wrap = on);
     }
     /// Fill colour as ARGB; 0 clears it.
     pub fn set_fill(&self, argb: i32) {
@@ -757,7 +741,7 @@ impl DeckEditHandle {
 
     #[uniffi::constructor]
     pub fn template(id: String) -> Result<Arc<Self>, CoreError> {
-        let f = file::deck::DeckFile::template(&id).map_err(|e| CoreError::new(e.to_string()))?;
+        let f = file::deck::DeckFile::template(&id).map_err(CoreError::from)?;
         Ok(Arc::new(Self {
             inner: Mutex::new(DeckState {
                 edit: DeckEdit::new(f),
@@ -929,18 +913,16 @@ impl DeckEditHandle {
         };
         s.edit.format(0, &f);
     }
-    /// Hits as EditHit in core order (slide, object, shape, paragraph, offset).
+    /// Hits as EditHit { a: slide, b: shape, c: paragraph, d: start, e: end }; start and end in UTF-16 units.
     pub fn find(&self, what: String, case: bool, whole: bool) -> Vec<EditHit> {
-        lock(&self.inner)
-            .edit
+        let s = lock(&self.inner);
+        let line = |a: usize, b: usize, c: usize| s.edit.deck().slides.get(a).and_then(|s| s.shapes.get(b)).and_then(|s| s.lines.get(c)).map_or("", |l| l.words());
+        s.edit
             .find(&what, case, whole)
             .into_iter()
-            .map(|(a, b, c, d, e)| EditHit {
-                a: a as i32,
-                b: b as i32,
-                c: c as i32,
-                d: d as i32,
-                e: e as i32,
+            .map(|(a, b, c, d, e)| {
+                let t = line(a, b, c);
+                EditHit { a: a as i32, b: b as i32, c: c as i32, d: text::units(t, d) as i32, e: text::units(t, e) as i32 }
             })
             .collect()
     }
@@ -1200,5 +1182,89 @@ mod tests {
         let h = WordEditHandle::template("blank".into());
         let saved = h.save("note.docx".into()).expect("save");
         assert!(SheetEditHandle::open("note.docx".into(), saved.bytes, None).is_err());
+    }
+
+    fn sheet() -> Arc<SheetEditHandle> {
+        SheetEditHandle::open("a.csv".into(), b"Item,1\nB,2\n".to_vec(), None).unwrap()
+    }
+
+    #[test]
+    fn sheet_steps_are_in_the_history() {
+        let h = sheet();
+        let names = h.sheet_names();
+        h.add_sheet();
+        assert!(h.version() > 0 && h.dirty() && h.can_undo());
+        assert_eq!((h.sheet_names().len(), h.current_sheet()), (2, 1));
+        assert!(h.rename_sheet(1, "Two".into()) && h.delete_sheet(1));
+        assert!(h.undo() && h.undo() && h.undo() && !h.can_undo());
+        assert_eq!(h.sheet_names(), names);
+        // What cannot be done is no step.
+        let v = h.version();
+        assert!(!h.delete_sheet(0) && !h.rename_sheet(0, "a/b".into()) && !h.delete_sheet(9));
+        h.move_sheet(0, 5);
+        h.duplicate_sheet(7);
+        assert_eq!((h.version(), h.can_undo()), (v, false));
+    }
+
+    #[test]
+    fn undo_goes_back_to_the_sheet_that_changed() {
+        let h = sheet();
+        h.duplicate_sheet(0);
+        h.go_sheet(0);
+        h.enter("Changed".into());
+        h.move_sheet(0, 1);
+        assert_eq!(h.shown(0, 0), "Changed");
+        assert!(h.undo() && h.undo());
+        h.go_sheet(0);
+        assert_eq!(h.shown(0, 0), "Item");
+        // A change in a sheet that is deleted after it.
+        h.go_sheet(1);
+        h.enter("In the copy".into());
+        assert!(h.delete_sheet(1));
+        assert!(h.undo() && h.undo());
+        h.go_sheet(1);
+        assert_eq!(h.shown(0, 0), "Item");
+    }
+
+    #[test]
+    fn a_look_is_the_same_for_all_selected_cells() {
+        let h = sheet();
+        h.toggle_bold();
+        h.select(0, 0, 0, 1);
+        let bold = |c: u32| lock(&h.inner).edit.sheet().fmt_of(0, c).bold;
+        assert_eq!((bold(0), bold(1)), (true, false));
+        h.toggle_bold();
+        assert_eq!((bold(0), bold(1)), (false, false));
+        h.toggle_bold();
+        assert_eq!((bold(0), bold(1)), (true, true));
+    }
+
+    #[test]
+    fn places_count_as_kotlin_and_swift_count() {
+        let h = WordEditHandle::open("a.txt".into(), "नमस्ते 😀 é word".as_bytes().to_vec(), None).unwrap();
+        let hit = h.find("word".into(), true, true);
+        let at = "नमस्ते 😀 é ".encode_utf16().count() as i32;
+        assert_eq!((hit[0].off, hit[1].off), (at, at + 4));
+        h.select(hit[0], hit[1]);
+        assert_eq!(h.selected_text(), "word");
+        assert_eq!(h.selection(), hit);
+        h.insert_text("x".into());
+        assert_eq!(h.para_text(0), "नमस्ते 😀 é x");
+        let back = h.step(EditPos { off: at, ..hit[0] }, false, false);
+        assert_eq!(back.off, at - 1);
+    }
+
+    #[test]
+    fn a_wrong_password_and_a_lost_password_are_said() {
+        let h = WordEditHandle::open("a.txt".into(), b"Text".to_vec(), None).unwrap();
+        let plain = h.save("a.docx".into()).unwrap();
+        assert!(!plain.drops_password);
+        let locked = documents_core::office_crypto::encrypt(&plain.bytes, "pass").unwrap();
+        let open = |p: Option<&str>| WordEditHandle::open("a.docx".into(), locked.clone(), p.map(Into::into));
+        assert!(matches!(open(None), Err(CoreError::PasswordRequired { .. })));
+        assert!(matches!(open(Some("no")), Err(CoreError::WrongPassword { .. })));
+        let h = open(Some("pass")).unwrap();
+        assert!(!h.save("a.docx".into()).unwrap().drops_password);
+        assert!(h.save("a.rtf".into()).unwrap().drops_password);
     }
 }

@@ -2,6 +2,23 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
+/// A place in a text as Kotlin, Swift and JavaScript count it (UTF-16 units), for a place in bytes.
+pub fn units(text: &str, byte: usize) -> usize {
+    text.char_indices().take_while(|(i, _)| *i < byte).map(|(_, c)| c.len_utf16()).sum()
+}
+
+/// The place in bytes for a place in UTF-16 units. A place inside a letter is the start of that letter.
+pub fn bytes(text: &str, units: usize) -> usize {
+    let mut n = 0;
+    for (i, c) in text.char_indices() {
+        n += c.len_utf16();
+        if n > units {
+            return i;
+        }
+    }
+    text.len()
+}
+
 pub fn next(t: &str, at: usize) -> usize {
     at + t.get(at..).and_then(|s| s.graphemes(true).next()).map_or(0, str::len)
 }

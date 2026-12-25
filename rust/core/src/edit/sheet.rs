@@ -361,7 +361,7 @@ impl SheetEdit {
     }
 
     fn put(&mut self, i: usize, l: &[(u32, u32, CellState)]) {
-        let s = &mut self.wb.book.sheets[i];
+        let Some(s) = self.wb.book.sheets.get_mut(i) else { return };
         for (r, c, k) in l {
             if s.raw(*r, *c) != k.raw {
                 s.set(*r, *c, &k.raw);
@@ -457,6 +457,48 @@ impl SheetEdit {
         let w = self.wb.book.sheets.iter().map(|s| (s.rows() as usize * s.cols() as usize).min(500_000) / 4 + 100 + s.pictures.iter().map(|p| p.data.len() / 64).sum::<usize>()).sum();
         self.push(Change::Book(Box::new(old)), before, live, w);
         out
+    }
+
+    /// Adds a sheet after the open one and goes to it.
+    pub fn add_sheet(&mut self) {
+        self.book(0, |e| {
+            e.wb.add_sheet();
+            e.select((0, 0), (0, 0));
+        });
+    }
+
+    pub fn duplicate_sheet(&mut self, i: usize) {
+        if i < self.wb.book.sheets.len() {
+            self.book(0, |e| e.wb.duplicate_sheet(i));
+        }
+    }
+
+    /// Deletes a sheet. The last one in view stays: false.
+    pub fn delete_sheet(&mut self, i: usize) -> bool {
+        let sheets = &self.wb.book.sheets;
+        if sheets.get(i).is_none_or(|s| !s.hidden && sheets.iter().filter(|s| !s.hidden).count() < 2) {
+            return false;
+        }
+        self.book(0, |e| {
+            let same = e.wb.current != i;
+            let done = e.wb.delete_sheet(i);
+            if !same {
+                e.select((0, 0), (0, 0));
+            }
+            done
+        })
+    }
+
+    /// Renames a sheet. A name that a sheet cannot have changes nothing: false.
+    pub fn rename_sheet(&mut self, i: usize, name: &str) -> bool {
+        i < self.wb.book.sheets.len() && self.wb.can_rename(i, name) && self.book(0, |e| e.wb.rename_sheet(i, name))
+    }
+
+    pub fn move_sheet(&mut self, from: usize, to: usize) {
+        let n = self.wb.book.sheets.len();
+        if from < n && to < n && from != to {
+            self.book(0, |e| e.wb.move_sheet(from, to));
+        }
     }
 
     fn go(&mut self, p: (usize, (u32, u32), (u32, u32))) {
@@ -598,6 +640,12 @@ impl SheetEdit {
             k.code = None;
         });
         self.cells(l, 0);
+    }
+
+    /// Turns a look on or off for the whole selection: the other way than the active cell has it.
+    pub fn flip(&mut self, live: u32, get: fn(&CellFmt) -> bool, set: fn(&mut CellFmt, bool)) {
+        let on = !get(&self.sheet().fmt_of(self.active.0, self.active.1));
+        self.format(live, |f| set(f, on));
     }
 
     pub fn format(&mut self, live: u32, f: impl Fn(&mut CellFmt)) {

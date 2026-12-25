@@ -678,6 +678,14 @@ impl DeckEdit {
         self.insert("\n", 0);
     }
 
+    /// Turns a look of the letters on or off for the whole selection: the other way than its first letter has it.
+    pub fn flip(&mut self, live: u32, get: fn(&SLine) -> bool, set: fn(&mut LineFmt, bool)) {
+        let on = self.sample().is_some_and(|l| get(&l));
+        let mut f = LineFmt::default();
+        set(&mut f, !on);
+        self.format(live, &f);
+    }
+
     /// The look of the selected letters. Without a selection, of the word at the caret, or of an empty paragraph.
     pub fn format(&mut self, live: u32, f: &LineFmt) {
         let Some(t) = self.text else {
