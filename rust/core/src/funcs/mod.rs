@@ -11,7 +11,7 @@ mod info;
 mod lookup;
 mod math;
 mod stat;
-mod text;
+pub(crate) mod text;
 mod text_regex;
 
 use crate::parser::{Area, Grid, Lambda, Parser, Val, R};

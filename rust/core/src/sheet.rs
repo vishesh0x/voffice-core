@@ -331,7 +331,7 @@ impl Sheet {
     pub fn shown(&self, r: u32, c: u32) -> String {
         match self.value(r, c) {
             Value::Number(n) => self.fmt_number(r, c, n),
-            v => v.display(),
+            v => self.fmt_text(r, c, v),
         }
     }
 
@@ -344,6 +344,29 @@ impl Sheet {
             }
         }
         crate::numfmt::fmt_num(n, code as i32)
+    }
+
+    /// Text, a truth value or an error with the cell's number format: a custom format can add words around text or hide it.
+    fn fmt_text(&self, r: u32, c: u32, v: Value) -> String {
+        match (&v, self.custom_format(r, c)) {
+            (Value::Text(t), Some(code)) => crate::numfmt::shown_custom_text(t, code).text,
+            _ => v.display(),
+        }
+    }
+
+    /// The text of the custom number format of a cell.
+    fn custom_format(&self, r: u32, c: u32) -> Option<&str> {
+        (self.fmt_of(r, c).num == 16).then(|| self.num_fmt_text.get(&(r, c)).map(String::as_str)).flatten()
+    }
+
+    /// The text colour (0xRRGGBB) that the number format of a cell gives its value ("[Red]-0.00"); None when it asks for none.
+    pub fn number_color(&self, r: u32, c: u32, v: &Value) -> Option<u32> {
+        match v {
+            Value::Number(n) if self.fmt_of(r, c).num == 15 => (*n < 0.0).then_some(0xFF0000),
+            Value::Number(n) => crate::numfmt::shown_custom(*n, self.custom_format(r, c)?).color,
+            Value::Text(t) => crate::numfmt::shown_custom_text(t, self.custom_format(r, c)?).color,
+            _ => None,
+        }
     }
 
     pub fn chart_data(&self, spec: &ChartSpec) -> ChartData {
@@ -690,7 +713,7 @@ impl Sheet {
     pub fn shown_in(&self, r: u32, c: u32, book: &[Sheet]) -> String {
         match self.value_in(r, c, book) {
             Value::Number(n) => self.fmt_number(r, c, n),
-            v => v.display(),
+            v => self.fmt_text(r, c, v),
         }
     }
 

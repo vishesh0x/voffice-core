@@ -1,8 +1,10 @@
-//! Excel number format codes for TEXT: sections (positive;negative;zero;text) with [conditions], digit placeholders 0 # ?,
+//! Excel number format codes, for the TEXT function and for cells: sections (positive;negative;zero;text) with [conditions], digit placeholders 0 # ?,
 //! grouping and scaling commas, %, scientific E+ / E-, fractions (# ?/?, ?/8), dates and times (y m d h s, AM/PM, [h] [m] [s],
-//! fractions of a second), "General", @, quoted text, \x, _x (a space) and [$€-407] currency. Colours and *x fills are dropped.
-//! `numfmt.rs` only has the fixed cell formats, so the codes are read here; numbers are rounded with `numfmt::fixed`.
+//! fractions of a second), "General", @, quoted text, \x, _x (a space), [$€-407] currency and languages, [Red] and [Color10], Buddhist
+//! years (b), eras (g, e) and quarters and weeks (Q, WW; only OpenDocument files have them). *x fills are dropped.
+//! `numfmt.rs` has the fixed cell formats; numbers are rounded with `numfmt::fixed`.
 
+use crate::locale_names;
 use crate::numfmt;
 use crate::numfmt::{civil, epoch};
 
@@ -33,6 +35,16 @@ enum Dt {
     ES(u8),
     /// .0, .00, .000 after seconds.
     Sub(u8),
+    /// The Buddhist year with two or four digits.
+    B2,
+    B4,
+    /// The name of the era (count of letters) and the year in it.
+    Era(u8),
+    EraYear(u8),
+    /// "Q1" (1) or "1st quarter" (2).
+    Quarter(u8),
+    /// The ISO week of the year.
+    Week,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,12 +66,46 @@ enum Tok {
 struct Section {
     toks: Vec<Tok>,
     cond: Option<(String, f64)>,
+    /// The colour that the section asks for, 0xRRGGBB.
+    color: Option<u32>,
+    /// The Windows language number of [$-407], with the calendar in bits 16 to 23.
+    lcid: u32,
 }
 
 impl Section {
     fn is_date(&self) -> bool {
         self.toks.iter().any(|t| matches!(t, Tok::Date(_)))
     }
+
+    /// A section that is for text: it has @ and nothing that shows a number.
+    fn is_text(&self) -> bool {
+        self.toks.contains(&Tok::At) && self.toks.iter().all(|t| matches!(t, Tok::At | Tok::Lit(_)))
+    }
+}
+
+/// The colour of [Red] or [Color10], 0xRRGGBB (Excel's own palette).
+fn color_of(name: &str) -> Option<u32> {
+    const PALETTE: [u32; 56] = [
+        0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF, 0x800000, 0x008000, 0x000080, 0x808000, 0x800080, 0x008080,
+        0xC0C0C0, 0x808080, 0x9999FF, 0x993366, 0xFFFFCC, 0xCCFFFF, 0x660066, 0xFF8080, 0x0066CC, 0xCCCCFF, 0x000080, 0xFF00FF, 0xFFFF00, 0x00FFFF,
+        0x800080, 0x800000, 0x008080, 0x0000FF, 0x00CCFF, 0xCCFFFF, 0xCCFFCC, 0xFFFF99, 0x99CCFF, 0xFF99CC, 0xCC99FF, 0xFFCC99, 0x3366FF, 0x33CCCC,
+        0x99CC00, 0xFFCC00, 0xFF9900, 0xFF6600, 0x666699, 0x969696, 0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366, 0x333399, 0x333333,
+    ];
+    let low = name.trim().to_ascii_lowercase();
+    Some(match low.as_str() {
+        "black" => 0x000000,
+        "blue" => 0x0000FF,
+        "cyan" => 0x00FFFF,
+        "green" => 0x00FF00,
+        "magenta" => 0xFF00FF,
+        "red" => 0xFF0000,
+        "white" => 0xFFFFFF,
+        "yellow" => 0xFFFF00,
+        _ => {
+            let n: usize = low.strip_prefix("color")?.trim().parse().ok()?;
+            *PALETTE.get(n.checked_sub(1)?)?
+        }
+    })
 }
 
 fn parse(code: &str) -> Vec<Section> {
@@ -111,7 +157,15 @@ fn parse(code: &str) -> Vec<Section> {
                 let inner: String = c[i + 1..j.min(c.len())].iter().collect();
                 let low = inner.to_lowercase();
                 if let Some(cur) = inner.strip_prefix('$') {
-                    lit(s, cur.split('-').next().unwrap_or("").to_string());
+                    let (sym, lang) = cur.rsplit_once('-').unwrap_or((cur, ""));
+                    if !sym.is_empty() {
+                        lit(s, sym.to_string());
+                    }
+                    if let Ok(id) = u32::from_str_radix(lang.split(',').next().unwrap_or(""), 16) {
+                        s.lcid = id;
+                    }
+                } else if let Some(c) = color_of(&inner) {
+                    s.color = Some(c);
                 } else if inner.starts_with(['<', '>', '=']) {
                     let op_len = inner.chars().take_while(|x| matches!(x, '<' | '>' | '=')).count();
                     if let Ok(v) = inner[op_len..].trim().parse::<f64>() {
@@ -134,7 +188,7 @@ fn parse(code: &str) -> Vec<Section> {
                 if ch == '0' && after_sec {
                     let n = c[i..].iter().take_while(|x| **x == '0').count();
                     s.toks.pop();
-                    s.toks.push(Tok::Date(Dt::Sub(n.min(3) as u8)));
+                    s.toks.push(Tok::Date(Dt::Sub(n.min(6) as u8)));
                     i += n;
                 } else {
                     s.toks.push(Tok::Digit(ch));
@@ -177,6 +231,40 @@ fn parse(code: &str) -> Vec<Section> {
                 s.toks.push(Tok::Date(Dt::Ampm(if ch == 'a' { 3 } else { 2 })));
                 i += 3;
             }
+            '上' if c[i..].iter().take(5).collect::<String>() == "上午/下午" => {
+                s.toks.push(Tok::Date(Dt::Ampm(4)));
+                i += 5;
+            }
+            // The day name in Japanese and Chinese formats.
+            'a' | 'A' if matches!(run('a'), 3 | 4) => {
+                let n = run('a');
+                s.toks.push(Tok::Date(if n == 3 { Dt::D3 } else { Dt::D4 }));
+                i += n;
+            }
+            'b' | 'B' if matches!(run('b'), 2 | 4) => {
+                let n = run('b');
+                s.toks.push(Tok::Date(if n == 2 { Dt::B2 } else { Dt::B4 }));
+                i += n;
+            }
+            'g' | 'G' => {
+                let n = run('g');
+                s.toks.push(Tok::Date(Dt::Era(n.min(3) as u8)));
+                i += n;
+            }
+            'e' | 'E' => {
+                let n = run('e');
+                s.toks.push(Tok::Date(Dt::EraYear(n.min(2) as u8)));
+                i += n;
+            }
+            'Q' if run('q') <= 2 => {
+                let n = run('q');
+                s.toks.push(Tok::Date(Dt::Quarter(n as u8)));
+                i += n;
+            }
+            'W' if run('w') == 2 => {
+                s.toks.push(Tok::Date(Dt::Week));
+                i += 2;
+            }
             'y' | 'Y' => {
                 let n = run('y');
                 s.toks.push(Tok::Date(if n <= 2 { Dt::Y2 } else { Dt::Y4 }));
@@ -213,7 +301,7 @@ fn parse(code: &str) -> Vec<Section> {
         let dates: Vec<usize> = (0..s.toks.len()).filter(|&k| matches!(s.toks[k], Tok::Date(_))).collect();
         for (n, &k) in dates.iter().enumerate() {
             let Tok::Date(d @ (Dt::M1 | Dt::M2)) = s.toks[k] else { continue };
-            let prev = n.checked_sub(1).map(|p| &s.toks[dates[p]]);
+            let prev = dates[..n].iter().rev().map(|&p| &s.toks[p]).find(|t| !matches!(t, Tok::Date(Dt::Ampm(_))));
             let next = dates.get(n + 1).map(|&q| &s.toks[q]);
             let after_h = matches!(prev, Some(Tok::Date(Dt::H1 | Dt::H2 | Dt::EH(_))));
             let before_s = matches!(next, Some(Tok::Date(Dt::S1 | Dt::S2 | Dt::ES(_))));
@@ -280,25 +368,63 @@ pub(crate) fn group3(int: &str) -> String {
     g
 }
 
-/// Formats text with a format code: the text section (4th, or a single section with @) or the text as it is.
+/// The section for text: the 4th, or the last one when it has @ and nothing for numbers.
+fn text_section(secs: &[Section]) -> Option<usize> {
+    if secs.len() >= 4 {
+        Some(3)
+    } else {
+        (secs.last()?.is_text()).then_some(secs.len() - 1)
+    }
+}
+
+/// Formats text with a format code: its text section, or the text as it is.
 pub(crate) fn format_text(s: &str, code: &str) -> String {
     let secs = parse(code);
-    let sec = if secs.len() >= 4 {
-        &secs[3]
-    } else if secs.len() == 1 && secs[0].toks.contains(&Tok::At) {
-        &secs[0]
-    } else {
-        return s.to_string();
-    };
-    let mut out = String::new();
-    for t in &sec.toks {
-        match t {
-            Tok::Lit(l) => out.push_str(l),
-            Tok::At => out.push_str(s),
-            _ => {}
-        }
+    text_section(&secs).map_or_else(|| s.to_string(), |k| through(&secs[k], s))
+}
+
+/// A section for text with `s` in the place of each @.
+fn through(sec: &Section, s: &str) -> String {
+    sec.toks
+        .iter()
+        .map(|t| match t {
+            Tok::Lit(l) => l.as_str(),
+            Tok::At => s,
+            _ => "",
+        })
+        .collect()
+}
+
+/// What a cell shows: the text, and the colour that the number format asks for (0xRRGGBB).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Shown {
+    pub text: String,
+    pub color: Option<u32>,
+}
+
+/// Text in a cell with a custom number format ("@ kg" shows "5 kg"; ";;;" hides it).
+pub(crate) fn cell_text(s: &str, code: &str) -> Shown {
+    let secs = parse(code);
+    match text_section(&secs) {
+        Some(k) => Shown { text: through(&secs[k], s), color: secs[k].color },
+        None => Shown { text: s.to_string(), color: secs.first().filter(|_| secs.len() == 1).and_then(|x| x.color) },
     }
-    out
+}
+
+/// What a number shows in a cell with a custom number format. A date that cannot be shown gives hashes, as in Excel.
+pub(crate) fn cell_number(x: f64, code: &str) -> Shown {
+    let secs = parse(code);
+    let Some((k, minus)) = pick(x, &secs) else {
+        return Shown { text: numfmt::fmt(x), color: None };
+    };
+    let text = show(x, &secs[k], minus, true).unwrap_or_else(|_| "#######".into());
+    Shown { text, color: secs[k].color }
+}
+
+/// True when the section that shows positive numbers shows a calendar date (not only a time).
+pub(crate) fn is_calendar(code: &str) -> bool {
+    let time = |d: &Dt| matches!(d, Dt::H1 | Dt::H2 | Dt::Mi1 | Dt::Mi2 | Dt::S1 | Dt::S2 | Dt::Ampm(_) | Dt::EH(_) | Dt::EM(_) | Dt::ES(_) | Dt::Sub(_));
+    parse(code).first().is_some_and(|s| s.toks.iter().any(|t| matches!(t, Tok::Date(d) if !time(d) && !matches!(d, Dt::M1 | Dt::M2))))
 }
 
 fn cond_true(c: &Option<(String, f64)>, x: f64) -> Option<bool> {
@@ -316,52 +442,98 @@ fn cond_true(c: &Option<(String, f64)>, x: f64) -> Option<bool> {
 /// Formats a number with a format code; Err("#VALUE!") when the code cannot show it (a negative date, no section).
 pub(crate) fn format_number(x: f64, code: &str) -> Result<String, String> {
     let secs = parse(code);
-    // The number sections are the first three; a 4th is for text.
-    let n = secs.len().min(3);
-    let (sec, minus) = if secs[..n].iter().any(|s| s.cond.is_some()) {
-        let pick = if cond_true(&secs[0].cond, x).unwrap_or(x >= 0.0) {
-            Some(0)
-        } else if n > 1 && cond_true(&secs[1].cond, x).unwrap_or(true) {
-            Some(1)
-        } else if n > 2 {
-            Some(2)
+    let (k, minus) = pick(x, &secs).ok_or("#VALUE!")?;
+    show(x, &secs[k], minus, false)
+}
+
+/// The section for a number and whether a negative number gets its sign there; None when no section fits.
+fn pick(x: f64, secs: &[Section]) -> Option<(usize, bool)> {
+    // The number sections are the first three; the one for text does not count.
+    let mut n = secs.len().min(3);
+    if n > 1 && text_section(secs) == Some(n - 1) {
+        n -= 1;
+    }
+    if secs[..n].iter().all(|s| s.cond.is_none()) {
+        return Some(if n == 1 || x > 0.0 || (x == 0.0 && n == 2) || x.is_nan() {
+            (0, x < 0.0 && n == 1)
+        } else if x < 0.0 {
+            (1, false)
         } else {
-            None
+            (2, false)
+        });
+    }
+    let first = secs[0].cond.as_ref();
+    let hit = |s: &Section, other: bool| cond_true(&s.cond, x).unwrap_or(other);
+    let k = if hit(&secs[0], if n > 2 { x > 0.0 } else { x >= 0.0 }) {
+        0
+    } else if n > 1 && {
+        // Without a condition of its own, the second of three sections is for the negative numbers (for the positive ones
+        // when the first section takes the negative ones).
+        let other = match first {
+            _ if n == 2 => true,
+            Some((op, v)) if op.starts_with('<') && *v <= 0.0 => x > 0.0,
+            _ => x < 0.0,
         };
-        let Some(k) = pick else { return Err("#VALUE!".into()) };
-        // With conditions, a negative number keeps its sign unless it falls in a plain second section.
-        (&secs[k], x < 0.0 && !(k == 1 && secs[1].cond.is_none() && secs[0].cond.is_some()))
-    } else if n == 1 || x > 0.0 || (x == 0.0 && n == 2) {
-        (&secs[0], x < 0.0)
-    } else if x < 0.0 {
-        (&secs[1], false)
+        hit(&secs[1], other)
+    } {
+        1
+    } else if n > 2 {
+        2
     } else {
-        (&secs[2], false)
+        return None;
     };
-    // A section that is only text (no placeholders) for a number shows that text.
-    let v = x.abs();
-    let body = if sec.toks.contains(&Tok::General) {
-        let mut o = String::new();
-        for t in &sec.toks {
-            match t {
-                Tok::Lit(l) => o.push_str(l),
-                Tok::General | Tok::At => o.push_str(&general(v)),
-                _ => {}
+    // A section that is only for negative numbers writes its own sign.
+    let own = match k {
+        0 => matches!(first, Some((op, v)) if matches!(op.as_str(), "<" | "<=" | "=<") && *v <= 0.0),
+        1 => {
+            let rest = match first {
+                None => true,
+                Some((op, v)) => *v == 0.0 && op.starts_with('>'),
+            };
+            match secs[1].cond.as_ref() {
+                None => rest,
+                Some((op, v)) => matches!(op.as_str(), "<" | "<=" | "=<") && *v <= 0.0,
             }
         }
-        o
+        _ => false,
+    };
+    Some((k, x < 0.0 && !own))
+}
+
+/// A number through one section. `cell`: as a cell shows it (General with 10 digits, LibreOffice's day 0, no blanks around
+/// fractions, negative elapsed time); otherwise as Excel's TEXT gives it.
+fn show(x: f64, sec: &Section, minus: bool, cell: bool) -> Result<String, String> {
+    let v = x.abs();
+    let plain = |v: f64| if cell { numfmt::fmt(v) } else { general(v) };
+    let general_of = |v: f64| -> String {
+        sec.toks
+            .iter()
+            .map(|t| match t {
+                Tok::Lit(l) => l.clone(),
+                Tok::General | Tok::At => plain(v),
+                Tok::Percent => "%".into(),
+                Tok::Comma => ",".into(),
+                Tok::Point => ".".into(),
+                Tok::Slash => "/".into(),
+                _ => String::new(),
+            })
+            .collect()
+    };
+    let body = if sec.toks.contains(&Tok::General) {
+        general_of(if sec.toks.contains(&Tok::Percent) { v * 100.0 } else { v })
     } else if sec.is_date() {
-        date(v, &sec.toks, x < 0.0)?
-    } else if sec.toks.iter().all(|t| matches!(t, Tok::Lit(_) | Tok::At)) && sec.toks.contains(&Tok::At) {
-        sec.toks.iter().map(|t| if let Tok::Lit(l) = t { l.clone() } else { general(v) }).collect()
+        date(v, sec, x < 0.0, cell)?
+    } else if sec.is_text() {
+        // A format that is only for text shows a number as General in it.
+        general_of(v)
     } else {
-        number(v, &sec.toks)
+        number(v, &sec.toks, cell)
     };
     let shows_digits = body.chars().any(|c| c.is_ascii_digit());
     Ok(if minus && (shows_digits || sec.toks.iter().any(|t| matches!(t, Tok::Digit(_)))) { format!("-{body}") } else { body })
 }
 
-fn number(v: f64, toks: &[Tok]) -> String {
+fn number(v: f64, toks: &[Tok], cell: bool) -> String {
     let mut v = v;
     for t in toks {
         if *t == Tok::Percent {
@@ -372,7 +544,7 @@ fn number(v: f64, toks: &[Tok]) -> String {
         return scientific(v, toks, e);
     }
     if let Some(sl) = fraction_slash(toks) {
-        return fraction(v, toks, sl);
+        return fraction(v, toks, sl, cell);
     }
     let point = toks.iter().position(|t| *t == Tok::Point);
     let int_end = point.unwrap_or(toks.len());
@@ -469,9 +641,6 @@ fn number(v: f64, toks: &[Tok]) -> String {
             _ => {}
         }
     }
-    if i_count == 0 && point.is_none() && frac_ph.is_empty() {
-        // No placeholders at all: Excel shows the text only, but a number with no digit place shows nothing.
-    }
     out
 }
 
@@ -542,14 +711,20 @@ fn pad(s: &str, phs: &[char], left: bool) -> String {
     }
 }
 
-fn fraction(v: f64, toks: &[Tok], sl: usize) -> String {
+fn fraction(v: f64, toks: &[Tok], sl: usize, cell: bool) -> String {
     // Numerator: the placeholders just before the slash; whole part: placeholders before those.
     let mut ns = sl;
     while ns > 0 && matches!(toks[ns - 1], Tok::Digit(_)) {
         ns -= 1;
     }
-    let num_ph: Vec<char> = toks[ns..sl].iter().filter_map(|t| if let Tok::Digit(p) = t { Some(*p) } else { None }).collect();
-    let whole_ph: Vec<char> = toks[..ns].iter().filter_map(|t| if let Tok::Digit(p) = t { Some(*p) } else { None }).collect();
+    // A cell shows no blanks for the empty places.
+    let place = |t: &Tok| match t {
+        Tok::Digit('?') if cell => Some('#'),
+        Tok::Digit(p) => Some(*p),
+        _ => None,
+    };
+    let num_ph: Vec<char> = toks[ns..sl].iter().filter_map(place).collect();
+    let whole_ph: Vec<char> = toks[..ns].iter().filter_map(place).collect();
     let mut de = sl + 1;
     let mut den_ph = Vec::new();
     let mut fixed_den: Option<u64> = None;
@@ -562,8 +737,8 @@ fn fraction(v: f64, toks: &[Tok], sl: usize) -> String {
             de += 1;
         }
         _ => {
-            while let Some(Tok::Digit(p)) = toks.get(de) {
-                den_ph.push(*p);
+            while let Some(p) = toks.get(de).and_then(place) {
+                den_ph.push(p);
                 de += 1;
             }
         }
@@ -585,8 +760,10 @@ fn fraction(v: f64, toks: &[Tok], sl: usize) -> String {
     // The whole part and the text before the fraction.
     let whole_s = if whole == 0.0 && p != 0 { String::new() } else { format!("{}", whole as u64) };
     let mut placed_whole = false;
-    for t in &toks[..ns] {
+    for (k, t) in toks[..ns].iter().enumerate() {
         match t {
+            // The blank between the whole part and the fraction goes away with either of them.
+            Tok::Lit(l) if cell && k + 1 == ns && k > 0 && l == " " && has_whole && (whole_s.is_empty() || p == 0) => {}
             Tok::Digit(_) => {
                 if !placed_whole {
                     let s = if whole_s.is_empty() { pad("", &whole_ph, true) } else { whole_s.clone() };
@@ -603,7 +780,9 @@ fn fraction(v: f64, toks: &[Tok], sl: usize) -> String {
         Some(d) => d.to_string(),
         None => pad(&q.to_string(), &den_ph, false),
     };
-    if has_whole && p == 0 {
+    if has_whole && p == 0 && cell {
+        // Only the whole number shows.
+    } else if has_whole && p == 0 {
         // Excel leaves the place of an empty fraction blank.
         let width = pad("", &num_ph, true).len().max(1) + 1 + den_s.len();
         out.push_str(&" ".repeat(width));
@@ -619,9 +798,6 @@ fn fraction(v: f64, toks: &[Tok], sl: usize) -> String {
             Tok::Percent => out.push('%'),
             _ => {}
         }
-    }
-    if has_whole && whole_s.is_empty() && p != 0 && out.starts_with(' ') && whole_ph.iter().all(|c| *c == '#') {
-        // "# ?/?" on 0.5: the empty whole part keeps its separator as Excel does.
     }
     out
 }
@@ -684,7 +860,7 @@ fn scientific(v: f64, toks: &[Tok], e_at: usize) -> String {
         out.push_str(fp);
     }
     let Tok::Exp(plus) = toks[e_at] else { return out };
-    out.push(if matches!(toks.get(e_at - 1), Some(_)) { 'E' } else { 'E' });
+    out.push('E');
     if exp < 0 {
         out.push('-');
     } else if plus {
@@ -701,10 +877,6 @@ fn scientific(v: f64, toks: &[Tok], e_at: usize) -> String {
     out
 }
 
-const MONTH_NAMES: [&str; 12] =
-    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const DAY_NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
 /// Year, month, day and weekday (0 = Sunday) of a day number, with Excel's 1900 leap-year bug (day 60 is 1900-02-29, day 0 is
 /// 1900-01-00).
 pub(crate) fn ymd(day: i64) -> (i64, i64, i64, usize) {
@@ -719,20 +891,54 @@ pub(crate) fn ymd(day: i64) -> (i64, i64, i64, usize) {
     (y, m, d, wd)
 }
 
-fn date(v: f64, toks: &[Tok], negative: bool) -> Result<String, String> {
-    if negative || v >= 2_958_466.0 {
+/// The Japanese eras: first year, month and day, then the names.
+const ERAS: [(i64, i64, i64, &str, &str); 5] =
+    [(2019, 5, 1, "R", "令和"), (1989, 1, 8, "H", "平成"), (1926, 12, 25, "S", "昭和"), (1912, 7, 30, "T", "大正"), (1868, 1, 25, "M", "明治")];
+
+/// The era of a date in the language of the format: its short and full name and the year in it.
+fn era(lcid: u32, y: i64, m: i64, d: i64) -> (&'static str, &'static str, i64) {
+    match lcid & 0xFFFF {
+        0x411 => ERAS.iter().find(|e| (y, m, d) >= (e.0, e.1, e.2)).map_or(("", "", y), |e| (e.3, e.4, y - e.0 + 1)),
+        0x404 | 0xC04 | 0x1404 if y > 1911 => ("", "中華民國", y - 1911),
+        _ => ("", "", y),
+    }
+}
+
+/// The ISO week of a day number.
+fn iso_week(day: i64) -> i64 {
+    let monday = day - (day + 5).rem_euclid(7);
+    let (y, _, _) = civil(monday + 3 + epoch());
+    let jan4 = numfmt::days_from_civil(y, 1, 4) - epoch();
+    (monday - (jan4 - (jan4 + 5).rem_euclid(7))) / 7 + 1
+}
+
+fn date(v: f64, sec: &Section, negative: bool, cell: bool) -> Result<String, String> {
+    let toks = &sec.toks[..];
+    let elapsed = toks.iter().any(|t| matches!(t, Tok::Date(Dt::EH(_) | Dt::EM(_) | Dt::ES(_))));
+    // Elapsed time in a cell may have any size and may be below zero (the caller writes the sign).
+    if !v.is_finite() || v >= 1e11 || (!(cell && elapsed) && (negative || v >= 2_958_466.0)) {
         return Err("#VALUE!".into());
     }
     let sub_n = toks.iter().filter_map(|t| if let Tok::Date(Dt::Sub(n)) = t { Some(*n as u32) } else { None }).max().unwrap_or(0);
-    let unit = 10i64.pow(sub_n);
+    let unit = 10i128.pow(sub_n);
     let per_day = 86_400 * unit;
-    let total = (v * per_day as f64).round() as i64;
-    let day = total / per_day;
+    let total = (v * per_day as f64).round() as i128;
+    let day = (total / per_day) as i64;
     let rem = total % per_day;
-    let secs = rem / unit;
-    let sub = rem % unit;
+    let secs = (rem / unit) as i64;
+    let sub = (rem % unit) as i64;
     let (h, mi, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    let (y, mo, d, wd) = ymd(day);
+    let (y, mo, d, wd) = if cell {
+        let (y, m, d) = civil(day + epoch());
+        (y, m, d, (day + 6).rem_euclid(7) as usize)
+    } else {
+        ymd(day)
+    };
+    let names = locale_names::names(sec.lcid);
+    let with_day = toks.iter().any(|t| matches!(t, Tok::Date(Dt::D1 | Dt::D2)));
+    // Calendar 7 of the language number is the Buddhist one.
+    let buddhist = (sec.lcid >> 16) & 0xFF == 7;
+    let shown_year = if buddhist { y + 543 } else { y };
     let ampm = toks.iter().any(|t| matches!(t, Tok::Date(Dt::Ampm(_))));
     let h12 = if ampm {
         if h % 12 == 0 {
@@ -748,17 +954,33 @@ fn date(v: f64, toks: &[Tok], negative: bool) -> Result<String, String> {
         match t {
             Tok::Lit(l) => out.push_str(l),
             Tok::Date(dt) => match dt {
-                Dt::Y2 => out.push_str(&format!("{:02}", y % 100)),
-                Dt::Y4 => out.push_str(&format!("{y:04}")),
+                Dt::Y2 => out.push_str(&format!("{:02}", shown_year.rem_euclid(100))),
+                Dt::Y4 => out.push_str(&format!("{shown_year:04}")),
+                Dt::B2 => out.push_str(&format!("{:02}", (y + 543).rem_euclid(100))),
+                Dt::B4 => out.push_str(&format!("{:04}", y + 543)),
+                Dt::Era(n) => {
+                    let (short, full, _) = era(sec.lcid, y, mo, d);
+                    match n {
+                        1 => out.push_str(short),
+                        2 => out.extend(if full.chars().count() > 2 { full.chars().skip(2).collect::<Vec<_>>() } else { full.chars().take(1).collect() }),
+                        _ => out.push_str(full),
+                    }
+                }
+                Dt::EraYear(n) => out.push_str(&format!("{:0w$}", era(sec.lcid, y, mo, d).2, w = *n as usize)),
+                Dt::Quarter(n) => {
+                    let q = (mo + 2) / 3;
+                    out.push_str(&if *n == 1 { format!("Q{q}") } else { format!("{q}{} quarter", ["st", "nd", "rd", "th"][q as usize - 1]) });
+                }
+                Dt::Week => out.push_str(&iso_week(day).to_string()),
                 Dt::M1 => out.push_str(&mo.to_string()),
                 Dt::M2 => out.push_str(&format!("{mo:02}")),
-                Dt::M3 => out.push_str(&MONTH_NAMES[mo as usize - 1][..3]),
-                Dt::M4 => out.push_str(MONTH_NAMES[mo as usize - 1]),
-                Dt::M5 => out.push_str(&MONTH_NAMES[mo as usize - 1][..1]),
+                Dt::M3 => out.push_str(names.months_short[mo as usize - 1]),
+                Dt::M4 => out.push_str(names.month(mo as usize - 1, with_day)),
+                Dt::M5 => out.extend(names.months[mo as usize - 1].chars().next()),
                 Dt::D1 => out.push_str(&d.to_string()),
                 Dt::D2 => out.push_str(&format!("{d:02}")),
-                Dt::D3 => out.push_str(&DAY_NAMES[wd][..3]),
-                Dt::D4 => out.push_str(DAY_NAMES[wd]),
+                Dt::D3 => out.push_str(names.days_short[wd]),
+                Dt::D4 => out.push_str(names.days[wd]),
                 Dt::H1 => out.push_str(&h12.to_string()),
                 Dt::H2 => out.push_str(&format!("{h12:02}")),
                 Dt::Mi1 => out.push_str(&mi.to_string()),
@@ -774,6 +996,8 @@ fn date(v: f64, toks: &[Tok], negative: bool) -> Result<String, String> {
                         (1, true) => "pm",
                         (2, false) => "A",
                         (2, true) => "P",
+                        (4, false) => "上午",
+                        (4, true) => "下午",
                         (_, false) => "a",
                         (_, true) => "p",
                     })

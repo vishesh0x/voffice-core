@@ -49,3 +49,85 @@ fn a_run_that_asks_for_billions_of_cells_is_refused() {
     let t = r#"<table:table table:name="A"><table:table-row table:number-rows-repeated="1048576"><table:table-cell table:number-columns-repeated="16384" office:value-type="string"><text:p>x</text:p></table:table-cell></table:table-row></table:table>"#;
     assert!(ods::read(&ods_file("", t)).err().unwrap().contains("too many"));
 }
+
+// ------------------------------------------------------------------ number formats
+
+#[test]
+fn custom_formats_show_as_in_excel_and_libreoffice() {
+    use documents_core::numfmt::fmt_custom as f;
+    for (v, code, want) in [
+        // Fractions with a fixed denominator, engineering notation, literal text between placeholders.
+        (0.375, "# ?/8", "3/8"),
+        (2.0, "# ?/?", "2"),
+        (-1.5, "# ?/?", "-1 1/2"),
+        (12345.0, "##0.0E+0", "12.3E+3"),
+        (1234.0, "0.0000E+00", "1.2340E+03"),
+        (0.05, "0.0\"x\"", "0.1x"),
+        // Two sections: the second writes its own sign, with or without conditions.
+        (-5.0, "0;(0)", "(5)"),
+        (-5.0, "[>=0]0;(0)", "(5)"),
+        (-5.0, "[>100]0;0", "-5"),
+        (-5.0, "[>=1000]0.0,\"K\";0", "-5"),
+        (0.0, "[>0]\"up\";[<0]\"down\";\"same\"", "same"),
+        (5.0, "[=1]\"one\";[=2]\"two\";0", "5"),
+        (7.0, "0;-0;0;@", "7"),
+        (7.0, ";;;", ""),
+        (7.0, "0;@", "7"),
+        // Elapsed time below zero; parts of a second.
+        (-0.25, "[h]:mm", "-6:00"),
+        (0.5 + 0.12345 / 86400.0, "hh:mm:ss.00", "12:00:00.12"),
+        (0.75, "h AM/PM \"and\" mm", "6 PM and 00"),
+        // Names in the language of the format.
+        (46402.0, "[$-407]dddd, d. mmmm yyyy", "Freitag, 15. Januar 2027"),
+        (46402.0, "[$-40C]ddd d mmm yy", "ven. 15 janv. 27"),
+        (46402.0, "[$-419]d mmmm yyyy", "15 января 2027"),
+        (46402.0, "[$-419]mmmm", "Январь"),
+        (46402.0, "[$-F800]dddd, mmmm dd, yyyy", "Friday, January 15, 2027"),
+        (46402.0, "[$-107041E]d/m/yyyy", "15/1/2570"),
+        (46402.0, "d/m/bbbb", "15/1/2570"),
+        (46402.0, "[$-411]ggge\"年\"m\"月\"d\"日\"", "令和9年1月15日"),
+        (32000.0, "[$-411]ge.m.d", "S62.8.11"),
+        (46402.0, "e", "2027"),
+        (1234.5, "[$€-407] #,##0.00", "€ 1,234.50"),
+        (1234.5, "#,##0.00 [$zł-415]", "1,234.50 zł"),
+        // Quarters and weeks (from OpenDocument files).
+        (46402.0, "Q yyyy", "Q1 2027"),
+        (46402.0, "WW", "2"),
+    ] {
+        assert_eq!(f(v, code), want, "{v} as {code}");
+    }
+}
+
+#[test]
+fn a_custom_format_changes_text_and_gives_a_colour() {
+    use documents_core::numfmt::{shown_custom, shown_custom_text};
+    assert_eq!(shown_custom_text("Ada", "0;-0;0;\"Dear \"@").text, "Dear Ada");
+    assert_eq!(shown_custom_text("Ada", "\"Dear \"@").text, "Dear Ada");
+    assert_eq!(shown_custom_text("Ada", "0;@\"!\"").text, "Ada!");
+    assert_eq!(shown_custom_text("Ada", ";;;").text, "");
+    assert_eq!(shown_custom_text("Ada", "0.00").text, "Ada");
+    assert_eq!(shown_custom(-2.0, "0;[Red]-0").color, Some(0xFF0000));
+    assert_eq!(shown_custom(2.0, "0;[Red]-0").color, None);
+    assert_eq!(shown_custom(2.0, "[Color10]0").color, Some(0x008000));
+    assert_eq!(shown_custom_text("x", "0;0;0;[Blue]@").color, Some(0x0000FF));
+}
+
+#[test]
+fn a_number_as_text_in_a_formula_has_fifteen_digits() {
+    use documents_core::numfmt::fmt_full as f;
+    for (v, want) in [
+        (1.0 / 3.0, "0.333333333333333"),
+        (-1.0 / 7.0, "-0.142857142857143"),
+        (0.1 + 0.2, "0.3"),
+        (1234567890123.45678, "1234567890123.46"),
+        (0.00001234, "0.00001234"),
+        (1e-10, "0.0000000001"),
+        (1.0 / 3.0 * 1e-9, "3.33333333333333E-10"),
+        (1e16, "10000000000000000"),
+        (1e20, "100000000000000000000"),
+        (1.5e22, "1.5E+22"),
+        (-0.0, "0"),
+    ] {
+        assert_eq!(f(v), want);
+    }
+}

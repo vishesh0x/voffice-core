@@ -423,7 +423,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn text(v: &Val) -> R<String> {
         match v {
             Val::Err(c) => Err(c.clone()),
-            Val::Num(n) => Ok(numfmt::fmt(*n)),
+            Val::Num(n) => Ok(numfmt::fmt_full(*n)),
             Val::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.to_string()),
             Val::Text(t) => Ok(t.clone()),
             Val::Grid(g) if g.rows == 1 && g.cols == 1 => Self::text(&g.get(0, 0)),

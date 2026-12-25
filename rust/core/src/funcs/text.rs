@@ -4,7 +4,7 @@
 //! units as Excel does.
 
 #[path = "text_format.rs"]
-mod text_format;
+pub(crate) mod text_format;
 use super::text_regex;
 
 use super::base::{err, from16, int_arg, u16s};

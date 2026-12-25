@@ -58,6 +58,7 @@ pub mod xlsx;
 pub mod zip_salvage;
 
 mod funcs;
+mod locale_names;
 mod parser;
 mod xml;
 
