@@ -116,6 +116,7 @@ impl Book {
             }
             s.validations.iter_mut().for_each(|v| v.fix(&fix));
             s.cond.iter_mut().for_each(|c| c.fix(&fix));
+            s.rename_links(&fix);
         }
         if !self.names.is_empty() {
             let names = self.names.iter().map(|(n, f)| (n.clone(), fix(f))).collect();

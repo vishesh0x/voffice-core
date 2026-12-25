@@ -169,6 +169,10 @@ impl Workbook {
         let old = std::mem::replace(&mut self.book.sheets[i].name, name.to_string());
         for s in &mut self.book.sheets {
             s.charts_rename(&old, name);
+            let fix = |f: &str| refs::rename_sheet_refs(f, &old, name);
+            s.validations.iter_mut().for_each(|v| v.fix(&fix));
+            s.cond.iter_mut().for_each(|c| c.fix(&fix));
+            s.rename_links(&fix);
             for (r, c, raw) in s.entries() {
                 if raw.starts_with('=') {
                     let new = refs::rename_sheet_refs(&raw, &old, name);

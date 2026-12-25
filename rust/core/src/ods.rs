@@ -554,11 +554,21 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             let row_fmt = row.attr("table:default-cell-style-name").map(|name| resolve_fmt(name, &maps));
             let mut cells: Vec<(usize, String, CellFmt, Option<String>, Option<Value>)> = Vec::new();
             let mut comments: Vec<(usize, String)> = Vec::new();
+            let mut links: Vec<(usize, crate::sheet_extra::Link)> = Vec::new();
             let mut c = 0usize;
             arrays.retain(|a| a[2] >= r as u32);
             let mut array_values: Vec<((u32, u32), Value)> = Vec::new();
             for cell in row.children.iter().filter(|n| n.name == "table:table-cell" || n.name == "table:covered-table-cell") {
                 let crep = attr_count(cell, "table:number-columns-repeated");
+                if let Some(l) = cell.all("text:a").first().and_then(|a| a.attr("xlink:href")).filter(|_| c < 16_384) {
+                    // A place in the file: "#Sheet2.A1".
+                    let (address, place) = l.split_once('#').unwrap_or((l, ""));
+                    let place = match place.rsplit_once('.') {
+                        Some((sheet, cell)) if address.is_empty() && parse_ref(cell).is_some() => format!("{}!{cell}", sheet.trim_start_matches('$')),
+                        _ => place.to_string(),
+                    };
+                    links.push((c, crate::sheet_extra::Link { address: address.to_string(), place, tip: String::new() }));
+                }
                 if let Some(vn) = cell.attr("table:content-validation-name") {
                     if r < 1_048_576 && c < 16_384 {
                         let (r2, c2) = (r.saturating_add(rep - 1).min(1_048_575) as u32, c.saturating_add(crep - 1).min(16_383) as u32);
@@ -669,6 +679,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     }
                 }
                 if k == 0 {
+                    for (cc, l) in links.drain(..) {
+                        sh.extras.entry((r as u32, cc as u32)).or_default().link = Some(std::sync::Arc::new(l));
+                    }
                     for (cc, text) in &comments {
                         sh.comments.insert((r as u32, *cc as u32), text.clone());
                     }
@@ -1667,7 +1680,18 @@ fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey
             format!(" office:value-type=\"boolean\" office:boolean-value=\"{b}\""),
             paragraph(if b { "TRUE" } else { "FALSE" }),
         ),
-        Value::Text(t) => (" office:value-type=\"string\"".to_string(), paragraphs(&t)),
+        Value::Text(t) => {
+            let link = s.extras.get(&(r, c)).and_then(|e| e.link.as_ref()).filter(|_| !t.contains('\n'));
+            let inner = paragraphs(&t);
+            let inner = match link.and_then(|l| Some((l, inner.strip_prefix("<text:p>")?.strip_suffix("</text:p>")?))) {
+                Some((l, text)) => {
+                    let place = if l.place.is_empty() { String::new() } else { format!("#{}", l.place.replacen('!', ".", 1)) };
+                    format!("<text:p><text:a xlink:href=\"{}{}\" xlink:type=\"simple\">{text}</text:a></text:p>", esc(&l.address), esc(&place))
+                }
+                None => inner,
+            };
+            (" office:value-type=\"string\"".to_string(), inner)
+        }
         v => (" office:value-type=\"string\" calcext:value-type=\"error\"".to_string(), paragraphs(&v.display())),
     };
     format!("<table:table-cell{style}{formula}{attrs}>{inner}{note}</table:table-cell>")

@@ -283,3 +283,41 @@ fn an_error_value_in_a_cell_is_an_error_and_its_text_is_a_text() {
         assert_eq!((b.sheets[0].shown(2, 0).as_str(), b.sheets[0].shown(3, 0).as_str(), b.sheets[0].shown(1, 0).as_str()), ("TRUEFALSE", "#N/A", "#N/A"));
     }
 }
+
+#[test]
+fn links_formatted_text_and_authors_of_notes_stay() {
+    let rich = r#"<r><t xml:space="preserve">Red </t></r><r><rPr><b/><sz val="14"/><color theme="4"/><rFont val="Georgia"/></rPr><t>blue</t></r>"#;
+    let file = package(&[
+        ("[Content_Types].xml", "<Types/>"),
+        ("xl/workbook.xml", r#"<workbook xmlns="m" xmlns:r="r"><sheets><sheet name="A" sheetId="1" r:id="rId1"/><sheet name="B" sheetId="2" r:id="rId2"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="t/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="t/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#),
+        ("xl/theme/theme1.xml", THEME),
+        ("xl/styles.xml", STYLES),
+        ("xl/sharedStrings.xml", &format!(r#"<sst><si>{rich}</si><si><t>Go</t></si></sst>"#)),
+        ("xl/comments1.xml", r#"<comments><authors><author>Ann</author><author>Bob</author></authors><commentList><comment ref="A1" authorId="1"><text><r><rPr><b/></rPr><t>Bob:</t></r><r><t xml:space="preserve"> look</t></r></text></comment></commentList></comments>"#),
+        ("xl/worksheets/_rels/sheet1.xml.rels", r#"<Relationships><Relationship Id="rId7" Type="t/hyperlink" Target="https://a.example/?x=1&amp;y=2" TargetMode="External"/><Relationship Id="rId8" Type="t/comments" Target="../comments1.xml"/></Relationships>"#),
+        ("xl/worksheets/sheet1.xml", r#"<worksheet xmlns="m" xmlns:r="r"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" t="str"><f>HYPERLINK("https://b.example/"&amp;1,"x")</f><v>x</v></c></row></sheetData><hyperlinks><hyperlink ref="A2:B2" location="B!C3" tooltip="Jump"/><hyperlink ref="B1" r:id="rId7"/></hyperlinks></worksheet>"#),
+        ("xl/worksheets/sheet2.xml", r#"<worksheet xmlns="m"><sheetData/></worksheet>"#),
+    ]);
+    let mut wb = documents_core::file::workbook::Workbook::from_sheets(xlsx::read(&file).unwrap().sheets);
+    let runs = &wb.book.sheets[0].rich_at(0, 0).unwrap().runs;
+    assert_eq!((runs[0].0.as_str(), runs[0].1.is_none(), runs[1].0.as_str(), runs[1].1.as_ref().map(|l| (l.bold, l.size, l.color))), ("Red ", true, "blue", Some((true, 28, 0xFF4472C4))));
+    assert!(wb.rename_sheet(1, "Data"));
+    wb.book.sheets[0].insert_row(0);
+    let all = &wb.book.sheets;
+    assert_eq!(all[0].link_at(1, 1, all).unwrap().address, "https://a.example/?x=1&y=2");
+    assert_eq!(all[0].link_at(2, 0, all).unwrap().place, "Data!C3");
+    let out = wb.write("a.xlsx").unwrap();
+    let x = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(x.contains(&format!(r#"<c r="A2" t="inlineStr"><is>{}</is></c>"#, rich.replace("<t>blue", r#"<t xml:space="preserve">blue"#))), "{x}");
+    assert!(x.contains(r#"<hyperlink ref="A3" location="Data!C3" tooltip="Jump"/>"#) && x.contains(r#"<hyperlink ref="B2" r:id="rIdL0"/>"#), "{x}");
+    assert!(part(&out, "xl/worksheets/_rels/sheet1.xml.rels").contains(r#"Target="https://a.example/?x=1&amp;y=2" TargetMode="External""#));
+    let c = part(&out, "xl/comments1.xml");
+    assert!(c.contains("<author>Bob</author>") && c.contains("<rPr><b/></rPr>") && !c.contains("Ann"), "{c}");
+    // A new text has the look of its cell.
+    wb.book.sheets[0].set(1, 0, "Green");
+    assert!(part(&wb.write("a.xlsx").unwrap(), "xl/worksheets/sheet1.xml").contains(">Green</t></is>"));
+    // Through an OpenDocument file.
+    let o = documents_core::ods::read(&wb.write("a.ods").unwrap()).unwrap();
+    assert_eq!((o.sheets[0].link_at(2, 0, &o.sheets).unwrap().place, o.sheets[0].link_at(1, 1, &o.sheets).unwrap().address), ("Data!C3".to_string(), "https://a.example/?x=1&y=2".to_string()));
+}

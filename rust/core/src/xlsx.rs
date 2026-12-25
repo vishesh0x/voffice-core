@@ -141,14 +141,14 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         .xml("xl/_rels/workbook.xml.rels")
         .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
         .unwrap_or_default();
-    let shared: Vec<String> = pkg
-        .xml("xl/sharedStrings.xml")
-        .map(|x| x.all("si").iter().map(|si| rich_text(Some(si))).collect())
-        .unwrap_or_default();
+    let strings = pkg.xml("xl/sharedStrings.xml").unwrap_or_default();
+    let strings = strings.all("si");
+    let shared: Vec<String> = strings.iter().map(|si| rich_text(Some(si))).collect();
     /// The letters that the cells of a workbook can hold together before long texts are cut.
     const MAX_TEXTS: usize = 256 << 20;
     let mut texts = 0usize;
     let styles = read_styles(&mut pkg);
+    let rich: Vec<Option<std::sync::Arc<crate::sheet_extra::Rich>>> = strings.iter().map(|si| crate::sheet_extra::Rich::read(si, styles.book.colors()).map(std::sync::Arc::new)).collect();
     let dxfs = &styles.dxfs;
     let basics: Vec<(u32, u32, bool)> = dxfs.iter().map(|d| crate::sheet_rules::dxf_basics(d, styles.book.colors())).collect();
     // Defined names (named ranges / constants / LAMBDAs) of the workbook and of single sheets. The built-in
@@ -323,9 +323,17 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                                     texts += text.len();
                                     let text = if texts > MAX_TEXTS && text.len() > LONGEST { &text[..(0..=LONGEST).rev().find(|k| text.is_char_boundary(*k)).unwrap_or(0)] } else { text };
                                     sh.set_text(r, col, text);
+                                    if let Some(Some(k)) = v.trim().parse::<usize>().ok().and_then(|i| rich.get(i)) {
+                                        sh.extras.entry((r, col)).or_default().rich = Some(k.clone());
+                                    }
                                 }
                             }
-                            Some("inlineStr") => sh.set_text(r, col, &rich_text(c.child("is"))),
+                            Some("inlineStr") => {
+                                sh.set_text(r, col, &rich_text(c.child("is")));
+                                if let Some(k) = c.child("is").and_then(|n| crate::sheet_extra::Rich::read(n, styles.book.colors())) {
+                                    sh.extras.entry((r, col)).or_default().rich = Some(std::sync::Arc::new(k));
+                                }
+                            }
                             Some("str") => sh.set_text(r, col, v),
                             Some("b") => sh.set(r, col, if v.trim() == "1" || v.trim().eq_ignore_ascii_case("true") { "TRUE" } else { "FALSE" }),
                             Some("d") => match crate::numfmt::date_serial(v.trim()) {
@@ -450,6 +458,13 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             }
             crate::sheet_rules::read(&doc, dxfs, styles.book.colors(), &mut sh);
             read_comments(&mut pkg, &target, &mut sh);
+            // The address of a link is as the file has it: it is not a part of the package.
+            let (dir, file) = target.rsplit_once('/').unwrap_or(("", &target));
+            let links: HashMap<String, String> = pkg
+                .xml(&format!("{dir}/_rels/{file}.rels"))
+                .map(|r| r.all("Relationship").iter().filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
+                .unwrap_or_default();
+            crate::sheet_extra::read_links(&doc, &|id| links.get(id).cloned(), &mut sh);
             read_sparklines(&doc, &theme, &mut sh);
             read_charts(&mut pkg, &target, &theme, &mut sh);
             read_pictures(&mut pkg, &target, &mut sh);
@@ -484,11 +499,14 @@ fn read_comments(pkg: &mut Pkg, sheet_path: &str, sh: &mut Sheet) {
         }
         let path = resolve_path(dir, target);
         let Some(doc) = pkg.xml(&path) else { continue };
+        let authors: Vec<&str> = doc.all("author").iter().map(|a| a.text.as_str()).collect();
         for comment in doc.all("comment") {
             let Some((r, c)) = comment.attr("ref").and_then(parse_ref) else { continue };
             // The text runs; paragraphs in rich text are separate <r> runs, newlines ride inside <t>.
             let text: String = comment.all("t").iter().map(|t| t.text.as_str()).collect();
             if !text.is_empty() {
+                let author = comment.attr("authorId").and_then(|i| i.parse::<usize>().ok()).and_then(|i| authors.get(i)).copied().unwrap_or("");
+                sh.extras.entry((r, c)).or_default().note = Some(std::sync::Arc::new(crate::sheet_extra::NoteText::read(comment, author, &text)));
                 sh.comments.insert((r, c), text);
             }
         }
@@ -1203,7 +1221,9 @@ fn worksheet_xml(
             let reference = ref_name(r, c);
             let xi = looks.get(&look_key(s, r, c));
             let sa = if xi > 0 { format!(" s=\"{xi}\"") } else { String::new() };
-            if let (true, Some(v)) = (t.is_empty(), covered.get(&(r, c))) {
+            if let Some(x) = s.rich_xml(r, c) {
+                sb += &format!("<c r=\"{reference}\"{sa} t=\"inlineStr\"><is>{x}</is></c>");
+            } else if let (true, Some(v)) = (t.is_empty(), covered.get(&(r, c))) {
                 sb += &valued(&format!("<c r=\"{reference}\"{sa}"), "", v);
             } else if t.is_empty() {
                 sb += &format!("<c r=\"{reference}\"{sa}/>");
@@ -1273,6 +1293,7 @@ fn worksheet_xml(
     let rules = crate::sheet_rules::write(s, cond_dxfs);
     sb += &rules.conds;
     sb += &rules.checks;
+    sb += &crate::sheet_extra::links_xml(s).0;
     sb += &s.print.xml;
     sb += &crate::sheet_kept::before_drawing(s);
     if let Some(id) = drawing_id {
@@ -1306,25 +1327,25 @@ fn worksheet_xml(
 
 /// The legacy comments part of a sheet.
 fn comments_xml(s: &Sheet, si: usize, threads: &HashMap<(usize, (u32, u32)), (String, String)>) -> String {
-    let mut authors = String::from("<author>Author</author>");
+    let mut authors: Vec<String> = Vec::new();
     let mut list = String::new();
-    let mut n = 0;
     for (at, text) in &s.comments {
+        let own = s.extras.get(at).and_then(|e| e.note.as_deref());
         // The author of a comment that stands for a thread names the thread.
-        let (author, text) = match threads.get(&(si, *at)) {
-            Some((id, legacy)) => {
-                authors += &format!("<author>tc={}</author>", esc(id));
-                n += 1;
-                (n, legacy)
-            }
-            None => (0, text),
+        let (author, body) = match threads.get(&(si, *at)) {
+            Some((id, legacy)) => (format!("tc={id}"), format!("<r><t xml:space=\"preserve\">{}</t></r>", esc(legacy))),
+            None => (
+                own.map(|n| n.author.clone()).unwrap_or_else(|| "Author".into()),
+                own.and_then(|n| n.xml(text)).map_or_else(|| format!("<r><t xml:space=\"preserve\">{}</t></r>", esc(text)), str::to_string),
+            ),
         };
-        list += &format!(
-            "<comment ref=\"{}\" authorId=\"{author}\"><text><r><t xml:space=\"preserve\">{}</t></r></text></comment>",
-            ref_name(at.0, at.1),
-            esc(text)
-        );
+        let k = authors.iter().position(|a| *a == author).unwrap_or_else(|| {
+            authors.push(author);
+            authors.len() - 1
+        });
+        list += &format!("<comment ref=\"{}\" authorId=\"{k}\"><text>{body}</text></comment>", ref_name(at.0, at.1));
     }
+    let authors: String = authors.iter().map(|a| format!("<author>{}</author>", esc(a))).collect();
     format!("{HDR}<comments xmlns=\"{NS_MAIN}\"><authors>{authors}</authors><commentList>{list}</commentList></comments>")
 }
 
@@ -1512,7 +1533,8 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
             &format!("xl/worksheets/sheet{}.xml", si + 1),
             &worksheet_xml(s, &wb.sheets, &looks, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id, &parts.sheets[si].1, si == active),
         )?;
-        if has_drawing || !s.comments.is_empty() || !parts.sheets[si].0.is_empty() {
+        let links = crate::sheet_extra::links_xml(s).1;
+        if has_drawing || !s.comments.is_empty() || !parts.sheets[si].0.is_empty() || !links.is_empty() {
             let mut rels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
             if has_drawing {
                 rels += &format!("<Relationship Id=\"rId1\" Type=\"{NS_R}/drawing\" Target=\"../drawings/drawing{}.xml\"/>", si + 1);
@@ -1522,6 +1544,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
                 rels += &format!("<Relationship Id=\"rId3\" Type=\"{NS_R}/vmlDrawing\" Target=\"../drawings/vmlDrawing{}.vml\"/>", si + 1);
             }
             rels += &parts.sheets[si].0;
+            rels += &links;
             put(&format!("xl/worksheets/_rels/sheet{}.xml.rels", si + 1), &(rels + "</Relationships>"))?;
         }
         if !s.comments.is_empty() {

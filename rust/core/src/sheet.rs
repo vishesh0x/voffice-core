@@ -314,6 +314,8 @@ pub struct Sheet {
     pub col_outline: HashMap<u32, u8>,
     /// Cell notes by (row, col).
     pub comments: std::collections::BTreeMap<(u32, u32), String>,
+    /// Links, text with formats in it, and what the file says about notes, by (row, col).
+    pub extras: std::collections::BTreeMap<(u32, u32), crate::sheet_extra::Extra>,
     /// Custom number-format text for cells whose format code is 16.
     pub num_fmt_text: std::collections::BTreeMap<(u32, u32), String>,
     /// The formats of whole rows and columns.
@@ -1100,6 +1102,7 @@ impl Sheet {
                     if let Some(k) = mv(r, c) { map.insert(k, v); }
                 }
             };
+            self.extras = std::mem::take(&mut self.extras).into_iter().filter_map(|((r, c), v)| Some((mv(r, c)?, v))).collect();
             mv_cells(&mut self.comments);
             mv_cells(&mut self.num_fmt_text);
             let old = std::mem::take(&mut self.saved_values);
@@ -1219,12 +1222,13 @@ impl Sheet {
             return;
         }
         let cols = self.cols();
-        struct RowData { r: u32, key: Value, raw: Vec<String>, fmt: Vec<Option<CellFmt>>, notes: Vec<Option<String>>, numfmts: Vec<Option<String>>, saved: Vec<Option<Value>>, fixed: Vec<Option<(u32, u32)>> }
+        struct RowData { r: u32, key: Value, raw: Vec<String>, fmt: Vec<Option<CellFmt>>, notes: Vec<Option<String>>, numfmts: Vec<Option<String>>, saved: Vec<Option<Value>>, fixed: Vec<Option<(u32, u32)>>, extras: Vec<Option<crate::sheet_extra::Extra>> }
         let mut data: Vec<RowData> = (start..n)
             .zip(keys)
             .map(|(r, key)| RowData { r, key, raw: (0..cols).map(|c| self.raw(r, c)).collect(), fmt: (0..cols).map(|c| self.fmts.get(&(r, c)).copied()).collect(),
                 notes: (0..cols).map(|c| self.comments.get(&(r, c)).cloned()).collect(), numfmts: (0..cols).map(|c| self.num_fmt_text.get(&(r, c)).cloned()).collect(),
-                saved: (0..cols).map(|c| self.saved_values.get(&(r, c)).cloned()).collect(), fixed: (0..cols).map(|c| self.fixed.get(&(r, c)).copied()).collect() })
+                saved: (0..cols).map(|c| self.saved_values.get(&(r, c)).cloned()).collect(), fixed: (0..cols).map(|c| self.fixed.get(&(r, c)).copied()).collect(),
+                extras: (0..cols).map(|c| self.extras.get(&(r, c)).cloned()).collect() })
             .collect();
         fn blank(v: &Value) -> bool { matches!(v, Value::Text(t) if t.is_empty()) }
         data.sort_by(|a, b| {
@@ -1254,6 +1258,7 @@ impl Sheet {
                 match &row.numfmts[c as usize] { Some(n) => { self.num_fmt_text.insert((target, c), n.clone()); } None => { self.num_fmt_text.remove(&(target, c)); } }
                 match &row.saved[c as usize] { Some(v) => { self.saved_values.insert((target, c), v.clone()); } None => { self.saved_values.remove(&(target, c)); } }
                 match row.fixed[c as usize] { Some(v) => { self.fixed.insert((target, c), v); } None => { self.fixed.remove(&(target, c)); } }
+                match &row.extras[c as usize] { Some(v) => { self.extras.insert((target, c), v.clone()); } None => { self.extras.remove(&(target, c)); } }
             }
         }
     }
