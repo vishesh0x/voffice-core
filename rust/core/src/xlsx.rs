@@ -137,20 +137,25 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         .unwrap_or_default();
     let xfs = read_styles(&mut pkg);
     let dxfs = read_dxfs(&mut pkg);
-    // Workbook defined names (named ranges / constants / LAMBDAs). Sheet-local names and the built-in
+    // Defined names (named ranges / constants / LAMBDAs) of the workbook and of single sheets. The built-in
     // _xlnm.* names (print titles, _FilterDatabase, …) are not workbook names in the model; the filter
     // itself is read from the worksheet's autoFilter element.
     let mut names: Vec<(String, String)> = Vec::new();
     let mut print_names: Vec<(usize, String, String)> = Vec::new();
+    let mut own_names: Vec<(usize, String, String)> = Vec::new();
     for dn in wb.all("definedName") {
         let Some(name) = dn.attr("name") else { continue };
         if let ("_xlnm.Print_Area" | "_xlnm.Print_Titles", Some(i)) = (name, dn.attr("localSheetId").and_then(|i| i.parse().ok())) {
             print_names.push((i, name.to_string(), dn.text.trim().to_string()));
         }
-        if dn.attr("localSheetId").is_some() || name.to_ascii_lowercase().starts_with("_xlnm.") {
+        if name.to_ascii_lowercase().starts_with("_xlnm.") {
             continue;
         }
         let text = dn.text.trim().to_string();
+        if let Some(i) = dn.attr("localSheetId") {
+            own_names.extend(i.parse().ok().map(|i| (i, name.to_string(), formula_text::from_xlsx(&text))));
+            continue;
+        }
         if !names.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
             names.push((name.to_string(), formula_text::from_xlsx(&text)));
         }
@@ -175,6 +180,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             }
             sh.code_name = doc.all("sheetPr").first().and_then(|p| p.attr("codeName")).unwrap_or_default().to_string();
             sh.print.fit = doc.all("pageSetUpPr").first().is_some_and(|p| matches!(p.attr("fitToPage"), Some("1" | "true")));
+            sh.own_names = own_names.iter().filter(|n| n.0 == at).map(|n| (n.1.clone(), n.2.clone())).collect();
             sh.print.names = print_names.iter().filter(|n| n.0 == at).map(|n| (n.1.clone(), n.2.clone())).collect();
             for name in crate::save_loss::ORDER {
                 if let Some(el) = doc.children.iter().find(|c| c.name == name) {
@@ -2010,6 +2016,9 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         }
     }
     for (i, s) in wb.sheets.iter().enumerate() {
+        for (name, f) in &s.own_names {
+            names += &format!("<definedName name=\"{}\" localSheetId=\"{i}\">{}</definedName>", esc(name), esc(&formula_text::to_xlsx(f.trim())));
+        }
         for (name, f) in s.print.names.iter().filter(|n| !n.1.contains('#')) {
             names += &format!("<definedName name=\"{}\" localSheetId=\"{i}\">{}</definedName>", esc(name), esc(f));
         }

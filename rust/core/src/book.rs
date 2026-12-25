@@ -96,7 +96,7 @@ impl Book {
             crate::refs::rewrite_sheet_refs(f, &name, |r1, c1, r2, c2| crate::sheet::moved_range(by_row, at, insert, [r1, c1, r2, c2]))
         };
         for (k, s) in self.sheets.iter_mut().enumerate() {
-            for (_, f) in &mut s.print.names {
+            for (_, f) in s.print.names.iter_mut().chain(&mut s.own_names) {
                 *f = fix(f);
             }
             // The charts of the sheet itself moved with it.

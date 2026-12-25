@@ -472,11 +472,12 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         None => content.all("table:table"),
     };
     let mut sheets: Vec<Sheet> = Vec::new();
-    let names = std::sync::Arc::new(read_names(&content));
+    let names = std::sync::Arc::new(read_names(&name_nodes(&content, false)));
     let mut room = MAX_FILLED;
     for t in tables {
         let mut sh = Sheet::named(t.attr("table:name").unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
         sh.names = names.clone();
+        sh.own_names = read_names(&name_nodes(t, true));
         // Sheet state: hidden/tab colour ride on the table style, protection on the table itself.
         if let Some((hidden, tab)) = t.attr("table:style-name").and_then(|n| maps.tables.get(n)) {
             sh.hidden = *hidden;
@@ -734,12 +735,40 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         sh.names = names;
         sheets.push(sh);
     }
+    let own: Vec<(String, Vec<String>)> = sheets.iter().filter(|s| !s.own_names.is_empty()).map(|s| (s.name.clone(), s.own_names.iter().map(|n| n.0.clone()).collect())).collect();
+    if !own.is_empty() {
+        let sheet = |s: &str, name: &str| {
+            let l = own.iter().find(|o| o.0.to_lowercase() == s.to_lowercase())?;
+            l.1.iter().any(|n| n.eq_ignore_ascii_case(name)).then(|| crate::refs::sheet_ref_name(&l.0))
+        };
+        sheets.iter_mut().for_each(|s| s.reword(&|f| crate::formula_text::names_of_sheets(f, &sheet)));
+    }
     sheets.iter_mut().for_each(Sheet::keep_in_range);
     Ok(Workbook { sheets })
 }
 
+/// The ranges and expressions with a name of the workbook, or (`own`) of one table, in document order.
+fn name_nodes(content: &Node, own: bool) -> Vec<&Node> {
+    fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+        for c in &n.children {
+            match c.name.as_str() {
+                "table:table" => {}
+                "table:named-range" | "table:named-expression" => out.push(c),
+                _ => walk(c, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if own {
+        content.kids("table:named-expressions").for_each(|n| walk(n, &mut out));
+    } else {
+        walk(content, &mut out);
+    }
+    out
+}
+
 /// Workbook names from table:named-expressions: ranges become "Sheet!$A$1:$B$2", expressions their formula text.
-fn read_names(content: &Node) -> Vec<(String, String)> {
+fn read_names(nodes: &[&Node]) -> Vec<(String, String)> {
     let mut names: Vec<(String, String)> = Vec::new();
     let mut push = |name: &str, text: String| {
         if name.starts_with('_') || matches!(name, "Print_Area" | "Print_Titles") {
@@ -749,15 +778,6 @@ fn read_names(content: &Node) -> Vec<(String, String)> {
             names.push((name.to_string(), text));
         }
     };
-    // In document order, so a mixed list of ranges and expressions keeps its order.
-    let mut nodes: Vec<&Node> = Vec::new();
-    for container in content.all("table:named-expressions") {
-        nodes.extend(container.children.iter().filter(|n| matches!(n.name.as_str(), "table:named-range" | "table:named-expression")));
-    }
-    if nodes.is_empty() {
-        nodes.extend(content.all("table:named-range"));
-        nodes.extend(content.all("table:named-expression"));
-    }
     for node in nodes {
         if node.name == "table:named-range" {
             let (Some(name), Some(addr)) = (node.attr("table:name"), node.attr("table:cell-range-address")) else { continue };
@@ -1297,40 +1317,43 @@ fn database_ranges(wb: &Workbook) -> String {
 /// anything else (a constant, a LAMBDA, …) a named expression. Sparklines have no ODF equivalent
 /// and are not written to .ods files.
 fn named_expressions(wb: &Workbook) -> String {
+    let first = wb.sheets.first().map_or("Sheet1", |s| s.name.as_str());
+    named_list(wb.sheets.iter().flat_map(|s| s.names.iter()), first)
+}
+
+/// `first_sheet`: the sheet of a range that names none.
+fn named_list<'a>(names: impl Iterator<Item = &'a (String, String)>, first_sheet: &str) -> String {
     let mut seen: Vec<String> = Vec::new();
     let mut sb = String::new();
-    let first_sheet = wb.sheets.first().map(|s| s.name.clone()).unwrap_or_else(|| "Sheet1".to_string());
-    for s in &wb.sheets {
-        for (name, text) in s.names.iter() {
-            if name.starts_with('_') || seen.iter().any(|x| x.eq_ignore_ascii_case(name)) {
-                continue;
+    for (name, text) in names {
+        if name.starts_with('_') || seen.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        seen.push(name.clone());
+        let body = text.trim().strip_prefix('=').unwrap_or(text.trim());
+        match parse_named_range(body) {
+            Some((sheet, r1, c1, r2, c2)) => {
+                let sheet = if sheet.is_empty() { first_sheet.to_string() } else { sheet };
+                let sn = odf_sheet_name(&sheet);
+                let abs = |r: u32, c: u32| format!("${}${}", crate::refs::col_name(c), r + 1);
+                let addr = if (r1, c1) == (r2, c2) && !body.contains(':') {
+                    format!("{sn}.{}", abs(r1, c1))
+                } else {
+                    format!("{sn}.{}:{sn}.{}", abs(r1, c1), abs(r2, c2))
+                };
+                sb += &format!(
+                    "<table:named-range table:name=\"{}\" table:base-cell-address=\"{sn}.A1\" table:cell-range-address=\"{}\"/>",
+                    esc(name),
+                    esc(&addr)
+                );
             }
-            seen.push(name.clone());
-            let body = text.trim().strip_prefix('=').unwrap_or(text.trim());
-            match parse_named_range(body) {
-                Some((sheet, r1, c1, r2, c2)) => {
-                    let sheet = if sheet.is_empty() { first_sheet.clone() } else { sheet };
-                    let sn = odf_sheet_name(&sheet);
-                    let abs = |r: u32, c: u32| format!("${}${}", crate::refs::col_name(c), r + 1);
-                    let addr = if (r1, c1) == (r2, c2) && !body.contains(':') {
-                        format!("{sn}.{}", abs(r1, c1))
-                    } else {
-                        format!("{sn}.{}:{sn}.{}", abs(r1, c1), abs(r2, c2))
-                    };
-                    sb += &format!(
-                        "<table:named-range table:name=\"{}\" table:base-cell-address=\"{sn}.A1\" table:cell-range-address=\"{}\"/>",
-                        esc(name),
-                        esc(&addr)
-                    );
-                }
-                None => {
-                    let sn = odf_sheet_name(&first_sheet);
-                    sb += &format!(
-                        "<table:named-expression table:name=\"{}\" table:base-cell-address=\"{sn}.A1\" table:expression=\"{}\"/>",
-                        esc(name),
-                        esc(&to_odf_formula(&format!("={body}")))
-                    );
-                }
+            None => {
+                let sn = odf_sheet_name(first_sheet);
+                sb += &format!(
+                    "<table:named-expression table:name=\"{}\" table:base-cell-address=\"{sn}.A1\" table:expression=\"{}\"/>",
+                    esc(name),
+                    esc(&to_odf_formula(&format!("={body}")))
+                );
             }
         }
     }
@@ -1780,7 +1803,7 @@ fn table_xml(
         segs.push(Seg { level: 0, xml: "<table:table-row><table:table-cell/></table:table-row>".to_string(), hidden: false, empty_key: None, count: 1 });
     }
     sb += &grouped_xml(&segs, "table-row-group");
-    sb + &cond_xml(s, cond_base) + "</table:table>"
+    sb + &named_list(s.own_names.iter(), &s.name) + &cond_xml(s, cond_base) + "</table:table>"
 }
 
 fn column_xml(style: Option<&str>, hidden: bool, count: u32) -> String {

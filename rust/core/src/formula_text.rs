@@ -834,6 +834,37 @@ pub(crate) fn store(f: &str, range_name: &dyn Fn(&str) -> bool) -> Store {
     if plain(&bare, range_name).0 == f { Store::Plain(bare) } else { Store::Array }
 }
 
+/// `Sales.Rate` and `$'Q 1'.Rate` of OpenDocument, a name of one sheet, as `Sales!Rate`. `sheet`: the way to write the sheet when
+/// it has such a name.
+pub(crate) fn names_of_sheets(f: &str, sheet: &dyn Fn(&str, &str) -> Option<String>) -> String {
+    let p = pieces(f);
+    let mut out = String::with_capacity(f.len());
+    let mut i = 0;
+    while i < p.len() {
+        let call = |k: usize| p.get(k) == Some(&T::Sign('('));
+        let (found, n) = match (p[i], p.get(i + 1), p.get(i + 2)) {
+            (T::Word("$"), Some(T::Quote(q)), Some(T::Word(w))) if !call(i + 3) => (w.strip_prefix('.').and_then(|w| Some((sheet(&unquote(q), w)?, w))), 3),
+            (T::Quote(q), Some(T::Word(w)), _) if !call(i + 2) => (w.strip_prefix('.').and_then(|w| Some((sheet(&unquote(q), w)?, w))), 2),
+            (T::Word(w), ..) if !call(i + 1) => {
+                let t = w.trim_start_matches('$');
+                (t.match_indices('.').find_map(|(k, _)| Some((sheet(&t[..k], &t[k + 1..])?, &t[k + 1..]))), 1)
+            }
+            _ => (None, 1),
+        };
+        match found {
+            Some((s, name)) => {
+                out += &format!("{s}!{name}");
+                i += n;
+            }
+            None => {
+                p[i].put(&mut out);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 /// True when the text of a workbook name is a range of more than one cell ("Sales!$A$1:$A$9").
 pub(crate) fn is_range(text: &str) -> bool {
     let p = pieces(text.trim().strip_prefix('=').unwrap_or(text.trim()));

@@ -271,6 +271,8 @@ pub struct Sheet {
     /// Workbook names (named ranges, constants, LAMBDAs) as (name, formula text such as "Sheet1!$A$1:$A$9"); the same list on every
     /// sheet of a workbook (see `Book::set_names`).
     pub names: std::sync::Arc<Vec<(String, String)>>,
+    /// The names that only this sheet has; here they come before workbook names, and other sheets write "Sheet1!Name".
+    pub own_names: Vec<(String, String)>,
 }
 
 /// Map keyed by (row, column). Formula evaluation reads cells millions of times, and the default hasher (SipHash, built to resist
@@ -528,9 +530,22 @@ impl Sheet {
         self.warm.set(false);
     }
 
+    /// Writes the formulas in another way that gives the same values: the values of the file stay.
+    pub(crate) fn reword(&mut self, f: &dyn Fn(&str) -> String) {
+        for (r, c, raw) in self.entries() {
+            let new = if raw.starts_with('=') { f(&raw) } else { continue };
+            if new != raw {
+                let (value, size) = (self.saved_values.remove(&(r, c)), self.fixed.get(&(r, c)).copied());
+                self.set(r, c, &new);
+                self.saved_values.extend(value.map(|v| ((r, c), v)));
+                self.fixed.extend(size.map(|s| ((r, c), s)));
+            }
+        }
+    }
+
     /// The formula text of workbook name `word` (any case), if there is one.
     pub(crate) fn name_text(&self, word: &str) -> Option<String> {
-        self.names.iter().find(|(n, _)| n.eq_ignore_ascii_case(word)).map(|(_, t)| t.clone())
+        self.own_names.iter().chain(self.names.iter()).find(|(n, _)| n.eq_ignore_ascii_case(word)).map(|(_, t)| t.clone())
     }
 
     /// A cell as a formula reads it: Blank when it is empty and no array covers it.
@@ -661,7 +676,7 @@ impl Sheet {
 
     /// A formula of a file that is not marked as an array formula: it gives one value (see `formula_text::plain`).
     pub(crate) fn set_plain_formula(&mut self, r: u32, c: u32, f: &str) {
-        let names = self.names.clone();
+        let names: Vec<(String, String)> = self.own_names.iter().chain(self.names.iter()).cloned().collect();
         let range_name = |n: &str| names.iter().find(|x| x.0.eq_ignore_ascii_case(n)).is_some_and(|x| crate::formula_text::is_range(&x.1));
         let (f, several) = crate::formula_text::plain(f, &range_name);
         self.set(r, c, &f);

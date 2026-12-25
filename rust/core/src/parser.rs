@@ -310,6 +310,22 @@ impl<'a> Parser<'a> {
 
     /// A reference after "Sheet!": a cell or a range on that sheet of the workbook (#REF! when there is no such sheet).
     fn sheet_ref(&mut self, name: &str, start: usize) -> R<Val> {
+        if let (None, Some((first, last))) = (self.find_sheet(name), name.split_once(':')) {
+            return self.sheets_ref(first, last);
+        }
+        // A name of that sheet: Sales!Rate.
+        let len = self.s[self.i..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$')).count();
+        let word: String = self.s[self.i..self.i + len].iter().collect();
+        if parse_ref(&word).is_none() && self.s.get(self.i + len) != Some(&':') {
+            if let Some(target) = self.find_sheet(name).filter(|t| t.name_text(&word).is_some()) {
+                self.i += len;
+                let mut p = Parser::at("", target, self.book, self.row, self.col);
+                p.nest = self.nest;
+                let v = p.lookup(&word);
+                self.last_ref = p.last_ref.map(|(a, s, e)| (Area { sheet: a.sheet.or(Some(target.name.clone())), ..a }, s, e));
+                return v.map_or_else(|| err("#NAME?"), Ok);
+            }
+        }
         let a = self.read_ref_word();
         let Some(target) = self.find_sheet(name) else { return err("#REF!") };
         let b = if self.s.get(self.i) == Some(&':') {
@@ -326,6 +342,40 @@ impl<'a> Parser<'a> {
             return Ok(target.spill_of(area.r1, area.c1, self.book));
         }
         self.area_val(&area)
+    }
+
+    /// The same cells on a row of sheets (Jan:Dec!B4), under each other.
+    fn sheets_ref(&mut self, first: &str, last: &str) -> R<Val> {
+        let a = self.read_ref_word();
+        let b = (self.s.get(self.i) == Some(&':')).then(|| {
+            self.i += 1;
+            self.read_ref_word()
+        });
+        self.last_ref = None;
+        let at = |n: &str| self.book.and_then(|b| b.iter().position(|s| s.name.to_lowercase() == n.to_lowercase()));
+        let (Some(book), Some(x), Some(y)) = (self.book, at(first), at(last)) else { return err("#REF!") };
+        let mut out = Grid { rows: 0, cols: 0, cells: Vec::new() };
+        for s in &book[x.min(y)..=x.max(y)] {
+            let area = Area { sheet: Some(s.name.clone()), ..Self::area_of(&a, b.as_deref(), s)? };
+            let g = match self.area_val(&area)? {
+                Val::Grid(g) => g,
+                Val::Blank => Grid { rows: 1, cols: 1, cells: vec![None] },
+                v => Grid { rows: 1, cols: 1, cells: vec![Some(v)] },
+            };
+            // Whole rows and columns end where the data of each sheet ends.
+            let cols = out.cols.max(g.cols);
+            let mut cells = Vec::with_capacity((out.rows + g.rows) * cols);
+            for part in [&out, &g] {
+                for r in 0..part.rows {
+                    cells.extend((0..cols).map(|c| if c < part.cols { part.at(r, c).clone() } else { None }));
+                }
+            }
+            if cells.len() as u64 > MAX_RANGE {
+                return err("#REF!");
+            }
+            out = Grid { rows: out.rows + g.rows, cols, cells };
+        }
+        Ok(Val::Grid(out))
     }
 
     /// The area of "A1", "A1:B9", "A:C" (whole columns) or "2:5" (whole rows) on sheet `on`; whole columns and rows stop at the
@@ -794,6 +844,13 @@ impl<'a> Parser<'a> {
             if self.s.get(self.i) == Some(&':') {
                 let save = self.i;
                 self.i += 1;
+                // Jan:Dec!B4 is a cell on each sheet from Jan to Dec.
+                let len = self.s[self.i..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.')).count();
+                if len > 0 && self.s.get(self.i + len) == Some(&'!') {
+                    let last: String = self.s[self.i..self.i + len].iter().collect();
+                    self.i += len + 1;
+                    return self.sheets_ref(&word, &last);
+                }
                 let b = self.read_ref_word();
                 if !b.is_empty() {
                     let area = Self::area_of(&word, Some(&b), self.sheet)?;

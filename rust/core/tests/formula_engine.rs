@@ -190,3 +190,61 @@ fn excel_tables_in_formulas() {
         assert!(!x.contains("[@"), "{x}");
     }
 }
+
+fn three_sheets() -> Vec<Sheet> {
+    let mut l: Vec<Sheet> = [("Jan", "1"), ("Feb", "2"), ("Mar 24", "4")]
+        .iter()
+        .map(|(n, v)| {
+            let mut s = sheet(&[("A1", v), ("B1", "10")]);
+            s.name = n.to_string();
+            s.own_names = vec![("Rate".into(), format!("'{n}'!$A$1"))];
+            s
+        })
+        .collect();
+    for (r, f) in ["=SUM(Jan:Feb!A1)", "=SUM('Jan:Mar 24'!A1:B1)", "=AVERAGE(Jan:Feb!A1)", "=Rate*3", "=Feb!Rate", "='Mar 24'!Rate+1", "=SUM(Jan:Gone!A1)", "=COUNT(Jan:Feb!A:A)"].iter().enumerate() {
+        l[2].set(r as u32 + 4, 0, f);
+    }
+    l
+}
+
+#[test]
+fn ranges_over_sheets_and_names_of_one_sheet() {
+    let want = ["3", "37", "1.5", "12", "2", "5", "#REF!", "2"];
+    let check = |l: &[Sheet]| {
+        let got: Vec<String> = (0..want.len()).map(|r| l[2].shown_in(r as u32 + 4, 0, l)).collect();
+        assert_eq!(got, want);
+    };
+    let l = three_sheets();
+    check(&l);
+    let wb = documents_core::xlsx::Workbook { sheets: l };
+    let mut x = documents_core::xlsx::read(&documents_core::xlsx::write(&wb).unwrap()).unwrap();
+    let mut o = documents_core::ods::read(&documents_core::ods::write(&wb).unwrap()).unwrap();
+    for wb in [&mut x, &mut o] {
+        assert_eq!(wb.sheets[1].own_names.len(), 1);
+        assert!(wb.sheets[1].names.is_empty());
+        // Values that the file has are not enough: the formulas are calculated here.
+        for r in 0..want.len() as u32 {
+            let f = wb.sheets[2].raw(r + 4, 0).to_string();
+            wb.sheets[2].set(r + 4, 0, &f);
+        }
+        check(&wb.sheets);
+    }
+    // A row that comes in moves the names too.
+    let mut b = Book::new(false);
+    b.sheets = three_sheets();
+    b.insert_row(1, 0);
+    assert_eq!(b.sheets[1].own_names[0].1, "'Feb'!$A$2");
+}
+
+/// Writes the sample for a look in another office suite: `VOFFICE_OUT=dir cargo test -- --ignored`.
+#[test]
+#[ignore = "writes files"]
+fn write_the_samples() {
+    let Ok(dir) = std::env::var("VOFFICE_OUT") else { return };
+    let wb = documents_core::xlsx::Workbook { sheets: three_sheets() };
+    std::fs::write(format!("{dir}/three.xlsx"), documents_core::xlsx::write(&wb).unwrap()).unwrap();
+    std::fs::write(format!("{dir}/three.ods"), documents_core::ods::write(&wb).unwrap()).unwrap();
+    let mut wb = sales("=SUM(Sales[Count])");
+    wb.sheets[0].set(2, 0, "=[@[Unit price]]*[@Count]");
+    std::fs::write(format!("{dir}/sales.xlsx"), documents_core::xlsx::write(&wb).unwrap()).unwrap();
+}

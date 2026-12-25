@@ -340,14 +340,14 @@ impl Sheet {
         self.charts.len() + self.kept_charts.len()
     }
 
-    /// The references of the charts and of the print area to the sheet `old` go to `new`.
+    /// The references of the charts, of the print area and of the names of the sheet to the sheet `old` go to `new`.
     pub fn charts_rename(&mut self, old: &str, new: &str) {
         let f = |f: &str| crate::refs::rename_sheet_refs(f, old, new);
         for c in &mut self.charts {
             let was = c.clone();
             c.follow(&was, f);
         }
-        for (_, n) in &mut self.print.names {
+        for (_, n) in self.print.names.iter_mut().chain(&mut self.own_names) {
             *n = f(n);
         }
         for k in &mut self.kept_charts {
