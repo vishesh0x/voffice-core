@@ -5,6 +5,7 @@
 //! colour scales, icon sets, top/bottom/average), colour filters, sparklines (x14 extLst) and simple charts.
 //! Everything else in a loaded file (other chart kinds, images, threaded comments…) is not kept when saved again.
 
+use crate::formula_text;
 use crate::refs::{col_name, parse_ref, ref_name};
 use crate::sheet::{Border, CellFmt, ChartSpec, Place, Sheet, SheetPic};
 use crate::value::{parse_number, Value};
@@ -151,7 +152,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         }
         let text = dn.text.trim().to_string();
         if !names.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
-            names.push((name.to_string(), text));
+            names.push((name.to_string(), formula_text::from_xlsx(&text)));
         }
     }
     let names = std::sync::Arc::new(names);
@@ -219,7 +220,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     }
                     match f.as_deref() {
                         Some(f) if !f.trim().is_empty() => {
-                            sh.set(r, col, &format!("={f}"));
+                            sh.set(r, col, &format!("={}", formula_text::from_xlsx(f)));
                             // The value that the saving program calculated, for formulas this engine cannot calculate.
                             let saved = match t {
                                 Some("str" | "inlineStr") => Some(Value::Text(if t == Some("str") { v.to_string() } else { rich_text(c.child("is")) })),
@@ -459,7 +460,8 @@ pub(crate) fn num_code(id: i32, code: Option<&str>) -> (u8, Option<String>) {
     if let Some(text) = code.map(str::trim).filter(|t| !t.is_empty()) {
         // A stored format string: an exact model format is that code, anything else is custom.
         for c in 1..=15u8 {
-            if crate::numfmt::code_text(c) == Some(text) {
+            // Our date (5) is the short date of Excel, which follows the computer; a date that the file spells out stays so.
+            if c != 5 && crate::numfmt::code_text(c) == Some(text) {
                 return (c, None);
             }
         }
@@ -705,14 +707,14 @@ fn cond_operand(f: &str) -> String {
     } else if f.parse::<f64>().is_ok() {
         f.to_string()
     } else {
-        format!("={f}")
+        format!("={}", formula_text::from_xlsx(f))
     }
 }
 
 /// The formula text for a rule operand (the reverse of `cond_operand`).
 fn cond_formula(v: &str) -> String {
     if let Some(e) = v.strip_prefix('=') {
-        e.to_string()
+        formula_text::to_xlsx(e)
     } else if v.trim().parse::<f64>().is_ok() {
         v.trim().to_string()
     } else {
@@ -862,7 +864,7 @@ fn read_validations(doc: &Node, sh: &mut Sheet) {
         if kind == 0 {
             match f1.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
                 Some(q) => items = list_items(q),
-                None => v1 = format!("={f1}"),
+                None => v1 = format!("={}", formula_text::from_xlsx(&f1)),
             }
         } else {
             v1 = cond_operand(&f1);
@@ -1187,7 +1189,7 @@ fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)], parts: &c
     // Custom number formats (codes 6, 7, 9, 15 and 16) get numFmts entries from 164 up.
     let custom_text = |f: &CellFmt, custom: &Option<String>| -> Option<String> {
         match f.num {
-            6 | 7 | 9 | 15 => crate::numfmt::code_text(f.num).map(str::to_string),
+            6..=9 | 15 => crate::numfmt::code_text(f.num).map(str::to_string),
             16 => Some(custom.as_deref().map_or_else(|| "General".to_string(), excel_code)),
             _ => None,
         }
@@ -1256,7 +1258,6 @@ fn styles_xml(xfs: &[XfKey], fills: &[u32], dxfs: &[(u32, u32, bool)], parts: &c
             3 => 3,
             4 => 4,
             5 => 14,
-            8 => 21,
             10 => 13,
             11 => 11,
             12 => 49,
@@ -1559,7 +1560,7 @@ fn worksheet_xml(
             if t.is_empty() {
                 sb += &format!("<c r=\"{reference}\"{sa}/>");
             } else if let Some(f) = t.strip_prefix('=') {
-                let f = esc(f);
+                let f = esc(&formula_text::to_xlsx(f));
                 match s.value_in(r, c, book) {
                     Value::Number(n) if n.is_finite() => sb += &format!("<c r=\"{reference}\"{sa}><f>{f}</f><v>{n}</v></c>"),
                     Value::Number(_) => sb += &format!("<c r=\"{reference}\"{sa} t=\"e\"><f>{f}</f><v>#NUM!</v></c>"),
@@ -1683,7 +1684,7 @@ fn worksheet_xml(
                 }
             },
             5 => {
-                sb += &format!(" type=\"expression\"><formula>{}</formula>", esc(cr.v1.strip_prefix('=').unwrap_or(&cr.v1)));
+                sb += &format!(" type=\"expression\"><formula>{}</formula>", esc(&formula_text::to_xlsx(&cr.v1)));
             }
             _ => {
                 sb += &match cr.op {
@@ -1722,7 +1723,7 @@ fn worksheet_xml(
             }
             sb += &format!(" sqref=\"{range}\">");
             if v.kind == 0 {
-                let f = if let Some(r) = v.v1.strip_prefix('=') { r.to_string() } else { format!("\"{}\"", v.items.join(",")) };
+                let f = if let Some(r) = v.v1.strip_prefix('=') { formula_text::to_xlsx(r) } else { format!("\"{}\"", v.items.join(",")) };
                 sb += &format!("<formula1>{}</formula1>", esc(&f));
             } else {
                 sb += &format!("<formula1>{}</formula1>", esc(&cond_formula(&v.v1)));
@@ -1927,7 +1928,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
                 continue;
             }
             seen_names.push(name.clone());
-            names += &format!("<definedName name=\"{}\">{}</definedName>", esc(name), esc(text.trim().strip_prefix('=').unwrap_or(text.trim())));
+            names += &format!("<definedName name=\"{}\">{}</definedName>", esc(name), esc(&formula_text::to_xlsx(text.trim())));
         }
     }
     for (i, s) in wb.sheets.iter().enumerate() {

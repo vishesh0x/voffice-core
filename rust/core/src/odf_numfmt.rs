@@ -352,7 +352,7 @@ fn condition(map: &Node) -> Option<(String, f64)> {
 pub(crate) fn code_of(def: &Node, all: &HashMap<String, &Node>) -> String {
     // Our own custom styles carry the exact format code as their display name (see `style_xml`).
     if let (Some(name), Some(display)) = (def.attr("style:name"), def.attr("style:display-name")) {
-        if name.starts_with("NC") && !display.is_empty() {
+        if (name.starts_with("NC") || name == "N14") && !display.is_empty() {
             return display.to_string();
         }
     }
@@ -662,7 +662,10 @@ pub(crate) fn style_xml(name: &str, code: &str) -> String {
 
 /// One of the model's own format codes (1..=15) as data styles.
 pub(crate) fn built_in_xml(num: u8) -> String {
-    data_styles(&format!("N{num}"), crate::numfmt::code_text(num).unwrap_or("General"), "")
+    let code = crate::numfmt::code_text(num).unwrap_or("General");
+    // The blanks of the accounting format are only in its code.
+    let attrs = if num == 14 { format!(" style:display-name=\"{}\"", esc(code)) } else { String::new() };
+    data_styles(&format!("N{num}"), code, &attrs)
 }
 
 fn data_styles(name: &str, code: &str, attrs: &str) -> String {

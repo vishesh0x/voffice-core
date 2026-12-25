@@ -562,7 +562,7 @@ fn show(x: f64, sec: &Section, minus: bool, cell: bool) -> Result<String, String
         general_of(v)
     } else {
         // Digits after the 15th are not shown, as in Excel and LibreOffice.
-        number(format!("{v:.14e}").parse().unwrap_or(v), &sec.toks, cell)
+        number(format!("{v:.14e}").parse().ok().filter(|r: &f64| r.is_finite()).unwrap_or(v), &sec.toks, cell)
     };
     let shows_digits = body.chars().any(|c| c.is_ascii_digit());
     Ok(if minus && (shows_digits || sec.toks.iter().any(|t| matches!(t, Tok::Digit(_)))) { format!("-{body}") } else { body })

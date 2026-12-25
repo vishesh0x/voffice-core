@@ -22,6 +22,7 @@ pub mod error;
 pub mod file;
 pub mod font_file;
 pub mod formula_help;
+pub(crate) mod formula_text;
 pub mod docs;
 pub mod imaging;
 pub mod legacy;
