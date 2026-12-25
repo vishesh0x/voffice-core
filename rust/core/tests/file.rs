@@ -66,7 +66,8 @@ fn a_password_opens_the_file_and_stays_on_it() {
     let out = prepare(&mut c, &o, "agile-report.docx").unwrap();
     assert_eq!(open_bytes("a.docx", out.bytes.clone(), None).err(), Some(Problem::PasswordNeeded));
     assert!(open_bytes("a.docx", out.bytes, Some(pw)).is_ok());
-    assert!(documents_core::file::drops_password(&o, "a.odt") && !documents_core::file::drops_password(&o, "a.docx"));
+    assert!(!documents_core::file::drops_password(&o, "a.odt") && !documents_core::file::drops_password(&o, "a.docx"));
+    assert!(documents_core::file::drops_password(&o, "a.rtf"));
 }
 
 #[test]

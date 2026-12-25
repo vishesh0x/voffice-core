@@ -22,13 +22,45 @@ with the `shared/` module to voffice-android on 2026-12-18; it is documented in 
 
 Saving over a file: after a writer made the new bytes, call `save_check(file_name, original, saved)`. It returns the
 bytes to write (with the parts of the original that can go back unchanged) and the kinds of content that the save still
-drops (`SaveLoss`: a stable id, the count before and after). See ROBUSTNESS.md.
+drops (`SaveLoss`: a stable id, the count before and after). See ROBUSTNESS.md. Preservation covers, where the saved
+package has none of that kind and references can be rebuilt safely: Excel Tables, pivot tables and caches (with
+`refreshOnLoad` set), external links, data connections, query tables, threaded comments and persons, document
+glossary, ODF settings and macros, print setup and document properties. Sheet parts go back only into the
+same-named sheet. SmartArt, slicers, charts in regenerated drawings, embedded OLE objects, the Excel data model
+and OOXML macros still drop and are reported as losses, never silently.
+
+Editing: `WordEditHandle`, `SheetEditHandle`, `DeckEditHandle` and `PdfEditHandle` expose the core editing layer
+(`documents_core::edit`, the same code voffice-linux uses) over UniFFI. Open with `open(name, bytes, password)`
+or `template(id)` (word, sheet, deck). Each handle has `version()` (changes after every edit, undo and redo;
+publish it into observable UI state and re-read the model when it moves; selection moves do not change it),
+`dirty()`, `canUndo/canRedo/undo/redo`, and `save(name)` returning `PreparedSave { bytes, losses, asCopy, format }`
+through the same save path as the other apps, so the loss report and password behaviour match. Call
+`markSaved()` only after the bytes are written. This is the command surface, not a rendering model: the app
+still draws from its own snapshots and uses `save()` bytes to keep the two in step during migration. Do not run
+a `DeckEditHandle` and the older `DeckHandle` against the same file at once; they hold separate package copies.
+Not yet exposed: word image insert and paragraph snapshot records, sheet charts/pictures/pivot and
+conditional-format rules, deck chart/picture insert and object geometry records, PDF annotation/form records.
 
 Password-protected Office files (.docx, .xlsx, .pptx, Office 2010 and later Agile Encryption): `office_is_encrypted(data)`
 tells the app to ask for the password; `office_decrypt(data, password)` returns the plain package that the readers
 open. Office 2007 Standard Encryption opens too. A wrong password gives `CoreError.WrongPassword`. The RC4 protection of
 the old binary files (.doc, .xls, .ppt) gives `CoreError.Unsupported`. To save with a password, write the package as usual and call
 `office_encrypt(package, password)`: Word, Excel, PowerPoint and LibreOffice open the result with that password.
+
+Password-protected OpenDocument files (.odt, .ods, .odp and template kinds) open and save through the same file
+path as everything else (`file::open_bytes` / `file::prepare`, and so through the edit handles): pass the
+password at open, and a save of a file opened with a password stays encrypted. The per-file form (ODF 1.2,
+AES-256-CBC with PBKDF2, written by LibreOffice up to 24.2) opens and is what a save writes, so every
+LibreOffice reads the result. The wholesome form of LibreOffice 24.8 and later (one `encrypted-package` entry,
+AES-256-GCM with Argon2id) opens too; a save converts it to the per-file form. A wrong password gives
+`CoreError.WrongPassword`; no password gives `CoreError.PasswordRequired`. The older Blowfish form (ODF 1.1)
+is not opened yet and gives `CoreError.Unsupported`. Hostile files are capped: PBKDF2 rounds and package size
+have hard limits so a crafted file cannot hang the app.
+
+PDF redaction scrubs more than page text: document info, XMP metadata, outlines (bookmark titles), embedded
+files and name trees, document and page actions (including JavaScript), private application data, the
+structure tree, and the trailer file ID are removed, so a redacted copy does not leak the removed words or
+link back to the original.
 
 
 Format detection from bytes: `detect_format_bytes(name, data)` runs every content probe (zip entries, OLE2 streams,
