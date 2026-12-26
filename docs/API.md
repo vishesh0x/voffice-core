@@ -41,6 +41,20 @@ a `DeckEditHandle` and the older `DeckHandle` against the same file at once; the
 Not yet exposed: word image insert and paragraph snapshot records, sheet charts/pictures/pivot and
 conditional-format rules, deck chart/picture insert and object geometry records, PDF annotation/form records.
 
+Apps with a model of their own (Android copies the cells, the formats and the paragraphs into Compose state): a file has more
+than such a model holds, so the core gives it a part to carry along.
+
+- Sheets: `SheetEngine.base()` is the sheet without its cells and formats. For a save or a calculation, make a new engine,
+  call `load`, `setName` and `startFrom(base)`, then the other setters, and `setCharts` in place of `addChart`. Print setup, Excel
+  Tables, pivot tables, links, shapes, array formulas, the zoom and the settings of the calculation then stay, and move with
+  rows and columns. `baseOfCopy`, `baseAfterRename`, `baseAfterRows` and `joinBook` follow what the app does by itself.
+  `bands()` gives the formats of whole rows and columns, `CellFormat.look` the whole look of a cell: copy it with the format.
+- Documents: `DocData.kept` holds the document as it was read and `DocPara.kept` the number of each paragraph in it. Give both
+  back at a save, with the numbers of the paragraphs that the app could not show in `leftOut`. A paragraph without a change
+  goes back whole; one that the user edited gets its fields, controls, tab stops and the rest back around the edit.
+- `modernPackage(data)` gives the package to open for .sxw, .sxc, .sxi, .xlsb and .ppt files. `readCsvFile` and `writeCsvFile`
+  keep the delimiter, the quotes, the decimal sign, the letters and the line ends of a CSV file.
+
 Password-protected Office files (.docx, .xlsx, .pptx, Office 2010 and later Agile Encryption): `office_is_encrypted(data)`
 tells the app to ask for the password; `office_decrypt(data, password)` returns the plain package that the readers
 open. Office 2007 Standard Encryption opens too. A wrong password gives `CoreError.WrongPassword`. The RC4 protection of

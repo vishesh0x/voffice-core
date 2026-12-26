@@ -154,6 +154,19 @@ impl Origin {
     }
 }
 
+/// The package that the readers open, for a file of an older or a binary kind: OpenOffice 1 as OpenDocument, .xlsb as .xlsx,
+/// .ppt as .pptx with its masters and effects. None: the file goes to its reader as it is. For apps that call the readers
+/// themselves; [`open_bytes`] does this too.
+pub fn modern(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.starts_with(b"PK") {
+        return crate::ooo1::to_opendocument(bytes).or_else(|| crate::xlsb::from_binary(bytes));
+    }
+    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        return crate::legacy::ppt_package(bytes).ok().flatten().filter(|p| crate::slides::pptx::PptxDoc::from_bytes(p).is_ok());
+    }
+    None
+}
+
 /// Reads a file from its bytes; `name` is only a hint for the format.
 pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<(Content, Origin), Problem> {
     // An empty text file or table is a file without words. Every other format has something in it.

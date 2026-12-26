@@ -645,6 +645,19 @@ impl Sheet {
         }
     }
 
+    /// Lets go of the cells that `keep` does not name and of all formats of cells.
+    pub(crate) fn keep_cells(&mut self, keep: impl Fn(&(u32, u32)) -> bool) {
+        self.changed();
+        self.cells.retain(|k, _| keep(k));
+        self.fmts.clear();
+    }
+
+    /// Takes the cells of another sheet in place of its own.
+    pub(crate) fn take_cells(&mut self, from: &mut Sheet) {
+        self.changed();
+        self.cells = std::mem::take(&mut from.cells);
+    }
+
     pub fn rows(&self) -> u32 {
         self.cells.keys().map(|k| k.0 + 1).max().unwrap_or(0)
     }

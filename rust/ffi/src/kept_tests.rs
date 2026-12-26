@@ -1,0 +1,219 @@
+//! What a save of an app with models of its own keeps: the records and the engines go out and come back, as in the Android app.
+
+use crate::doc::*;
+use crate::save::*;
+use crate::*;
+
+fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (n, t) in parts {
+        z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(t.as_bytes()).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+fn part(pkg: &[u8], name: &str) -> String {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(pkg)).unwrap();
+    let mut s = String::new();
+    z.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+    s
+}
+
+/// The way of the Android app: the values of the engine go into its own model, and a save makes a new engine from them.
+fn through_the_app(e: &Arc<SheetEngine>) -> Arc<SheetEngine> {
+    let n = SheetEngine::new();
+    n.load(e.entries());
+    n.set_name(e.name());
+    n.start_from(e.base());
+    for f in e.formats() {
+        n.set_format(f.row, f.col, f.format);
+    }
+    n.set_charts(e.charts());
+    n.set_cond(e.cond());
+    n.set_validations(e.validations());
+    n.set_merges(e.merges());
+    n.set_filter(e.filter());
+    n.set_comments(e.comments());
+    n.set_pictures(e.pictures());
+    n.set_names(e.names());
+    n
+}
+
+fn book() -> Vec<u8> {
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let pkg = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let ct = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+    zip(&[
+        ("[Content_Types].xml", &format!("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{ct}.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"{ct}.worksheet+xml\"/><Override PartName=\"/xl/tables/table1.xml\" ContentType=\"{ct}.table+xml\"/></Types>")),
+        ("_rels/.rels", &format!("<Relationships xmlns=\"{pkg}\"><Relationship Id=\"rId1\" Type=\"{rel}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")),
+        ("xl/workbook.xml", &format!("<workbook xmlns=\"{main}\" xmlns:r=\"{rel}\"><sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")),
+        ("xl/_rels/workbook.xml.rels", &format!("<Relationships xmlns=\"{pkg}\"><Relationship Id=\"rId1\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>")),
+        ("xl/worksheets/sheet1.xml", &format!("<worksheet xmlns=\"{main}\" xmlns:r=\"{rel}\"><sheetViews><sheetView workbookViewId=\"0\" zoomScale=\"130\"/></sheetViews><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Item</t></is></c><c r=\"B1\" t=\"inlineStr\"><is><t>Amount</t></is></c></row><row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>Pens</t></is></c><c r=\"B2\"><v>40</v></c></row><row r=\"3\"><c r=\"A3\" t=\"inlineStr\"><is><t>Ink</t></is></c><c r=\"B3\"><v>60</v></c></row><row r=\"5\"><c r=\"B5\"><f>SUM(Sales[Amount])</f><v>100</v></c></row></sheetData><hyperlinks><hyperlink ref=\"A2\" r:id=\"rId2\" tooltip=\"The shop\"/></hyperlinks><pageMargins left=\"0.5\" right=\"0.5\" top=\"1\" bottom=\"1\" header=\"0.3\" footer=\"0.3\"/><pageSetup paperSize=\"9\" orientation=\"landscape\"/><headerFooter><oddHeader>&amp;CConfidential</oddHeader></headerFooter><tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts></worksheet>")),
+        ("xl/worksheets/_rels/sheet1.xml.rels", &format!("<Relationships xmlns=\"{pkg}\"><Relationship Id=\"rId1\" Type=\"{rel}/table\" Target=\"../tables/table1.xml\"/><Relationship Id=\"rId2\" Type=\"{rel}/hyperlink\" Target=\"https://example.org/pens\" TargetMode=\"External\"/></Relationships>")),
+        ("xl/tables/table1.xml", &format!("<table xmlns=\"{main}\" id=\"1\" name=\"Sales\" displayName=\"Sales\" ref=\"A1:B3\" totalsRowShown=\"0\"><autoFilter ref=\"A1:B3\"/><tableColumns count=\"2\"><tableColumn id=\"1\" name=\"Item\"/><tableColumn id=\"2\" name=\"Amount\"/></tableColumns><tableStyleInfo name=\"TableStyleMedium2\" showRowStripes=\"1\"/></table>")),
+    ])
+}
+
+#[test]
+fn a_workbook_keeps_what_the_app_cannot_say() {
+    let file = book();
+    let sheets = read_xlsx(file.clone()).unwrap();
+    let saved = write_xlsx(vec![through_the_app(&sheets[0])]).unwrap();
+    let check = save_check("a.xlsx".into(), file, saved);
+    assert!(check.losses.is_empty(), "{:?}", check.losses);
+    let sheet = part(&check.bytes, "xl/worksheets/sheet1.xml");
+    for t in ["orientation=\"landscape\"", "Confidential", "zoomScale=\"130\"", "hyperlink", "tablePart"] {
+        assert!(sheet.contains(t), "{t} in {sheet}");
+    }
+    assert!(part(&check.bytes, "xl/tables/table1.xml").contains("Sales"));
+}
+
+#[test]
+fn a_table_counts_and_moves_in_the_app() {
+    let sheets = read_xlsx(book()).unwrap();
+    let e = through_the_app(&sheets[0]);
+    let b = BookEngine::new(false);
+    b.reset(vec!["Data".into()]);
+    b.put_sheet(0, e);
+    assert_eq!(b.shown(0, 4, 1), "100");
+    b.insert_row(0, 0);
+    // The app takes the sheet with the new row, and makes an engine from it again.
+    let after = through_the_app(&b.sheet(0));
+    assert_eq!(after.raw(1, 0), "Item");
+    let out = write_xlsx(vec![after]).unwrap();
+    assert!(part(&out, "xl/tables/table1.xml").contains("ref=\"A2:B4\""));
+    assert!(part(&out, "xl/worksheets/sheet1.xml").contains("A3"));
+}
+
+#[test]
+fn a_base_follows_a_name_a_copy_and_sorted_rows() {
+    let sheets = read_xlsx(book()).unwrap();
+    let base = sheets[0].base();
+    let copy = base.base_of_copy("Data (2)".into());
+    assert_eq!(copy.name(), "Data (2)");
+    assert_eq!(base.base_after_rename("Data".into(), "Shop".into()).name(), "Shop");
+    // Rows 2 and 3 change places: the link of A2 is at A3 now.
+    let sorted = base.base_after_rows(vec![2, 1], vec![1, 2], 0, 1);
+    let e = SheetEngine::new();
+    e.load(sheets[0].entries());
+    e.set_name("Data".into());
+    e.start_from(sorted);
+    let xml = part(&write_xlsx(vec![e]).unwrap(), "xl/worksheets/sheet1.xml");
+    let link = &xml[xml.find("<hyperlink ").unwrap()..];
+    assert!(link.contains("ref=\"A3\""), "{link}");
+}
+
+#[test]
+fn a_chart_keeps_its_place_when_its_cells_change() {
+    let e = SheetEngine::new();
+    let c = |r2: u32| ChartInfo { kind: 0, r1: 0, c1: 0, r2, c2: 1, header: true, title: "T".into() };
+    e.set_charts(vec![c(3)]);
+    e.with(|s| {
+        s.charts[0].place = Some(core::Place { row: 7, col: 2, dx: 0, dy: 0, cx: 100, cy: 100 });
+        s.charts[0].colors = vec![0xFF112233];
+    });
+    e.set_charts(vec![c(9), c(4)]);
+    // Two charts are not the one of before: they are new.
+    assert!(e.with(|s| s.charts.iter().all(|c| c.place.is_none())));
+    e.set_charts(vec![c(3)]);
+    e.with(|s| s.charts[0].place = Some(core::Place { row: 7, col: 2, dx: 0, dy: 0, cx: 100, cy: 100 }));
+    e.set_charts(vec![c(9)]);
+    assert_eq!(e.with(|s| s.charts[0].place.map(|p| p.row)), Some(7));
+}
+
+#[test]
+fn csv_goes_back_in_its_form() {
+    let text = "sep=;\r\nName;Amount;Code\r\n\"Pens; blue\";1.234,50;00123\r\nInk;2;7";
+    let f = read_csv_file(text.as_bytes().to_vec()).unwrap();
+    assert_eq!(f.sheet.raw(1, 2), "'00123");
+    let out = write_csv_file(vec![through_the_app(&f.sheet)], 0, Some(f.form), "a.csv".into()).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), text);
+}
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+fn word(body: &str) -> Vec<u8> {
+    zip(&[
+        ("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"),
+        ("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"),
+        ("word/document.xml", &format!("<w:document xmlns:w=\"{W}\"><w:body>{body}</w:body></w:document>")),
+    ])
+}
+
+const FIELD: &str = "<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:pos=\"8000\"/></w:tabs></w:pPr><w:r><w:t xml:space=\"preserve\">See page </w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> PAGEREF _Toc1 \\h </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:t xml:space=\"preserve\"> for more.</w:t></w:r></w:p>";
+const NESTED: &str = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>outer</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>";
+
+#[test]
+fn a_document_keeps_its_fields_and_tab_stops() {
+    let d = read_docx(word(&format!("{FIELD}{NESTED}<w:p><w:r><w:t>End</w:t></w:r></w:p>")), false, true).unwrap();
+    let same = part(&write_docx(d.clone()), "word/document.xml");
+    assert!(same.contains("PAGEREF _Toc1") && same.contains("w:pos=\"8000\""), "{same}");
+    assert_eq!(same.matches("<w:tbl>").count(), 2, "{same}");
+
+    // Somebody types in the paragraph, before the field and after it.
+    let mut m = d.clone();
+    m.paras[0].runs = vec![DocRun { text: "Look at page 12 for much more.".into(), ..m.paras[0].runs[0].clone() }];
+    let typed = part(&write_docx(m), "word/document.xml");
+    assert!(typed.contains("w:pos=\"8000\""), "{typed}");
+    assert!(typed.contains("Look at page ") && typed.contains("much"), "{typed}");
+
+    // Somebody types only after it: the field stays a field.
+    let mut m = d.clone();
+    m.paras[0].runs = vec![DocRun { text: "See page 12 for more words.".into(), ..m.paras[0].runs[0].clone() }];
+    let typed = part(&write_docx(m), "word/document.xml");
+    assert!(typed.contains("PAGEREF _Toc1") && typed.contains("words"), "{typed}");
+
+    // The text of a cell that the app changed is the one that is saved.
+    let mut m = d.clone();
+    let t = m.paras[1].table.as_mut().unwrap();
+    t.rows[0][0] = "changed".into();
+    let cell = part(&write_docx(m), "word/document.xml");
+    assert!(cell.contains("changed") && !cell.contains("outer"), "{cell}");
+
+    // A deleted paragraph is gone, and so is its field.
+    let mut m = d;
+    m.paras.remove(0);
+    let less = part(&write_docx(m), "word/document.xml");
+    assert!(!less.contains("PAGEREF") && less.contains("End"), "{less}");
+}
+
+#[test]
+fn a_picture_that_the_app_cannot_show_stays() {
+    let d = read_docx(word("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>"), false, true).unwrap();
+    let mut m = d.clone();
+    // As when the platform cannot read what paragraph 2 holds.
+    m.paras.remove(1);
+    m.left_out = vec![1];
+    let t = part(&write_docx(m.clone()), "word/document.xml");
+    let at = |w: &str| t.find(w).unwrap_or(usize::MAX);
+    assert!(at("One") < at("Two") && at("Two") < at("Three"), "{t}");
+    // With the paragraph before it deleted too it goes before the next one.
+    m.paras.remove(0);
+    let t = part(&write_docx(m), "word/document.xml");
+    assert!(t.find("Two") < t.find("Three") && t.contains("Two"));
+}
+
+#[test]
+fn a_smaller_picture_is_saved_as_the_file_has_it() {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend([0, 0, 0x10, 0, 0, 0, 0x08, 0, 8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    let image = |bytes: &[u8], w: i32, h: i32| DocImage { bytes: bytes.to_vec(), ext: "png".into(), w, h, frac: 0.5, crop_l: 0.0, crop_t: 0.0, crop_r: 0.0, crop_b: 0.0, rotation: 0, wrap: 0, smaller: false };
+    let mut plain = read_docx(word("<w:p><w:r><w:t>x</w:t></w:r></w:p>"), false, true).unwrap();
+    plain.paras[0].image = Some(image(&png, 4096, 2048));
+    plain.paras[0].runs.clear();
+    plain.paras[0].kept = 0;
+    let file = write_docx(plain);
+    let mut m = read_docx(file, false, true).unwrap();
+    let k = m.paras.iter().position(|p| p.image.is_some()).unwrap();
+    let mut small = image(b"small", 1600, 800);
+    (small.smaller, small.crop_l) = (true, 0.25);
+    m.paras[k].image = Some(small);
+    let whole = crate::doc::doc_whole(m);
+    let im = whole.paras[k].image.as_ref().unwrap();
+    assert_eq!((im.w, im.h, im.crop_l), (4096, 2048, 0.25));
+    assert_eq!(im.bytes, png);
+}

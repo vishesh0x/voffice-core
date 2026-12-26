@@ -38,6 +38,9 @@ mod slides_deck;
 mod slides_shapes;
 pub use slides_shapes::*;
 mod slides_style;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod kept_tests;
 pub use scan::*;
 pub use doc::*;
 pub use doc_more::*;
@@ -153,7 +156,15 @@ pub struct FormatEntry {
     pub format: CellFormat,
 }
 
-/// A chart over a cell range. `kind`: 0 column, 1 line, 2 pie, 3 bar, 4 area, 5 doughnut.
+/// The format of the rows (or columns) `first` to `last`, counted from 0.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct BandRec {
+    pub rows: bool,
+    pub first: u32,
+    pub last: u32,
+    pub format: CellFormat,
+}
+
 /// The content of a name as the workbook keeps it. A new content is a place, also without "$"; one of the file can be a distance.
 fn typed_name(old: &[(String, String)], name: String, formula: String) -> String {
     if old.iter().any(|(n, f)| n.eq_ignore_ascii_case(&name) && *f == formula) { formula } else { core::refs::fixed(&formula) }
@@ -291,6 +302,7 @@ pub struct NameRec {
     pub formula: String,
 }
 
+/// A chart over a cell range. `kind`: 0 column, 1 line, 2 pie, 3 bar, 4 area, 5 doughnut.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct ChartInfo {
     pub kind: i32,
@@ -409,6 +421,14 @@ pub struct SheetEngine {
 }
 
 impl SheetEngine {
+    pub(crate) fn of(sheet: core::Sheet) -> SheetEngine {
+        SheetEngine { inner: Mutex::new(sheet) }
+    }
+
+    pub(crate) fn copy(&self) -> core::Sheet {
+        self.with(|s| s.clone())
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut core::Sheet) -> R) -> R {
         // A poisoned lock only means an earlier call panicked; the data is still usable.
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -432,6 +452,72 @@ impl SheetEngine {
             }
         })
     }
+
+    /// The sheet without its cells and formats, for an app that keeps those in a model of its own: `start_from` gives a new
+    /// engine all that the app cannot say (print setup, shapes, Excel Tables, links, the zoom, the calculation settings).
+    pub fn base(&self) -> Arc<SheetEngine> {
+        Arc::new(SheetEngine { inner: Mutex::new(self.with(|s| s.base())) })
+    }
+
+    /// Call it after `load` and `set_name` and before the other setters, which compare with what the base has.
+    pub fn start_from(&self, base: Arc<SheetEngine>) {
+        let b = base.with(|b| b.clone());
+        self.with(|s| s.start_from(&b))
+    }
+
+    /// For a new sheet: what it shares with the first sheet (or its base) of the workbook.
+    pub fn join_book(&self, first: Arc<SheetEngine>) {
+        let f = first.with(|b| b.clone());
+        self.with(|s| s.join_book(&f))
+    }
+
+    /// The base for a copy of the sheet.
+    pub fn base_of_copy(&self, name: String) -> Arc<SheetEngine> {
+        Arc::new(SheetEngine { inner: Mutex::new(self.with(|s| s.base_of_copy(&name))) })
+    }
+
+    /// The base after the sheet `old_name` got the name `new_name`.
+    pub fn base_after_rename(&self, old_name: String, new_name: String) -> Arc<SheetEngine> {
+        let mut b = self.with(|s| s.clone());
+        b.follow_rename(&old_name, &new_name);
+        Arc::new(SheetEngine { inner: Mutex::new(b) })
+    }
+
+    /// The base after the app put rows in another order: row `to[i]` has what row `from_rows[i]` had (-1: nothing) in the
+    /// columns `c1` to `c2`.
+    pub fn base_after_rows(&self, from_rows: Vec<i64>, to: Vec<i64>, c1: u32, c2: u32) -> Arc<SheetEngine> {
+        let mut b = self.with(|s| s.clone());
+        b.rows_went(&from_rows, &to, c1, c2);
+        Arc::new(SheetEngine { inner: Mutex::new(b) })
+    }
+
+    /// The formats of whole rows and columns. A cell without a format of its own has that of its row, else of its column.
+    pub fn bands(&self) -> Vec<BandRec> {
+        self.with(|s| {
+            [true, false]
+                .into_iter()
+                .flat_map(|rows| {
+                    s.bands.list(rows).map(move |(first, last, f, text)| {
+                        let mut format: CellFormat = f.into();
+                        format.num_fmt = text.cloned().unwrap_or_default();
+                        BandRec { rows, first, last, format }
+                    })
+                })
+                .collect()
+        })
+    }
+
+    /// The width (characters) of columns and the height (points) of rows without a size of their own; none: the usual ones.
+    pub fn usual_col(&self) -> Option<f32> { self.with(|s| s.usual_col) }
+    pub fn usual_row(&self) -> Option<f32> { self.with(|s| s.usual_row) }
+
+    /// The sheet that shows when the file opens.
+    pub fn active(&self) -> bool { self.with(|s| s.active) }
+    pub fn set_active(&self, active: bool) { self.with(|s| s.active = active) }
+
+    /// Cells with the number 0 show nothing. Column A is at the right side.
+    pub fn hide_zeros(&self) -> bool { self.with(|s| s.hide_zeros) }
+    pub fn right_to_left(&self) -> bool { self.with(|s| s.right_to_left) }
 
     pub fn set(&self, row: u32, col: u32, raw: String) {
         self.with(|s| s.set(row, col, &raw))
@@ -637,6 +723,11 @@ impl SheetEngine {
 
     pub fn add_chart(&self, chart: ChartInfo) {
         self.with(|s| s.charts.push(chart.into()))
+    }
+
+    /// Puts these charts in place of all. One that the sheet had keeps its place, its colours and the rest of its file.
+    pub fn set_charts(&self, charts: Vec<ChartInfo>) {
+        self.with(|s| s.put_charts(charts.into_iter().map(Into::into).collect()))
     }
 
     pub fn remove_chart(&self, index: u32) {
