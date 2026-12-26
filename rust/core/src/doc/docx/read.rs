@@ -134,16 +134,24 @@ pub(super) enum Mode {
 /// Pictures come as paragraphs of their own, and text boxes as their plain text; shapes and charts are left out. Programs
 /// that can show drawings in their place use [`read_whole`].
 pub fn read(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
-    read_with(data, reject, keep, false)
+    read_with(data, reject, keep, false, &mut Vec::new())
 }
 
 /// Reads a .docx with its pictures, shapes and charts where the file has them: in the line of text ([`Run::object`]) or on the
 /// page ([`crate::doc::geo::Geo::floats`]). Only an inline picture that is alone in its paragraph is a picture paragraph.
 pub fn read_whole(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
-    read_with(data, reject, keep, true)
+    read_with(data, reject, keep, true, &mut Vec::new())
 }
 
-fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, DocError> {
+/// Where a part of the body ends: how many paragraphs the document has after it, and whether something of it (a page break
+/// at its end) goes into the next one.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Mark {
+    pub(super) end: usize,
+    pub(super) open: bool,
+}
+
+pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, marks: &mut Vec<Mark>) -> Result<Doc, DocError> {
     // A .docx with a password is not a zip: Word keeps it encrypted inside an OLE file (EncryptedPackage).
     if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         let cfb = crate::legacy::Cfb::new(data.to_vec()).ok();
@@ -408,6 +416,7 @@ fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc
     };
     for child in &body.children {
         reader.walk(child, 0);
+        marks.push(Mark { end: reader.out.len(), open: reader.break_next });
     }
     // The bookmarks after the last paragraph.
     let places = reader.codes.take_places();

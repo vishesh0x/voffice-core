@@ -1309,8 +1309,13 @@ pub fn report(name: &str, original: &[u8], saved: Vec<u8>) -> SaveReport {
     let orig = crate::save_parts::usual_names(kind, zip_read(original).unwrap_or_default());
     let kept = if orig.is_empty() { Vec::new() } else { keep(kind, name, &orig, &mut out) };
     let changed = fit_name(kind, name, &mut out);
+    let mut bytes = if kept.is_empty() && !changed { saved } else { crate::doc::odt::write_package(&out) };
+    // Each paragraph that nobody changed stays as the file had it.
+    if let Some(b) = (kind == PkgKind::Docx && !orig.is_empty()).then(|| crate::doc::docx::splice::keep(original, &bytes, &orig, &out)).flatten() {
+        out = zip_read(&b).unwrap_or(out);
+        bytes = b;
+    }
     let losses = if orig.is_empty() { Vec::new() } else { losses(kind, &orig, &out) };
-    let bytes = if kept.is_empty() && !changed { saved } else { crate::doc::odt::write_package(&out) };
     SaveReport { bytes, losses, kept }
 }
 

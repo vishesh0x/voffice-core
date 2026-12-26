@@ -28,7 +28,10 @@ impl XlsPages {
         if !matches!(op, 0x14 | 0x15 | 0x1A | 0x1B | 0x26..=0x2B | 0x81 | 0x83 | 0x84 | 0xA1) {
             return;
         }
-        let (p, fit, pages) = self.setups.entry(sheet).or_insert_with(|| (PageSetup::default(), false, (1, 1)));
+        let (p, fit, pages) = self.setups.entry(sheet).or_insert_with(|| {
+            // The margins of a sheet that says none, in inches: 0.75 at the sides, 1 at the top and the bottom.
+            (PageSetup { margins: [54.0, 54.0, 72.0, 72.0], edges: (36.0, 36.0), ..Default::default() }, false, (1, 1))
+        });
         let on = u16_at(b, 0).is_some_and(|v| v != 0);
         let inches = |o: usize| f64_at(b, o).filter(|v| (0.0..=50.0).contains(v)).map(|v| v * 72.0);
         match op {
