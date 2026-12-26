@@ -113,6 +113,15 @@ fn hidden_sheets_and_bad_setups_do_no_harm() {
 }
 
 #[test]
+fn a_print_area_prints_also_when_it_is_empty() {
+    let area = &[("_xlnm.Print_Area", "'My sheet'!$A$1:$C$5")];
+    let (p, l) = cut(sheet(&[], "", area));
+    assert_eq!((l, p.sheets[0].setup.areas.len()), (vec![[0, 0, 4, 2]], 1));
+    // The same when the values are not in the area.
+    assert_eq!(cut(sheet(&[(20, 9, "far")], "", area)).1, [[0, 0, 4, 2]]);
+}
+
+#[test]
 fn header_codes_become_text() {
     let f = BannerFacts { page: 3, pages: 9, file: "a.xlsx".into(), sheet: "One".into(), ..Default::default() };
     let [l, c, r] = banner(r#"&L&"Arial,Bold"&14Big&"-,Regular" small&C&A && &F&R&P of &N, &P+2 &KFF0000red"#, &f);

@@ -435,6 +435,28 @@ impl Node {
     }
 
     /// Appends a child, keeping the mixed-content order in step.
+    /// Puts what `mc:AlternateContent` holds for all programs in its place, here and in the elements below.
+    pub(crate) fn settle(&mut self) {
+        if self.children.iter().any(|c| c.name.ends_with(":AlternateContent")) {
+            let old = std::mem::take(&mut self.children);
+            let mut at = Vec::with_capacity(old.len());
+            for c in old {
+                let from = self.children.len();
+                if c.name.ends_with(":AlternateContent") {
+                    self.children.extend(c.children.into_iter().find(|f| f.name.ends_with(":Fallback")).map(|f| f.children).unwrap_or_default());
+                } else {
+                    self.children.push(c);
+                }
+                at.push(from..self.children.len());
+            }
+            self.order = std::mem::take(&mut self.order).into_iter().flat_map(|i| match i {
+                Item::Child(k) => at.get(k).cloned().unwrap_or_default().map(Item::Child).collect(),
+                t => vec![t],
+            }).collect();
+        }
+        self.children.iter_mut().for_each(Node::settle);
+    }
+
     pub fn add(&mut self, n: Node) {
         self.push_child(n);
     }

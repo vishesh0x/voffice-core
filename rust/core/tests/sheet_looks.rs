@@ -78,6 +78,25 @@ fn the_whole_look_of_a_cell_stays() {
 }
 
 #[test]
+fn a_font_in_a_choice_counts_once() {
+    // Hangul writes its fonts two times: for itself, and for all others.
+    let choice = r#"<mc:AlternateContent xmlns:mc="c"><mc:Choice Requires="hs"><font><sz val="30"/><name val="Mine"/></font></mc:Choice><mc:Fallback><font><sz val="9"/><name val="Yours"/></font></mc:Fallback></mc:AlternateContent>"#;
+    let styles = format!(r#"<styleSheet xmlns="m"><fonts count="3"><font><sz val="11"/><name val="First"/></font>{choice}<font><sz val="17"/><name val="Last"/></font></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="3"><xf fontId="0"/><xf fontId="1"/><xf fontId="2"/></cellXfs></styleSheet>"#);
+    let sheet = r#"<sheetData><row r="1"><c r="A1" s="1"><v>5</v></c><c r="B1" s="2"><v>6</v></c></row></sheetData>"#;
+    let file = package(&[
+        ("[Content_Types].xml", "<Types/>"),
+        ("xl/workbook.xml", r#"<workbook xmlns="m" xmlns:r="r"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="t/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/styles.xml", &styles),
+        ("xl/worksheets/sheet1.xml", &format!(r#"<worksheet xmlns="m">{sheet}</worksheet>"#)),
+    ]);
+    let w = xlsx::read(&file).unwrap();
+    let name = |c: u32| look(w.sheets[0].fmt_of(0, c).look).and_then(|l| l.font_name().map(String::from));
+    assert_eq!((w.sheets[0].fmt_of(0, 0).size, w.sheets[0].fmt_of(0, 1).size), (18, 34));
+    assert_eq!((name(0).as_deref(), name(1).as_deref()), (Some("Yours"), Some("Last")));
+}
+
+#[test]
 fn a_change_of_one_thing_keeps_the_rest_of_the_look() {
     let mut wb = xlsx::read(&book(CELL)).unwrap();
     let s = &mut wb.sheets[0];

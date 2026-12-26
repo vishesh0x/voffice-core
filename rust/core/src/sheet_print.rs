@@ -492,7 +492,7 @@ fn marks(book: &Book, i: usize, g: &Grid, measure: Measure) -> (Vec<[u32; 4]>, O
     out.extend(looks.iter().filter(|p| !s.libre || s.fmt_of(p.0, p.1).border.iter().any(|b| b.style != 0)).map(|p| [p.0, p.1, p.0, p.1]));
     out.extend(s.merges.iter().filter(|m| !s.raw(m[0], m[1]).is_empty()));
     out.extend(s.sparklines.iter().map(|p| [p.r, p.c, p.r, p.c]));
-    for b in s.pictures.iter().map(|p| picture_box(g, p)).chain((0..s.chart_count()).map(|k| chart_box(g, s, k))).chain(s.objects.iter().filter(|o| o.shows()).map(|o| crate::sheet_grid::place_box(g, &o.place))) {
+    for b in s.pictures.iter().map(|p| picture_box(g, p)).chain((0..s.chart_count()).map(|k| chart_box(g, s, k))).chain(s.objects.iter().filter(|o| o.shows() && !o.screen_only).map(|o| crate::sheet_grid::place_box(g, &o.place))) {
         out.push([g.rows.at(b.1), g.cols.at(b.0), g.rows.at(b.1 + b.3 - 0.5), g.cols.at(b.0 + b.2 - 0.5)]);
     }
     let end = out.iter().map(|m| (m[2], m[3])).chain(colours).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
@@ -520,13 +520,14 @@ pub fn paper(book: &Book, sheets: &[usize], measure: Measure) -> Paper {
     let mut number = 0;
     for i in there.into_iter().filter(|i| !some || !book.sheets[*i].hidden) {
         let s = &book.sheets[i];
-        if s.rows() == 0 && s.chart_count() == 0 && s.pictures.is_empty() && s.objects.is_empty() && s.is_unformatted() {
+        let mut setup = PageSetup::of(s);
+        if setup.areas.is_empty() && s.rows() == 0 && s.chart_count() == 0 && s.pictures.is_empty() && s.objects.is_empty() && s.is_unformatted() {
             continue;
         }
         let g = Grid::of(s, &mut *measure);
         let (marks, end) = marks(book, i, &g, &mut *measure);
-        let Some(end) = end else { continue };
-        let mut setup = PageSetup::of(s);
+        // A print area prints also when nothing is in it.
+        let Some(end) = end.or(setup.areas.first().map(|a| (a[0], a[1]))) else { continue };
         let areas: Vec<[u32; 4]> = if setup.areas.is_empty() { vec![[0, 0, end.0, end.1]] } else { setup.areas.iter().map(|a| [a[0], a[1], if a[2] == ROWS - 1 { end.0.max(a[0]) } else { a[2] }, if a[3] == COLS - 1 { end.1.max(a[1]) } else { a[3] }]).collect() };
         let room = |p: &PageSetup, k: f64| {
             let heads = if p.heads { HEADS } else { (0.0, 0.0) };
@@ -560,7 +561,10 @@ pub fn paper(book: &Book, sheets: &[usize], measure: Measure) -> Paper {
         for a in areas {
             let cols: Vec<(u32, u32)> = split(&g.cols, a[1], a[3], w, setup.cols, cb).into_iter().filter(|c| span(&g.cols, Some(*c)) > 0.0).collect();
             let rows: Vec<(u32, u32)> = split(&g.rows, a[0], a[2], h, setup.rows, rb).into_iter().filter(|r| span(&g.rows, Some(*r)) > 0.0).collect();
-            let used = used_pages(&marks, &rows, &cols);
+            let mut used = used_pages(&marks, &rows, &cols);
+            if used.is_empty() && !setup.areas.is_empty() && !rows.is_empty() && !cols.is_empty() {
+                used.insert((0, 0));
+            }
             let mut order: Vec<(usize, usize)> = used.into_iter().collect();
             order.sort_unstable_by_key(|&(r, c)| if setup.across_first { (r, c) } else { (c, r) });
             for (r, c) in order {

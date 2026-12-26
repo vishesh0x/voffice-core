@@ -76,6 +76,25 @@ fn a_text_box_shows_and_goes_back_into_the_file() {
 }
 
 #[test]
+fn an_object_only_for_the_screen_says_so_and_a_hidden_one_does_not_show() {
+    let open = |from: &str, to: &str| {
+        let d = drawing();
+        assert!(d.contains(from));
+        xlsx::read(&file(&d.replace(from, to))).unwrap()
+    };
+    assert!(!open("Box 1", "Box 1").sheets[0].objects[0].screen_only);
+    let w = open("<xdr:clientData/>", r#"<xdr:clientData fPrintsWithSheet="0"/>"#);
+    assert!(w.sheets[0].objects[0].screen_only);
+    let again = xlsx::read(&xlsx::write(&w).unwrap()).unwrap();
+    assert!(again.sheets[0].objects[0].screen_only);
+    // The hidden one stays in the file.
+    let w = open(r#"name="Box 1""#, r#"name="Box 1" hidden="1""#);
+    assert!(w.sheets[0].objects[0].shapes.is_empty() && w.sheets[0].objects[0].name.is_empty());
+    let again = xlsx::read(&xlsx::write(&w).unwrap()).unwrap();
+    assert!(again.sheets[0].objects.len() == 1 && again.sheets[0].objects[0].shapes.is_empty());
+}
+
+#[test]
 fn damaged_drawings_do_no_harm() {
     for d in [String::new(), "<x".into(), drawing().replace("<xdr:col>1</xdr:col>", "<xdr:col>99999999999</xdr:col>"), drawing().replace("cx=\"100\"", "cx=\"-1e99\""), drawing().replace("</xdr:twoCellAnchor>", ""), drawing().replace("rId7", "rId8")] {
         if let Ok(w) = xlsx::read(&file(&d)) {

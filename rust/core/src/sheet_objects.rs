@@ -23,6 +23,8 @@ pub struct SheetObject {
     pub shapes: Arc<Vec<SShape>>,
     /// How many of the pictures and of the charts of the sheet the file has under it.
     pub over: (usize, usize),
+    /// It shows on the screen and not on paper.
+    pub screen_only: bool,
     file: Arc<Filed>,
 }
 
@@ -33,7 +35,7 @@ impl SheetObject {
     }
 
     pub(crate) fn of_odf(place: Place, name: String, shapes: Vec<SShape>, over: (usize, usize), raw: crate::ods_objects::Raw) -> SheetObject {
-        SheetObject { place, name, shapes: Arc::new(shapes), over, file: Arc::new(Filed { odf: Some(raw), ..Default::default() }) }
+        SheetObject { place, name, shapes: Arc::new(shapes), over, screen_only: false, file: Arc::new(Filed { odf: Some(raw), ..Default::default() }) }
     }
 
     pub(crate) fn odf(&self) -> Option<&crate::ods_objects::Raw> {
@@ -291,6 +293,9 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
             controls.extend(piece(&src, &[e]).map(|p| (id, one == "oleObject", p, place)));
         }
     }
+    let off = |v: Option<&str>| v.is_some_and(|v| matches!(v.trim(), "0" | "false" | "False" | "f"));
+    // The controls that do not print.
+    let mut unprinted: Vec<u32> = sheet.all_local("control").iter().filter(|c| c.all_local("controlPr").iter().any(|p| off(p.attr("print")))).filter_map(|c| c.attr("shapeId")?.trim().parse().ok()).collect();
     // The shapes of the older drawing part, by their numbers.
     let mut old: Vec<(u32, Piece, Option<Place>, String)> = Vec::new();
     if let Some(p) = part(find(sheet, "legacyDrawing")) {
@@ -316,6 +321,9 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
                 }
                 let id = [n.attr("o:spid"), n.attr("id")].into_iter().flatten().find_map(|t| t.strip_prefix("_x0000_s")?.parse::<u32>().ok()).unwrap_or(0);
                 let place = data.and_then(|d| find(d, "Anchor")).and_then(|a| old_place(&a.text, sh));
+                if off(data.and_then(|d| find(d, "PrintObject")).map(|p| p.text.as_str())) {
+                    unprinted.push(id);
+                }
                 let text: Vec<String> = n.all_local("textbox").iter().map(|t| words(t)).collect();
                 old.push((id, shape, place, text.join(" ").trim().to_string()));
             }
@@ -362,11 +370,14 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
             let control = id.and_then(|id| controls.iter().position(|c| c.0 == id)).map(|k| controls.remove(k));
             let props = content[0].all_local("cNvPr");
             let named = |k: &str| props.first().and_then(|p| p.attr(k)).filter(|v| !v.is_empty());
+            // A hidden object stays in the file and does not show.
+            let hidden = matches!(named("hidden"), Some("1" | "true"));
             let mut o = SheetObject {
                 place,
-                name: named("descr").or(named("name")).unwrap_or("").to_string(),
-                shapes: Arc::new(shapes(z, path, &content, place)),
+                name: named("descr").or(named("name")).filter(|_| !hidden).unwrap_or("").to_string(),
+                shapes: if hidden { Arc::default() } else { Arc::new(shapes(z, path, &content, place)) },
                 over: (pictures, charts),
+                screen_only: id.is_some_and(|id| unprinted.contains(&id)) || off(find(anchor, "clientData").and_then(|c| c.attr("fPrintsWithSheet"))),
                 file: Arc::default(),
             };
             let mut f = Filed {
@@ -379,7 +390,7 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
                 (f.control, f.embedded) = (Some(p), embedded);
             }
             if let Some((_, shape, _, text)) = id.and_then(&mut old_of) {
-                if o.shapes.iter().all(|s| s.lines.iter().all(|l| l.text.trim().is_empty())) && !text.is_empty() {
+                if o.shapes.iter().all(|s| s.lines.iter().all(|l| l.text.trim().is_empty())) && !text.is_empty() && !hidden {
                     o.name = text;
                 }
                 f.old = Some(shape);
@@ -395,12 +406,12 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
         let (shape, at, text) = old_of(id).map_or((None, None, String::new()), |o| (Some(o.1), o.2, o.3));
         let Some(place) = place.or(at) else { continue };
         let file = Filed { control: Some(p), embedded, old: shape, id, was: Some((place, end(sh, &place))), ..Default::default() };
-        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), over: (usize::MAX, usize::MAX), file: Arc::new(file) });
+        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), over: (usize::MAX, usize::MAX), screen_only: unprinted.contains(&id), file: Arc::new(file) });
     }
     for (id, shape, place, text) in old {
         let place = place.unwrap_or_default();
         let file = Filed { old: Some(shape), id, was: Some((place, end(sh, &place))), ..Default::default() };
-        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), over: (usize::MAX, usize::MAX), file: Arc::new(file) });
+        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), over: (usize::MAX, usize::MAX), screen_only: unprinted.contains(&id), file: Arc::new(file) });
     }
 }
 

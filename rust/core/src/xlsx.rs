@@ -832,7 +832,9 @@ fn tinted(argb: u32, t: f64) -> u32 {
 
 /// cellXfs index -> (appearance, custom number-format text when the format code is 16).
 fn read_styles(pkg: &mut Pkg) -> crate::cell_look::Styles {
-    let Some(root) = pkg.xml("xl/styles.xml") else { return Default::default() };
+    let Some(mut root) = pkg.xml("xl/styles.xml") else { return Default::default() };
+    // Some programs put a font in a choice; its place in the list counts.
+    root.settle();
     let theme = pkg.get("xl/theme/theme1.xml");
     let colors = pkg.xml("xl/theme/theme1.xml").map(|t| theme_colors(&t)).unwrap_or_default();
     let mut out = crate::cell_look::read(&root, colors);
