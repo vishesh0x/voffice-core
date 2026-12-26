@@ -363,6 +363,9 @@ fn an_equation_is_one_thing_for_the_caret() {
     let text = e.doc.paras[0].text();
     let end = text.len() - " here".len();
     assert_eq!(e.head, at(0, end));
+    // A spell check sees no words in it.
+    assert_eq!(e.words_at(&at(0, 0).at).split_whitespace().collect::<Vec<_>>(), ["Area", "here"]);
+    assert_eq!(e.words_at(&at(0, 0).at).len(), text.len());
     // Left and Right go over it, a click inside goes to an edge, and Backspace takes all of it.
     assert_eq!(e.step(at(0, end), false, false), at(0, 5));
     assert_eq!(e.step(at(0, 5), true, true), at(0, end));

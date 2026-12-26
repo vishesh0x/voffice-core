@@ -1957,18 +1957,36 @@ impl WordEdit {
 
     // ---------------------------------------------------------------- find
 
-    /// The text of each paragraph, also of those in cells, in reading order.
+    /// The text of a paragraph for a check of its words: each letter keeps its place, and spaces stand for equations, objects and
+    /// letters that are marked as deleted.
+    pub fn words_at(&self, at: &Addr) -> String {
+        self.para(at).map(|p| Self::checked(&p)).unwrap_or_default()
+    }
+
+    fn checked(p: &Para) -> String {
+        let mut out = String::new();
+        for r in &p.runs {
+            if is_equation(r) || r.is_object() || r.rev == 2 {
+                out.extend(std::iter::repeat_n(' ', r.text.len()));
+            } else {
+                out += &r.text;
+            }
+        }
+        out
+    }
+
+    /// The text of each paragraph for a check of its words, also of those in cells, in reading order.
     pub fn texts(&self) -> Vec<(Addr, String)> {
         let mut out = Vec::new();
         for (i, p) in self.doc.paras.iter().enumerate() {
             if let Some(t) = &p.table {
                 for r in 0..t.rows.len() {
                     for c in (0..t.rows[r].len()).filter(|c| !t.rows[r][*c].is_empty()) {
-                        out.extend(cell_paras(t, r, c).iter().enumerate().map(|(s, q)| (Addr::cell(i, r, c, s), q.text())));
+                        out.extend(cell_paras(t, r, c).iter().enumerate().map(|(s, q)| (Addr::cell(i, r, c, s), Self::checked(q))));
                     }
                 }
             } else if !p.is_block() {
-                out.push((Addr::body(i), p.text()));
+                out.push((Addr::body(i), Self::checked(p)));
             }
         }
         out
