@@ -361,6 +361,21 @@ pub fn read(data: &[u8]) -> Result<Deck, String> {
     Ok(odp_deck(&entries, &root, &pages, false).0)
 }
 
+/// How elements of an OpenDocument drawing look: each one in a box (left, top, width, height in points) that is its whole page.
+pub(crate) fn drawing_shapes(entries: &Entries, root: &Node, elements: &[(&Node, [f32; 4])]) -> Vec<Vec<SShape>> {
+    let reader = Reader::new(entries, root);
+    elements
+        .iter()
+        .map(|(n, [x, y, w, h])| {
+            let mut out = Vec::new();
+            if *w > 0.0 && *h > 0.0 {
+                reader.children(&Node { name: "draw:g".into(), children: vec![(*n).clone()], ..Default::default() }, &None, *w, *h, -x, -y, &mut out);
+            }
+            out
+        })
+        .collect()
+}
+
 /// The deck plus the paragraph paths its lines' `ref_id`s name (1-based, in registration order).
 fn odp_deck(entries: &Entries, root: &Node, pages: &[(Option<Vec<usize>>, &Node)], exact: bool) -> (Deck, Vec<Vec<usize>>) {
     let mut reader = Reader::new(entries, root);

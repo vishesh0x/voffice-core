@@ -277,6 +277,8 @@ pub struct Sheet {
     pub charts: Vec<ChartSpec>,
     /// Charts of the file that have no [`ChartSpec`].
     pub kept_charts: Vec<crate::charts::KeptChart>,
+    /// What an OpenDocument file has around the objects of the sheet.
+    pub odf: std::sync::Arc<crate::ods_objects::Kept>,
     /// The look of a cell without a format: its font is the usual one of the workbook. 0: Calibri 11.
     pub usual_look: u32,
     /// The width (characters) and the height (points) of columns and rows without a size of their own, when the file gives them.

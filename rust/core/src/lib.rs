@@ -36,6 +36,7 @@ pub mod platform_logic;
 pub mod number_format;
 pub mod numfmt;
 pub mod ods;
+mod ods_objects;
 mod ods_page;
 pub mod pdf;
 pub mod pdf_a;

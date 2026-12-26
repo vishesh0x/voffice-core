@@ -31,6 +31,14 @@ impl SheetObject {
     pub fn shows(&self) -> bool {
         self.place.cx > 0 && self.place.cy > 0 && (!self.shapes.is_empty() || !self.name.is_empty())
     }
+
+    pub(crate) fn of_odf(place: Place, name: String, shapes: Vec<SShape>, over: (usize, usize), raw: crate::ods_objects::Raw) -> SheetObject {
+        SheetObject { place, name, shapes: Arc::new(shapes), over, file: Arc::new(Filed { odf: Some(raw), ..Default::default() }) }
+    }
+
+    pub(crate) fn odf(&self) -> Option<&crate::ods_objects::Raw> {
+        self.file.odf.as_ref()
+    }
 }
 
 /// A column, the distance in it, a row, and the distance in it.
@@ -68,6 +76,8 @@ struct Filed {
     id: u32,
     /// Where it was in the file. As long as it is there, its corners go back as they were.
     was: Option<(Place, Corner)>,
+    /// Its element in an OpenDocument sheet.
+    odf: Option<crate::ods_objects::Raw>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -104,6 +114,17 @@ pub struct PictureFile {
     piece: Piece,
     anchor: Anchor,
     was: (Place, Corner),
+    odf: Option<crate::ods_objects::Raw>,
+}
+
+impl PictureFile {
+    pub(crate) fn of_odf(raw: crate::ods_objects::Raw) -> PictureFile {
+        PictureFile { piece: Piece::default(), anchor: Anchor::default(), was: Default::default(), odf: Some(raw) }
+    }
+
+    pub(crate) fn odf(&self) -> Option<&crate::ods_objects::Raw> {
+        self.odf.as_ref()
+    }
 }
 
 /// Makes a piece of elements of one part.
@@ -394,7 +415,7 @@ fn keep_picture(src: &Source, anchor: &Node, pic: &Node, sh: &mut Sheet, next: &
     let rest = &mut sh.pictures[from..];
     let Some(k) = rest.iter().position(|p| (p.row, p.col, p.dx, p.dy, p.cx, p.cy) == (place.row, place.col, place.dx, place.dy, place.cx, place.cy)) else { return };
     if let Some(piece) = taker.piece(&[pic]).filter(|p| p.xml.contains("\"{pic}\"")) {
-        rest[k].file = Some(Arc::new(PictureFile { piece, anchor: Anchor::of(src, anchor), was }));
+        rest[k].file = Some(Arc::new(PictureFile { piece, anchor: Anchor::of(src, anchor), was, odf: None }));
     }
     *next += k + 1;
 }
@@ -549,7 +570,7 @@ fn cell(tag: &str, (c, dx, r, dy): (u32, i64, u32, i64)) -> String {
 }
 
 /// Where the lower right corner is: column, distance, row, distance.
-fn end(s: &Sheet, p: &Place) -> (u32, i64, u32, i64) {
+pub(crate) fn end(s: &Sheet, p: &Place) -> (u32, i64, u32, i64) {
     let x = (0..p.col).map(|c| crate::xlsx::col_emu(s, c)).sum::<i64>() + p.dx + p.cx;
     let y = (0..p.row).map(|r| crate::xlsx::row_emu(s, r)).sum::<i64>() + p.dy + p.cy;
     crate::xlsx::walk_to(s, x, y)
@@ -578,7 +599,7 @@ pub(crate) fn drawing(s: &Sheet, out: &mut Out) -> (String, String) {
 
 /// The anchor of a picture as its file had it. `id`: the relationship of the picture.
 pub(crate) fn picture(s: &Sheet, p: &crate::sheet::SheetPic, id: &str, out: &mut Out, rels: &mut String) -> Option<String> {
-    let f = p.file.as_ref()?;
+    let f = p.file.as_ref().filter(|f| f.odf.is_none())?;
     let mut x = out.piece(&f.piece, "rIdP", rels).replace("\"{pic}\"", &format!("\"{id}\""));
     if (p.cx, p.cy) != (f.was.0.cx, f.was.0.cy) {
         // The size also stands in the picture itself.

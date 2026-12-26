@@ -412,7 +412,7 @@ fn find_fmt(name: &str, maps: &StyleMaps) -> (CellFmt, Option<String>) {
     (crate::cell_look::with(f, &custom, &more, maps.usual.2), custom)
 }
 
-fn attr_count(n: &Node, key: &str) -> usize {
+pub(crate) fn attr_count(n: &Node, key: &str) -> usize {
     n.attr(key).and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1)
 }
 
@@ -488,7 +488,7 @@ fn parse_duration(t: &str) -> Option<f64> {
 
 /// Rows of a table in order, with their outline depth and whether a collapsed group hides them.
 /// Row groups and header rows are transparent containers.
-fn collect_rows<'a>(node: &'a Node, depth: u8, group_hidden: bool, out: &mut Vec<(&'a Node, u8, bool)>) {
+pub(crate) fn collect_rows<'a>(node: &'a Node, depth: u8, group_hidden: bool, out: &mut Vec<(&'a Node, u8, bool)>) {
     for child in &node.children {
         match child.name.as_str() {
             "table:table-row" => out.push((child, depth, group_hidden)),
@@ -562,7 +562,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     let mut sheets: Vec<Sheet> = Vec::new();
     let names = std::sync::Arc::new(read_names(&name_nodes(&content, false)));
     let mut room = MAX_FILLED;
-    for t in tables {
+    for t in tables.iter().copied() {
         let mut sh = Sheet::named(t.attr("table:name").unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
         sh.names = names.clone();
         sh.usual_look = maps.usual.2;
@@ -795,38 +795,6 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                 sh.validations.push(crate::sheet::Validation { r1: rect[0], c1: rect[1], r2: rect[2], c2: rect[3], ..v.clone() });
             }
         }
-        // Charts: frames whose object is a chart sub-document ("./Object 1").
-        let frames = t.all("draw:frame");
-        // A frame in a cell has its place from the corner of that cell; the others from the corner of the sheet.
-        let mut cell_of: Vec<(*const Node, u32, u32)> = Vec::new();
-        if !frames.is_empty() {
-            let mut rows = Vec::new();
-            collect_rows(t, 0, false, &mut rows);
-            let mut r = 0u32;
-            for (row, _, _) in rows {
-                let mut c = 0u32;
-                for cell in row.children.iter().filter(|n| matches!(n.name.as_str(), "table:table-cell" | "table:covered-table-cell")) {
-                    cell_of.extend(cell.all("draw:frame").into_iter().map(|f| (f as *const Node, r, c)));
-                    c = c.saturating_add(attr_count(cell, "table:number-columns-repeated") as u32);
-                }
-                r = r.saturating_add(attr_count(row, "table:number-rows-repeated") as u32);
-            }
-        }
-        for fr in frames {
-            let Some(href) = fr.child("draw:object").and_then(|o| o.attr("xlink:href")) else { continue };
-            let obj = href.trim_start_matches("./").trim_end_matches('/');
-            if let Some(mut chart) = part(&format!("{obj}/content.xml")).and_then(|c| chart_spec(&c)) {
-                let emu = |k: &str| fr.attr(k).and_then(length_pt).map(|v| (f64::from(v) * 12700.0) as i64);
-                if let (Some(cx), Some(cy)) = (emu("svg:width"), emu("svg:height")) {
-                    let (x, y) = (emu("svg:x").unwrap_or(0), emu("svg:y").unwrap_or(0));
-                    let at = cell_of.iter().find(|f| std::ptr::eq(f.0, fr));
-                    let (x0, y0) = at.map_or((0, 0), |f| (sum(f.2.min(16_384), |c| crate::xlsx::col_emu(&sh, c)), sum(f.1.min(1_048_576), |r| crate::xlsx::row_emu(&sh, r))));
-                    let (col, dx, row, dy) = crate::xlsx::walk_to(&sh, x0 + x, y0 + y);
-                    chart.place = Some(crate::Place { row, col, dx, dy, cx, cy });
-                }
-                sh.charts.push(chart);
-            }
-        }
         if let Some(&(rows, cols, hide_grid)) = views.get(&sh.name) {
             sh.freeze_rows = rows;
             sh.freeze_cols = cols;
@@ -837,6 +805,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         }
         sheets.push(sh);
     }
+    crate::ods_objects::read(bytes, &content, styles.as_ref(), &tables, &mut sheets, &mut |obj| part(&format!("{obj}/content.xml")).and_then(|c| chart_spec(&c)));
     let linked = std::sync::Arc::new(crate::sheet_linked::Linked::from_odf(&mut sheets));
     let rules = std::sync::Arc::new(crate::sheet_calc::CalcRules::of_odf(content.all("table:calculation-settings").first().copied()));
     sheets.iter_mut().for_each(|s| (s.linked, s.rules) = (linked.clone(), rules.clone()));
@@ -1376,7 +1345,7 @@ fn cond_xml(s: &Sheet, base: usize) -> String {
 }
 
 /// The named cell styles that conditional formats apply (office:styles in styles.xml).
-fn styles_xml(wb: &Workbook, (layouts, masters): (String, String)) -> Option<String> {
+fn styles_xml(wb: &Workbook, (layouts, masters): (String, String), (spaces, fonts, common): (&str, &str, &str)) -> Option<String> {
     let rules: Vec<&crate::sheet::CondRule> = wb.sheets.iter().flat_map(|s| s.cond.iter()).filter(|c| cond_styled(c)).collect();
     // The usual font of the workbook.
     let (font, size) = wb.sheets.first()?.usual_font();
@@ -1399,7 +1368,7 @@ fn styles_xml(wb: &Workbook, (layouts, masters): (String, String)) -> Option<Str
         }
         st += "</style:style>";
     }
-    Some(format!("{HDR}<office:document-styles {NS}><office:styles>{st}</office:styles><office:automatic-styles>{layouts}</office:automatic-styles><office:master-styles>{masters}</office:master-styles></office:document-styles>"))
+    Some(format!("{HDR}<office:document-styles {NS}{spaces}>{fonts}<office:styles>{common}{st}</office:styles><office:automatic-styles>{layouts}</office:automatic-styles><office:master-styles>{masters}</office:master-styles></office:document-styles>"))
 }
 
 /// Sheet name before the "." of an ODF cell address ("'My data'.A1" gives "My data").
@@ -1947,6 +1916,7 @@ fn table_xml(
     book: &[Sheet],
     style_of: &HashMap<FmtKey, usize>,
     first_object: usize,
+    drawn: &crate::ods_objects::Drawn,
     cond_base: usize,
     val_base: usize,
     table_style: Option<&str>,
@@ -1966,7 +1936,11 @@ fn table_xml(
     }
     sb += &crate::ods_page::ranges_attr(&setup, &odf_sheet_name(&s.name));
     sb += ">";
-    sb += &chart_frames(s, first_object, max_c);
+    sb += &drawn.forms;
+    let shapes = format!("{}{}", drawn.shapes, chart_frames(s, &drawn.charts, first_object, max_c));
+    if !shapes.is_empty() {
+        sb += &format!("<table:shapes>{shapes}</table:shapes>");
+    }
     // Columns up to the last one with a width, hidden flag or outline level, grouped by outline.
     let mut last_col: Option<u32> = None;
     for (c, _) in s.col_width_entries() {
@@ -2003,6 +1977,7 @@ fn table_xml(
     max_r = max_r.max(s.row_outline.keys().map(|r| r + 1).max().unwrap_or(0));
     max_r = max_r.max(setup.rows.map_or(0, |r| if r.1 - r.0 < 1000 { r.1 + 1 } else { 0 }));
     max_r = max_r.max(setup.row_breaks.last().map_or(0, |r| r + 1));
+    max_r = max_r.max(drawn.cells.keys().map(|k| k.0 + 1).max().unwrap_or(0));
     // Validated cells are written even when empty, so each can name its validation. A range far past the data (a whole column, say)
     // is cut 200 rows / 50 columns past it: ODF has no other way to say "this whole column", and a million empty cells helps no one.
     let vals: Vec<(usize, [u32; 4])> = s.validations.iter().enumerate()
@@ -2026,6 +2001,7 @@ fn table_xml(
         let merged_end = s.merges.iter().filter(|m| r >= m[0] && r <= m[2]).map(|m| m[3])
             .chain(vals.iter().filter(|v| r >= v.1[0] && r <= v.1[2]).map(|v| v.1[3]))
             .chain(s.comments.keys().filter(|k| k.0 == r).map(|k| k.1))
+            .chain(drawn.cells.keys().filter(|k| k.0 == r).map(|k| k.1))
             .max();
         let row_cols: &[u32] = used.get(&r).map(|v| v.as_slice()).unwrap_or(&[]);
         let last = row_cols.iter().rev().copied().find(|&c| arrays.contains_key(&(r, c)) || c < max_c && (!s.raw(r, c).is_empty() || !s.fmt_of(r, c).is_plain())).max(merged_end);
@@ -2063,7 +2039,7 @@ fn table_xml(
         for v in vals.iter().filter(|v| r >= v.1[0] && r <= v.1[2]) {
             cand.extend(v.1[1]..=v.1[3].min(last));
         }
-        cand.extend(s.comments.keys().filter(|k| k.0 == r).map(|k| k.1));
+        cand.extend(s.comments.keys().chain(drawn.cells.keys()).filter(|k| k.0 == r).map(|k| k.1));
         cand.sort_unstable();
         cand.dedup();
         let mut next = 0u32;
@@ -2071,16 +2047,16 @@ fn table_xml(
             let anchor = s.merges.iter().find(|m| (m[0], m[1]) == (r, c));
             let hidden = covered(r, c);
             let val = val_at(r, c);
-            if s.raw(r, c).is_empty() && !arrays.contains_key(&(r, c)) && s.fmt_of(r, c).is_plain() && anchor.is_none() && !hidden && val.is_none() && !s.comments.contains_key(&(r, c)) {
+            if s.raw(r, c).is_empty() && !arrays.contains_key(&(r, c)) && s.fmt_of(r, c).is_plain() && anchor.is_none() && !hidden && val.is_none() && !s.comments.contains_key(&(r, c)) && !drawn.cells.contains_key(&(r, c)) {
                 continue;
             }
             row += &repeated("table-cell", c - next);
             next = c + 1;
             if hidden {
-                row += "<table:covered-table-cell/>";
+                row += &with_objects("<table:covered-table-cell/>".into(), drawn.cells.get(&(r, c)), "covered-table-cell");
                 continue;
             }
-            let mut cell = cell_xml(s, book, r, c, style_of, arrays.contains_key(&(r, c)));
+            let mut cell = with_objects(cell_xml(s, book, r, c, style_of, arrays.contains_key(&(r, c))), drawn.cells.get(&(r, c)), "table-cell");
             if let Some(k) = val {
                 cell = cell.replacen("<table:table-cell", &format!("<table:table-cell table:content-validation-name=\"val{k}\""), 1);
             }
@@ -2098,6 +2074,17 @@ fn table_xml(
     }
     sb += &grouped_xml(&segs, "table-row-group", "table-header-rows");
     sb + &named_list(s.own_names.iter(), &s.name) + &cond_xml(s, cond_base) + "</table:table>"
+}
+
+/// A cell with the objects that hang on it.
+fn with_objects(cell: String, objects: Option<&String>, tag: &str) -> String {
+    let Some(x) = objects else { return cell };
+    let close = format!("</table:{tag}>");
+    match (cell.strip_suffix(&close), cell.strip_suffix("/>")) {
+        (Some(head), _) => format!("{head}{x}{close}"),
+        (None, Some(head)) => format!("{head}>{x}{close}"),
+        _ => cell,
+    }
 }
 
 fn column_xml(style: Option<&str>, hidden: bool, count: u32) -> String {
@@ -2166,7 +2153,7 @@ fn chart_spec(doc: &Node) -> Option<ChartSpec> {
 }
 
 /// A sheet name as written before "." in an ODF range: quoted when it is not a plain word.
-fn odf_sheet_name(name: &str) -> String {
+pub(crate) fn odf_sheet_name(name: &str) -> String {
     if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
         name.to_string()
     } else {
@@ -2212,13 +2199,10 @@ fn sum(n: u32, f: impl Fn(u32) -> i64) -> i64 {
 }
 
 /// The frames of a sheet's charts (objects [first] onwards), side by side to the right of the data, as table:shapes.
-fn chart_frames(sheet: &Sheet, first: usize, data_cols: u32) -> String {
-    let (name, charts) = (&sheet.name, &sheet.charts);
-    if charts.is_empty() {
-        return String::new();
-    }
+fn chart_frames(sheet: &Sheet, charts: &[ChartSpec], first: usize, data_cols: u32) -> String {
+    let name = &sheet.name;
     let x0 = (data_cols as f32 + 1.0) * 2.258;
-    let mut s = String::from("<table:shapes>");
+    let mut s = String::new();
     for (k, ch) in charts.iter().enumerate() {
         let sn = odf_sheet_name(name);
         let ranges = format!("{sn}.{}:{sn}.{}", ref_name(ch.r1, ch.c1), ref_name(ch.r2, ch.c2));
@@ -2230,7 +2214,7 @@ fn chart_frames(sheet: &Sheet, first: usize, data_cols: u32) -> String {
 <draw:object draw:notify-on-update-of-ranges=\"{ranges}\" xlink:href=\"./Object {}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>",
             first + k, x, y, first + k);
     }
-    s + "</table:shapes>"
+    s
 }
 
 /// A length such as "2.258cm", "0.889in", "64pt" or "16mm" in points.
@@ -2420,17 +2404,19 @@ fn write_fitted(wb: &Workbook) -> Result<Vec<u8>, String> {
     }
     let mut body = String::new();
     if wb.sheets.is_empty() {
-        body += &table_xml(&Sheet::named("Sheet1"), &[], &style_of, 1, 0, 0, None);
+        body += &table_xml(&Sheet::named("Sheet1"), &[], &style_of, 1, &Default::default(), 0, 0, None);
     }
     // Chart sub-documents, numbered across the workbook ("Object 1", "Object 2"...).
     let mut objects: Vec<String> = Vec::new();
+    let mut out = crate::ods_objects::Out::default();
     let mut cond_base = 0;
     let mut val_base = 0;
     for (si, s) in wb.sheets.iter().enumerate() {
-        body += &table_xml(s, &wb.sheets, &style_of, objects.len() + 1, cond_base, val_base, table_styles[si].as_deref());
+        let drawn = crate::ods_objects::write(s, &mut out);
+        body += &table_xml(s, &wb.sheets, &style_of, objects.len() + 1, &drawn, cond_base, val_base, table_styles[si].as_deref());
         cond_base += s.cond.iter().filter(|c| cond_styled(c)).count();
         val_base += s.validations.len();
-        for ch in &s.charts {
+        for ch in &drawn.charts {
             objects.push(chart_object(&s.name, ch));
         }
     }
@@ -2439,20 +2425,23 @@ fn write_fitted(wb: &Workbook) -> Result<Vec<u8>, String> {
         body += &linked;
         auto += "<style:style style:name=\"ta_extref\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style>";
     }
+    let spaces: String = out.spaces.iter().filter(|(k, _)| !NS.contains(&format!("{k}="))).map(|(k, v)| format!(" {k}=\"{}\"", esc(v))).collect();
+    let fonts = if out.fonts.is_empty() { String::new() } else { format!("<office:font-face-decls>{}</office:font-face-decls>", out.fonts) };
     let content = format!(
-        "{HDR}<office:document-content {NS}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:spreadsheet>{}{}{body}{}{}</office:spreadsheet></office:body></office:document-content>",
+        "{HDR}<office:document-content {NS}{spaces}>{fonts}<office:automatic-styles>{auto}{}</office:automatic-styles><office:body><office:spreadsheet>{}{}{body}{}{}</office:spreadsheet></office:body></office:document-content>",
+        out.auto,
         wb.sheets.first().map(|s| s.rules.odf()).unwrap_or_default(),
         validations_xml(wb),
         named_expressions(wb),
         database_ranges(wb)
     );
     let settings = settings_xml(wb);
-    let styles_part = styles_xml(wb, layouts);
+    let styles_part = styles_xml(wb, layouts, (&spaces, &fonts, &out.common));
     let manifest = format!(
         "{HDR}<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"{MIME}\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>{}</manifest:manifest>",
         if settings.is_some() { "<manifest:file-entry manifest:full-path=\"settings.xml\" manifest:media-type=\"text/xml\"/>".to_string() } else { String::new() } +
             if styles_part.is_some() { "<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>" } else { "" } +
-            &(1..=objects.len()).map(|k| format!("<manifest:file-entry manifest:full-path=\"Object {k}/\" manifest:media-type=\"application/vnd.oasis.opendocument.chart\"/><manifest:file-entry manifest:full-path=\"Object {k}/content.xml\" manifest:media-type=\"text/xml\"/>")).collect::<String>()
+            &(1..=objects.len()).map(|k| format!("<manifest:file-entry manifest:full-path=\"Object {k}/\" manifest:media-type=\"application/vnd.oasis.opendocument.chart\"/><manifest:file-entry manifest:full-path=\"Object {k}/content.xml\" manifest:media-type=\"text/xml\"/>")).collect::<String>() + &out.manifest
     );
 
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -2476,6 +2465,10 @@ fn write_fitted(wb: &Workbook) -> Result<Vec<u8>, String> {
     for (k, obj) in objects.iter().enumerate() {
         z.start_file(format!("Object {}/content.xml", k + 1), deflated).map_err(|e| e.to_string())?;
         z.write_all(obj.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    for (name, b) in &out.files {
+        z.start_file(name.as_str(), if name.starts_with("Pictures/") { stored } else { deflated }).map_err(|e| e.to_string())?;
+        z.write_all(b).map_err(|e| e.to_string())?;
     }
     Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
 }
