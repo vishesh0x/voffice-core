@@ -53,7 +53,7 @@ impl Family {
 /// Every extension that the Open dialog and the desktop file list.
 pub const READABLE: &[&str] = &[
     "docx", "docm", "dotx", "dotm", "doc", "dot", "wps", "odt", "ott", "fodt", "rtf", "md", "markdown", "txt", "html", "htm", "xhtml", "epub",
-    "xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "csv", "tsv",
+    "xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "csv", "tsv", "slk", "dif",
     "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pps", "pot", "odp", "otp", "fodp",
     "pdf", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",
 ];
@@ -179,7 +179,7 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     let own = office_logic::format_ext(name);
     let own = matches!((own.as_str(), format.as_str()), ("docm", "docx") | ("xlsm", "xlsx") | ("pptm", "pptx")).then_some(own);
     let mut origin = Origin {
-        as_copy: own.is_none() && office_logic::format_opens_as_copy(name, &format) && !matches!(family, Family::Pdf | Family::Picture),
+        as_copy: own.is_none() && office_logic::format_ext(name) != "tsv" && office_logic::format_opens_as_copy(name, &format) && !matches!(family, Family::Pdf | Family::Picture),
         format,
         wholesome,
         ..Default::default()

@@ -101,10 +101,9 @@ pub(crate) fn serial_date(v: &Val) -> R<(i64, i64, i64)> {
     Ok(numfmt::date_of(d.floor() as i64))
 }
 
-/// Today as a day number (UTC).
+/// Today as a day number, at the place of the user (see [`numfmt::set_clock`]).
 pub(crate) fn today_serial() -> f64 {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    (secs / 86400.0).floor() - epoch() as f64
+    numfmt::now().floor() - epoch() as f64
 }
 
 pub(crate) const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -738,12 +737,8 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
             }
             Val::Num(serial as f64)
         }
-        // The Rust engine has no time zone data: TODAY / NOW are UTC here (the app evaluates with the Kotlin engine, in local time).
-        "TODAY" | "NOW" => {
-            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-            let days = (secs / 86400.0).floor();
-            Val::Num(if name == "TODAY" { today_serial() } else { today_serial() + (secs - days * 86400.0) / 86400.0 })
-        }
+        "TODAY" => Val::Num(today_serial()),
+        "NOW" => Val::Num(numfmt::now() - epoch() as f64),
         _ => return err("#NAME?"),
     })
 }

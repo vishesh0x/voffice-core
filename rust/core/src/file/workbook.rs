@@ -10,6 +10,8 @@ pub struct Workbook {
     pub current: usize,
     /// The fonts that the file carries, for the program that draws it.
     pub fonts: std::sync::Arc<Vec<crate::doc::DocFont>>,
+    /// How the CSV file that it came from is written.
+    pub form: Option<csv::Form>,
 }
 
 impl Workbook {
@@ -29,13 +31,17 @@ impl Workbook {
         if !names.is_empty() {
             book.set_names(names);
         }
-        Workbook { book, current, fonts: Default::default() }
+        Workbook { book, current, fonts: Default::default(), form: None }
     }
 
     pub fn read(bytes: &[u8], format: &str) -> Result<Workbook, Problem> {
-        let mut fonts = Default::default();
+        let (mut fonts, mut form) = Default::default();
         let sheets = match office_more::read_sheet_kind(format) {
-            0 => vec![csv::read(&office_logic::decode_text(bytes))],
+            0 => {
+                let (s, f) = csv::read_form(&office_logic::decode_text(bytes));
+                form = Some(csv::Form { text: office_logic::text_form(bytes) & !24 | f.text, ..f });
+                vec![s]
+            }
             1 => {
                 let b = super::word::odf_package(bytes)?;
                 fonts = std::sync::Arc::new(crate::font_file::in_zip(&b));
@@ -46,7 +52,7 @@ impl Workbook {
         };
         let mut sheets = sheets;
         sheets.iter_mut().for_each(Sheet::keep_in_range);
-        Ok(Workbook { fonts, ..Workbook::from_sheets(sheets) })
+        Ok(Workbook { fonts, form, ..Workbook::from_sheets(sheets) })
     }
 
     /// A new workbook from one of the core's templates ("blank", "budget", ...).
@@ -75,11 +81,15 @@ impl Workbook {
     pub fn write(&mut self, name: &str) -> Result<Vec<u8>, Problem> {
         // The writers store the value of each formula, so a deep chain of formulas needs the big stack here too.
         let kind = office_more::write_sheet_kind(name);
+        let mut form = self.form.unwrap_or_default();
+        if office_logic::format_ext(name) == "tsv" {
+            form.delim = '\t';
+        }
         let current = self.current.min(self.book.sheets.len().saturating_sub(1));
         self.book.sheets.iter_mut().enumerate().for_each(|(i, s)| s.active = i == current);
         self.book
             .deep(|b| match kind {
-                0 => Ok(csv_text(b, current).into_bytes()),
+                0 => Ok(office_logic::encode_text(&csv_text(b, current, &form), form.text & !24)),
                 1 => ods::write(&xlsx::Workbook { sheets: b.sheets.clone() }),
                 _ => xlsx::write(&xlsx::Workbook { sheets: b.sheets.clone() }),
             })
@@ -196,7 +206,7 @@ impl Workbook {
 
 /// The shown values of sheet `i` as CSV. The core's CSV writer calculates a sheet alone; here the values come from the
 /// whole workbook, so a formula that reads another sheet writes its value and not #REF!.
-fn csv_text(book: &Book, i: usize) -> String {
+fn csv_text(book: &Book, i: usize, form: &csv::Form) -> String {
     let Some(s) = book.sheets.get(i) else { return String::new() };
     let mut plain = Sheet::named(&s.name);
     for (r, c, raw) in s.entries() {
@@ -209,11 +219,12 @@ fn csv_text(book: &Book, i: usize) -> String {
         }
     }
     plain.num_fmt_text = s.num_fmt_text.clone();
+    plain.rules = s.rules.clone();
     for (r, c, v) in book.formula_values(i) {
         match v {
             crate::Value::Number(n) => plain.set(r, c, &format!("{n}")),
             v => plain.set_text(r, c, &v.display()),
         }
     }
-    csv::write(&plain)
+    csv::write_form(&plain, form)
 }

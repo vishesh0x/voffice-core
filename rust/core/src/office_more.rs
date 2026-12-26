@@ -1736,7 +1736,7 @@ pub fn read_sheet_kind(format: &str) -> i32 {
 /// Which sheet writer a file name takes: 0 csv, 1 ods, 2 xlsx.
 pub fn write_sheet_kind(name: &str) -> i32 {
     match format_ext(name).as_str() {
-        "csv" => 0,
+        "csv" | "tsv" => 0,
         "ods" => 1,
         _ => 2,
     }

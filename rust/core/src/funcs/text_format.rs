@@ -458,6 +458,16 @@ pub(crate) fn cell_number(x: f64, code: &str) -> Shown {
     Shown { text, color: secs[k].color }
 }
 
+/// True when a format shows a part of a date or of a time.
+pub(crate) fn is_moment(code: &str) -> bool {
+    parse(code).first().is_some_and(|s| s.toks.iter().any(|t| matches!(t, Tok::Date(_))))
+}
+
+/// True when a format shows a number in hundredths.
+pub(crate) fn is_percent(code: &str) -> bool {
+    parse(code).first().is_some_and(|s| s.toks.iter().any(|t| matches!(t, Tok::Percent)))
+}
+
 /// True when the section that shows positive numbers shows a calendar date (not only a time).
 pub(crate) fn is_calendar(code: &str) -> bool {
     let time = |d: &Dt| matches!(d, Dt::H1 | Dt::H2 | Dt::Mi1 | Dt::Mi2 | Dt::S1 | Dt::S2 | Dt::Ampm(_) | Dt::EH(_) | Dt::EM(_) | Dt::ES(_) | Dt::Sub(_));

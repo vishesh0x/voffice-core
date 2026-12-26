@@ -643,7 +643,8 @@ fn csv_delimiter_from_more_than_the_first_line() {
     // A title line with no delimiter, then semicolon data.
     let s = csv::read("Report 2024\nname;qty;price\npen;3;1,50\nink;1;2,00\n");
     assert_eq!(s.raw(1, 1), "qty");
-    assert_eq!(s.raw(2, 2), "1,50");
+    // The numbers of this file have a comma before their part.
+    assert_eq!(s.raw(2, 2), "1.50");
     // Commas inside quotes are not delimiters.
     let s = csv::read("\"a,b,c\";\"d\"\n\"e,f\";\"g\"\n");
     assert_eq!(s.raw(0, 0), "a,b,c");

@@ -69,6 +69,7 @@ pub mod slides;
 pub mod spreadsheetml;
 pub mod symbols;
 mod table_formula;
+pub mod typed;
 pub mod value;
 mod escher;
 mod ww8;

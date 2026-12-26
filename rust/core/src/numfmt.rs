@@ -219,6 +219,21 @@ pub fn fmt_num(v: f64, code: i32) -> String {
     }
 }
 
+/// How many seconds the clock of the user is before UTC.
+static CLOCK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Sets how many seconds the clock of the user is before UTC (19,800 in India), for TODAY and NOW. The core has no data of time
+/// zones: the app asks the system, at the start and when the zone or the summer time changes.
+pub fn set_clock(seconds: i32) {
+    CLOCK.store(seconds.clamp(-86_400, 86_400), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The time of the user as days from 1970-01-01.
+pub(crate) fn now() -> f64 {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    (secs + f64::from(CLOCK.load(std::sync::atomic::Ordering::Relaxed))) / 86400.0
+}
+
 /// Days from 1970-01-01 to a civil date (proleptic Gregorian), and back.
 pub(crate) fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y0 - 1 } else { y0 };

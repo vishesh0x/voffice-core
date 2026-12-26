@@ -6,6 +6,8 @@ use crate::{numfmt, refs, AutoFilter, Border, CellFmt, ChartSpec, CondRule, Plac
 use std::collections::BTreeMap;
 use crate::sheet_grid::{self, Grid, Measure, COLS, ROWS};
 use crate::file::workbook::Workbook;
+use crate::typed::entry;
+pub use crate::typed::typed;
 
 /// A block of cells, with its corners in order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -109,106 +111,6 @@ pub enum Paste {
     Values,
     Formats,
     Transposed,
-}
-
-/// Numbers that a person writes: "5%", "₹1,200.50", "24/12/2026", "24 Dec 2026", "14:30", "1 200,5" stays text.
-/// Returns the raw cell text and the number format that fits it, when the cell has none yet.
-pub fn typed(t: &str) -> (String, Option<u8>) {
-    let s = t.trim();
-    if s.is_empty() || s.starts_with(['=', '\'']) {
-        return (t.to_string(), None);
-    }
-    let plain = |x: &str| -> Option<f64> {
-        // Commas only as thousands (also the Indian grouping 1,20,000).
-        let ok = x.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+')) && x.chars().any(|c| c.is_ascii_digit());
-        let whole = x.split('.').next().unwrap_or("");
-        let groups: Vec<&str> = whole.trim_start_matches(['-', '+']).split(',').collect();
-        let good = groups.len() == 1 || (groups[0].len() <= 3 && !groups[0].is_empty() && groups[groups.len() - 1].len() == 3 && groups[1..].iter().all(|g| (2..=3).contains(&g.len())));
-        let tail_ok = x.split('.').nth(1).is_none_or(|d| !d.contains(','));
-        (ok && good && tail_ok).then(|| x.replace(',', "").parse().ok()).flatten()
-    };
-    let num = |v: f64| format!("{v}");
-    if let Some(v) = s.strip_suffix('%').and_then(|x| plain(x.trim())) {
-        // 7 % as 0.07 and not 0.07000000000000001.
-        let v = (v * 1e10).round() / 1e12;
-        return (num(v), Some(if s.contains('.') { 13 } else { 2 }));
-    }
-    for (sign, code) in [("₹", 6u8), ("$", 7), ("Rs.", 6), ("Rs", 6)] {
-        let (neg, x) = s.strip_prefix('-').map_or((false, s), |x| (true, x));
-        if let Some(v) = x.strip_prefix(sign).and_then(|x| plain(x.trim())) {
-            return (num(if neg { -v } else { v }), Some(code));
-        }
-    }
-    if s.contains(',') {
-        if let Some(v) = plain(s) {
-            return (num(v), Some(if s.contains('.') { 4 } else { 3 }));
-        }
-    }
-    if let Some(v) = date(s) {
-        return (num(v), Some(5));
-    }
-    if let Some(v) = time(s) {
-        return (num(v), Some(8));
-    }
-    (t.to_string(), None)
-}
-
-/// A date as a day number: 2026-12-24, 24/12/2026, 24.12.26, 24 Dec 2026, Dec 24, 2026. Day first, as in most countries;
-/// month first only when the other way is no date.
-fn date(s: &str) -> Option<f64> {
-    let full = |y: i64, m: i64, d: i64| -> Option<f64> {
-        let y = if y < 100 { y + if y < 30 { 2000 } else { 1900 } } else { y };
-        let long = [31, if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        let ok = (if numfmt::has_excel_days() { 1900 } else { 1 }..=9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= *long.get(m as usize - 1)?;
-        ok.then(|| numfmt::date_serial(&format!("{y:04}-{m:02}-{d:02}"))).flatten()
-    };
-    let p: Vec<&str> = s.split(['/', '-', '.']).collect();
-    if p.len() == 3 && p.iter().all(|x| !x.is_empty() && x.len() <= 4 && x.chars().all(|c| c.is_ascii_digit())) {
-        let n: Vec<i64> = p.iter().filter_map(|x| x.parse().ok()).collect();
-        if p[0].len() == 4 {
-            return full(n[0], n[1], n[2]);
-        }
-        if p[2].len() == 2 || p[2].len() == 4 {
-            return full(n[2], n[1], n[0]).or_else(|| full(n[2], n[0], n[1]));
-        }
-        return None;
-    }
-    const M: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-    const LONG: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
-    let w: Vec<String> = s.split([' ', ',', '-']).filter(|x| !x.is_empty()).map(str::to_lowercase).collect();
-    if w.len() != 3 {
-        return None;
-    }
-    let month = |x: &str| M.iter().position(|m| *m == x).or(LONG.iter().position(|m| *m == x)).or((x == "sept").then_some(8)).map(|m| m as i64 + 1);
-    let n = |x: &str| x.parse::<i64>().ok();
-    match (month(&w[1]), month(&w[0])) {
-        (Some(m), _) => full(n(&w[2])?, m, n(&w[0])?),
-        (_, Some(m)) => full(n(&w[2])?, m, n(&w[1])?),
-        _ => None,
-    }
-}
-
-/// "14:30", "2:30 pm", "14:30:15" as a part of a day.
-fn time(s: &str) -> Option<f64> {
-    let low = s.to_lowercase();
-    let (t, add) = match (low.strip_suffix("am"), low.strip_suffix("pm")) {
-        (Some(t), _) => (t.trim(), Some(0)),
-        (_, Some(t)) => (t.trim(), Some(12)),
-        _ => (low.as_str(), None),
-    };
-    let p: Vec<&str> = t.split(':').collect();
-    if !(2..=3).contains(&p.len()) || p.iter().any(|x| x.is_empty() || x.len() > 2 || !x.chars().all(|c| c.is_ascii_digit())) {
-        return None;
-    }
-    let n: Vec<u32> = p.iter().filter_map(|x| x.parse().ok()).collect();
-    let (mut h, m, sec) = (n[0], n[1], n.get(2).copied().unwrap_or(0));
-    if let Some(a) = add {
-        if !(1..=12).contains(&h) {
-            return None;
-        }
-        h = h % 12 + a;
-    }
-    (h < 24 && m < 60 && sec < 60).then(|| f64::from(h * 3600 + m * 60 + sec) / 86400.0)
 }
 
 impl SheetEdit {
@@ -603,7 +505,7 @@ impl SheetEdit {
 
     /// Puts what the user typed into a cell, or into every cell of `g`.
     pub fn enter(&mut self, text: &str, g: Range) {
-        let (raw, num) = typed(text);
+        let (raw, look) = entry(text);
         let i = self.wb.current;
         let first = (g.r1, g.c1);
         let list = (g.r1..=g.r2)
@@ -615,8 +517,9 @@ impl SheetEdit {
                     k.saved = None;
                 }
                 k.raw = if raw.starts_with('=') && !g.one() { refs::offset(&raw, i64::from(r) - i64::from(first.0), i64::from(c) - i64::from(first.1)) } else { raw.clone() };
-                if let (Some(n), 0) = (num, k.fmt.num) {
-                    k.fmt.num = n;
+                if let (Some((n, code)), 0) = (&look, k.fmt.num) {
+                    k.fmt.num = *n;
+                    k.code = code.clone();
                 }
                 (r, c, k)
             })
@@ -624,18 +527,16 @@ impl SheetEdit {
         self.cells(list, 0);
     }
 
-    /// The text to edit: dates and percents as a person writes them.
+    /// The text to edit: dates, times and percents as a person writes them.
     pub fn editable(&self, r: u32, c: u32) -> String {
         let s = self.sheet();
         let raw = s.raw(r, c);
-        if let Ok(v) = raw.parse::<f64>() {
-            match s.fmt_of(r, c).num {
-                2 | 13 => return format!("{}%", numfmt::fmt(v * 100.0)),
-                5 => return numfmt::date_text(v).unwrap_or(raw),
-                _ => {}
-            }
-        }
-        raw
+        let Ok(v) = raw.parse::<f64>() else { return raw };
+        let code = match s.fmt_of(r, c).num {
+            16 => s.num_text(r, c).map(String::as_str).unwrap_or_default(),
+            n => numfmt::code_text(n).unwrap_or_default(),
+        };
+        crate::typed::editable(v, code).unwrap_or(raw)
     }
 
     fn list(&self, g: Range, f: impl Fn(u32, u32, &mut CellState)) -> Vec<(u32, u32, CellState)> {
@@ -907,11 +808,12 @@ impl SheetEdit {
                     if r < ROWS && c < COLS {
                         let mut k = self.state(i, r, c);
                         // Text from outside never becomes a formula that nobody typed.
-                        let (raw, num) = if v.starts_with('=') { (format!("'{v}"), None) } else { typed(v) };
+                        let (raw, look) = if v.starts_with('=') { (format!("'{v}"), None) } else { entry(v) };
                         k.raw = raw;
                         k.saved = None;
-                        if let (Some(n), 0) = (num, k.fmt.num) {
+                        if let (Some((n, code)), 0) = (look, k.fmt.num) {
                             k.fmt.num = n;
+                            k.code = code;
                         }
                         l.push((r, c, k));
                     }
