@@ -601,6 +601,9 @@ impl Keeper {
         let dir = &dir.replacen("ppt/", "word/", 1);
         let start = if dir == "word/media" { "kept_" } else { "" };
         let more = if self.part.is_empty() { String::new() } else { format!("_{}", self.part) };
+        // A part that has such a name from an earlier save keeps it.
+        let stem = stem.trim_start_matches("kept_");
+        let stem = stem.strip_suffix(more.as_str()).filter(|s| !s.is_empty()).unwrap_or(stem);
         let mut at = format!("{dir}/{start}{stem}{more}.{end}");
         let mut n = 1;
         while self.parts.borrow().iter().any(|q| q.0.eq_ignore_ascii_case(&at)) {

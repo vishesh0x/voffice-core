@@ -66,6 +66,34 @@ pub fn words(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Which dictionaries to use for the languages of a person (`hi_IN`, `en`), when that person did not choose: for each language
+/// the dictionary of the same country, else the most usual one. English comes in when nothing fits.
+pub fn choose(there: &[String], wanted: &[String]) -> Vec<String> {
+    let parts = |c: &str| -> (String, String) {
+        let c = c.split(['.', '@']).next().unwrap_or("").replace('-', "_");
+        let (l, r) = c.split_once('_').unwrap_or((&c, ""));
+        (l.to_lowercase(), r.to_uppercase())
+    };
+    let best = |w: &str| -> Option<String> {
+        let (l, r) = parts(w);
+        let same: Vec<&String> = there.iter().filter(|t| parts(t).0 == l).collect();
+        // India and most other countries write English as in Britain.
+        let usual = match l.as_str() { "en" => if r.is_empty() || r == "US" { "US" } else { "GB" }, "pt" => "BR", "de" => "DE", "es" => "ES", "fr" => "FR", _ => "" };
+        same.iter().find(|t| parts(t).1 == r).or_else(|| same.iter().find(|t| parts(t).1 == usual)).or(same.first()).map(|t| t.to_string())
+    };
+    let mut out: Vec<String> = Vec::new();
+    for w in wanted.iter().filter(|w| !matches!(w.as_str(), "" | "C" | "POSIX")) {
+        if let Some(b) = best(w).filter(|b| !out.contains(b)) {
+            out.push(b);
+        }
+    }
+    // Many write English beside their own language, and a wrong mark under each English word helps nobody.
+    if !out.iter().any(|o| parts(o).0 == "en") {
+        out.extend(best("en"));
+    }
+    out
+}
+
 impl Speller {
     pub fn new() -> Speller {
         Speller::default()

@@ -1900,6 +1900,23 @@ impl WordEdit {
 
     // ---------------------------------------------------------------- find
 
+    /// The text of each paragraph, also of those in cells, in reading order.
+    pub fn texts(&self) -> Vec<(Addr, String)> {
+        let mut out = Vec::new();
+        for (i, p) in self.doc.paras.iter().enumerate() {
+            if let Some(t) = &p.table {
+                for r in 0..t.rows.len() {
+                    for c in (0..t.rows[r].len()).filter(|c| !t.rows[r][*c].is_empty()) {
+                        out.extend(cell_paras(t, r, c).iter().enumerate().map(|(s, q)| (Addr::cell(i, r, c, s), q.text())));
+                    }
+                }
+            } else if !p.is_block() {
+                out.push((Addr::body(i), p.text()));
+            }
+        }
+        out
+    }
+
     /// Every match, in reading order.
     pub fn find(&self, what: &str, case: bool, whole: bool) -> Vec<(Pos, Pos)> {
         let mut out = Vec::new();

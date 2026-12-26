@@ -1,6 +1,6 @@
 //! Spell check with a small dictionary.
 
-use documents_core::spell::{words, Speller};
+use documents_core::spell::{choose, words, Speller};
 
 const AFF: &str = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz'\nSFX S Y 2\nSFX S y ies [^aeiou]y\nSFX S 0 s [^sxzhy]\n";
 const DIC: &str = "8\nhouse/S\ncity/S\nIndia\ndon't\nthe\nin\nred\nis\n";
@@ -55,4 +55,16 @@ fn an_older_dictionary_with_other_letters_works() {
     assert_eq!(s.languages(), ["de_DE"]);
     s.remove_dictionary("de_DE");
     assert!(!s.ready());
+}
+
+#[test]
+fn the_languages_of_the_person_choose_the_dictionaries() {
+    let l = |s: &str| -> Vec<String> { s.split_whitespace().map(String::from).collect() };
+    let there = l("de_AT de_DE en_GB en_US fr hi_IN");
+    assert_eq!(choose(&there, &l("en_IN.UTF-8 en")), ["en_GB", "en_US"]);
+    assert_eq!(choose(&there, &l("de_CH")), ["de_DE", "en_US"]);
+    assert_eq!(choose(&there, &l("hi_IN C")), ["hi_IN", "en_US"]);
+    assert_eq!(choose(&there, &l("ja_JP")), ["en_US"]);
+    assert_eq!(choose(&l("fr"), &l("fr_CA")), ["fr"]);
+    assert!(choose(&[], &l("en_US")).is_empty());
 }

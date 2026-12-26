@@ -9,7 +9,7 @@
 //! written once more, too: what does not give the document of the writer again stays as the writer made it.
 
 use super::read::{self, Mark};
-use super::{Doc, Looks, Para};
+use super::{Doc, Looks, PageSetup, Para};
 use crate::save_loss::{copy_part, get, set, text, Entries};
 use crate::platform_logic::zip_read;
 use std::collections::{HashMap, HashSet};
@@ -269,14 +269,18 @@ struct Refs<'a> {
     rels: Vec<(&'a str, Range<usize>)>,
     styles: Vec<&'a str>,
     prefixes: HashSet<&'a str>,
-    sections: bool,
 }
 
 impl<'a> Refs<'a> {
     fn of(x: &'a str) -> Refs<'a> {
+        Refs::without(x, &(0..0))
+    }
+
+    /// The same without what is in a part of it.
+    fn without(x: &'a str, part: &Range<usize>) -> Refs<'a> {
         let mut out = Refs::default();
         let mut own: HashSet<&str> = HashSet::new();
-        for t in tags(x) {
+        for t in tags(x).filter(|t| !part.contains(&t.at)) {
             out.prefixes.extend(t.name.split_once(':').map(|p| p.0));
             if t.closes {
                 continue;
@@ -290,7 +294,6 @@ impl<'a> Refs<'a> {
                 n if n.starts_with("w:perm") || n.ends_with("RangeStart") || n.ends_with("RangeEnd") => Some((Kind::Other, "w:id")),
                 _ => None,
             };
-            out.sections |= t.name == "w:sectPr";
             let mut name = None;
             for (k, v) in &t.attrs {
                 if let Some(p) = k.strip_prefix("xmlns:") {
@@ -636,13 +639,52 @@ fn with_style<'a>(x: &'a str, style: &str) -> std::borrow::Cow<'a, str> {
     out.into()
 }
 
+/// The styles of the two files.
+struct Styled {
+    old: HashSet<String>,
+    new: HashSet<String>,
+}
+
+/// Where the settings of a section are in the XML of a paragraph.
+fn section(x: &str) -> Option<Range<usize>> {
+    let mut from = None;
+    let mut inside = 0;
+    for t in tags(x).filter(|t| t.name == "w:sectPr") {
+        if t.empty && inside == 0 {
+            return Some(t.at..t.end);
+        }
+        if t.closes {
+            inside -= 1;
+            if inside == 0 {
+                return Some(from?..t.end);
+            }
+        } else if !t.empty {
+            if inside == 0 {
+                from = Some(t.at);
+            }
+            inside += 1;
+        }
+    }
+    None
+}
+
 /// The XML of the old file with the numbers of the new one; None when it does not fit in there.
-fn moved(old: &str, new: &str, styles: &HashSet<String>, links: &mut Links, file: &mut Entries, marks: &mut usize) -> Option<(String, HashSet<String>)> {
-    let (a, b) = (Refs::of(old), Refs::of(new));
-    if a.sections || b.sections || !a.styles.iter().all(|s| styles.contains(*s)) {
+fn moved(old: &str, new: &str, styles: &Styled, links: &mut Links, file: &mut Entries, marks: &mut usize) -> Option<(String, HashSet<String>)> {
+    // The page of a section at the end of a paragraph is always that of the writer.
+    let (cut_a, cut_b) = (section(old), section(new));
+    if cut_a.is_some() != cut_b.is_some() {
+        return None;
+    }
+    let (cut_a, cut_b) = (cut_a.unwrap_or_default(), cut_b.unwrap_or_default());
+    let (mut a, b) = (Refs::without(old, &cut_a), Refs::without(new, &cut_b));
+    if !a.styles.iter().all(|s| styles.new.contains(*s) || !styles.old.contains(*s)) {
         return None;
     }
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    if !cut_a.is_empty() {
+        edits.push((cut_a, new[cut_b].to_string()));
+        a.prefixes.extend(["r", "w"]);
+    }
     let mut drop: Vec<Range<usize>> = Vec::new();
     // Bookmarks that the new file does not have: Word's own (the last place of the cursor), and those of programs.
     let named: HashSet<&str> = b.numbers.iter().filter(|n| n.0 == Kind::Bookmark).filter_map(|n| n.3).collect();
@@ -827,7 +869,8 @@ pub(crate) fn keep(original: &[u8], saved: &[u8], old: &Entries, new: &Entries) 
     let still = again(&a.doc, old).filter(|d| d.paras.len() == a.doc.paras.len());
     let partner = pairs(still.as_ref().map_or(&a.doc.paras, |d| &d.paras), &b.doc.paras);
     let whole = still.as_ref().is_some_and(|d| d.looks == b.doc.looks);
-    let heads = still.is_some_and(|d| heads_same(&d, &b.doc));
+    let heads = still.as_ref().is_some_and(|d| heads_same(d, &b.doc));
+    let pages = still.is_some_and(|d| d.looks.page == b.doc.looks.page && section_pages(&d) == section_pages(&b.doc));
     let best = [whole.then_some(Styles::Whole), Some(Styles::Missing), None].into_iter().enumerate().filter(|(i, s)| *i > 0 || s.is_some()).find_map(|(_, how)| {
         let mut file = new.clone();
         if let Some(h) = how {
@@ -835,7 +878,8 @@ pub(crate) fn keep(original: &[u8], saved: &[u8], old: &Entries, new: &Entries) 
         }
         put(&a, &b, &partner, old, file, how)
     });
-    let with_heads = heads.then(|| put_heads(best.as_deref().unwrap_or(saved), &a.doc, old)).flatten();
+    let from = best.as_deref().unwrap_or(saved);
+    let with_heads = heads.then(|| pages.then(|| put_heads(from, &a.doc, old, true)).flatten().or_else(|| put_heads(from, &a.doc, old, false))).flatten();
     with_heads.or(best)
 }
 
@@ -846,7 +890,9 @@ fn put(a: &Side, b: &Side, partner: &[Option<usize>], old: &Entries, mut file: E
     let mut links = Links { old_file: old, old: rels_of(old), new: rels_of(&file), known: HashMap::new(), added: 0 };
     let (styles, usual) = styles_of(&file);
     // A paragraph without a style has the usual one, which can have another name in the new file.
-    let was_usual = styles_of(old).1.filter(|s| usual.as_ref() != Some(s));
+    let (old_styles, old_usual) = styles_of(old);
+    let was_usual = old_usual.filter(|s| usual.as_ref() != Some(s));
+    let styles = Styled { old: old_styles, new: styles };
     // Numbers for bookmarks that no other one has.
     let mut marks = 1_000_000;
     let mut edits: Vec<Edit> = Vec::new();
@@ -940,25 +986,31 @@ fn read_whole(package: &[u8]) -> Option<Doc> {
 /// The place of a header or footer in a file: the number of its section, its tag and its type.
 type Place<'a> = (usize, &'a str, &'a str);
 
-/// The headers and footers that the sections of a document name, each with its link, and where each section starts.
-fn heads_of(x: &str) -> (Vec<(Place<'_>, &str)>, Vec<usize>) {
-    let (mut out, mut starts) = (Vec::new(), Vec::new());
+/// The headers and footers that the sections of a document name, each with the place of its link, and the settings of each
+/// section: the end of the first tag (0: it is the only one), and the whole.
+fn heads_of(x: &str) -> (Vec<(Place<'_>, Range<usize>)>, Vec<(usize, Range<usize>)>) {
+    let (mut out, mut starts): (Vec<(Place, Range<usize>)>, Vec<(usize, Range<usize>)>) = (Vec::new(), Vec::new());
     let mut old = 0;
     for t in tags(x) {
         match t.name {
             // The settings of the section before a recorded change.
             "w:sectPrChange" if !t.empty => old = if t.closes { 0 } else { 1 },
-            "w:sectPr" if old == 0 && !t.closes => starts.push(if t.empty { usize::MAX } else { t.end }),
+            "w:sectPr" if old == 0 && t.closes => starts.last_mut().into_iter().for_each(|s| s.1.end = t.end),
+            "w:sectPr" if old == 0 => starts.push((if t.empty { 0 } else { t.end }, t.at..t.end)),
             "w:headerReference" | "w:footerReference" if old == 0 && !t.closes => {
-                let of = |k: &str| t.attrs.iter().find(|a| a.0 == k).map(|a| &x[a.1.clone()]);
+                let of = |k: &str| t.attrs.iter().find(|a| a.0 == k).map(|a| a.1.clone());
                 if let (Some(id), Some(n)) = (of("r:id"), starts.len().checked_sub(1)) {
-                    out.push(((n, t.name, of("w:type").unwrap_or("default")), id));
+                    out.push(((n, t.name, of("w:type").map_or("default", |v| &x[v])), id));
                 }
             }
             _ => {}
         }
     }
     (out, starts)
+}
+
+fn section_pages(d: &Doc) -> Vec<Option<std::sync::Arc<PageSetup>>> {
+    d.paras.iter().filter(|p| p.section_break).map(|p| p.section_page.clone()).collect()
 }
 
 fn heads_same(a: &Doc, b: &Doc) -> bool {
@@ -977,13 +1029,16 @@ fn heads_same(a: &Doc, b: &Doc) -> bool {
         && a.hf_bodies == b.hf_bodies
 }
 
-/// The package with the headers and footers of the first file, when nobody changed one.
-fn put_heads(package: &[u8], first: &Doc, old: &Entries) -> Option<Vec<u8>> {
+/// The package with the headers and footers of the first file, when nobody changed one. `pages`: nobody changed the page of a
+/// section, so the settings of the sections come from the first file too.
+fn put_heads(package: &[u8], first: &Doc, old: &Entries, pages: bool) -> Option<Vec<u8>> {
     let mut file = zip_read(package).ok()?;
-    let styles = styles_of(&file).0;
+    let (styles, before) = (styles_of(&file).0, styles_of(old).0);
     let (was, now) = (text(get(old, MAIN)?).into_owned(), text(get(&file, MAIN)?).into_owned());
     let ((a, starts_a), (b, starts_b)) = (heads_of(&was), heads_of(&now));
-    if a.is_empty() || starts_a.len() != starts_b.len() || starts_b.contains(&usize::MAX) || !now.contains(&format!("xmlns:r=\"{}\"", crate::save_loss::REL_NS)) {
+    // A file without page settings gets none.
+    let none = pages && starts_a.len() + 1 == starts_b.len() && !b.iter().any(|h| h.0 .0 == starts_a.len());
+    if !none && starts_a.len() != starts_b.len() || !pages && (a.is_empty() || starts_b.iter().any(|s| s.0 == 0)) || !now.contains(&format!("xmlns:r=\"{}\"", crate::save_loss::REL_NS)) {
         return None;
     }
     let (rels_a, mut rels_b) = (rels_of(old), rels_of(&file));
@@ -991,11 +1046,13 @@ fn put_heads(package: &[u8], first: &Doc, old: &Entries) -> Option<Vec<u8>> {
     // The part of the new file that each part of the old one became.
     let mut made: HashMap<String, String> = HashMap::new();
     let mut n = 0;
-    for (place, id) in &a {
-        let (kind, target, false) = rels_a.get(*id)? else { return None };
+    let mut links: Vec<(Range<usize>, String)> = Vec::new();
+    for (place, at) in &a {
+        let id = &was[at.clone()];
+        let (kind, target, false) = rels_a.get(id)? else { return None };
         let part = crate::xlsx::resolve_path("word", target);
         let link = match b.iter().find(|h| h.0 == *place) {
-            Some(h) => h.1.to_string(),
+            Some(h) => now[h.1.clone()].to_string(),
             None => match made.get(&part) {
                 Some(l) => l.clone(),
                 None => {
@@ -1010,8 +1067,9 @@ fn put_heads(package: &[u8], first: &Doc, old: &Entries) -> Option<Vec<u8>> {
                 }
             },
         };
-        if !b.iter().any(|h| h.0 == *place) {
-            add.push((starts_b[place.0], format!("<{} w:type=\"{}\" r:id=\"{link}\"/>", place.1, place.2)));
+        links.push((at.clone(), link.clone()));
+        if !pages && !b.iter().any(|h| h.0 == *place) {
+            add.push((starts_b[place.0].0, format!("<{} w:type=\"{}\" r:id=\"{link}\"/>", place.1, place.2)));
         }
         let to = crate::xlsx::resolve_path("word", &rels_b.get(&link)?.1);
         if made.insert(part.clone(), link).is_some() {
@@ -1020,7 +1078,7 @@ fn put_heads(package: &[u8], first: &Doc, old: &Entries) -> Option<Vec<u8>> {
         let x = text(get(old, &part)?).into_owned();
         let refs = Refs::of(&x);
         // Lists have other numbers in the new file.
-        if refs.numbers.iter().any(|r| !matches!(r.0, Kind::Bookmark) && &x[r.2.clone()] != "0") || !refs.styles.iter().all(|s| styles.contains(*s)) {
+        if refs.numbers.iter().any(|r| !matches!(r.0, Kind::Bookmark) && &x[r.2.clone()] != "0") || !refs.styles.iter().all(|s| styles.contains(*s) || !before.contains(*s)) {
             return None;
         }
         // What the part links to comes with it, under a name that the new file does not have.
@@ -1068,11 +1126,30 @@ fn put_heads(package: &[u8], first: &Doc, old: &Entries) -> Option<Vec<u8>> {
         out += &t;
         at = p;
     }
+    if pages {
+        let known: HashSet<&str> = tags(&now).find(|t| t.name == "w:document")?.attrs.iter().filter_map(|a| a.0.strip_prefix("xmlns:")).collect();
+        for (i, (_, to)) in starts_b.iter().enumerate() {
+            out += &now[at..to.start];
+            at = to.end;
+            let Some((_, from)) = starts_a.get(i) else { continue };
+            let (mut x, mut p) = (String::new(), from.start);
+            for (r, l) in links.iter().filter(|l| from.contains(&l.0.start)) {
+                x += &was[p..r.start];
+                x += l;
+                p = r.end;
+            }
+            x += &was[p..from.end];
+            out += &with_prefixes(&x, &known)?;
+        }
+    }
     out += &now[at..];
     set(&mut file, MAIN, out.into_bytes());
     let bytes = crate::doc::odt::write_package(&file);
     let (was, now) = (read_whole(package)?, read_whole(&bytes)?);
-    (!now.damaged && now.paras == was.paras && same(&now, &was) && now.looks == was.looks && heads_same(&now, first)).then_some(bytes)
+    let text = |d: &Doc| -> Vec<String> { d.paras.iter().map(|p| p.text()).collect() };
+    let paras = now.paras == was.paras || pages && now.paras.len() == was.paras.len() && now.paras.iter().zip(&was.paras).all(|(x, y)| x == y || x.section_break && y.section_break) && text(&now) == text(&was);
+    let page = now.looks == was.looks || pages && now.looks.page == first.looks.page && section_pages(&now) == section_pages(first) && Looks { page: was.looks.page.clone(), ..now.looks.clone() } == was.looks;
+    (!now.damaged && paras && page && same(&now, &was) && heads_same(&now, first)).then_some(bytes)
 }
 
 /// A document after a save over the file `old`.
