@@ -514,8 +514,8 @@ pub fn detect_format(
     }
     // Text with an .xls name: web exports write tab-separated text or XML Spreadsheet 2003 so. The sheet reader
     // opens it as a sheet.
-    if hint == "xls" {
-        return hint.into();
+    if matches!(hint, "xls" | "xlsx" | "slk" | "sylk" | "dif") {
+        return "xls".into();
     }
     if hint == "html" {
         return "html".into();

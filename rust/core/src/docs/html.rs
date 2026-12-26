@@ -944,8 +944,33 @@ fn is_name_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b':' | b'-' | b'_' | b'.')
 }
 
-/// Splits the source into start tags, end tags and text, and hands them to the builder.
-fn tokenize(src: &str, b: &mut Builder) {
+/// What takes the parts of a page.
+pub(crate) trait Reader {
+    fn start(&mut self, name: &str, attrs: Vec<(String, String)>, self_closing: bool);
+    fn end(&mut self, name: &str);
+    fn text(&mut self, t: &str);
+    fn title(&mut self, _: &str) {}
+    /// The text of a <style>.
+    fn css(&mut self, _: &str) {}
+}
+
+impl Reader for Builder {
+    fn start(&mut self, name: &str, attrs: Vec<(String, String)>, self_closing: bool) {
+        Builder::start(self, name, attrs, self_closing);
+    }
+    fn end(&mut self, name: &str) {
+        Builder::end(self, name);
+    }
+    fn text(&mut self, t: &str) {
+        Builder::text(self, t);
+    }
+    fn title(&mut self, t: &str) {
+        Builder::title(self, t);
+    }
+}
+
+/// Splits the source into start tags, end tags and text, and hands them to the reader.
+pub(crate) fn tokenize(src: &str, b: &mut impl Reader) {
     let bytes = src.as_bytes();
     let lower = src.to_ascii_lowercase();
     let n = bytes.len();
@@ -1007,6 +1032,7 @@ fn tokenize(src: &str, b: &mut Builder) {
                 match name.as_str() {
                     "title" => b.title(&decode_entities(&src[i..k])),
                     "xmp" | "plaintext" => b.text(&src[i..k]),
+                    "style" => b.css(&src[i..k]),
                     _ => {}
                 }
                 i = k;
@@ -1306,7 +1332,7 @@ fn windows_1252(v: u32) -> u32 {
 // ---------- CSS values ----------
 
 /// Parses a `style` attribute into lower-case property names and trimmed values.
-fn css_decls(style: &str) -> Vec<(String, String)> {
+pub(crate) fn css_decls(style: &str) -> Vec<(String, String)> {
     style
         .split(';')
         .filter_map(|d| {
@@ -1319,7 +1345,7 @@ fn css_decls(style: &str) -> Vec<(String, String)> {
 }
 
 /// A CSS length in points (`pt`, `px`, `em`, `in`, `cm`, `mm`, `pc`; a bare number is taken as px).
-fn css_len(v: &str) -> Option<f32> {
+pub(crate) fn css_len(v: &str) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
     let split = v.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+')).unwrap_or(v.len());
     let n: f32 = v[..split].parse().ok()?;
@@ -1340,7 +1366,7 @@ fn css_len(v: &str) -> Option<f32> {
 }
 
 /// A CSS colour as opaque (or translucent) ARGB; `None` for transparent or unknown values.
-fn css_colour(v: &str) -> Option<u32> {
+pub(crate) fn css_colour(v: &str) -> Option<u32> {
     let v = v.trim().to_ascii_lowercase();
     if let Some(h) = v.strip_prefix('#') {
         if !h.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -1419,7 +1445,7 @@ fn css_colour(v: &str) -> Option<u32> {
 }
 
 /// The colour of a `background` / `background-color` value (the whole value, or its first word for a shorthand).
-fn css_background(v: &str) -> Option<u32> {
+pub(crate) fn css_background(v: &str) -> Option<u32> {
     css_colour(v).or_else(|| v.split_whitespace().find_map(css_colour))
 }
 

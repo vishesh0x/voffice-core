@@ -17,6 +17,11 @@ pub fn detect_format_bytes(name: &str, data: &[u8]) -> String {
     let zip = probes & 1 != 0;
     let ole = probes & 2 != 0;
     let known = probes & 4 != 0;
+    // A table of a web site with the name of a sheet is a sheet.
+    let sheet_name = matches!(crate::office_logic::format_ext(name).as_str(), "xls" | "xlt" | "xlsx" | "xlsm" | "xlsb");
+    if !known && sheet_name && crate::html_sheet::is_sheet(data) {
+        return "xls".into();
+    }
     let html = !known && is_html_head(&data[..data.len().min(1024)]);
     let zip_kind = if zip { zip_kind(data) } else { None };
     let ole_kind = if ole { ole_kind(data) } else { None };

@@ -21,6 +21,12 @@ pub fn read_text_sheets(bytes: &[u8]) -> Option<Vec<Sheet>> {
     if is_spreadsheet_ml(bytes) {
         return read(bytes).ok();
     }
+    if let Some(s) = crate::sylk::read(bytes) {
+        return Some(vec![s]);
+    }
+    if let Some(s) = crate::html_sheet::read(bytes) {
+        return Some(s);
+    }
     if bytes.is_empty() || crate::office_logic::looks_binary(bytes) {
         return None;
     }
@@ -67,7 +73,7 @@ fn index(n: &Node, key: &str) -> Option<u32> {
 }
 
 /// A number format of a SpreadsheetML style: its named formats, or a format code.
-fn num_format(code: &str) -> (u8, Option<String>) {
+pub(crate) fn num_format(code: &str) -> (u8, Option<String>) {
     match code {
         "" | "General" => (0, None),
         "General Number" => (0, None),
