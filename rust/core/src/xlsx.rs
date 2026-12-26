@@ -145,6 +145,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     if !bytes.starts_with(b"PK") && crate::spreadsheetml::is_spreadsheet_ml(bytes) {
         return crate::spreadsheetml::read(bytes).map(|sheets| Workbook { sheets });
     }
+    if let Some(b) = crate::xlsb::from_binary(bytes) {
+        return read(&b);
+    }
     let mut pkg = Pkg::open(bytes).map_err(|e| format!("Not an .xlsx file: {e}"))?;
     let wb = pkg.xml("xl/workbook.xml").ok_or("Not an .xlsx file")?;
     let rels: HashMap<String, String> = pkg

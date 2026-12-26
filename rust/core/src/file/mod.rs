@@ -53,7 +53,7 @@ impl Family {
 /// Every extension that the Open dialog and the desktop file list.
 pub const READABLE: &[&str] = &[
     "docx", "docm", "dotx", "dotm", "doc", "dot", "wps", "odt", "ott", "fodt", "rtf", "md", "markdown", "txt", "html", "htm", "xhtml", "epub",
-    "xlsx", "xlsm", "xltx", "xltm", "xls", "xlt", "ods", "ots", "fods", "csv", "tsv",
+    "xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "csv", "tsv",
     "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pps", "pot", "odp", "otp", "fodp",
     "pdf", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",
 ];
@@ -171,6 +171,8 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
         bytes
     };
     let format = detect::detect_format_bytes(name, &bytes);
+    // A binary Excel file goes on as the .xlsx package that says the same.
+    let bytes = if format == "xlsx" { crate::xlsb::from_binary(&bytes).unwrap_or(bytes) } else { bytes };
     let unsupported = || Problem::new("Voffice cannot open this type of file.");
     let family = Family::of(&format).ok_or_else(unsupported)?;
     // A file with macros keeps its own format, so a save goes back into it with the macros.

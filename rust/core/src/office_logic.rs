@@ -117,7 +117,7 @@ pub fn format_variant(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "docm" | "dotx" | "dotm" => "docx",
         "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => "pptx",
-        "xlsm" | "xltx" | "xltm" => "xlsx",
+        "xlsm" | "xltx" | "xltm" | "xlsb" => "xlsx",
         "ott" | "fodt" => "odt",
         "otp" | "fodp" => "odp",
         "ots" | "fods" => "ods",

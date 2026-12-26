@@ -75,6 +75,8 @@ mod ww8;
 mod xls_chart;
 mod xls_draw;
 mod xls_formula;
+mod xlsb;
+mod xlsb_look;
 mod xls_more;
 mod xls_look;
 mod xls_page;

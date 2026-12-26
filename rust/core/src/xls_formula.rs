@@ -1,4 +1,4 @@
-//! The formulas of Excel 97 to 2003 files: their tokens as the text that a person types.
+//! The formulas of Excel 97 to 2003 files and of binary Excel files (.xlsb): their tokens as the text that a person types.
 
 use crate::escher::{i32_at, u16_at};
 use crate::refs::{col_name, sheet_ref_name};
@@ -30,6 +30,19 @@ const FUNCTIONS: &[(u16, &str, u8)] = &[
     (329, "PERCENTRANK", 9), (330, "MODE", 9), (331, "TRIMMEAN", 2), (332, "TINV", 2), (336, "CONCATENATE", 9), (337, "POWER", 2), (342, "RADIANS", 1), (343, "DEGREES", 1), (344, "SUBTOTAL", 9),
     (345, "SUMIF", 9), (346, "COUNTIF", 2), (347, "COUNTBLANK", 1), (350, "ISPMT", 4), (351, "DATEDIF", 3), (352, "DATESTRING", 1), (353, "NUMBERSTRING", 2), (354, "ROMAN", 9), (358, "GETPIVOTDATA", 9),
     (359, "HYPERLINK", 9), (360, "PHONETIC", 1), (361, "AVERAGEA", 9), (362, "MAXA", 9), (363, "MINA", 9), (364, "STDEVPA", 9), (365, "VARPA", 9), (366, "STDEVA", 9), (367, "VARA", 9), (368, "BAHTTEXT", 1),
+    (380, "CUBEVALUE", 9), (381, "CUBEMEMBER", 9), (382, "CUBEMEMBERPROPERTY", 3), (383, "CUBERANKEDMEMBER", 9), (384, "HEX2BIN", 9), (385, "HEX2DEC", 1), (386, "HEX2OCT", 9),
+    (387, "DEC2BIN", 9), (388, "DEC2HEX", 9), (389, "DEC2OCT", 9), (390, "OCT2BIN", 9), (391, "OCT2HEX", 9), (392, "OCT2DEC", 1), (393, "BIN2DEC", 1), (394, "BIN2OCT", 9), (395, "BIN2HEX", 9),
+    (396, "IMSUB", 2), (397, "IMDIV", 2), (398, "IMPOWER", 2), (399, "IMABS", 1), (400, "IMSQRT", 1), (401, "IMLN", 1), (402, "IMLOG2", 1), (403, "IMLOG10", 1), (404, "IMSIN", 1),
+    (405, "IMCOS", 1), (406, "IMEXP", 1), (407, "IMARGUMENT", 1), (408, "IMCONJUGATE", 1), (409, "IMAGINARY", 1), (410, "IMREAL", 1), (411, "COMPLEX", 9), (412, "IMSUM", 9),
+    (413, "IMPRODUCT", 9), (414, "SERIESSUM", 4), (415, "FACTDOUBLE", 1), (416, "SQRTPI", 1), (417, "QUOTIENT", 2), (418, "DELTA", 9), (419, "GESTEP", 9), (420, "ISEVEN", 1), (421, "ISODD", 1),
+    (422, "MROUND", 2), (423, "ERF", 9), (424, "ERFC", 1), (425, "BESSELJ", 2), (426, "BESSELK", 2), (427, "BESSELY", 2), (428, "BESSELI", 2), (429, "XIRR", 9), (430, "XNPV", 3),
+    (431, "PRICEMAT", 9), (432, "YIELDMAT", 9), (433, "INTRATE", 9), (434, "RECEIVED", 9), (435, "DISC", 9), (436, "PRICEDISC", 9), (437, "YIELDDISC", 9), (438, "TBILLEQ", 3),
+    (439, "TBILLPRICE", 3), (440, "TBILLYIELD", 3), (441, "PRICE", 9), (442, "YIELD", 9), (443, "DOLLARDE", 2), (444, "DOLLARFR", 2), (445, "NOMINAL", 2), (446, "EFFECT", 2),
+    (447, "CUMPRINC", 6), (448, "CUMIPMT", 6), (449, "EDATE", 2), (450, "EOMONTH", 2), (451, "YEARFRAC", 9), (452, "COUPDAYBS", 9), (453, "COUPDAYS", 9), (454, "COUPDAYSNC", 9),
+    (455, "COUPNCD", 9), (456, "COUPNUM", 9), (457, "COUPPCD", 9), (458, "DURATION", 9), (459, "MDURATION", 9), (460, "ODDLPRICE", 9), (461, "ODDLYIELD", 9), (462, "ODDFPRICE", 9),
+    (463, "ODDFYIELD", 9), (464, "RANDBETWEEN", 2), (465, "WEEKNUM", 9), (466, "AMORDEGRC", 9), (467, "AMORLINC", 9), (468, "CONVERT", 3), (469, "ACCRINT", 9), (470, "ACCRINTM", 9),
+    (471, "WORKDAY", 9), (472, "NETWORKDAYS", 9), (473, "GCD", 9), (474, "MULTINOMIAL", 9), (475, "LCM", 9), (476, "FVSCHEDULE", 2), (477, "CUBEKPIMEMBER", 9), (478, "CUBESET", 9),
+    (479, "CUBESETCOUNT", 1), (480, "IFERROR", 2), (481, "COUNTIFS", 9), (482, "SUMIFS", 9), (483, "AVERAGEIF", 9), (484, "AVERAGEIFS", 9),
 ];
 
 fn function(id: u16) -> Option<(&'static str, u8)> {
@@ -43,6 +56,8 @@ struct Supply {
     add_in: bool,
     /// Names of functions and other names.
     names: Vec<String>,
+    /// Another workbook of a .xlsb file: its number and its sheets.
+    book: Option<(usize, Vec<String>)>,
 }
 
 /// A name of the workbook as the file has it.
@@ -63,6 +78,10 @@ pub(crate) struct Links {
     supplies: Vec<Supply>,
     /// Workbook, first sheet, last sheet.
     sheets: Vec<(usize, u16, u16)>,
+    /// The form of .xlsb files: long rows, columns and numbers.
+    wide: bool,
+    /// The tables of a .xlsb file: number, name, names of the columns.
+    tables: Vec<(u32, String, Vec<String>)>,
     names: Vec<Name>,
     /// The names of the sheets in the order of the file.
     pub tabs: Vec<String>,
@@ -78,10 +97,66 @@ pub(crate) fn text(b: &[u8], at: usize, n: usize) -> Option<(String, usize)> {
 }
 
 impl Links {
+    /// The links of a .xlsb file: its sheets, its tables, and later `add_*`.
+    pub fn wide(tabs: Vec<String>, tables: Vec<(u32, String, Vec<String>)>) -> Links {
+        Links { wide: true, tabs, tables, ..Links::default() }
+    }
+
+    /// This workbook, another one (its number, sheets and names) or something else.
+    pub fn add_supply(&mut self, own: bool, add_in: bool, book: Option<(usize, Vec<String>)>, names: Vec<String>) {
+        self.supplies.push(Supply { own, add_in, names, book });
+    }
+
+    pub fn add_sheets(&mut self, supply: usize, first: u16, last: u16) {
+        self.sheets.push((supply, first, last));
+    }
+
+    /// The name of a formula can stand in it; the numbers of the names count from the first one.
+    pub fn add_name(&mut self, text: String, built_in: bool) {
+        self.names.push(Name { text, sheet: 0, built_in, code: false, formula: Vec::new(), len: 0 });
+    }
+
+    /// A reference to a part of a table: Sales[Amount], Sales[[#Totals],[Amount]], Sales[@Amount].
+    fn table(&self, how: u16, id: u32, first: u16, last: u16) -> Option<String> {
+        let (_, name, cols) = self.tables.iter().find(|t| t.0 == id)?;
+        let col = |i: u16| {
+            let mut t = String::new();
+            for c in cols.get(usize::from(i))?.chars() {
+                if matches!(c, '[' | ']' | '#' | '\'') {
+                    t.push('\'');
+                }
+                t.push(c);
+            }
+            Some(t)
+        };
+        let part = match how & 3 {
+            1 => format!("[{}]", col(first)?),
+            2 => format!("[{}]:[{}]", col(first)?, col(last)?),
+            _ => String::new(),
+        };
+        let rows: &[&str] = match how >> 2 & 0x1F {
+            1 => &["[#All]"],
+            2 => &["[#Headers]"],
+            6 => &["[#Headers]", "[#Data]"],
+            8 => &["[#Totals]"],
+            12 => &["[#Data]", "[#Totals]"],
+            16 => &["[#This Row]"],
+            _ => &[],
+        };
+        Some(match (rows.len(), how & 3) {
+            (0, 0) => format!("{name}[]"),
+            (0, 1) => format!("{name}{part}"),
+            (1, 0) => format!("{name}{}", rows[0]),
+            (0, _) => format!("{name}[{part}]"),
+            (_, 0) => format!("{name}[{}]", rows.join(",")),
+            _ => format!("{name}[{},{part}]", rows.join(",")),
+        })
+    }
+
     /// Takes a record of the part of the whole workbook.
     pub fn record(&mut self, op: i32, b: &[u8]) {
         match op {
-            0x1AE => self.supplies.push(Supply { own: b.len() == 4 && b[2..] == [1, 4], add_in: b.len() == 4 && b[2..] == [1, 0x3A], names: Vec::new() }),
+            0x1AE => self.supplies.push(Supply { own: b.len() == 4 && b[2..] == [1, 4], add_in: b.len() == 4 && b[2..] == [1, 0x3A], ..Supply::default() }),
             0x23 => {
                 let Some(s) = self.supplies.last_mut() else { return };
                 let n = usize::from(b.get(6).copied().unwrap_or(0));
@@ -131,7 +206,13 @@ impl Links {
     /// The sheet part of a reference: "Sheet2!", "'My sheet'!" or "Jan:Dec!". None: another workbook.
     fn tab(&self, link: usize) -> Option<String> {
         let (supply, a, b) = *self.sheets.get(link)?;
-        if !self.supplies.get(supply)?.own {
+        let from = self.supplies.get(supply)?;
+        if let Some((n, tabs)) = &from.book {
+            let a = tabs.get(usize::from(a))?;
+            let t = format!("[{n}]{a}");
+            return Some(if sheet_ref_name(a).starts_with('\'') { format!("'{}'!", t.replace('\'', "''")) } else { t + "!" });
+        }
+        if !from.own {
             return None;
         }
         let name = |i: u16| self.tabs.get(usize::from(i));
@@ -147,7 +228,9 @@ impl Links {
     /// that are counted from there. None: something in it cannot be said here, such as a cell of another workbook.
     pub fn formula(&self, b: &[u8], len: usize, at: (u32, u32)) -> Option<String> {
         let all = b.get(..len)?;
-        let mut rest = len;
+        // In .xlsb the size of the lists stands before them.
+        let mut rest = if self.wide { len + 4 } else { len };
+        let wide = self.wide;
         // Each part with how strong its operator holds it together.
         let mut st: Vec<(String, u8)> = Vec::new();
         let mut p = 0;
@@ -155,6 +238,7 @@ impl Links {
             let t = all[p];
             p += 1;
             let v = |o: usize| u16_at(all, p + o);
+            let long = |o: usize| i32_at(all, p + o).map(|n| n as u32);
             let kind = if t >= 0x40 { t & 0x1F | 0x20 } else { t };
             match kind {
                 0x03..=0x11 => {
@@ -180,9 +264,14 @@ impl Links {
                 }
                 0x16 => st.push((String::new(), 11)),
                 0x17 => {
-                    let (s, end) = text(all, p + 1, usize::from(*all.get(p)?))?;
+                    let (s, end) = if wide { long_text(all, p)? } else { text(all, p + 1, usize::from(*all.get(p)?))? };
                     st.push((format!("\"{}\"", s.replace('"', "\"\"")), 11));
                     p = end;
+                }
+                0x18 if wide && all.get(p) == Some(&0x19) => {
+                    let (how, id) = (v(3)?, long(5)?);
+                    st.push((self.table(how, id & 0xFFFF, v(9)?, v(11)?)?, 11));
+                    p += 13;
                 }
                 0x19 => {
                     let how = *all.get(p)?;
@@ -210,10 +299,10 @@ impl Links {
                     p += 8;
                 }
                 0x20 => {
-                    let (s, end) = list(b, rest)?;
+                    let (s, end) = list(b, rest, wide)?;
                     st.push((s, 11));
                     rest = end;
-                    p += 7;
+                    p += if wide { 14 } else { 7 };
                 }
                 0x21 | 0x22 => {
                     let (id, n) = if kind == 0x21 {
@@ -233,7 +322,8 @@ impl Links {
                     st.push((format!("{name}({})", args.collect::<Vec<_>>().join(",")), 11));
                 }
                 0x23 => {
-                    let n = self.names.get(usize::from(v(0)?).checked_sub(1)?)?;
+                    let k = if wide { long(0)? as usize } else { usize::from(v(0)?) };
+                    let n = self.names.get(k.checked_sub(1)?)?;
                     if n.built_in || n.text.is_empty() {
                         return None;
                     }
@@ -241,45 +331,63 @@ impl Links {
                     p += 4;
                 }
                 0x24 | 0x2C => {
-                    st.push((cell(v(0)?, v(2)?, kind == 0x2C, at), 11));
-                    p += 4;
+                    let (row, col) = if wide { (long(0)?, v(4)?) } else { (v(0)?.into(), v(2)?) };
+                    st.push((cell(row, col, kind == 0x2C, at, wide), 11));
+                    p += if wide { 6 } else { 4 };
                 }
                 0x25 | 0x2D => {
-                    st.push((area([v(0)?, v(2)?, v(4)?, v(6)?], kind == 0x2D, at), 11));
-                    p += 8;
+                    let (rows, cols) = if wide { ([long(0)?, long(4)?], [v(8)?, v(10)?]) } else { ([v(0)?.into(), v(2)?.into()], [v(4)?, v(6)?]) };
+                    st.push((area(rows, cols, kind == 0x2D, at, wide), 11));
+                    p += if wide { 12 } else { 8 };
                 }
                 // Marks around parts that stand in the formula too.
                 0x26..=0x28 => {
                     if kind == 0x26 {
                         // The areas of it come after the tokens.
-                        rest += 2 + usize::from(u16_at(b, rest)?) * 8;
+                        rest += if wide { 4 + (i32_at(b, rest)?.max(0) as usize).checked_mul(16)? } else { 2 + usize::from(u16_at(b, rest)?) * 8 };
                     }
                     p += 6;
                 }
                 0x29 | 0x2E | 0x2F => p += 2,
                 0x2A | 0x2B => {
                     st.push(("#REF!".into(), 11));
-                    p += if kind == 0x2A { 4 } else { 8 };
+                    p += match (kind, wide) {
+                        (0x2A, false) => 4,
+                        (0x2A, true) => 6,
+                        (_, false) => 8,
+                        _ => 12,
+                    };
                 }
                 0x39 => {
                     let (supply, ..) = *self.sheets.get(usize::from(v(0)?))?;
-                    let k = usize::from(v(2)?).checked_sub(1)?;
+                    let k = if wide { long(2)? as usize } else { usize::from(v(2)?) }.checked_sub(1)?;
                     let s = self.supplies.get(supply)?;
+                    if let Some((n, _)) = &s.book {
+                        st.push((format!("[{n}]!{}", s.names.get(k)?), 11));
+                        p += 6;
+                        continue;
+                    }
                     let name = if s.own { self.names.get(k).filter(|n| !n.built_in).map(|n| n.text.as_str()) } else { s.names.get(k).map(String::as_str).filter(|_| s.add_in) };
                     st.push((name?.trim_start_matches("_xlfn.").to_string(), 11));
                     p += 6;
                 }
                 0x3A => {
-                    st.push((on(self.tab(usize::from(v(0)?))?, cell(v(2)?, v(4)?, false, at)), 11));
-                    p += 6;
+                    st.push((on(self.tab(usize::from(v(0)?))?, if wide { cell(long(2)?, v(6)?, false, at, true) } else { cell(v(2)?.into(), v(4)?, false, at, false) }), 11));
+                    p += if wide { 8 } else { 6 };
                 }
                 0x3B => {
-                    st.push((on(self.tab(usize::from(v(0)?))?, area([v(2)?, v(4)?, v(6)?, v(8)?], false, at)), 11));
-                    p += 10;
+                    let (rows, cols) = if wide { ([long(2)?, long(6)?], [v(10)?, v(12)?]) } else { ([v(2)?.into(), v(4)?.into()], [v(6)?, v(8)?]) };
+                    st.push((on(self.tab(usize::from(v(0)?))?, area(rows, cols, false, at, wide)), 11));
+                    p += if wide { 14 } else { 10 };
                 }
                 0x3C | 0x3D => {
                     st.push((on(self.tab(usize::from(v(0)?))?, "#REF!".into()), 11));
-                    p += if kind == 0x3C { 6 } else { 10 };
+                    p += match (kind, wide) {
+                        (0x3C, false) => 6,
+                        (0x3C, true) => 8,
+                        (_, false) => 10,
+                        _ => 14,
+                    };
                 }
                 _ => return None,
             }
@@ -287,6 +395,12 @@ impl Links {
         let e = st.pop()?;
         (st.is_empty() && p == all.len()).then_some(e.0)
     }
+}
+
+/// The text of a .xlsb formula: the number of letters, then the letters.
+fn long_text(b: &[u8], at: usize) -> Option<(String, usize)> {
+    let end = at + 2 + usize::from(u16_at(b, at)?) * 2;
+    Some((String::from_utf16_lossy(&b.get(at + 2..end)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()), end))
 }
 
 /// A place on a sheet; #REF! when the sheet or the place is gone.
@@ -300,10 +414,15 @@ fn number(b: &[u8], at: usize) -> Option<String> {
 }
 
 /// A list of values, {1,2;3,4}, that comes after the tokens.
-fn list(b: &[u8], mut p: usize) -> Option<(String, usize)> {
-    let (cols, rows) = (usize::from(*b.get(p)?) + 1, usize::from(u16_at(b, p + 1)?) + 1);
-    p += 3;
-    if cols * rows > 200_000 {
+fn list(b: &[u8], mut p: usize, wide: bool) -> Option<(String, usize)> {
+    let (cols, rows) = if wide {
+        let n = |at: usize| usize::try_from(i32_at(b, at)?).ok();
+        (n(p + 4)?, n(p)?)
+    } else {
+        (usize::from(*b.get(p)?) + 1, usize::from(u16_at(b, p + 1)?) + 1)
+    };
+    p += if wide { 8 } else { 3 };
+    if cols.checked_mul(rows)? > 200_000 {
         return None;
     }
     let mut s = String::from("{");
@@ -315,12 +434,20 @@ fn list(b: &[u8], mut p: usize) -> Option<(String, usize)> {
             if c > 0 {
                 s.push(',');
             }
-            let kind = *b.get(p)?;
+            // The number of each kind and the space of its value.
+            let (kind, size) = match (*b.get(p)?, wide) {
+                (0, true) => (1, 8),
+                (1, true) => (2, 0),
+                (2, true) => (4, 1),
+                (4, true) => (16, 4),
+                (_, true) => return None,
+                (k, false) => (k, 8),
+            };
             p += 1;
             match kind {
                 1 => s += &number(b, p)?,
                 2 => {
-                    let (t, end) = text(b, p + 2, usize::from(u16_at(b, p)?))?;
+                    let (t, end) = if wide { long_text(b, p)? } else { text(b, p + 2, usize::from(u16_at(b, p)?))? };
                     s += &format!("\"{}\"", t.replace('"', "\"\""));
                     p = end;
                     continue;
@@ -329,22 +456,23 @@ fn list(b: &[u8], mut p: usize) -> Option<(String, usize)> {
                 16 => s += crate::legacy::xls_error(i32::from(*b.get(p)?))?,
                 _ => s += "\"\"",
             }
-            p += 8;
+            p += size;
         }
     }
-    i32_at(b, p.saturating_sub(4))?;
+    b.get(..p)?;
     Some((s + "}", p))
 }
 
 /// Row and column of a reference. In a shared formula the ones without "$" are counted from the cell.
-fn place(row: u16, col: u16, shared: bool, at: (u32, u32)) -> (u32, bool, u32, bool) {
+fn place(row: u32, col: u16, shared: bool, at: (u32, u32), wide: bool) -> (u32, bool, u32, bool) {
     let (free_row, free_col) = (col & 0x8000 != 0, col & 0x4000 != 0);
-    let (mut r, mut c) = (u32::from(row), u32::from(col & 0xFF));
+    let (rows, cols) = if wide { (0xF_FFFF, 0x3FFF) } else { (0xFFFF, 0xFF) };
+    let (mut r, mut c) = (row & rows, u32::from(col) & cols);
     if shared && free_row {
-        r = (r + at.0) & 0xFFFF;
+        r = (r + at.0) & rows;
     }
     if shared && free_col {
-        c = (c + at.1) & 0xFF;
+        c = (c + at.1) & cols;
     }
     (r, free_row, c, free_col)
 }
@@ -353,19 +481,20 @@ fn dollar(free: bool) -> &'static str {
     if free { "" } else { "$" }
 }
 
-fn cell(row: u16, col: u16, shared: bool, at: (u32, u32)) -> String {
-    let (r, fr, c, fc) = place(row, col, shared, at);
+fn cell(row: u32, col: u16, shared: bool, at: (u32, u32), wide: bool) -> String {
+    let (r, fr, c, fc) = place(row, col, shared, at, wide);
     format!("{}{}{}{}", dollar(fc), col_name(c), dollar(fr), r + 1)
 }
 
-/// First row, last row, first column, last column.
-fn area(v: [u16; 4], shared: bool, at: (u32, u32)) -> String {
-    let (a, b) = (place(v[0], v[2], shared, at), place(v[1], v[3], shared, at));
-    if v[0] == 0 && v[1] == 0xFFFF {
+/// First and last row, first and last column.
+fn area(rows: [u32; 2], cols: [u16; 2], shared: bool, at: (u32, u32), wide: bool) -> String {
+    let (last_row, last_col) = if wide { (0xF_FFFF, 0x3FFF) } else { (0xFFFF, 0xFF) };
+    let (a, b) = (place(rows[0], cols[0], shared, at, wide), place(rows[1], cols[1], shared, at, wide));
+    if rows == [0, last_row] {
         return format!("{}{}:{}{}", dollar(a.3), col_name(a.2), dollar(b.3), col_name(b.2));
     }
-    if v[2] & 0xFF == 0 && v[3] & 0xFF == 0xFF {
+    if cols[0] & last_col == 0 && cols[1] & last_col == last_col {
         return format!("{}{}:{}{}", dollar(a.1), a.0 + 1, dollar(b.1), b.0 + 1);
     }
-    format!("{}:{}", cell(v[0], v[2], shared, at), cell(v[1], v[3], shared, at))
+    format!("{}:{}", cell(rows[0], cols[0], shared, at, wide), cell(rows[1], cols[1], shared, at, wide))
 }
