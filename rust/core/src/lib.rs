@@ -9,6 +9,7 @@
 // these lints (see .github/workflows/ci.yml).
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
+mod blowfish;
 pub mod book;
 mod stack;
 pub mod core_more;
@@ -37,6 +38,7 @@ pub mod number_format;
 pub mod numfmt;
 pub mod ods;
 mod ods_objects;
+mod ooo1;
 mod ods_page;
 pub mod pdf;
 pub mod pdf_a;

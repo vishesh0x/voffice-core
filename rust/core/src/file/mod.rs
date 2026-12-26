@@ -52,9 +52,9 @@ impl Family {
 
 /// Every extension that the Open dialog and the desktop file list.
 pub const READABLE: &[&str] = &[
-    "docx", "docm", "dotx", "dotm", "doc", "dot", "wps", "odt", "ott", "fodt", "rtf", "md", "markdown", "txt", "html", "htm", "xhtml", "epub",
-    "xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "csv", "tsv", "slk", "dif",
-    "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pps", "pot", "odp", "otp", "fodp",
+    "docx", "docm", "dotx", "dotm", "doc", "dot", "wps", "odt", "ott", "fodt", "sxw", "stw", "rtf", "md", "markdown", "txt", "html", "htm", "xhtml", "epub",
+    "xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "sxc", "stc", "csv", "tsv", "slk", "dif",
+    "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pps", "pot", "odp", "otp", "fodp", "sxi", "sti",
     "pdf", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",
 ];
 
@@ -170,6 +170,8 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     } else {
         bytes
     };
+    // A file of OpenOffice 1 goes on as the OpenDocument file that says the same.
+    let bytes = crate::ooo1::to_opendocument(&bytes).unwrap_or(bytes);
     let format = detect::detect_format_bytes(name, &bytes);
     // A binary Excel file goes on as the .xlsx package that says the same.
     let bytes = if format == "xlsx" { crate::xlsb::from_binary(&bytes).unwrap_or(bytes) } else { bytes };

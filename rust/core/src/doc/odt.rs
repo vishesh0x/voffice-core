@@ -24,6 +24,7 @@ use crate::xml::{esc, odf_line, odf_text, Item, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
+mod regions;
 mod place;
 mod place_xml;
 mod shapes;
@@ -1071,6 +1072,9 @@ struct Reader<'a> {
     /// paragraph stood.
     flips: Vec<(usize, String, bool)>,
     cuts: Vec<Cut>,
+    /// The section that is read now, and the styles of sections.
+    region: Option<std::sync::Arc<super::Region>>,
+    section_styles: HashMap<String, Node>,
     section_ends: Vec<usize>,       // paras.len() at the end of each top-level text:section
     list_depth: i32,
     endnotes: Vec<String>,
@@ -1454,6 +1458,8 @@ impl<'a> Reader<'a> {
             within: Vec::new(),
             flips: Vec::new(),
             cuts: Vec::new(),
+            region: None,
+            section_styles: HashMap::new(),
             section_ends: Vec::new(),
             list_depth: 0,
             endnotes: Vec::new(),
@@ -1498,6 +1504,10 @@ impl<'a> Reader<'a> {
     fn add_style(&mut self, st: &Node) {
         let Some(name) = st.attr("style:name") else { return };
         let name = name.to_string();
+        if st.attr("style:family") == Some("section") {
+            self.section_styles.insert(name, st.clone());
+            return;
+        }
         match st.attr("style:parent-style-name") {
             Some(p) => self.parent_of.insert(name.clone(), p.to_string()),
             None => self.parent_of.remove(&name),
@@ -1642,18 +1652,9 @@ impl<'a> Reader<'a> {
                     self.item = before;
                 }
                 "table:table" => self.table(c),
-                "text:section" => {
-                    let outer = self.concealed;
-                    self.concealed |= c.attr("text:display") == Some("none") || c.attr("text:is-hidden") == Some("true");
-                    self.block(c, list, false);
-                    self.concealed = outer;
-                    if top {
-                        self.section_ends.push(self.paras.len());
-                    }
-                }
-                // The indexes of the document, with their titles and the lines of the last update.
-                "text:index-body" | "text:index-title" | "text:table-of-content" | "text:illustration-index" | "text:table-index" | "text:object-index"
-                | "text:user-index" | "text:alphabetical-index" | "text:bibliography" | "text:numbered-paragraph" => self.block(c, list, false),
+                // Sections and indexes, with the lines of the last update.
+                k if regions::is_region(k) => self.region(c, list, top),
+                "text:index-body" | "text:numbered-paragraph" => self.block(c, list, false),
                 _ => {}
             }
         }
@@ -1732,7 +1733,8 @@ impl<'a> Reader<'a> {
     fn paragraph(&mut self, c: &Node, list: Option<&str>) {
         let sn = c.attr("text:style-name").unwrap_or("");
         // A paragraph that names a master page starts a page of that kind.
-        let master = self.lineage(sn).iter().find_map(|n| self.style_master.get(n).cloned());
+        // An empty name says that there is none, also when the style that it came from has one.
+        let master = self.lineage(sn).iter().find_map(|n| self.style_master.get(n).cloned()).filter(|m| !m.is_empty());
         if let Some(p) = master.as_ref().and_then(|m| self.looks.masters.get(m)) {
             self.page_now = Some(p.clone());
         }
@@ -2048,7 +2050,7 @@ impl<'a> Reader<'a> {
             tp.table = Some(td);
             let idx = self.paras.len();
             self.paras.push(tp);
-            if let Some(m) = c.attr("table:style-name").and_then(|sn| self.style_master.get(sn).cloned()) {
+            if let Some(m) = c.attr("table:style-name").and_then(|sn| self.style_master.get(sn).cloned()).filter(|m| !m.is_empty()) {
                 self.para_master.insert(idx, m);
                 self.master_breaks.push(idx);
             }
@@ -3048,6 +3050,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         w.body.push_str("<text:section text:name=\"Section1\" text:style-name=\"Sect1\">");
     }
     let counts = super::geo::counts(&m.paras);
+    let (mut open, mut region_styles) = (regions::Open::default(), Vec::new());
     let mut next = 0;
     for pi in 0..m.paras.len() {
         if pi < next {
@@ -3055,6 +3058,11 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         }
         let (ge, p) = joined(&m.paras, pi);
         next = ge + 1;
+        let change = open.go_to(Some(&p), &mut region_styles);
+        if !change.is_empty() {
+            w.close_list();
+            w.body.push_str(&change);
+        }
         if p.is_block() {
             w.close_list();
         }
@@ -3106,6 +3114,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         }
         if p.section_break && section_count > 1 {
             w.close_list();
+            w.body.push_str(&open.go_to(None, &mut region_styles));
             w.body.push_str("</text:section>");
             if ge < m.paras.len() - 1 {
                 w.page = pages.get(sect_no).unwrap_or(&lk.page).clone();
@@ -3115,10 +3124,12 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         }
     }
     w.close_list();
+    w.body.push_str(&open.go_to(None, &mut region_styles));
     if section_count > 1 && m.paras.last().map_or(false, |p| !p.section_break) {
         w.body.push_str("</text:section>");
     }
     let mut auto = w.auto_styles();
+    region_styles.iter().for_each(|s| auto.push_str(&s.1));
     if section_count > 1 {
         for k in 1..=section_count {
             auto.push_str(&format!(

@@ -618,6 +618,20 @@ pub struct Para {
     pub objects: Vec<object::Held>,
     /// Settings of a Word file that the app does not show: a frame, the direction, rules for Asian text.
     pub more: Option<std::sync::Arc<str>>,
+    /// The section or the index of an OpenDocument text that the paragraph is in.
+    pub region: Option<std::sync::Arc<Region>>,
+}
+
+/// A section or an index of an OpenDocument text as the file has it. Paragraphs in one section have the same one.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Region {
+    /// What stands before and after its paragraphs.
+    pub open: String,
+    pub close: String,
+    /// The name and the text of its style.
+    pub style: Option<(String, String)>,
+    /// The section around this one.
+    pub inside: Option<std::sync::Arc<Region>>,
 }
 
 impl Default for Para {
@@ -661,6 +675,7 @@ impl Para {
             geo: None,
             objects: Vec::new(),
             more: None,
+            region: None,
         }
     }
 

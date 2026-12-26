@@ -10,7 +10,8 @@
 //! [`decrypt`] gives back the plain package, which the normal readers then open. [`encrypt`] does the reverse for a
 //! save, in the per-file form, which every LibreOffice reads. The wholesome form of LibreOffice 24.8 and later (one
 //! `encrypted-package` entry holding the whole inner package, AES-256-GCM, Argon2id) is opened too, and
-//! [`encrypt_wholesome`] writes it for a file that came in that form. The older Blowfish form (ODF 1.1) is not opened yet.
+//! [`encrypt_wholesome`] writes it for a file that came in that form. The older Blowfish form (ODF 1.1) is only
+//! opened.
 
 use crate::office_crypto::{PASSWORD_NEEDED, UNSUPPORTED, WRONG_PASSWORD};
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
@@ -31,6 +32,9 @@ const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 const ALG_AES256_CBC: &str = "http://www.w3.org/2001/04/xmlenc#aes256-cbc";
 const START_SHA256: &str = "http://www.w3.org/2000/09/xmldsig#sha256";
 const CHECKSUM_SHA256_1K: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0#sha256-1k";
+
+/// The message for a file that only the owners of some OpenPGP keys can open.
+const FOR_KEYS: &str = "This file is locked with OpenPGP keys, not with a password. Voffice cannot open it";
 
 /// Every file of a package, in order, as (name, bytes). Directory entries are dropped.
 fn entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
@@ -208,6 +212,8 @@ struct Enc {
     start_sha256: bool,
     /// AES-GCM with Argon2id (wholesome, or per-entry in newer files) instead of AES-CBC with PBKDF2.
     gcm: bool,
+    /// Blowfish instead of AES, from OpenOffice 3 and older.
+    blowfish: bool,
     /// Argon2id (time, memory KiB, lanes); zero for PBKDF2.
     argon: (u32, u32, u32),
 }
@@ -221,14 +227,16 @@ fn encryption_of(manifest: &crate::xml::Node) -> Result<Vec<Enc>, String> {
         let alg = data.all_local("algorithm").into_iter().next();
         let alg_name = alg.and_then(|a| a.attr_local("algorithm-name")).unwrap_or_default().to_ascii_lowercase();
         let gcm = alg_name.ends_with("aes256-gcm");
+        let blowfish = alg_name.contains("blowfish");
         let key_len = if alg_name.ends_with("aes256-cbc") || gcm {
             32
         } else if alg_name.ends_with("aes192-cbc") {
             24
         } else if alg_name.ends_with("aes128-cbc") {
             16
+        } else if alg_name == "blowfish cfb" || alg_name.ends_with("#blowfish") {
+            16
         } else {
-            // Blowfish (ODF 1.1), PGP: not opened yet.
             return Err(UNSUPPORTED.into());
         };
         let kd = data.all_local("key-derivation").into_iter().next();
@@ -259,6 +267,7 @@ fn encryption_of(manifest: &crate::xml::Node) -> Result<Vec<Enc>, String> {
             key_len,
             start_sha256: start_name.contains("sha256"),
             gcm,
+            blowfish,
             argon,
         });
     }
@@ -302,9 +311,23 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
     if password.is_empty() {
         return Err(PASSWORD_NEEDED.into());
     }
-    let mut es = entries(bytes)?;
+    let es = entries(bytes)?;
     let manifest = manifest_of(&es).ok_or_else(|| "Not an OpenDocument file".to_string())?;
+    if !manifest.all_local("PGPData").is_empty() {
+        return Err(FOR_KEYS.into());
+    }
     let encs = encryption_of(&manifest)?;
+    match open(es.clone(), &manifest, &encs, password) {
+        // Some programs use SHA-256 for the start key and do not say so. Without a word on it, the format means SHA-1.
+        Err(e) if e == WRONG_PASSWORD && manifest.all_local("start-key-generation").is_empty() && encs.iter().all(|e| !e.gcm && !e.blowfish) => {
+            let other: Vec<Enc> = encs.into_iter().map(|e| Enc { start_sha256: true, ..e }).collect();
+            open(es, &manifest, &other, password)
+        }
+        r => r,
+    }
+}
+
+fn open(mut es: Vec<(String, Vec<u8>)>, manifest: &crate::xml::Node, encs: &[Enc], password: &str) -> Result<Vec<u8>, String> {
     if encs.is_empty() {
         return Err("Not a protected OpenDocument file".into());
     }
@@ -333,7 +356,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
         Ok(key)
     };
     let damaged = || "This protected file is damaged".to_string();
-    for enc in &encs {
+    for enc in encs {
         let Some(slot) = es.iter_mut().find(|(n, _)| *n == enc.path) else { return Err(damaged()) };
         let cipher = std::mem::take(&mut slot.1);
         if enc.gcm {
@@ -345,6 +368,14 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
                 return Ok(plain);
             }
             slot.1 = plain;
+            continue;
+        }
+        if enc.blowfish {
+            let deflated = crate::blowfish::cfb_decrypt(&key_of(enc)?, &enc.iv, &cipher).ok_or_else(damaged)?;
+            if !checksum_ok(enc, &deflated) {
+                return Err(WRONG_PASSWORD.into());
+            }
+            slot.1 = inflate(&deflated, enc.size).ok_or_else(|| WRONG_PASSWORD.to_string())?;
             continue;
         }
         let mut deflated = aes_cbc_decrypt(&key_of(enc)?, &enc.iv, &cipher).ok_or_else(damaged)?;
@@ -362,7 +393,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
     }
     // The manifest of the plain package: the same entries without their encryption data.
     if let Some(slot) = es.iter_mut().find(|(n, _)| n == "META-INF/manifest.xml") {
-        slot.1 = plain_manifest(&manifest);
+        slot.1 = plain_manifest(manifest);
     }
     Ok(package(&es, &|_| false))
 }
