@@ -49,6 +49,13 @@ fn the_words_and_shapes_of_old_presentations_are_there() {
 #[test]
 fn a_png_with_a_wrong_check_sum_is_mended() {
     use documents_core::doc::picture::mended_png;
+    // A picture of 1 × 2 points in grey, with its data cut in the second row.
+    let rows = miniz_oxide::deflate::compress_to_vec_zlib(&[0, 9, 0, 200], 0);
+    let part = |k: &[u8], d: &[u8]| [&(d.len() as u32).to_be_bytes()[..], k, d, &[0; 4]].concat();
+    let cut = [&b"\x89PNG\r\n\x1A\n"[..], &part(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 2, 8, 0, 0, 0, 0]), &part(b"IDAT", &rows[..9])].concat();
+    let whole = documents_core::doc::picture::rest_of_png(&cut).unwrap();
+    assert!(whole.ends_with(b"\0\0\0\0IEND\xAE\x42\x60\x82") && documents_core::doc::picture::size_of(&whole) == Some((1, 2)));
+    assert!(documents_core::doc::picture::rest_of_png(b"\x89PNG").is_none());
     let good = b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1F\x15\xC4\x89\0\0\0\0IEND\xAE\x42\x60\x82".to_vec();
     assert_eq!(mended_png(&good), None);
     let mut bad = good.clone();

@@ -5,6 +5,8 @@
 use crate::doc::codepage;
 use crate::slides::geom::PathCmd;
 
+mod svm;
+
 /// A picture as commands. Its corner is (0, 0) and its size is `w` x `h` points.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Played {
@@ -87,6 +89,11 @@ pub fn as_png(b: &[u8]) -> Option<Vec<u8>> {
     PAINTER.get()?(b)
 }
 
+/// A StarView picture as a PNG file, because only OpenDocument files can hold it. Other data stays as it is.
+pub fn portable(b: Vec<u8>) -> Vec<u8> {
+    if svm::is_svm(&b) { as_png(&b).unwrap_or(b) } else { b }
+}
+
 /// The type of a metafile that this app can draw, "emf" or "wmf".
 pub fn type_of(b: &[u8]) -> Option<&'static str> {
     if PAINTER.get().is_none() {
@@ -113,7 +120,7 @@ const MAX_OPS: usize = 400_000;
 const MAX_PIXELS: usize = 60_000_000;
 
 pub fn is_metafile(b: &[u8]) -> bool {
-    is_emf(b) || is_wmf(b)
+    is_emf(b) || is_wmf(b) || svm::is_svm(b)
 }
 
 fn is_emf(b: &[u8]) -> bool {
@@ -136,6 +143,8 @@ pub fn size_of(b: &[u8]) -> Option<(f32, f32)> {
     } else if is_wmf(b) {
         let p = play(b)?;
         (p.w, p.h)
+    } else if svm::is_svm(b) {
+        svm::size(b)?
     } else {
         return None;
     };
@@ -145,7 +154,7 @@ pub fn size_of(b: &[u8]) -> Option<(f32, f32)> {
 /// The commands of an EMF or WMF file. None: it is no such file, or it draws nothing.
 pub fn play(b: &[u8]) -> Option<Played> {
     let b = &unzipped(b)[..];
-    let p = if is_emf(b) { emf(b) } else if is_wmf(b) { wmf(b) } else { None }?;
+    let p = if is_emf(b) { emf(b) } else if is_wmf(b) { wmf(b) } else if svm::is_svm(b) { svm::play(b) } else { None }?;
     (!p.ops.is_empty()).then_some(p)
 }
 

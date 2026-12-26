@@ -93,7 +93,9 @@ pub mod zip_salvage;
 
 mod funcs;
 mod locale_names;
+mod odf_geom;
 mod odf_numfmt;
+mod odf_plot;
 mod parser;
 pub mod sheet_whatif;
 mod xml;

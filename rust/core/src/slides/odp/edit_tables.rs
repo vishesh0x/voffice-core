@@ -341,7 +341,7 @@ impl OdpDoc {
     pub(super) fn chart_of_impl(&mut self, slide: i32, id: i32) -> Option<SChart> {
         let (_, n) = self.node_at_id(slide, id)?;
         let dir = self.chart_dir_of(n)?;
-        Reader::new(&self.entries, &self.root).chart(&dir)
+        Reader::new(&self.entries, &self.root).chart(&dir).map(|c| c.0)
     }
 
     pub(super) fn update_chart_impl(&mut self, slide: i32, id: i32, categories: &[String], series: &[(String, Vec<f64>)], title: &str) -> bool {

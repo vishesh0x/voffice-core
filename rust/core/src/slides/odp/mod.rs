@@ -71,6 +71,11 @@ fn rgb(v: &str) -> Option<i32> {
     i64::from_str_radix(v.strip_prefix('#').unwrap_or(v), 16).ok().map(|n| (0xFF00_0000_i64 | n) as i32)
 }
 
+/// The words of a paragraph.
+pub(crate) fn words_of(n: &Node) -> String {
+    plain(n)
+}
+
 /// Plain text of a paragraph-like node (keeps spaces/tabs; notes, annotations and alt text are not text).
 fn plain(n: &Node) -> String {
     fn walk(n: &Node, sb: &mut String) {
@@ -369,7 +374,11 @@ pub(crate) fn drawing_shapes(entries: &Entries, root: &Node, elements: &[(&Node,
         .map(|(n, [x, y, w, h])| {
             let mut out = Vec::new();
             if *w > 0.0 && *h > 0.0 {
-                reader.children(&Node { name: "draw:g".into(), children: vec![(*n).clone()], ..Default::default() }, &None, *w, *h, -x, -y, &mut out);
+                reader.children(&Node { name: "draw:g".into(), children: vec![(*n).clone()], ..Default::default() }, &None, *w, *h, &mut out);
+                for s in &mut out {
+                    s.x -= x / w;
+                    s.y -= y / h;
+                }
             }
             out
         })
@@ -1382,6 +1391,8 @@ mod edit_tables;
 mod edit_util;
 mod flat;
 mod read;
+mod table;
+mod text;
 mod write;
 #[cfg(test)]
 mod tests;

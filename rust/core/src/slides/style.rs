@@ -616,6 +616,130 @@ pub fn odf_marker_xml(kind: u8) -> Option<(String, String)> {
     Some((name.clone(), format!(r#"<draw:marker draw:name="{name}" draw:display-name="{id}" svg:viewBox="{vb}" svg:d="{d}"/>"#)))
 }
 
+/// A percentage as a share.
+pub(crate) fn odf_share(v: &str) -> Option<f32> {
+    v.trim().strip_suffix('%')?.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v / 100.0)
+}
+
+/// The pattern of a `draw:stroke-dash` on a line of `width` points; None: the line has no gaps that can be seen.
+pub(crate) fn dash_of_odf(d: &Node, width: f32) -> Option<Dash> {
+    if let Some(i) = d.attr("draw:name").and_then(|n| n.strip_prefix("Voffice_")).and_then(|id| DASH_IDS.iter().position(|x| *x == id)) {
+        return Some(DASHES[i]);
+    }
+    let width = width.max(0.75);
+    // In widths of the line.
+    let len = |a: &str| d.attr(a).and_then(|v| odf_share(v).or_else(|| odf_len_pt(v).map(|v| v / width))).unwrap_or(1.0);
+    let count = |a: &str| d.attr(a).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let (n1, n2) = (count("draw:dots1"), count("draw:dots2"));
+    let (l1, l2) = (len("draw:dots1-length"), len("draw:dots2-length"));
+    let long = if n1 > 0 { l1 } else { 0.0 }.max(if n2 > 0 { l2 } else { 0.0 });
+    Some(match (n1 > 0 && n2 > 0 && (l1 - l2).abs() > 1.0, long) {
+        (true, l) if l > 6.0 && n1.min(n2) == 1 && n1.max(n2) > 1 => Dash::LongDashDotDot,
+        (true, l) if l > 6.0 => Dash::LongDashDot,
+        (true, _) => Dash::DashDot,
+        (false, l) if l < 2.0 => Dash::Dot,
+        (false, l) if l > 6.0 => Dash::LongDash,
+        _ => Dash::Dash,
+    })
+}
+
+/// How a file changes the colours of a picture.
+pub(crate) fn odf_recolor(props: &[(String, String)]) -> Vec<super::model::Recolor> {
+    use super::model::Recolor;
+    let get = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let mut out = Vec::new();
+    let (light, contrast) = (get("draw:luminance").and_then(odf_share).unwrap_or(0.0), get("draw:contrast").and_then(odf_share).unwrap_or(0.0));
+    if light != 0.0 || contrast != 0.0 {
+        out.push(Recolor::Light(light.clamp(-1.0, 1.0), contrast.clamp(-1.0, 1.0)));
+    }
+    match get("draw:color-mode") {
+        Some("greyscale") => out.push(Recolor::Gray),
+        Some("mono") => out.push(Recolor::BlackWhite(0.5)),
+        Some("watermark") => out.push(Recolor::Light(0.5, -0.7)),
+        _ => {}
+    }
+    out
+}
+
+/// The colour of a gradient at a place from 0 to 1.
+fn stop_at(stops: &[(f32, f32)], at: f32) -> f32 {
+    let Some(first) = stops.first() else { return 1.0 };
+    let mut before = *first;
+    for s in stops {
+        if at <= s.0 {
+            let k = if s.0 > before.0 { (at - before.0) / (s.0 - before.0) } else { 1.0 };
+            return before.1 + (s.1 - before.1) * k;
+        }
+        before = *s;
+    }
+    before.1
+}
+
+/// A fill with one opacity for all of it, or with a `draw:opacity` that goes in steps.
+pub(crate) fn with_opacity(f: Fill, steps: Option<&Node>, all: Option<f32>) -> Fill {
+    let faded = |c: u32, a: f32| (c & 0xFF_FFFF) | (((c >> 24) as f32 * a.clamp(0.0, 1.0)).round() as u32) << 24;
+    let Some(n) = steps else {
+        return match (f, all) {
+            // A plain colour has its opacity already.
+            (Fill::Linear { angle_deg, stops }, Some(a)) => Fill::Linear { angle_deg, stops: stops.into_iter().map(|s| (s.0, faded(s.1, a))).collect() },
+            (Fill::Radial { center, stops }, Some(a)) => Fill::Radial { center, stops: stops.into_iter().map(|s| (s.0, faded(s.1, a))).collect() },
+            (f, _) => f,
+        };
+    };
+    let (alpha, angle, round) = odf_steps(n, |c| c.attr("svg:stop-opacity").and_then(|v| odf_share(v).or_else(|| v.parse().ok())), |a| n.attr(a).and_then(odf_share), ("draw:start", "draw:end"));
+    let merge = |stops: &[(f32, u32)]| {
+        let mut at: Vec<f32> = stops.iter().map(|s| s.0).chain(alpha.iter().map(|s| s.0)).collect();
+        at.sort_by(f32::total_cmp);
+        at.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        let part = |s: u32| -> Vec<(f32, f32)> { stops.iter().map(|(p, c)| (*p, ((c >> s) & 255) as f32)).collect() };
+        let parts = [part(16), part(8), part(0)];
+        at.into_iter()
+            .map(|p| {
+                let c = parts.iter().fold(0u32, |c, q| c << 8 | stop_at(q, p).round().clamp(0.0, 255.0) as u32);
+                (p, c | ((stop_at(&alpha, p) * 255.0).round().clamp(0.0, 255.0) as u32) << 24)
+            })
+            .collect::<Vec<_>>()
+    };
+    match f {
+        Fill::Solid(c) if round => Fill::Radial { stops: merge(&[(0.0, c), (1.0, c)]), center: (0.5, 0.5) },
+        Fill::Solid(c) => Fill::Linear { angle_deg: angle, stops: merge(&[(0.0, c), (1.0, c)]) },
+        Fill::Linear { angle_deg, stops } => Fill::Linear { angle_deg, stops: merge(&stops) },
+        Fill::Radial { stops, center } => Fill::Radial { stops: merge(&stops), center },
+        f => f,
+    }
+}
+
+/// The steps of a `draw:gradient` or `draw:opacity` with the border in them, the angle clockwise from left to right, and
+/// whether they run from a middle outwards.
+fn odf_steps<T: Copy>(g: &Node, stop: impl Fn(&Node) -> Option<T>, end: impl Fn(&str) -> Option<T>, names: (&str, &str)) -> (Vec<(f32, T)>, f32, bool) {
+    let mut stops: Vec<(f32, T)> = g
+        .children
+        .iter()
+        .filter(|c| c.name.ends_with("-stop"))
+        .filter_map(|c| Some((c.attr("svg:offset")?.parse::<f32>().ok().filter(|v| v.is_finite())?.clamp(0.0, 1.0), stop(c)?)))
+        .collect();
+    if stops.len() < 2 {
+        stops = [(0.0, end(names.0)), (1.0, end(names.1))].into_iter().filter_map(|(p, v)| Some((p, v?))).collect();
+    }
+    let border = g.attr_local("border").and_then(odf_share).unwrap_or(0.0).clamp(0.0, 1.0);
+    for s in &mut stops {
+        s.0 = border + s.0 * (1.0 - border);
+    }
+    let angle = ((90.0 - g.attr_local("angle").map_or(0.0, odf_angle)).rem_euclid(360.0)) as f32;
+    let kind = g.attr_local("style").unwrap_or("linear");
+    let round = !matches!(kind, "linear" | "axial");
+    if kind == "axial" {
+        // The first colour is at both sides.
+        let half: Vec<(f32, T)> = stops.iter().map(|s| (s.0 / 2.0, s.1)).collect();
+        stops = half.iter().copied().chain(half.iter().rev().map(|s| (1.0 - s.0, s.1))).collect();
+        stops.dedup_by(|a, b| a.0 == b.0);
+    } else if round {
+        // The first colour is at the edge.
+        stops = stops.iter().rev().map(|s| (1.0 - s.0, s.1)).collect();
+    }
+    (stops, angle, round)
+}
+
 fn marker_from_odf(name: &str) -> u8 {
     if let Some(i) = name.strip_prefix("Voffice_").and_then(|id| MARKER_IDS.iter().position(|x| *x == id)) {
         return i as u8;
@@ -629,7 +753,7 @@ fn marker_from_odf(name: &str) -> u8 {
         4
     } else if n.contains("concave") || n.contains("stealth") {
         2
-    } else if n.contains("line") {
+    } else if n.contains("line") || n.contains("open") {
         5
     } else {
         1
@@ -799,14 +923,21 @@ fn odf_angle(s: &str) -> f64 {
 pub fn gradient_from_odf(el_xml: &[u8]) -> Option<Fill> {
     let n = parse(el_xml).ok()?;
     let g = if lname(&n) == "gradient" { &n } else { *n.all_local("gradient").first()? };
-    let start = g.attr_local("start-color").and_then(parse_hex).unwrap_or(0xFF00_0000);
-    let end = g.attr_local("end-color").and_then(parse_hex).unwrap_or(0xFFFF_FFFF);
-    let angle = ((90.0 - g.attr_local("angle").map_or(0.0, odf_angle)).rem_euclid(360.0)) as f32;
-    Some(match g.attr_local("style").unwrap_or("linear") {
-        "linear" => Fill::Linear { angle_deg: angle, stops: vec![(0.0, start), (1.0, end)] },
-        "axial" => Fill::Linear { angle_deg: angle, stops: vec![(0.0, start), (0.5, end), (1.0, start)] },
-        _ => Fill::Radial { stops: vec![(0.0, end), (1.0, start)], center: (0.5, 0.5) },
-    })
+    let dim = |c: u32, a: &str| {
+        let k = g.attr_local(a).and_then(odf_share).unwrap_or(1.0).clamp(0.0, 1.0);
+        [16, 8, 0].iter().fold(c >> 24, |o, s| o << 8 | (((c >> s) & 255) as f32 * k).round() as u32)
+    };
+    let end = |a: &str| {
+        let local = a.rsplit(':').next().unwrap_or(a);
+        let c = g.attr_local(local).and_then(parse_hex).unwrap_or(if local == "start-color" { 0xFF00_0000 } else { 0xFFFF_FFFF });
+        Some(dim(c, if local == "start-color" { "start-intensity" } else { "end-intensity" }))
+    };
+    let (stops, angle_deg, round) = odf_steps(g, |c| c.attr_local("color-value").and_then(parse_hex), end, ("draw:start-color", "draw:end-color"));
+    if !round {
+        return Some(Fill::Linear { angle_deg, stops });
+    }
+    let at = |a: &str| g.attr_local(a).and_then(odf_share).unwrap_or(0.5).clamp(0.0, 1.0);
+    Some(Fill::Radial { stops, center: (at("cx"), at("cy")) })
 }
 
 #[cfg(test)]

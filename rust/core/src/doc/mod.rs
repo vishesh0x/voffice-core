@@ -323,6 +323,7 @@ pub struct Image {
 impl Image {
     /// A picture read from a file, or None when its header is not a picture the app can show (EMF, WMF, damaged data).
     pub fn from_raw(bytes: Vec<u8>, frac: f32) -> Option<Image> {
+        let bytes = crate::metafile::portable(bytes);
         let (w, h) = picture::size_of(&bytes)?;
         let ext = picture::type_of(&bytes).unwrap_or("").to_string();
         Some(Image { bytes, ext, w, h, frac, crop_l: 0.0, crop_t: 0.0, crop_r: 0.0, crop_b: 0.0, rotation: 0, wrap: 0 })
@@ -373,6 +374,49 @@ pub mod picture {
             at = end + 4;
         }
         changed.then_some(out)
+    }
+
+    /// A PNG picture whose data stops too early, with the rows that are there and clear or black ones after them.
+    pub fn rest_of_png(b: &[u8]) -> Option<Vec<u8>> {
+        let word = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize);
+        let (w, h) = size_of(b).filter(|_| b.starts_with(&[0x89, b'P', b'N', b'G']))?;
+        let head = b.get(24..29)?;
+        let parts = match head[1] {
+            0 | 3 => 1,
+            2 => 3,
+            4 => 2,
+            6 => 4,
+            _ => return None,
+        };
+        // The rows of an interlaced picture stand in another order.
+        let row = (usize::try_from(w).ok()?.checked_mul(parts * usize::from(head[0]))?).div_ceil(8) + 1;
+        let size = row.checked_mul(usize::try_from(h).ok()?).filter(|n| head[4] == 0 && *n < 400_000_000)?;
+        let (mut data, mut keep, mut at) = (Vec::new(), b.get(..8)?.to_vec(), 8usize);
+        while let Some(len) = word(at) {
+            let kind = b.get(at + 4..at + 8)?;
+            let part = b.get(at + 8..(at + 8).saturating_add(len).min(b.len()))?;
+            match kind {
+                b"IDAT" => data.extend_from_slice(part),
+                b"IHDR" | b"PLTE" | b"tRNS" if part.len() == len => keep.extend_from_slice(b.get(at..at + 12 + len)?),
+                _ => {}
+            }
+            at = at.checked_add(12)?.checked_add(len)?;
+        }
+        let mut rows = match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&data, size) {
+            Ok(v) => v,
+            Err(e) => e.output,
+        };
+        if rows.is_empty() {
+            return None;
+        }
+        rows.resize(size, 0);
+        for (kind, part) in [(b"IDAT", miniz_oxide::deflate::compress_to_vec_zlib(&rows, 1)), (b"IEND", Vec::new())] {
+            keep.extend((part.len() as u32).to_be_bytes());
+            keep.extend(kind);
+            keep.extend(part);
+            keep.extend([0; 4]);
+        }
+        mended_png(&keep)
     }
 
     /// Width and height in pixels from the header; None for other formats or a damaged header.

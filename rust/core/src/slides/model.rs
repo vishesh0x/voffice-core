@@ -28,6 +28,7 @@ impl Picture {
     /// Null for pictures without a readable header (SVG, TIFF...), which are not drawn. An EMF or WMF picture gives
     /// the largest bitmap inside it (see [super::metafile]).
     pub fn of(bytes: Vec<u8>) -> Option<Picture> {
+        let bytes = crate::metafile::portable(bytes);
         match crate::office_logic::picture_size(&bytes) {
             Some((width, height)) => Some(Picture { bytes, width, height }),
             None => {

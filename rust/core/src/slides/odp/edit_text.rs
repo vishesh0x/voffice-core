@@ -14,6 +14,11 @@ pub(super) struct At {
 }
 
 impl Piece<At> {
+    /// The names of the styles of the spans around the words, outermost first.
+    pub(super) fn span_styles(&self) -> Vec<&str> {
+        self.data.shells.iter().filter(|n| n.name == "text:span").filter_map(|n| n.attr("text:style-name")).collect()
+    }
+
     /// The name of the style of the innermost span around the words.
     pub(super) fn span_style(&self) -> Option<String> {
         self.data.shells.iter().rev().find(|n| n.name == "text:span").and_then(|n| n.attr("text:style-name")).map(str::to_string)

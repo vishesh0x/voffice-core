@@ -1722,7 +1722,9 @@ fn custom(spec: &str, w: f32, h: f32) -> Option<Outline> {
     if paths.iter().all(|p| p.cmds.is_empty()) {
         return None;
     }
-    Some(Outline { paths, text: (0.0, 0.0, w, h), open: false })
+    // One line that does not come back can have ends.
+    let open = paths.len() == 1 && !paths[0].fill && !paths[0].cmds.contains(&PathCmd::Close);
+    Some(Outline { paths, text: (0.0, 0.0, w, h), open })
 }
 
 /// Cubic curves for an elliptical arc of radii (wr, hr) that starts at `from`, at angle `st` (degrees, clockwise from the
