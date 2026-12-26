@@ -1,5 +1,6 @@
 //! The macro engine: the language, its functions, its errors and its limits.
 
+use documents_core::macros::policy::*;
 use documents_core::macros::{self, *};
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +31,7 @@ fn project(language: Language, modules: Vec<Module>) -> Project {
 }
 
 fn run_all(p: &Project, limits: Limits) -> Outcome {
-    macros::run(p, "", "Main", &[], limits, Box::new(Seen::default()))
+    macros::run(&Start { limits, ..Start::new(p, &yes(p), "", "Main") }, Box::new(Seen::default()))
 }
 
 /// The lines that a procedure "Main" prints.
@@ -441,7 +442,7 @@ fn a_macro_has_limits_and_no_way_out() {
     assert_eq!(stop("On Error Resume Next\nDo: Loop", small).text, "The macro took too long");
     assert_eq!(stop("On Error Resume Next\nDim s: s = \"abcdefgh\"\nDo: s = s & s: Loop", small).text, "The macro needs too much memory");
     let seen = Seen(Default::default(), true);
-    assert_eq!(macros::run(&one("Do: Loop"), "M", "Main", &[], Limits::default(), Box::new(seen)).failure.unwrap().text, "The macro was stopped");
+    assert_eq!({ let p = one("Do: Loop"); macros::run(&Start::new(&p, &yes(&p), "M", "Main"), Box::new(seen)) }.failure.unwrap().text, "The macro was stopped");
     let deep = project(Language::Vba, vec![module("M", ModuleKind::Code, "Sub Main()\nMain\nEnd Sub")]);
     assert_eq!(run_all(&deep, Limits::default()).failure.unwrap().number, 28);
     for t in ["Open \"/etc/passwd\" For Input As #1", "Shell \"ls\"", "Kill \"a\"", "x = Dir(\"*\")", "x = Environ(\"HOME\")", "FileCopy \"a\", \"b\"", "MkDir \"a\"", "x = FileLen(\"a\")"] {
@@ -457,7 +458,7 @@ fn a_macro_has_limits_and_no_way_out() {
 fn messages_go_to_the_app() {
     let seen = Seen::default();
     let p = project(Language::Vba, vec![module("M", ModuleKind::Code, "Function Main()\nIf MsgBox(\"Go on?\", vbYesNo + vbQuestion + vbDefaultButton2, \"T\") = vbYes Then Main = InputBox(\"How many\", , 7) + 1\nEnd Function")]);
-    let o = macros::run(&p, "", "main", &[], Limits::default(), Box::new(seen.clone()));
+    let o = macros::run(&Start::new(&p, &yes(&p), "", "main"), Box::new(seen.clone()));
     assert_eq!(o.result.as_deref(), Some("43"));
     assert_eq!(*seen.0.lock().unwrap(), ["Go on?|T|YesNo|Question|1", "How many||7"]);
 }
@@ -499,4 +500,45 @@ fn faults_in_the_text_name_their_line() {
     assert_eq!(bad("Sub A()\n  GoTo there\nEnd Sub").1, "The label \"there\" of line 2 is not there");
     let l = macros::list(&project(Language::Vba, vec![module("M", ModuleKind::Code, "Sub DoIt()\nAttribute DoIt.VB_ProcData.VB_Invoke_Func = \"K\\n14\"\nEnd Sub\nPrivate Sub No()\nEnd Sub\nSub Takes(a)\nEnd Sub\nFunction F()\nEnd Function")]));
     assert_eq!(l, [Macro { library: String::new(), module: "M".into(), name: "DoIt".into(), key: Some('K') }]);
+}
+
+/// The person says yes for the macros.
+fn yes(p: &Project) -> Permit {
+    Policy::default().allow(p, false)
+}
+
+#[test]
+fn macros_are_off_until_the_person_says_yes() {
+    let one = |t: &str| project(Language::Vba, vec![module("M", ModuleKind::Code, &format!("Function Main()\n{t}\nEnd Function"))]);
+    let p = one("Main = 5");
+    let mut all = Policy::default();
+    assert_eq!((all.answered(&p), all.permit(&p)), (Answered::Off, None));
+    assert_eq!(all.answered(&Project::default()), Answered::Nothing);
+    let permit = all.allow(&p, false);
+    assert_eq!((all.answered(&p), all.permit(&p).as_ref(), all.to_text().as_str()), (Answered::Allowed, Some(&permit), ""));
+    all.closed(&p);
+    assert_eq!(all.answered(&p), Answered::Off);
+
+    // For always: the next start of the app knows it, and a change of one letter asks again.
+    all.allow(&p, true);
+    all.closed(&p);
+    let mut next = Policy::from_text(&format!("nothing\n{}\n", all.to_text()));
+    assert_eq!((next.kept(), next.answered(&p)), (1, Answered::Allowed));
+    let other = one("Main = 6");
+    assert_eq!(next.answered(&other), Answered::Off);
+    // A yes for one file is no yes for another one.
+    let o = macros::run(&Start::new(&other, &permit, "", "Main"), Box::new(Seen::default()));
+    assert_eq!((o.failure.map(|f| f.number), o.result), (Some(70), None));
+    next.forget(&p);
+    assert_eq!((next.answered(&p), next.kept()), (Answered::Off, 0));
+}
+
+#[test]
+fn the_question_says_what_macros_want() {
+    let of = |t: &str| wants(&Project { modules: vec![Module { name: "M".into(), text: t.into(), ..Default::default() }], ..Default::default() });
+    assert_eq!(of("Sub Total()\nMsgBox \"Open the shell and kill it\"\nRange(\"A1\").Value = 1\nEnd Sub"), []);
+    assert_eq!(of("Sub Auto_Open()\nShell \"notepad\"\nEnd Sub"), [Want::Start, Want::Programs]);
+    assert_eq!(of("Sub A()\nOpen \"x\" For Input As #1\nSet h = CreateObject(\"MSXML2.XMLHTTP\")\nEnd Sub"), [Want::Files, Want::Programs, Want::Network]);
+    assert_eq!(of("Private Declare Function F Lib \"kernel32\" () As Long\nSub A()\nx = Environ(\"USERNAME\")\nEnd Sub"), [Want::System, Want::Settings]);
+    assert_eq!(of(&format!("Sub A()\nx = {}\"\"\nEnd Sub", "Chr(65) & ".repeat(60))), [Want::Hidden]);
 }

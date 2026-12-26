@@ -14,6 +14,7 @@ mod excel_range;
 mod lexer;
 mod objects;
 mod parser;
+pub mod policy;
 mod run;
 mod source;
 mod syntax;
@@ -218,26 +219,44 @@ pub fn check(p: &Project) -> Option<Failure> {
     units(p).err()
 }
 
-/// Runs a procedure without a document. The module can be empty: then the first one with the name counts.
-pub fn run(p: &Project, module: &str, name: &str, args: &[&str], limits: Limits, screen: Box<dyn Screen>) -> Outcome {
-    with_machine(p, limits, screen, |m| {
+/// Which procedure starts, and the yes of the person for it.
+#[derive(Clone, Debug)]
+pub struct Start<'a> {
+    pub project: &'a Project,
+    pub permit: &'a policy::Permit,
+    /// Empty: the first module that has the procedure.
+    pub module: &'a str,
+    pub name: &'a str,
+    pub args: &'a [&'a str],
+    pub limits: Limits,
+}
+
+impl<'a> Start<'a> {
+    pub fn new(project: &'a Project, permit: &'a policy::Permit, module: &'a str, name: &'a str) -> Start<'a> {
+        Start { project, permit, module, name, args: &[], limits: Limits::default() }
+    }
+}
+
+/// Runs a procedure without a document.
+pub fn run(s: &Start, screen: Box<dyn Screen>) -> Outcome {
+    with_machine(s, screen, |m| {
         m.start()?;
-        start(m, module, name, args)
+        start(m, s.module, s.name, s.args)
     })
 }
 
 /// Runs a procedure that works on a workbook. All that it changes is one step for undo. A macro that stops with an error leaves
 /// what it did until then, as in Excel.
-#[allow(clippy::too_many_arguments)]
-pub fn run_on_sheet(p: &Project, module: &str, name: &str, args: &[&str], ed: &mut SheetEdit, file: &str, limits: Limits, screen: Box<dyn Screen>) -> Outcome {
+pub fn run_on_sheet(s: &Start, ed: &mut SheetEdit, file: &str, screen: Box<dyn Screen>) -> Outcome {
+    let p = s.project;
     let mut out = Outcome::default();
     ed.one_step(|e| {
         let (mut back, mut save) = (None, false);
-        out = with_machine(p, limits, screen, |m| {
+        out = with_machine(s, screen, |m| {
             let documents: Vec<String> = p.modules.iter().filter(|m| m.kind == ModuleKind::Document).map(|m| m.name.clone()).collect();
             let st = excel::State::new(e, file, &documents);
             m.host = Some(std::rc::Rc::new(excel::Excel(st.clone())));
-            let done = m.start().and_then(|()| start(m, module, name, args));
+            let done = m.start().and_then(|()| start(m, s.module, s.name, s.args));
             // The objects that end now can still work on the sheets.
             m.finish();
             save = st.save.get();
@@ -266,7 +285,11 @@ fn start(m: &mut run::Machine, module: &str, name: &str, args: &[&str]) -> value
 }
 
 /// Makes the machine on a thread with a large stack and lets `f` work with it.
-fn with_machine(p: &Project, limits: Limits, screen: Box<dyn Screen>, f: impl FnOnce(&mut run::Machine) -> value::Res<Option<String>> + Send) -> Outcome {
+fn with_machine(s: &Start, screen: Box<dyn Screen>, f: impl FnOnce(&mut run::Machine) -> value::Res<Option<String>> + Send) -> Outcome {
+    let (p, limits) = (s.project, s.limits);
+    if !s.permit.covers(p) {
+        return Outcome { failure: Some(Failure { number: 70, text: "The macros of this file are off".into(), ..Default::default() }), ..Default::default() };
+    }
     let work = move || {
         let units = match units(p) {
             Ok(u) => u,

@@ -2,7 +2,8 @@
 
 use documents_core::edit::sheet::SheetEdit;
 use documents_core::file::workbook::Workbook;
-use documents_core::macros::{run_on_sheet, Answer, Language, Limits, Message, Module, ModuleKind, Outcome, Project, Screen};
+use documents_core::macros::policy::Policy;
+use documents_core::macros::{run_on_sheet, Start, Answer, Language, Limits, Message, Module, ModuleKind, Outcome, Project, Screen};
 use documents_core::Sheet;
 use std::sync::{Arc, Mutex};
 
@@ -38,7 +39,7 @@ fn book(rows: &[&[&str]]) -> SheetEdit {
 fn go(e: &mut SheetEdit, text: &str) -> (Outcome, Vec<String>) {
     let p = Project { language: Language::Vba, name: "VBAProject".into(), modules: vec![Module { name: "Module1".into(), kind: ModuleKind::Code, text: text.into(), ..Default::default() }], ..Default::default() };
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let out = run_on_sheet(&p, "", "T", &[], e, "Test.xlsm", Limits { seconds: 20, ..Default::default() }, Box::new(Person(seen.clone())));
+    let out = run_on_sheet(&Start { limits: Limits { seconds: 20, ..Default::default() }, ..Start::new(&p, &Policy::default().allow(&p, false), "", "T") }, e, "Test.xlsm", Box::new(Person(seen.clone())));
     let l = seen.lock().unwrap().clone();
     (out, l)
 }
