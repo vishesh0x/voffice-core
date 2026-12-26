@@ -26,7 +26,7 @@ fn wrong_words_are_found_and_right_ones_not() {
 #[test]
 fn numbers_addresses_and_short_forms_are_no_words() {
     let s = speller();
-    assert_eq!(wrong(&s, "NASA 3rd B2B a@bcd.ef https://xyzq.example/abc voffice.app C:\\Docs\\xy report_final.docx"), Vec::<&str>::new());
+    assert_eq!(wrong(&s, "NASA 3rd B2B a@bcd.ef https://xyzq.example/abc voffice.app www.exampel.com/abcd?q=xyzz C:\\Docs\\xy report_final.docx"), Vec::<&str>::new());
     // A missing space after a full stop does not hide a fault.
     assert_eq!(wrong(&s, "red (wroong), wroong."), ["wroong", "wroong"]);
     assert_eq!(words("एक शब्द").len(), 2);
@@ -67,4 +67,14 @@ fn the_languages_of_the_person_choose_the_dictionaries() {
     assert_eq!(choose(&there, &l("ja_JP")), ["en_US"]);
     assert_eq!(choose(&l("fr"), &l("fr_CA")), ["fr"]);
     assert!(choose(&[], &l("en_US")).is_empty());
+}
+
+#[test]
+fn the_most_usual_word_comes_first() {
+    let dic = "14\nthe\neh\nTeheran\nletter\nleer\nlever\nwrong\nwring\nwrung\nover\nor\nword\nrod\nhappy\n";
+    let mut s = Speller::new();
+    s.add_dictionary("en_US", AFF.as_bytes(), dic.as_bytes()).unwrap();
+    for (wrong, right) in [("teh", "the"), ("Teh", "The"), ("leter", "letter"), ("wrng", "wrong"), ("ovr", "over"), ("wrod", "word"), ("hapy", "happy")] {
+        assert_eq!(s.suggest(wrong, 3).first().map(String::as_str), Some(right), "{wrong}: {:?}", s.suggest(wrong, 9));
+    }
 }

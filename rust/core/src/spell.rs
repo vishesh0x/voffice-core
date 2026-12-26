@@ -47,6 +47,39 @@ fn no_word(word: &str) -> bool {
     word.chars().any(char::is_numeric) || letters().count() == 0 || word.chars().count() > LONGEST || letters().count() > 1 && letters().all(|c| c.is_uppercase() && !c.is_lowercase())
 }
 
+/// The usual words of English, the most frequent ones of letters and reports. A dictionary does not say which words are usual,
+/// and "teh" is "the" much more often than "eh".
+const COMMON: &str = include_str!("spell_common.txt");
+
+/// How far a word is from a wrong one, in the mistakes that a person makes: two letters in the wrong order, one of two same
+/// letters missing, a wrong letter. The first letter is wrong less often.
+fn far(wrong: &str, right: &str) -> f32 {
+    let (a, b): (Vec<char>, Vec<char>) = (wrong.to_lowercase().chars().collect(), right.to_lowercase().chars().collect());
+    let vowel = |c: char| "aeiouy".contains(c);
+    // One more letter costs less next to the same letter.
+    let more = |l: &[char], i: usize| if i > 0 && l[i - 1] == l[i] || l.get(i + 1) == Some(&l[i]) { 0.6 } else if vowel(l[i]) { 0.9 } else { 1.0 };
+    let mut rows = vec![vec![0f32; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            rows[i][j] = match (i, j) {
+                (0, 0) => 0.0,
+                (0, _) => rows[0][j - 1] + more(&b, j - 1),
+                (_, 0) => rows[i - 1][0] + more(&a, i - 1),
+                _ => {
+                    let (x, y) = (a[i - 1], b[j - 1]);
+                    let change = if x == y { 0.0 } else if vowel(x) && vowel(y) { 0.9 } else { 1.1 };
+                    let mut n = (rows[i - 1][j - 1] + change).min(rows[i - 1][j] + more(&a, i - 1)).min(rows[i][j - 1] + more(&b, j - 1));
+                    if i > 1 && j > 1 && x == b[j - 2] && a[i - 2] == y && x != y {
+                        n = n.min(rows[i - 2][j - 2] + 0.7);
+                    }
+                    n
+                }
+            };
+        }
+    }
+    rows[a.len()][b.len()] + if a.first() == b.first() { 0.0 } else { 0.4 }
+}
+
 /// The words of a text that a spell check looks at, as places in bytes. Web and mail addresses, paths and names of files are
 /// left out.
 pub fn words(text: &str) -> Vec<Range<usize>> {
@@ -56,8 +89,10 @@ pub fn words(text: &str) -> Vec<Range<usize>> {
         let bare = part.trim_end();
         // A file name or an address has a dot, a slash or a sign between its letters.
         let inner = bare.trim_matches(|c: char| !c.is_alphanumeric());
+        // The name of the computer in an address: what is before the first folder.
+        let host = inner.split(['/', '?', '#', ':']).next().unwrap_or("");
         let address = inner.contains("://") || inner.contains('@') || inner.contains('\\') || inner.contains('_') || inner.matches('/').count() > 1
-            || inner.split('.').count() > 1 && inner.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) && inner.split('.').any(|p| p.len() > 1);
+            || host.split('.').count() > 1 && host.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) && host.split('.').any(|p| p.len() > 1);
         if !address {
             out.extend(part.unicode_word_indices().filter(|(_, w)| !no_word(w)).map(|(i, w)| from + i..from + i + w.len()));
         }
@@ -195,6 +230,19 @@ impl Speller {
         for l in &self.languages {
             let mut l2 = Vec::new();
             l.dictionary.suggest(&plain, &mut l2);
+            let english = l.code.starts_with("en");
+            let small = plain.to_lowercase();
+            let near = COMMON.split_whitespace().filter(|_| english).filter(|w| w.len().abs_diff(small.len()) < 2 && far(&small, w) < 1.2);
+            // A capital letter at the start stays.
+            let first_large = plain.chars().next().is_some_and(char::is_uppercase);
+            l2.extend(near.filter(|w| l.dictionary.check(w)).map(|w| if first_large { w.chars().take(1).flat_map(char::to_uppercase).chain(w.chars().skip(1)).collect() } else { w.to_string() }));
+            let usual: HashSet<&str> = if english { COMMON.split_whitespace().collect() } else { HashSet::new() };
+            let mut ranked: Vec<(i32, String)> = l2.into_iter().map(|w| {
+                let common = usual.contains(w.to_lowercase().as_str());
+                (((far(&plain, &w) - if common { 0.4 } else { 0.0 }) * 10.0).round() as i32, w)
+            }).collect();
+            ranked.sort_by_key(|r| r.0);
+            let l2 = ranked.into_iter().map(|r| r.1);
             for w in l2 {
                 let w = if word.contains('’') { w.replace('\'', "’") } else { w };
                 if !out.contains(&w) {
