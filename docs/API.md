@@ -89,3 +89,7 @@ flat ODF, HTML, binary) in the core and gives the same answer as `detect_format`
 Text and Markdown files as whole documents: `text_file_to_doc(bytes, markdown)` reads a .txt or .md file (any encoding the
 core detects) into `DocData` with the default looks, and `doc_to_text_file(doc, markdown, form)` writes it back in the
 text form that `text_form` gave for the opened file (0 for a new file).
+
+Asking for a rating: `reviewAskOpened`, `reviewAskDue`, `reviewAskShown` and `reviewAskAnswered` hold the rule (some days of use
+and some files first, a long rest after "Not now", three times at most, never again after "Rate" or "Don't show again"). The app
+keeps one text and gives the local day as a number.

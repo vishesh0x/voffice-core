@@ -292,8 +292,7 @@ pub struct WriteDocPlanRec {
 #[uniffi::export]
 pub fn write_doc_plan(name: String) -> WriteDocPlanRec {
     let p = om::write_doc_plan(&name);
-    WriteDocPlanRec { action: p.action, accept: p.accept || p.action == 2, // the app that asks this reads .odt files with their changes accepted
-        title: p.title, epub_title: p.epub_title }
+    WriteDocPlanRec { action: p.action, accept: p.accept, title: p.title, epub_title: p.epub_title }
 }
 
 #[uniffi::export]
@@ -344,4 +343,42 @@ pub fn decode_formula_values(bytes: Vec<u8>) -> Result<Vec<FormulaValueRec>, Cor
             row: v.row, col: v.col, kind: v.kind, num: v.num, text: v.text, flag: v.flag,
         }).collect())
         .map_err(CoreError::new)
+}
+
+// ------------------------------------------------------------------ When to ask for a rating
+
+/// The state after the person opened a file. `state` is the text that the app keeps ("" at first), `day` the local date as a
+/// count of days.
+#[uniffi::export]
+pub fn review_ask_opened(state: String, day: i64) -> String {
+    let mut a = documents_core::review_ask::ReviewAsk::parse(&state);
+    a.opened(day);
+    a.text()
+}
+
+/// Whether the card that asks for a rating shows on this day.
+#[uniffi::export]
+pub fn review_ask_due(state: String, day: i64) -> bool {
+    documents_core::review_ask::ReviewAsk::parse(&state).due(day)
+}
+
+/// The state after the card came on the screen.
+#[uniffi::export]
+pub fn review_ask_shown(state: String, day: i64) -> String {
+    let mut a = documents_core::review_ask::ReviewAsk::parse(&state);
+    a.shown(day);
+    a.text()
+}
+
+/// The state after an answer: 0 rate, 1 not now, 2 don't show again.
+#[uniffi::export]
+pub fn review_ask_answered(state: String, answer: i32) -> String {
+    use documents_core::review_ask::{Answer, ReviewAsk};
+    let mut a = ReviewAsk::parse(&state);
+    a.answer(match answer {
+        0 => Answer::Rate,
+        1 => Answer::NotNow,
+        _ => Answer::Never,
+    });
+    a.text()
 }

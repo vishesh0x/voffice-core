@@ -51,6 +51,7 @@ pub mod pdf_sign;
 pub mod pdf_text;
 pub mod plot;
 pub mod refs;
+pub mod review_ask;
 pub mod save_loss;
 mod save_parts;
 pub mod scan_export;
