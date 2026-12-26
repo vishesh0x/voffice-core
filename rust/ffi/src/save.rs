@@ -55,13 +55,6 @@ pub fn modern_package(data: Vec<u8>) -> Option<Vec<u8>> {
     documents_core::file::modern(&data)
 }
 
-/// True when a file with the name of an Excel file is an HTML table or a web archive, as many web sites give them out.
-/// Such a file has the format "xls".
-#[uniffi::export]
-pub fn is_html_sheet(name: String, data: Vec<u8>) -> bool {
-    !data.starts_with(b"PK") && !data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) && documents_core::office_logic::format_ext(&name).starts_with("xl") && documents_core::detect::detect_format_bytes(&name, &data) == "xls"
-}
-
 /// How a CSV file is written. A save with it makes the same kind of file.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct CsvForm {

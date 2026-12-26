@@ -1006,20 +1006,21 @@ impl BookEngine {
         })
     }
 
+    /// These four move the formulas on the other sheets, the workbook names and the rules too: read them back after the call.
     pub fn insert_row(&self, index: u32, at: u32) {
-        self.with(|b| { if let Some(s) = b.sheets.get_mut(index as usize) { s.insert_row(at) } b.changed() })
+        self.with(|b| b.insert_row(index as usize, at))
     }
 
     pub fn delete_row(&self, index: u32, at: u32) {
-        self.with(|b| { if let Some(s) = b.sheets.get_mut(index as usize) { s.delete_row(at) } b.changed() })
+        self.with(|b| b.delete_row(index as usize, at))
     }
 
     pub fn insert_col(&self, index: u32, at: u32) {
-        self.with(|b| { if let Some(s) = b.sheets.get_mut(index as usize) { s.insert_col(at) } b.changed() })
+        self.with(|b| b.insert_col(index as usize, at))
     }
 
     pub fn delete_col(&self, index: u32, at: u32) {
-        self.with(|b| { if let Some(s) = b.sheets.get_mut(index as usize) { s.delete_col(at) } b.changed() })
+        self.with(|b| b.delete_col(index as usize, at))
     }
 
     /// Sorts the data rows of sheet `index` by a column (row 0 stays when `header`); keys see the other sheets.
