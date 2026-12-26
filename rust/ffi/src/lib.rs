@@ -156,6 +156,28 @@ pub struct FormatEntry {
     pub format: CellFormat,
 }
 
+/// What the conditional formats give one cell, on top of its own format. 0 and false: nothing.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct CondLookRec {
+    pub row: u32,
+    pub col: u32,
+    pub fill: u32,
+    pub color: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    /// A data bar from `bar_from` to `bar_to`, as parts of the width; `bar_color` 0: none.
+    pub bar_from: f32,
+    pub bar_to: f32,
+    pub bar_color: u32,
+    /// The icon set (0 arrows, 1 circles, 2 flags) and which of its three icons, from the lowest; `icon` -1: none.
+    pub icon_set: u8,
+    pub icon: i32,
+    /// Only the bar or the icon shows, not the value.
+    pub alone: bool,
+}
+
 /// The format of the rows (or columns) `first` to `last`, counted from 0.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct BandRec {
@@ -988,6 +1010,56 @@ impl BookEngine {
         self.with(|b| match b.deep(|b| b.value(index as usize, row, col)) {
             core::Value::Number(n) => b.sheets.get(index as usize).map(|s| s.fmt_number(row, col, n)).unwrap_or_else(|| core::numfmt::fmt_num(n, 0)),
             v => v.display(),
+        })
+    }
+
+    /// Whether the rules for entries (validation) of sheet `index` take this text in a cell. A rule that only warns takes all.
+    pub fn takes_entry(&self, index: u32, row: u32, col: u32, text: String) -> bool {
+        self.with(|b| b.deep(|b| b.refused(index as usize, row, col, &text).is_none()))
+    }
+
+    /// The looks that the conditional formats of sheet `index` give the cells in an area; cells without one are left out. Formula
+    /// rules read the other sheets too.
+    pub fn cond_looks(&self, index: u32, r1: u32, c1: u32, r2: u32, c2: u32) -> Vec<CondLookRec> {
+        let i = index as usize;
+        self.with(|b| {
+            b.deep(|b| {
+                let mut looks = core::sheet_grid::CondLooks::default();
+                let mut out = Vec::new();
+                let Some(s) = b.sheets.get(i) else { return out };
+                let areas: Vec<[u32; 4]> = s.cond.iter().map(|k| [k.r1.max(r1), k.c1.max(c1), k.r2.min(r2), k.c2.min(c2)]).filter(|a| a[0] <= a[2] && a[1] <= a[3]).collect();
+                for r in areas.iter().map(|a| a[0]).min().unwrap_or(1)..=areas.iter().map(|a| a[2]).max().unwrap_or(0) {
+                    for c in areas.iter().map(|a| a[1]).min().unwrap_or(1)..=areas.iter().map(|a| a[3]).max().unwrap_or(0) {
+                        if !areas.iter().any(|a| (a[0]..=a[2]).contains(&r) && (a[1]..=a[3]).contains(&c)) {
+                            continue;
+                        }
+                        let v = b.value(i, r, c);
+                        let own = s.fmt_of(r, c);
+                        let k = looks.look(b, i, r, c, &v, &v.display());
+                        let (bar_from, bar_to, bar_color) = k.bar.unwrap_or_default();
+                        let rec = CondLookRec {
+                            row: r,
+                            col: c,
+                            fill: if k.fill != own.fill { k.fill } else { 0 },
+                            color: if k.fmt.color != own.color { k.fmt.color } else { 0 },
+                            bold: k.fmt.bold && !own.bold,
+                            italic: k.fmt.italic && !own.italic,
+                            underline: k.fmt.underline && !own.underline,
+                            strike: k.strike,
+                            bar_from: bar_from as f32,
+                            bar_to: bar_to as f32,
+                            bar_color,
+                            icon_set: k.icon.map_or(0, |i| i.0),
+                            icon: k.icon.map_or(-1, |i| i.1 as i32),
+                            alone: k.alone,
+                        };
+                        if rec.fill != 0 || rec.color != 0 || rec.bold || rec.italic || rec.underline || rec.strike || rec.bar_color != 0 || rec.icon >= 0 {
+                            out.push(rec);
+                        }
+                    }
+                }
+                out
+            })
         })
     }
 

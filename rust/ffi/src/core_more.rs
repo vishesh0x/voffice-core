@@ -832,3 +832,31 @@ mod panic_tests {
         assert!(r.is_err());
     }
 }
+
+// ---------------------------------------------------------------- Cells: what a person types
+
+/// What a person typed in a cell: the content of the cell, and the number format that shows it so (`num` 0: none; `num_fmt` is
+/// the text of format 16). For a cell that has no number format yet.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct TypedEntry {
+    pub raw: String,
+    pub num: i32,
+    pub num_fmt: String,
+}
+
+/// Dates, times, percents, money and fractions become numbers with their format: "5%", "₹1,200.50", "24/12/2026", "14:30".
+#[uniffi::export]
+pub fn typed_entry(text: String) -> TypedEntry {
+    let (raw, look) = documents_core::typed::entry(&text);
+    let (num, code) = look.unwrap_or((0, None));
+    TypedEntry { raw, num: num.into(), num_fmt: code.unwrap_or_default() }
+}
+
+/// The text to edit of the content of a cell with the number format `num` (`num_fmt` for 16): a date, a time or a percent as a
+/// person writes it. Other content stays as it is.
+#[uniffi::export]
+pub fn editable_entry(raw: String, num: i32, num_fmt: String) -> String {
+    let Ok(v) = raw.parse::<f64>() else { return raw };
+    let code = if num == 16 { num_fmt.as_str() } else { u8::try_from(num).ok().and_then(documents_core::numfmt::code_text).unwrap_or_default() };
+    documents_core::typed::editable(v, code).unwrap_or(raw)
+}
