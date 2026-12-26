@@ -1,4 +1,4 @@
-//! Letters of the symbol fonts of Windows (Symbol, Wingdings, Wingdings 2 and 3, Webdings) as the Unicode signs that they
+//! Letters of the symbol fonts of Windows (Symbol, Wingdings, Wingdings 2 and 3, Webdings, Zapf Dingbats) as the Unicode signs that they
 //! show. A file has them as plain letters or as private-use characters (U+F0xx); without the font of Windows, a text with
 //! them shows wrong letters or empty boxes.
 
@@ -41,11 +41,14 @@ fn table(font: &str) -> Option<Table> {
         "wingdings 2" => WINGDINGS2,
         "wingdings 3" => WINGDINGS3,
         "webdings" => WEBDINGS,
+        "monotype sorts" | "zapf dingbats" | "zapfdingbats" | "itc zapf dingbats" => DINGBATS,
         _ => return None,
     })
 }
 
 // Each row: the first code, then the signs of that code and the ones after it. U+0001: not known.
+
+const DINGBATS: Table = &[(0x21, "✁✂✃✄☎✆✇✈✉☛☞✌✍✎✏✐✑✒✓✔✕✖✗✘✙✚✛✜✝✞✟"), (0x40, "✠✡✢✣✤✥✦✧★✩✪✫✬✭✮✯✰✱✲✳✴✵✶✷✸✹✺✻✼✽✾✿❀❁❂❃❄❅❆❇❈❉❊❋●❍■❏❐❑❒▲▼◆❖◗❘❙❚❛❜❝❞"), (0xA1, "❡❢❣❤❥❦❧♣♦♥♠①②③④⑤⑥⑦⑧⑨⑩❶❷❸❹❺❻❼❽❾❿➀➁➂➃➄➅➆➇➈➉➊➋➌➍➎➏➐➑➒➓➔→↔↕➘➙➚➛➜➝➞➟➠➡➢➣➤➥➦➧➨➩➪➫➬➭➮➯"), (0xF1, "➱➲➳➴➵➶➷➸➹➺➻➼➽➾")];
 
 const SYMBOL: Table = &[
     (0x20, " !∀#∃%&∋()∗+,−./0123456789:;<=>?"),
@@ -84,6 +87,7 @@ mod tests {
     #[test]
     fn signs_of_symbol_fonts() {
         for (font, c, want) in [
+            ("Monotype Sorts", 'l', '●'),
             ("Wingdings", '§', '▪'),
             ("Wingdings", '\u{F0A7}', '▪'),
             ("Wingdings", 'Ø', '➢'),

@@ -205,14 +205,27 @@ fn custom(p: &Props) -> Option<String> {
     Some(format!("<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l=\"0\" t=\"0\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"{w}\" h=\"{h}\">{path}</a:path></a:pathLst></a:custGeom>"))
 }
 
-fn solid(c: u32, opacity: Option<i32>) -> String {
+/// A colour as an element: "srgbClr" with the digits, or "schemeClr" with the name.
+pub(crate) type Paint = (&'static str, String);
+
+fn paint((tag, val): &Paint, inside: &str) -> String {
+    format!("<a:{tag} val=\"{val}\">{inside}</a:{tag}>")
+}
+
+fn solid(c: &Paint, opacity: Option<i32>) -> String {
     let alpha = opacity.filter(|o| (0..65_536).contains(o)).map(|o| format!("<a:alpha val=\"{}\"/>", i64::from(o) * 100_000 / 65_536)).unwrap_or_default();
-    format!("<a:solidFill><a:srgbClr val=\"{:06X}\">{alpha}</a:srgbClr></a:solidFill>", c & 0xFF_FFFF)
+    format!("<a:solidFill>{}</a:solidFill>", paint(c, &alpha))
 }
 
 /// The fill and the line of a shape. `color` finds the colour of a stored number (0xRRGGBB), and `picture` the name of the
 /// relation of a picture.
 pub(crate) fn fill_and_line(kind: i32, p: &Props, color: &dyn Fn(i32) -> u32, picture: &dyn Fn(i32) -> Option<String>) -> String {
+    let (fill, line) = fill_line(kind, p, &|c| ("srgbClr", format!("{:06X}", color(c) & 0xFF_FFFF)), picture);
+    fill + &line
+}
+
+/// The fill and the line of a shape, each as an element, with colours that can have names.
+pub(crate) fn fill_line(kind: i32, p: &Props, color: &dyn Fn(i32) -> Paint, picture: &dyn Fn(i32) -> Option<String>) -> (String, String) {
     let plain = matches!(kind, 20 | 32..=40);
     let mut s = String::new();
     let filled = p.flag(0x1BF, 4).unwrap_or(!plain && kind != 75);
@@ -227,27 +240,35 @@ pub(crate) fn fill_and_line(kind: i32, p: &Props, color: &dyn Fn(i32) -> u32, pi
             (4..=8, _) => {
                 let angle = (90.0 - f64::from(p.get(0x18B).unwrap_or(0)) / 65536.0).rem_euclid(360.0);
                 let focus = p.get(0x18C).unwrap_or(0);
-                let stop = |at: i32, c: u32| format!("<a:gs pos=\"{at}\"><a:srgbClr val=\"{:06X}\"/></a:gs>", c & 0xFF_FFFF);
+                let stop = |at: i32, c: &Paint| format!("<a:gs pos=\"{at}\">{}</a:gs>", paint(c, ""));
+                // The colours of a set of the program, each with its place in parts of 65536.
+                let many: Vec<(i32, Paint)> = p
+                    .data
+                    .get(&0x197)
+                    .map(|d| (0..usize::from(u16_at(d, 0).unwrap_or(0)).min(50)).map_while(|k| Some((i32_at(d, 10 + k * 8)?, color(i32_at(d, 6 + k * 8)?)))).collect())
+                    .unwrap_or_default();
                 // The focus is where the second colour is, in percent.
                 let stops = match focus {
+                    _ if many.len() > 1 => many.iter().map(|(at, c)| stop((i64::from(*at).clamp(0, 65_536) * 100_000 / 65_536) as i32, c)).collect(),
                     1..=99 | -99..=-1 => {
-                        let (at, a, b) = if focus > 0 { (focus * 1000, front, back) } else { (-focus * 1000, back, front) };
+                        let (at, a, b) = if focus > 0 { (focus * 1000, &front, &back) } else { (-focus * 1000, &back, &front) };
                         stop(0, a) + &stop(at, b) + &stop(100_000, a)
                     }
-                    100 | -100 => stop(0, back) + &stop(100_000, front),
-                    _ => stop(0, front) + &stop(100_000, back),
+                    100 | -100 => stop(0, &back) + &stop(100_000, &front),
+                    _ => stop(0, &front) + &stop(100_000, &back),
                 };
                 s += &format!("<a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang=\"{:.0}\" scaled=\"0\"/></a:gradFill>", angle * 60_000.0);
             }
-            _ => s += &solid(front, p.get(0x182)),
+            _ => s += &solid(&front, p.get(0x182)),
         }
     }
     let lined = p.flag(0x1FF, 3).unwrap_or(kind != 75);
     if !lined {
-        return s + "<a:ln><a:noFill/></a:ln>";
+        return (s, "<a:ln><a:noFill/></a:ln>".into());
     }
     let width = p.get(0x1CB).unwrap_or(9525).clamp(0, 20_000_000);
-    s += &format!("<a:ln w=\"{width}\">{}", solid(color(p.get(0x1C0).unwrap_or(0)), p.get(0x1C1)));
+    let fill = std::mem::take(&mut s);
+    s += &format!("<a:ln w=\"{width}\">{}", solid(&color(p.get(0x1C0).unwrap_or(0)), p.get(0x1C1)));
     let dash = ["solid", "sysDash", "sysDot", "sysDashDot", "sysDashDotDot", "dot", "dash", "lgDash", "dashDot", "lgDashDot", "lgDashDotDot"];
     if let Some(d) = p.get(0x1CE).and_then(|d| usize::try_from(d).ok()).and_then(|d| dash.get(d)).filter(|d| **d != "solid") {
         s += &format!("<a:prstDash val=\"{d}\"/>");
@@ -258,7 +279,7 @@ pub(crate) fn fill_and_line(kind: i32, p: &Props, color: &dyn Fn(i32) -> u32, pi
             s += &format!("<a:{tag} type=\"{e}\"/>");
         }
     }
-    s + "</a:ln>"
+    (fill, s + "</a:ln>")
 }
 
 /// The parts of a picture that are cut off, as an element.

@@ -32,8 +32,13 @@ impl DeckFile {
                 let b = super::word::odf_package(bytes)?;
                 Ok(DeckFile { fonts: crate::font_file::in_zip(&b).into(), ..DeckFile::from_package(&b, "odp")? })
             }
-            // The old binary format opens as a new copy: the core reads the slides and writes them as .pptx.
+            // The old binary format opens as a new copy: the core makes a .pptx package from it.
             "ppt" => {
+                if let Some(p) = legacy::ppt_package(bytes).map_err(Problem::core)? {
+                    if let Ok(f) = DeckFile::from_package(&p, "pptx") {
+                        return Ok(f);
+                    }
+                }
                 let (deck, _) = legacy::read_ppt(bytes).map_err(Problem::core)?;
                 DeckFile::from_package(&pptx::write_deck(&deck), "pptx")
             }

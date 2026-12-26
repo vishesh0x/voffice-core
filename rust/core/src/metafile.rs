@@ -920,10 +920,11 @@ fn wmf(b: &[u8]) -> Option<Played> {
         let two = || Some((f64::from(i16_at(r, 8)?), f64::from(i16_at(r, 6)?)));
         match func {
             0x020B if org.is_none() => org = two(),
-            0x020C if ext.is_none() => ext = two().filter(|e| e.0 != 0.0 && e.1 != 0.0),
+            // A window of one by one is only a start; the real one comes before the drawing.
+            0x020C if ext.is_none_or(|e: (f64, f64)| e.0.abs() <= 1.0 && e.1.abs() <= 1.0) => ext = two().filter(|e| e.0 != 0.0 && e.1 != 0.0),
             _ => {}
         }
-        if org.is_some() && ext.is_some() {
+        if org.is_some() && ext.is_some_and(|e| e.0.abs() > 1.0 || e.1.abs() > 1.0) {
             break;
         }
     }
@@ -932,7 +933,7 @@ fn wmf(b: &[u8]) -> Option<Played> {
         bounds = Some([o.0, o.1, e.0, e.1]);
     }
     let bounds = bounds.filter(|v| v[2] != 0.0 && v[3] != 0.0)?;
-    let (w, h) = size.filter(|s: &(f64, f64)| s.0 > 0.0 && s.1 > 0.0).unwrap_or_else(|| {
+    let (w, h) = size.filter(|s: &(f64, f64)| s.0 > 0.0 && s.1 > 0.0 && s.0.max(s.1) >= 1.0).unwrap_or_else(|| {
         // Without a size of its own the picture is as wide as a page at most.
         let k = (480.0 / bounds[2].abs()).min(640.0 / bounds[3].abs());
         (bounds[2].abs() * k, bounds[3].abs() * k)

@@ -72,6 +72,7 @@ mod table_formula;
 pub mod typed;
 pub mod value;
 mod escher;
+mod ppt97;
 mod ww8;
 mod xls_chart;
 mod xls_draw;

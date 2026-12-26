@@ -237,6 +237,7 @@ impl Reader<'_> {
                 end_margin: measure("marR").unwrap_or(0.0).max(0.0),
                 rtl: on(attr("rtl")).unwrap_or(false),
                 line_pt,
+                even: line_pt == 0.0,
                 mark_font: if bullet && mark_font.as_deref().is_some_and(crate::symbols::is_symbol_font) { None } else { mark_font },
                 mark_color: p_chain
                     .iter()

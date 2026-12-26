@@ -355,6 +355,26 @@ pub mod picture {
         }
     }
 
+    /// A PNG file with the check sums of its parts made right. None: it is no PNG, or they were right.
+    pub fn mended_png(b: &[u8]) -> Option<Vec<u8>> {
+        if !b.starts_with(&[0x89, b'P', b'N', b'G', 13, 10, 26, 10]) {
+            return None;
+        }
+        let table: Vec<u32> = (0..256u32).map(|n| (0..8).fold(n, |c, _| if c & 1 != 0 { 0xEDB8_8320 ^ c >> 1 } else { c >> 1 })).collect();
+        let (mut out, mut at, mut changed) = (b.to_vec(), 8usize, false);
+        while let Some(len) = b.get(at..at + 4).and_then(|l| usize::try_from(u32::from_be_bytes(l.try_into().ok()?)).ok()) {
+            let end = at.checked_add(8)?.checked_add(len)?;
+            let Some(sum) = b.get(end..end + 4) else { break };
+            let c = !b[at + 4..end].iter().fold(!0u32, |c, v| table[((c ^ u32::from(*v)) & 0xFF) as usize] ^ c >> 8);
+            if c.to_be_bytes() != sum {
+                out[end..end + 4].copy_from_slice(&c.to_be_bytes());
+                changed = true;
+            }
+            at = end + 4;
+        }
+        changed.then_some(out)
+    }
+
     /// Width and height in pixels from the header; None for other formats or a damaged header.
     pub fn size_of(b: &[u8]) -> Option<(i32, i32)> {
         let u8_ = |i: usize| -> Option<i32> { b.get(i).map(|&x| x as i32) };

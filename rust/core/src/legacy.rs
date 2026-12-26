@@ -362,6 +362,9 @@ fn clx_end(tbl: &[u8], mut pos: usize) -> Option<usize> {
 /// Reads a Word document: Word 97-2003, or Word 6 and Word 95. Paragraphs of runs with bold / italic / underline.
 /// A file cut short gives the text that is left, marked damaged.
 pub fn read_doc(bytes: &[u8]) -> Result<Doc, String> {
+    if matches!(u16_at(bytes, 0), Some(0xA59B | 0xA5DB)) {
+        return read_doc2(bytes);
+    }
     let cfb = Cfb::new(bytes.to_vec())?;
     let mut damaged = false;
     let mut wd_sector = usize::MAX;
@@ -616,6 +619,37 @@ fn sprm6_size(op: u8) -> Option<usize> {
         70 => 4,
         _ => return None,
     })
+}
+
+/// Reads the text of a Word 1 or Word 2 document, which is one plain stream.
+fn read_doc2(b: &[u8]) -> Result<Doc, String> {
+    let broken = || DOC_DAMAGED.to_string();
+    if u16_at(b, 0x0A).ok_or_else(broken)? & 0x0100 != 0 {
+        return Err(PASSWORD.into());
+    }
+    let from = usize::try_from(i32_at(b, 0x18).ok_or_else(broken)?).map_err(|_| broken())?;
+    let count = usize::try_from(i32_at(b, 0x34).ok_or_else(broken)?).map_err(|_| broken())?.min(MAX_DOC_CHARS as usize);
+    let text = b.get(from..).ok_or_else(broken)?;
+    let damaged = text.len() < count;
+    let page = lid_code_page(u16_at(b, 6).unwrap_or(0x409));
+    // The codes of fields go away, and their results stay.
+    let (mut out, mut open) = (String::new(), 0i32);
+    for c in &text[..count.min(text.len())] {
+        match c {
+            0x13 => open += 1,
+            0x14 | 0x15 => open = (open - 1).max(0),
+            _ if open > 0 => {}
+            7 => out.push('\t'),
+            9 | 13 => out.push(char::from(*c)),
+            11 => out.push('\n'),
+            0..=31 => {}
+            _ => out.push(crate::doc::codepage::decode(page, *c).unwrap_or(char::from(*c))),
+        }
+    }
+    let paras = out.split('\r').map(|t| Para::new(PStyle::Body, vec![Run { text: t.trim_end_matches('\t').to_string(), ..Run::default() }])).collect();
+    let mut d = Doc::new(paras, Looks::default_looks());
+    d.damaged = damaged;
+    Ok(d)
 }
 
 /// Reads a Word 6 or Word 95 document. Its text is 8-bit, in the code page of each run's font (or of the
@@ -1723,6 +1757,25 @@ fn ppt_encrypted(cfb: &Cfb) -> bool {
 }
 
 pub fn read_ppt(bytes: &[u8]) -> Result<(Deck, i32), String> {
+    if let Some(d) = ppt_package(bytes)?.and_then(|p| crate::slides::pptx::read(&p).ok()) {
+        return Ok((d, 0));
+    }
+    read_ppt_simply(bytes)
+}
+
+/// The presentation as a .pptx package, with its masters, styles and effects. None when only the simple reader can find
+/// something in the file.
+pub(crate) fn ppt_package(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let cfb = Cfb::new(bytes.to_vec())?;
+    if ppt_encrypted(&cfb) {
+        return Err(crate::slides::model::PASSWORD_MESSAGE.into());
+    }
+    let s = cfb.open("PowerPoint Document").ok_or("Not a PowerPoint presentation")?;
+    Ok(crate::ppt97::package(&s, cfb.open("Pictures").as_deref()))
+}
+
+/// Reads the slides as they look, without what the masters and the styles say.
+fn read_ppt_simply(bytes: &[u8]) -> Result<(Deck, i32), String> {
     let cfb = Cfb::new(bytes.to_vec())?;
     if ppt_encrypted(&cfb) {
         return Err(crate::slides::model::PASSWORD_MESSAGE.into());

@@ -90,6 +90,8 @@ pub struct SPara {
     pub rtl: bool,
     /// The height of each line in points; 0: from the font and [`SLine::spacing`].
     pub line_pt: f32,
+    /// The lines are 1.2 times as high as their letters, whatever the font says, as PowerPoint has them.
+    pub even: bool,
     /// Font and colour of the mark or number; None: as the text.
     pub mark_font: Option<String>,
     pub mark_color: Option<i32>,

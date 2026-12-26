@@ -737,6 +737,27 @@ fn word6_paragraphs(w: &mut Vec<u8>, ps: &[(usize, Vec<u8>)]) {
     w[0xC4..0xC8].copy_from_slice(&10i32.to_le_bytes());
 }
 
+/// Files of Word 1 and 2 are one plain stream; their words show.
+#[test]
+fn a_word_2_file_shows_its_words() {
+    use documents_core::legacy::read_doc;
+    let words = b"Date \x13 DATE \x1412 May\x15\r\nA\x07B\x07\x07\r\nCaf\xE9\r\n";
+    let mut b = vec![0u8; 0x180];
+    b[0..2].copy_from_slice(&0xA5DBu16.to_le_bytes());
+    b[2..4].copy_from_slice(&45u16.to_le_bytes());
+    b[6..8].copy_from_slice(&0x409u16.to_le_bytes());
+    b[0x18..0x1C].copy_from_slice(&0x180i32.to_le_bytes());
+    b[0x34..0x38].copy_from_slice(&(words.len() as i32 - 2).to_le_bytes());
+    b.extend_from_slice(words);
+    let d = read_doc(&b).unwrap();
+    assert_eq!(text(&d), "Date 12 May\nA\tB\nCafé");
+    assert!(!d.damaged);
+    let d = read_doc(&b[..0x180 + 12]).unwrap();
+    assert!(d.damaged);
+    b[0x0B] |= 1;
+    assert!(read_doc(&b).unwrap_err().contains("password"));
+}
+
 #[test]
 fn a_word_6_file_has_its_places_lists_and_tables() {
     use documents_core::legacy::read_doc;
