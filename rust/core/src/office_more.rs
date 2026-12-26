@@ -1421,73 +1421,136 @@ fn merge_fill_runs(rs: &[Run], rec: &[(String, String)]) -> Vec<Run> {
     runs::norm(out)
 }
 
-/// A new document with one filled copy of [doc] per record, each starting on a new page. Header, footer and
-/// first-page header/footer are filled only for a single record; footnotes are renumbered across the copies.
-/// Comments, bookmarks and sections do not carry over (as in the Kotlin version, which built a fresh model).
+/// One paragraph of a merged document: its text, the text of its cells with their formats, and the text of its box.
+fn merge_para(s: &Para, rec: &[(String, String)], marks: &dyn Fn(&str) -> String) -> Para {
+    let text = |t: &str| merge_fill(&marks(t), &rec.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), &rec.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>());
+    let mut para = s.clone();
+    para.runs.iter_mut().for_each(|r| r.text = marks(&r.text));
+    para.runs = merge_fill_runs(&para.runs, rec);
+    if let Some(t) = &mut para.table {
+        t.rows.iter_mut().flatten().for_each(|c| *c = text(c));
+        t.rich.iter_mut().flat_map(|c| &mut c.1).for_each(|p| *p = merge_para(p, rec, marks));
+    }
+    if let Some(b) = &mut para.text_box {
+        b.text = text(&b.text);
+    }
+    para
+}
+
+/// A new document with one filled copy of [doc] per record, each starting on a new page. All formats, pictures, headers and
+/// pages of the document stay. The notes get new numbers across the copies. When the document has sections, or a field in a
+/// header or footer, each copy has sections of its own, so that each letter shows its own header. Comments do not carry over.
 pub fn merge_doc(doc: &Doc, records: &[Vec<(String, String)>]) -> Doc {
+    use crate::doc::{SectionHeads, SectionProps};
     let n = doc.footnotes.len();
     let ne = doc.endnotes.len();
-    let mut paras: Vec<Para> = Vec::new();
+    let breaks = doc.paras.iter().filter(|p| p.section_break).count();
+    let heads = [&doc.header, &doc.footer, &doc.first_header, &doc.first_footer, &doc.even_header, &doc.even_footer];
+    let own = records.len() > 1 && (breaks > 0 || heads.iter().any(|h| !merge_fields_of(h).is_empty()) || doc.hf_bodies.iter().any(|b| !merge_fields_of(&b.text).is_empty()));
+    let mut out = doc.clone();
+    out.paras = Vec::new();
+    out.comments = Vec::new();
+    out.footnotes = Vec::new();
+    out.endnotes = Vec::new();
+    out.sections = Vec::new();
+    out.hf_bodies = Vec::new();
+    // A name can be there only one time: those of the first copy stay.
+    out.bookmarks = doc.bookmarks.clone();
     for (i, rec) in records.iter().enumerate() {
-        for (k, s) in doc.paras.iter().enumerate() {
-            let mut para = s.clone();
-            if n == 0 || i == 0 {
-                para.runs = merge_fill_runs(&s.runs, rec);
-            } else {
-                let renumbered: Vec<Run> = s.runs.iter().map(|r| {
-                    let text = notes::split(&r.text, n).into_iter()
-                        .map(|(t, note)| if note == 0 { t } else { notes::sup(note + i * n) })
-                        .collect::<String>();
-                    Run { text, ..r.clone() }
-                }).collect();
-                para.runs = merge_fill_runs(&renumbered, rec);
-            }
-            if ne > 0 && i > 0 {
-                // Each copy's endnote marks point at that copy's endnotes.
-                para.runs = para.runs.iter().map(|r| Run { text: crate::doc::endnotes::shift_marks(&r.text, ne, i * ne), ..r.clone() }).collect();
-            }
-            if let Some(t) = &mut para.table {
-                let keys: Vec<String> = rec.iter().map(|(k, _)| k.clone()).collect();
-                let values: Vec<String> = rec.iter().map(|(_, v)| v.clone()).collect();
-                t.rows = t.rows.iter().map(|row| row.iter().map(|c| merge_fill(c, &keys, &values)).collect()).collect();
-                t.rich.clear();
-            }
-            if k == 0 && i > 0 {
-                para.page_break = true;
-            }
-            paras.push(para);
+        let (keys, values): (Vec<String>, Vec<String>) = rec.iter().cloned().unzip();
+        let fill = |text: &str| merge_fill(text, &keys, &values);
+        // Each copy's marks point at that copy's notes.
+        let marks = |t: &str| -> String {
+            let t = if n == 0 || i == 0 { t.to_string() } else { notes::split(t, n).into_iter().map(|(t, note)| if note == 0 { t } else { notes::sup(note + i * n) }).collect() };
+            if ne > 0 && i > 0 { crate::doc::endnotes::shift_marks(&t, ne, i * ne) } else { t }
+        };
+        let first = out.paras.len();
+        out.paras.extend(doc.paras.iter().map(|s| merge_para(s, rec, &marks)));
+        if i > 0 && !own {
+            out.paras[first].page_break = true;
         }
+        if own && i + 1 < records.len() {
+            let page = Some(std::sync::Arc::new(doc.looks.page.clone()));
+            match out.paras.last_mut().filter(|p| !p.is_block() && !p.section_break) {
+                Some(p) => (p.section_break, p.section_page) = (true, page),
+                None => out.paras.push(Para { section_break: true, section_page: page, ..Para::default() }),
+            }
+        }
+        if i == 0 || own {
+            let base = i * (breaks + 1);
+            if i > 0 {
+                let heads = SectionHeads { first_page: doc.first_page, first: [fill(&doc.first_header), fill(&doc.first_footer)], even: [fill(&doc.even_header), fill(&doc.even_footer)] };
+                out.sections.push(SectionProps { header: fill(&doc.header), footer: fill(&doc.footer), heads: Some(std::sync::Arc::new(heads)) });
+            }
+            out.sections.extend(doc.sections.iter().take(if own { breaks } else { usize::MAX }).map(|s| SectionProps {
+                header: fill(&s.header),
+                footer: fill(&s.footer),
+                heads: s.heads.as_ref().map(|h| std::sync::Arc::new(SectionHeads { first_page: h.first_page, first: h.first.clone().map(|t| fill(&t)), even: h.even.clone().map(|t| fill(&t)) })),
+            }));
+            if own {
+                // A section without words of its own has those of the document.
+                while out.sections.len() < base + breaks {
+                    out.sections.push(SectionProps { header: fill(&doc.header), footer: fill(&doc.footer), heads: None });
+                }
+            }
+            out.hf_bodies.extend(doc.hf_bodies.iter().map(|b| crate::doc::geo::HfBody {
+                section: b.section + base,
+                text: fill(&b.text),
+                paras: b.paras.iter().map(|p| merge_para(p, rec, &|t| t.to_string())).collect(),
+                ..b.clone()
+            }));
+        }
+        if i == 0 {
+            for t in [&mut out.header, &mut out.footer, &mut out.first_header, &mut out.first_footer, &mut out.even_header, &mut out.even_footer] {
+                *t = fill(t);
+            }
+        }
+        out.footnotes.extend(doc.footnotes.iter().map(|f| fill(f)));
+        out.endnotes.extend(doc.endnotes.iter().map(|f| fill(f)));
     }
-    let mut out = Doc::new(paras, doc.looks.clone());
-    let one = if records.len() == 1 { Some(&records[0]) } else { None };
-    let fill_one = |text: &str| -> String {
-        match one {
-            Some(rec) => merge_fill(text, &rec.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), &rec.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
-            None => text.to_string(),
-        }
-    };
-    out.header = fill_one(&doc.header);
-    out.footer = fill_one(&doc.footer);
-    out.first_page = doc.first_page;
-    out.watermark = doc.watermark.clone();
-    out.first_header = fill_one(&doc.first_header);
-    out.first_footer = fill_one(&doc.first_footer);
-    out.even_odd = doc.even_odd;
-    out.even_header = fill_one(&doc.even_header);
-    out.even_footer = fill_one(&doc.even_footer);
-    if !doc.footnotes.is_empty() {
-        for rec in records {
-            let keys: Vec<String> = rec.iter().map(|(k, _)| k.clone()).collect();
-            let values: Vec<String> = rec.iter().map(|(_, v)| v.clone()).collect();
-            out.footnotes.extend(doc.footnotes.iter().map(|f| merge_fill(f, &keys, &values)));
-        }
-    }
-    for rec in records.iter().filter(|_| ne > 0) {
-        let keys: Vec<String> = rec.iter().map(|(k, _)| k.clone()).collect();
-        let values: Vec<String> = rec.iter().map(|(_, v)| v.clone()).collect();
-        out.endnotes.extend(doc.endnotes.iter().map(|f| merge_fill(f, &keys, &values)));
+    if out.paras.is_empty() {
+        out.paras.push(Para::default());
     }
     out
+}
+
+fn merge_fields_of(text: &str) -> Vec<String> {
+    merge_field_names(std::slice::from_ref(&text.to_string()))
+}
+
+/// The names and records of a sheet for a mail merge: its first row names the fields.
+pub fn merge_sheet(w: &crate::file::workbook::Workbook, sheet: usize) -> (Vec<String>, Vec<Vec<String>>) {
+    let Some(s) = w.book.sheets.get(sheet) else { return Default::default() };
+    let cells = s.used_cells();
+    let rows = cells.keys().next_back().map_or(0, |r| r + 1).min(100_000);
+    let cols = cells.values().flatten().max().map_or(0, |c| c + 1).min(1_000);
+    let grid: Vec<Vec<String>> = (0..rows).map(|r| if cells.contains_key(&r) { (0..cols).map(|c| w.shown(sheet, r, c)).collect() } else { Vec::new() }).collect();
+    // Some lists have an empty row or a title over the names.
+    let head = grid.iter().position(|r| r.iter().filter(|c| !c.trim().is_empty()).count() > 1).unwrap_or(0);
+    crate::office_logic::merge_records(&grid[head.min(grid.len())..])
+}
+
+/// File names for one file per record: the name of the letter and what the field says, each name only one time.
+pub fn merge_file_names(base: &str, names: &[String], records: &[Vec<String>], field: Option<&str>) -> Vec<String> {
+    let at = field.and_then(|f| names.iter().position(|n| n == f));
+    let mut seen = std::collections::HashSet::new();
+    let width = records.len().to_string().len();
+    records
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let own: String = at.and_then(|a| r.get(a)).map_or("", String::as_str).chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).take(60).collect();
+            let own = own.split_whitespace().collect::<Vec<_>>().join(" ");
+            let own = own.trim_matches('.').trim();
+            let number = format!("{:0width$}", i + 1);
+            let mut name = if own.is_empty() { format!("{base} {number}") } else { format!("{base} {own}") };
+            if !seen.insert(name.to_lowercase()) {
+                name = format!("{name} {number}");
+                seen.insert(name.to_lowercase());
+            }
+            name
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ PlainText (PlainText.kt)
