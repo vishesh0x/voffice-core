@@ -50,6 +50,7 @@ pub mod pdf_text;
 pub mod plot;
 pub mod refs;
 pub mod save_loss;
+mod save_parts;
 pub mod scan_export;
 pub mod cell_look;
 pub mod charts;

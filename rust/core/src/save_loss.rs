@@ -42,7 +42,7 @@ impl PkgKind {
         })
     }
 
-    fn ooxml(self) -> bool {
+    pub(crate) fn ooxml(self) -> bool {
         matches!(self, PkgKind::Docx | PkgKind::Xlsx | PkgKind::Pptx)
     }
 }
@@ -69,13 +69,13 @@ pub struct SaveReport {
     pub kept: Vec<&'static str>,
 }
 
-type Entries = Vec<(String, Vec<u8>)>;
+pub(crate) type Entries = Vec<(String, Vec<u8>)>;
 
-fn text(b: &[u8]) -> std::borrow::Cow<'_, str> {
+pub(crate) fn text(b: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(b)
 }
 
-fn lower(name: &str) -> String {
+pub(crate) fn lower(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
@@ -185,6 +185,8 @@ pub fn features(kind: PkgKind, e: &Entries) -> BTreeMap<&'static str, u32> {
     }
     match kind {
         PkgKind::Xlsx => {
+            // The list of changes of a shared workbook.
+            put("change_history", count_parts(e, |n| is_xml_in(n, "xl/revisions/", "revisionlog")));
             put(
                 "pivot_tables",
                 count_parts(e, |n| is_xml_in(n, "xl/pivottables/", "pivottable")),
@@ -289,13 +291,18 @@ pub fn features(kind: PkgKind, e: &Entries) -> BTreeMap<&'static str, u32> {
             );
             put(
                 "headers_footers",
-                count_parts(e, |n| {
-                    is_xml_in(n, "word/", "header") || is_xml_in(n, "word/", "footer")
-                }),
+                // An empty one shows nothing.
+                parts_with(
+                    e,
+                    |n| is_xml_in(n, "word/", "header") || is_xml_in(n, "word/", "footer"),
+                    &["<w:t>", "<w:t ", "<w:instrText", "<w:fldSimple", "<w:drawing", "<w:pict", "<w:object", "<w:pgNum"],
+                ),
             );
         }
         PkgKind::Odt | PkgKind::Ods | PkgKind::Odp => {
             let content = |n: &str| n == "content.xml";
+            put("digital_signatures", count_in(e, |n| matches!(n, "meta-inf/documentsignatures.xml" | "meta-inf/macrosignatures.xml"), &["<Signature ", "<Signature>", ":Signature ", ":Signature>"]));
+            put("change_history", count_in(e, content, &["<table:cell-content-change ", "<table:insertion ", "<table:deletion ", "<table:movement "]));
             put(
                 "macros",
                 count_parts(e, |n| {
@@ -396,7 +403,8 @@ pub fn losses(kind: PkgKind, original: &Entries, saved: &Entries) -> Vec<Loss> {
 /// into the file counts, not how one format stores what the other stores in its own way.
 pub fn losses_in_format(from: &str, original: &[u8], to: &str, saved: &[u8]) -> Vec<Loss> {
     // The name of a kind in the one format, and in the other.
-    const COUNTED: [(&str, &str); 14] = [
+    const COUNTED: [(&str, &str); 15] = [
+        ("change_history", "change_history"),
         ("macros", "macros"),
         ("embedded_objects", "embedded_objects"),
         ("smartart", "smartart"),
@@ -426,17 +434,17 @@ pub fn losses_in_format(from: &str, original: &[u8], to: &str, saved: &[u8]) -> 
 
 // ---------------------------------------------------------------------------------------------------------- keep
 
-fn get<'a>(e: &'a Entries, name: &str) -> Option<&'a Vec<u8>> {
+pub(crate) fn get<'a>(e: &'a Entries, name: &str) -> Option<&'a Vec<u8>> {
     e.iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, b)| b)
 }
 
-fn has(e: &Entries, name: &str) -> bool {
+pub(crate) fn has(e: &Entries, name: &str) -> bool {
     get(e, name).is_some()
 }
 
-fn set(e: &mut Entries, name: &str, bytes: Vec<u8>) {
+pub(crate) fn set(e: &mut Entries, name: &str, bytes: Vec<u8>) {
     match e.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
         Some(slot) => slot.1 = bytes,
         None => e.push((name.to_string(), bytes)),
@@ -444,7 +452,7 @@ fn set(e: &mut Entries, name: &str, bytes: Vec<u8>) {
 }
 
 /// Inserts `add` before the closing tag `close` of a part (or at the end when there is none).
-fn insert_before_close(part: &str, close: &str, add: &str) -> String {
+pub(crate) fn insert_before_close(part: &str, close: &str, add: &str) -> String {
     match part.rfind(close) {
         Some(i) => format!("{}{}{}", &part[..i], add, &part[i..]),
         None => format!("{part}{add}"),
@@ -452,7 +460,7 @@ fn insert_before_close(part: &str, close: &str, add: &str) -> String {
 }
 
 /// Adds a content-type override, unless the part already has one.
-fn add_override(e: &mut Entries, part: &str, content_type: &str) {
+pub(crate) fn add_override(e: &mut Entries, part: &str, content_type: &str) {
     let Some(ct) = get(e, "[Content_Types].xml").map(|b| text(b).into_owned()) else {
         return;
     };
@@ -487,7 +495,7 @@ fn add_default(e: &mut Entries, ext: &str, content_type: &str) {
 }
 
 /// Adds a relationship to a .rels part (made when missing), with a fresh id. Gives back the id used.
-fn add_rel(e: &mut Entries, rels: &str, rel_type: &str, target: &str) -> String {
+pub(crate) fn add_rel(e: &mut Entries, rels: &str, rel_type: &str, target: &str) -> String {
     let cur = get(e, rels)
         .map(|b| text(b).into_owned())
         .unwrap_or_else(|| "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".into());
@@ -513,13 +521,13 @@ fn add_rel(e: &mut Entries, rels: &str, rel_type: &str, target: &str) -> String 
 }
 
 /// One relationship of a .rels part.
-struct Rel {
-    id: String,
-    kind: String,
-    target: String,
+pub(crate) struct Rel {
+    pub id: String,
+    pub kind: String,
+    pub target: String,
 }
 
-fn rel_entries(b: &[u8]) -> Vec<Rel> {
+pub(crate) fn rel_entries(b: &[u8]) -> Vec<Rel> {
     let Some(root) = xml::parse_lenient(b).ok() else {
         return Vec::new();
     };
@@ -536,7 +544,7 @@ fn rel_entries(b: &[u8]) -> Vec<Rel> {
 }
 
 /// The .rels part of a part ("xl/tables/table1.xml" -> "xl/tables/_rels/table1.xml.rels").
-fn rels_of(part: &str) -> String {
+pub(crate) fn rels_of(part: &str) -> String {
     match part.rsplit_once('/') {
         Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
         None => format!("_rels/{part}.rels"),
@@ -545,7 +553,7 @@ fn rels_of(part: &str) -> String {
 
 /// A relationship target as a package path, resolved against the folder of the part that holds the relationship.
 /// Nothing for a target outside the package (a file path, a URL).
-fn resolve(dir: &str, target: &str) -> Option<String> {
+pub(crate) fn resolve(dir: &str, target: &str) -> Option<String> {
     let t = target.replace('\\', "/");
     if t.contains("://") || t.starts_with("file:") {
         return None;
@@ -568,7 +576,7 @@ fn resolve(dir: &str, target: &str) -> Option<String> {
 }
 
 /// The content type the original package gives a part, from its [Content_Types].xml.
-fn original_content_type(original: &Entries, part: &str) -> Option<String> {
+pub(crate) fn original_content_type(original: &Entries, part: &str) -> Option<String> {
     let root = xml::parse_lenient(get(original, "[Content_Types].xml")?).ok()?;
     let want = format!("/{part}");
     root.all_local("Override")
@@ -590,7 +598,7 @@ fn default_content_type(e: &Entries, ext: &str) -> Option<String> {
 
 /// Copies one part (and its own relationships) from the original into the saved package, when the saved package
 /// does not have it. The content type comes from the original, or from `fallback` when the original has none.
-fn copy_part(original: &Entries, saved: &mut Entries, part: &str, fallback: &str) -> bool {
+pub(crate) fn copy_part(original: &Entries, saved: &mut Entries, part: &str, fallback: &str) -> bool {
     if has(saved, part) {
         return true;
     }
@@ -632,10 +640,10 @@ fn sheet_names(e: &Entries) -> Vec<String> {
         .unwrap_or_default()
 }
 
-const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(crate) const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// The main part of an OOXML package and its relationships part ("word/document.xml", "word/_rels/document.xml.rels").
-fn main_part(kind: PkgKind) -> (&'static str, &'static str) {
+pub(crate) fn main_part(kind: PkgKind) -> (&'static str, &'static str) {
     match kind {
         PkgKind::Xlsx => ("xl/workbook.xml", "xl/_rels/workbook.xml.rels"),
         PkgKind::Pptx => ("ppt/presentation.xml", "ppt/_rels/presentation.xml.rels"),
@@ -698,17 +706,24 @@ fn keep_ooxml_package_parts(
     }
     // The theme: charts that go back as they were take their colours from it.
     let dir = main.split('/').next().unwrap_or("");
-    let theme = format!("{dir}/theme/theme1.xml");
+    let theme = get(original, main_rels)
+        .and_then(|b| rel_entries(b).into_iter().find(|r| r.kind.ends_with("/theme")))
+        .and_then(|r| resolve(dir, &r.target))
+        .unwrap_or_else(|| format!("{dir}/theme/theme1.xml"));
     if kind == PkgKind::Xlsx && !saved.iter().any(|(n, _)| lower(n).contains("/theme/")) {
         if let Some(b) = get(original, &theme) {
-            saved.push((theme.clone(), b.clone()));
-            add_override(saved, &theme, "application/vnd.openxmlformats-officedocument.theme+xml");
+            saved.push(("xl/theme/theme1.xml".into(), b.clone()));
+            add_override(saved, "xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
             add_rel(saved, main_rels, &format!("{REL_NS}/theme"), "theme/theme1.xml");
             kept.push("theme");
         }
     }
     // Title, author, subject, keywords and the date of the first save. Only the date of the last change is new.
-    if let Some(b) = get(original, "docProps/core.xml").filter(|_| !has(saved, "docProps/core.xml"))
+    let core = get(original, "_rels/.rels")
+        .and_then(|b| rel_entries(b).into_iter().find(|r| r.kind.ends_with("/core-properties")))
+        .and_then(|r| resolve("", &r.target))
+        .unwrap_or_else(|| "docProps/core.xml".into());
+    if let Some(b) = get(original, &core).filter(|_| !has(saved, "docProps/core.xml"))
     {
         let core = core_with_date(b, &crate::doc::docx::now_iso());
         saved.push(("docProps/core.xml".into(), core));
@@ -1122,7 +1137,7 @@ fn keep_odf_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'stat
 }
 
 /// Copies a part and every part that it needs (its relationships inside the package), each with a content type of its own.
-fn copy_tree(original: &Entries, saved: &mut Entries, part: &str, fallback: &str) -> bool {
+pub(crate) fn copy_tree(original: &Entries, saved: &mut Entries, part: &str, fallback: &str) -> bool {
     let mut next = vec![part.to_string()];
     let mut any = false;
     while let Some(p) = next.pop() {
@@ -1249,6 +1264,9 @@ pub fn keep(kind: PkgKind, name: &str, original: &Entries, saved: &mut Entries) 
     match kind {
         PkgKind::Docx | PkgKind::Xlsx => {
             keep_ooxml_package_parts(kind, original, saved, &mut kept);
+            if crate::save_parts::keep(kind, original, saved) {
+                kept.push("parts");
+            }
             if kind == PkgKind::Xlsx {
                 keep_xlsx_print_setup(original, saved, &mut kept);
                 keep_xlsx_parts(original, saved, &mut kept);
@@ -1262,7 +1280,12 @@ pub fn keep(kind: PkgKind, name: &str, original: &Entries, saved: &mut Entries) 
                 keep_ribbon(original, saved);
             }
         }
-        PkgKind::Odt | PkgKind::Ods => keep_odf_parts(original, saved, &mut kept),
+        PkgKind::Odt | PkgKind::Ods => {
+            keep_odf_parts(original, saved, &mut kept);
+            if crate::save_parts::keep_odf(original, saved) {
+                kept.push("parts");
+            }
+        }
         // The slide editors change the original package in place, so they keep everything already.
         PkgKind::Pptx | PkgKind::Odp => {}
     }
@@ -1283,7 +1306,7 @@ pub fn report(name: &str, original: &[u8], saved: Vec<u8>) -> SaveReport {
     if out.is_empty() {
         return nothing(saved);
     }
-    let orig = zip_read(original).unwrap_or_default();
+    let orig = crate::save_parts::usual_names(kind, zip_read(original).unwrap_or_default());
     let kept = if orig.is_empty() { Vec::new() } else { keep(kind, name, &orig, &mut out) };
     let changed = fit_name(kind, name, &mut out);
     let losses = if orig.is_empty() { Vec::new() } else { losses(kind, &orig, &out) };

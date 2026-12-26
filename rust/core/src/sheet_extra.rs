@@ -13,11 +13,13 @@ pub struct Extra {
     pub link: Option<Arc<Link>>,
     pub rich: Option<Arc<Rich>>,
     pub note: Option<Arc<NoteText>>,
+    /// The number of the richer value (a picture in the cell, a kind of data) in the lists of the file, and the plain value that it had.
+    pub(crate) mark: Option<(u32, String)>,
 }
 
 impl Extra {
     pub fn is_empty(&self) -> bool {
-        self.link.is_none() && self.rich.is_none() && self.note.is_none()
+        self.link.is_none() && self.rich.is_none() && self.note.is_none() && self.mark.is_none()
     }
 }
 

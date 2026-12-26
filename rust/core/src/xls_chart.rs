@@ -273,7 +273,7 @@ impl Chart {
     pub fn put(&self, s: &mut Sheet, place: Place, looks: &Looks) {
         let Some(xml) = self.xml(looks) else { return };
         let Ok(doc) = crate::xml::parse(xml.as_bytes()) else { return };
-        match crate::charts::read(xml.as_bytes(), &doc, &s.name, &[], place) {
+        match crate::charts::read(xml.as_bytes(), &doc, &s.name, &[], place, &|_| None) {
             Some(Ok(c)) => s.charts.push(c),
             Some(Err(k)) => s.kept_charts.push(k),
             None => {}
@@ -616,6 +616,7 @@ fn words(w: &Words, looks: &Looks, turned: bool) -> String {
 
 /// The place of the chart of a sheet that is only a chart: its page, which lies on its side when the file does not say more.
 pub(crate) fn whole_page(s: &mut Sheet, lies: bool) -> Place {
+    s.only_chart = true;
     let mut p = crate::sheet_print::PageSetup::of(s);
     if !lies {
         p.size = (p.size.0.max(p.size.1), p.size.0.min(p.size.1));

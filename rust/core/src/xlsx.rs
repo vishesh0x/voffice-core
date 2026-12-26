@@ -287,6 +287,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     } else {
                         sh.put_fmt(r, col, Default::default());
                     }
+                    if let Some(mark) = c.attr("vm").and_then(|m| m.parse().ok()) {
+                        sh.extras.entry((r, col)).or_default().mark = Some((mark, v.to_string()));
+                    }
                     let array = fnode.filter(|n| n.attr("t") == Some("array")).map(|n| {
                         let (a, b) = n.attr("ref").map_or(("", ""), |a| a.split_once(':').unwrap_or((a, a)));
                         match (parse_ref(a), parse_ref(b)) {
@@ -465,7 +468,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                 .unwrap_or_default();
             crate::sheet_extra::read_links(&doc, &|id| links.get(id).cloned(), &mut sh);
             read_sparklines(&doc, &theme, &mut sh);
-            read_charts(&mut pkg, &target, &theme, &mut sh);
+            read_charts(&mut pkg, &target, &theme, &mut held, &mut sh);
             if doc.name.ends_with("chartsheet") {
                 // The chart is the whole page.
                 sh.hide_gridlines = true;
@@ -863,7 +866,7 @@ fn rels_of(pkg: &mut Pkg, part: &str) -> HashMap<String, String> {
 
 /// Reads the charts of a sheet's drawing, with their places. A chart that has no [`ChartSpec`] is kept as it is.
 /// Element names are matched without their namespace prefix, because some writers (for example openpyxl) use a default namespace.
-fn read_charts(pkg: &mut Pkg, sheet_path: &str, theme: &[u32], sh: &mut Sheet) {
+fn read_charts(pkg: &mut Pkg, sheet_path: &str, theme: &[u32], held: &mut Option<HashMap<String, Vec<u8>>>, sh: &mut Sheet) {
     let Some(sheet_xml) = pkg.xml(sheet_path) else { return };
     let Some(draw_id) = sheet_xml.all_local("drawing").first().and_then(|d| d.attr_local("id")).map(str::to_string) else { return };
     let Some(draw_path) = rels_of(pkg, sheet_path).get(&draw_id).cloned() else { return };
@@ -874,7 +877,12 @@ fn read_charts(pkg: &mut Pkg, sheet_path: &str, theme: &[u32], sh: &mut Sheet) {
             let Some(path) = ch.attr_local("id").and_then(|id| drels.get(id)) else { continue };
             let Some(place) = anchor_place(anchor, None, sh) else { continue };
             let (Some(xml), Some(bytes)) = (pkg.xml(path), pkg.get(path)) else { continue };
-            match crate::charts::read(&bytes, &xml, &sh.name, theme, place) {
+            // Pictures, text boxes and the like that the chart has are parts of their own.
+            let source = bytes.windows(3).any(|w| w == b" r:").then(|| {
+                let z = held.get_or_insert_with(|| pkg.all(crate::sheet_objects::needs_part));
+                crate::doc::docx::objects::Source::of(z, path, &xml)
+            });
+            match crate::charts::read(&bytes, &xml, &sh.name, theme, place, &|id| source.as_ref()?.link(id)) {
                 Some(Ok(c)) => sh.charts.push(c),
                 Some(Err(k)) => sh.kept_charts.push(k),
                 None => {}
@@ -1084,6 +1092,27 @@ fn has_drawing(s: &Sheet) -> bool {
     s.chart_count() > 0 || !s.pictures.is_empty() || crate::sheet_objects::drawn(s)
 }
 
+/// Whether the sheet is still only a chart, as it was in the file.
+fn chart_page(s: &Sheet) -> bool {
+    s.only_chart && s.chart_count() == 1 && s.pictures.is_empty() && s.objects.is_empty() && s.comments.is_empty() && s.rows() == 0
+}
+
+/// The part of a sheet that is only a chart.
+fn chart_sheet(s: &Sheet, active: bool) -> String {
+    let color = if s.tab_color == 0 { String::new() } else { format!("<sheetPr><tabColor rgb=\"{:08X}\"/></sheetPr>", s.tab_color | 0xFF00_0000) };
+    // The print setup of a sheet of cells has elements that a chart sheet does not know.
+    let doc = xml::parse_lenient(format!("<x xmlns:r=\"{NS_R}\">{}</x>", s.print.xml).as_bytes()).unwrap_or_default();
+    let mut print = String::new();
+    for name in ["pageMargins", "pageSetup", "headerFooter"] {
+        if let Some(n) = doc.child(name) {
+            let mut n = n.clone();
+            n.attrs.retain(|a| !matches!(a.0.as_str(), "scale" | "fitToWidth" | "fitToHeight" | "pageOrder" | "cellComments" | "errors") && !a.0.contains(':'));
+            n.to_xml(&mut print);
+        }
+    }
+    format!("{HDR}<chartsheet xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_R}\">{color}<sheetViews><sheetView{} workbookViewId=\"0\" zoomToFit=\"1\"/></sheetViews>{print}<drawing r:id=\"rId1\"/></chartsheet>", if active { " tabSelected=\"1\"" } else { "" })
+}
+
 fn drawing_xml(s0: &Sheet, places: &[Option<Place>], first_row: u32, col: u32, own: &[Option<String>], objects: &str) -> String {
     let pics = &s0.pictures;
     let mut s = format!("{HDR}<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"{NS_R}\">");
@@ -1263,7 +1292,12 @@ fn worksheet_xml(
             let reference = ref_name(r, c);
             let xi = looks.get(&look_key(s, r, c));
             // A cell with the usual format in a row or column that has another one says so: some programs give it that one.
-            let sa = if xi > 0 || s.bands.covers(r, c) { format!(" s=\"{xi}\"") } else { String::new() };
+            let mut sa = if xi > 0 || s.bands.covers(r, c) { format!(" s=\"{xi}\"") } else { String::new() };
+            if let Some((mark, v)) = s.extras.get(&(r, c)).and_then(|e| e.mark.as_ref()) {
+                if *v == t || t.starts_with('=') {
+                    sa += &format!(" vm=\"{mark}\"");
+                }
+            }
             if let Some(x) = s.rich_xml(r, c) {
                 sb += &format!("<c r=\"{reference}\"{sa} t=\"inlineStr\"><is>{x}</is></c>");
             } else if let (true, Some(v)) = (t.is_empty(), covered.get(&(r, c))) {
@@ -1479,7 +1513,8 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     let mut types = format!("{HDR}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>");
     types += &ct("/xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
     for i in 1..=n {
-        types += &ct(&format!("/xl/worksheets/sheet{i}.xml"), "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
+        let kind = if wb.sheets.get(i - 1).is_some_and(chart_page) { "chartsheet" } else { "worksheet" };
+        types += &ct(&format!("/xl/worksheets/sheet{i}.xml"), &format!("application/vnd.openxmlformats-officedocument.spreadsheetml.{kind}+xml"));
     }
     // Does a formula spill by itself in some sheet?
     let spills = wb.sheets.iter().any(|s| s.formula_cells().iter().any(|&(r, c)| matches!(s.stored(r, c, &s.raw(r, c), Some(&wb.sheets)), crate::sheet::Stored::Spill(_))));
@@ -1562,7 +1597,8 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
     put("xl/workbook.xml", &(book + "</sheets>" + &linked_list + &names + &settings.calc(&wb.sheets.first().map(|s| s.rules.clone()).unwrap_or_default()) + &parts.caches + "</workbook>"))?;
     let mut brels = format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">");
     for i in 1..=n {
-        brels += &format!("<Relationship Id=\"rId{i}\" Type=\"{NS_R}/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>");
+        let kind = if wb.sheets.get(i - 1).is_some_and(chart_page) { "chartsheet" } else { "worksheet" };
+        brels += &format!("<Relationship Id=\"rId{i}\" Type=\"{NS_R}/{kind}\" Target=\"worksheets/sheet{i}.xml\"/>");
     }
     for i in 1..=linked.len() {
         brels += &format!("<Relationship Id=\"rIdL{i}\" Type=\"{NS_R}/externalLink\" Target=\"externalLinks/externalLink{i}.xml\"/>");
@@ -1582,10 +1618,12 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         let (controls, rels_controls) = crate::sheet_objects::controls(s, &mut objects);
         let drawing_id = if has_drawing { Some("rId1") } else { None };
         let legacy_id = if s.comments.is_empty() && !old_shapes { None } else { Some("rId3") };
-        put(
-            &format!("xl/worksheets/sheet{}.xml", si + 1),
-            &worksheet_xml(s, &wb.sheets, &looks, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id, &(around + &controls), &parts.sheets[si].1, si == active),
-        )?;
+        let page = if chart_page(s) {
+            chart_sheet(s, si == active)
+        } else {
+            worksheet_xml(s, &wb.sheets, &looks, max_c, &cond_dxfs[si], &color_dxfs[si], drawing_id, legacy_id, &(around + &controls), &parts.sheets[si].1, si == active)
+        };
+        put(&format!("xl/worksheets/sheet{}.xml", si + 1), &page)?;
         let links = crate::sheet_extra::links_xml(s).1;
         let links = links + &rels_around + &rels_controls;
         if has_drawing || legacy_id.is_some() || !parts.sheets[si].0.is_empty() || !links.is_empty() {
@@ -1628,15 +1666,23 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
             }
             put(&format!("xl/drawings/_rels/drawing{}.xml.rels", si + 1), &(drels + &more + "</Relationships>"))?;
             let same_name = sheet_title(&s.name) == s.name;
+            let mut chart_texts = Vec::new();
             for (k, spec) in s.charts.iter().enumerate() {
-                let xml = match spec.own_part().filter(|_| same_name) {
-                    Some(p) => crate::charts::fresh(&p.xml, &wb.sheets, si),
-                    None => chart_part(&sheet_title(&s.name), spec, Some((&wb.sheets, si))),
+                let (xml, links) = match spec.own_part().filter(|_| same_name) {
+                    Some(p) => (crate::charts::fresh(&p.xml, &wb.sheets, si), p.links.clone()),
+                    None => (chart_part(&sheet_title(&s.name), spec, Some((&wb.sheets, si))), Default::default()),
                 };
-                put(&format!("xl/charts/chart{}.xml", chart_no[&(si, k)]), &xml)?;
+                chart_texts.push((chart_no[&(si, k)], xml, links));
             }
             for (k, c) in s.kept_charts.iter().enumerate() {
-                put(&format!("xl/charts/chart{}.xml", chart_no[&(si, s.charts.len() + k)]), &crate::charts::fresh(&c.xml, &wb.sheets, si))?;
+                chart_texts.push((chart_no[&(si, s.charts.len() + k)], crate::charts::fresh(&c.xml, &wb.sheets, si), c.links.clone()));
+            }
+            for (k, xml, links) in chart_texts {
+                let (xml, rels) = if links.is_empty() { (xml, String::new()) } else { objects.linked(&xml, &links) };
+                put(&format!("xl/charts/chart{k}.xml"), &xml)?;
+                if !rels.is_empty() {
+                    put(&format!("xl/charts/_rels/chart{k}.xml.rels"), &format!("{HDR}<Relationships xmlns=\"{NS_PKG_REL}\">{rels}</Relationships>"))?;
+                }
             }
         }
     }

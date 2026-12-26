@@ -2,6 +2,7 @@
 //! labels and axes; only its cell references and its stored values follow the sheet. A chart that Voffice cannot build itself
 //! (a scatter chart, or one with cells of other sheets) is kept in the same way.
 
+use crate::doc::object::Link;
 use crate::plot::{Kind, Plot};
 use crate::refs::{parse_ref, ref_name};
 use crate::sheet::{ChartData, ChartSpec, Place, Sheet};
@@ -13,6 +14,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartPart {
     pub xml: String,
+    /// What the part links to: `{rel:2}` in its text stands for the third of these.
+    pub(crate) links: Arc<Vec<Link>>,
     /// The cells and the title that the part is for: with other ones, a new part is made.
     key: (u8, u8, [u32; 4], bool, String),
     /// How the part looks.
@@ -30,6 +33,7 @@ pub struct KeptChart {
     pub stack: u8,
     pub colors: Vec<u32>,
     pub xml: Arc<String>,
+    pub(crate) links: Arc<Vec<Link>>,
     pub plot: Option<Arc<Plot>>,
 }
 
@@ -55,6 +59,28 @@ fn plain(t: &str) -> String {
 
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
+}
+
+/// The text of a part with its links as numbers. `link` gives what a relationship of the part leads to. Without all of them, only
+/// a part that can stand alone counts.
+fn linked(xml: &[u8], link: &dyn Fn(&str) -> Option<Link>) -> Option<(String, Vec<Link>)> {
+    let t = std::str::from_utf8(xml.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(xml)).ok().filter(|t| t.len() <= 4_000_000)?;
+    let (mut out, mut links, mut rest) = (String::with_capacity(t.len()), Vec::new(), t);
+    while let Some(i) = rest.find(" r:") {
+        let (head, tail) = rest.split_at(i + 3);
+        out += head;
+        rest = tail;
+        let Some((k, v)) = tail.split_once("=\"") else { continue };
+        if !matches!(k, "id" | "embed" | "link" | "pict") {
+            continue;
+        }
+        let (id, after) = v.split_once('"')?;
+        let Some(l) = link(id) else { return alone(xml).map(|t| (t, Vec::new())) };
+        out += &format!("{k}=\"{{rel:{}}}\"", links.len());
+        links.push(l);
+        rest = after;
+    }
+    Some((out + rest, links))
 }
 
 /// The text of a part that can stand alone: without links to other parts of the first file.
@@ -270,7 +296,7 @@ fn color(f: &Node, theme: &[u32]) -> Option<u32> {
 }
 
 /// What a chart part says: a chart that Voffice can build again, or one to keep.
-pub(crate) fn read(bytes: &[u8], doc: &Node, sheet: &str, theme: &[u32], place: Place) -> Option<Result<ChartSpec, KeptChart>> {
+pub(crate) fn read(bytes: &[u8], doc: &Node, sheet: &str, theme: &[u32], place: Place, link: &dyn Fn(&str) -> Option<Link>) -> Option<Result<ChartSpec, KeptChart>> {
     if !doc.name.ends_with("chartSpace") {
         return None;
     }
@@ -314,7 +340,7 @@ pub(crate) fn read(bytes: &[u8], doc: &Node, sheet: &str, theme: &[u32], place: 
     if colors.iter().all(|c| *c == 0) {
         colors.clear();
     }
-    let part = alone(bytes);
+    let part = linked(bytes, link);
     let plot = crate::plot::read(doc, &|n| color(n, theme), theme.iter().skip(4).take(6).copied().collect()).map(Arc::new);
     let f_of = |s: &Node, tag: &str| s.all_local(tag).first().and_then(|n| n.all_local("f").first().map(|f| f.text.clone())).and_then(|f| area(&f));
     let own = |a: &Area| a.0.as_ref().is_none_or(|n| sheet.is_empty() || same(n, sheet));
@@ -344,10 +370,13 @@ pub(crate) fn read(bytes: &[u8], doc: &Node, sheet: &str, theme: &[u32], place: 
     });
     match spec {
         Some(mut s) => {
-            s.part = part.map(|xml| Arc::new(ChartPart { xml, key: s.key(), plot }));
+            s.part = part.map(|(xml, links)| Arc::new(ChartPart { xml, links: Arc::new(links), key: s.key(), plot }));
             Some(Ok(s))
         }
-        None => Some(Err(KeptChart { place, kind, title, stack, colors, xml: Arc::new(part?), plot })),
+        None => {
+            let (xml, links) = part?;
+            Some(Err(KeptChart { place, kind, title, stack, colors, xml: Arc::new(xml), links: Arc::new(links), plot }))
+        }
     }
 }
 
@@ -391,16 +420,17 @@ impl ChartSpec {
             p.title = (!title.is_empty()).then(|| crate::plot::Words { text: title.into(), ..p.title.take().unwrap_or_default() });
             Arc::new(p)
         });
+        let links = self.own_part().map(|p| p.links.clone()).unwrap_or_default();
         self.title = title.to_string();
         if let Some(xml) = part {
-            self.part = Some(Arc::new(ChartPart { xml, key: self.key(), plot }));
+            self.part = Some(Arc::new(ChartPart { xml, links, key: self.key(), plot }));
         }
     }
 
     /// The cells moved: `f` moves the references of the part too. `was`: the chart before the move.
     pub(crate) fn follow(&mut self, was: &ChartSpec, mut f: impl FnMut(&str) -> String) {
         if let Some(p) = was.own_part() {
-            self.part = Some(Arc::new(ChartPart { xml: moved(&p.xml, &mut f), key: self.key(), plot: moved_plot(&p.plot, &mut f) }));
+            self.part = Some(Arc::new(ChartPart { xml: moved(&p.xml, &mut f), links: p.links.clone(), key: self.key(), plot: moved_plot(&p.plot, &mut f) }));
         }
     }
 

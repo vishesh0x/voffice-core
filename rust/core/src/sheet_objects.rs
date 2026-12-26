@@ -520,9 +520,16 @@ pub(crate) struct Out {
 }
 
 impl Out {
+    /// A part with links to others, and its relationships.
+    pub(crate) fn linked(&mut self, xml: &str, links: &[Link]) -> (String, String) {
+        let mut rels = String::new();
+        let x = self.piece(&Piece { xml: xml.to_string(), links: links.to_vec() }, "rId", &mut rels);
+        (x, rels)
+    }
+
     /// Fills the names of the relationships into a piece, and adds them to `rels`.
     fn piece(&mut self, p: &Piece, prefix: &str, rels: &mut String) -> String {
-        let from = rels.matches("<Relationship ").count();
+        let from = rels.matches("<Relationship ").count() + usize::from(prefix == "rId");
         let names: Vec<String> = (0..p.links.len()).map(|i| format!("{prefix}{}", from + i)).collect();
         let fill = |t: &str| names.iter().enumerate().fold(t.to_string(), |t, (i, n)| t.replace(&format!("{{rel:{i}}}"), n));
         for (l, name) in p.links.iter().zip(&names) {

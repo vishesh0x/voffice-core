@@ -318,6 +318,8 @@ pub struct Sheet {
     pub protected: bool,
     /// Gridlines switched off for this sheet.
     pub hide_gridlines: bool,
+    /// The file has the sheet as a chart without cells.
+    pub only_chart: bool,
     /// Cells with the number 0 show nothing.
     pub hide_zeros: bool,
     /// Column A is at the right side.
