@@ -317,7 +317,7 @@ fn font_of(t: &Node, maps: &StyleMaps) -> Option<String> {
 }
 
 fn half_size(t: &Node) -> Option<u16> {
-    let v: f32 = t.attr("fo:font-size")?.strip_suffix("pt")?.parse().ok()?;
+    let v: f32 = Some(t.attr("fo:font-size")?.trim()).map(|v| v.strip_suffix("pt").unwrap_or(v))?.parse().ok()?;
     Some((v * 2.0).round().clamp(2.0, 818.0) as u16)
 }
 

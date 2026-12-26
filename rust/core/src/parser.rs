@@ -1365,7 +1365,11 @@ impl<'a> Parser<'a> {
                         Val::Err(c)
                     }
                 };
-                let end = self.i;
+                // Spaces after a reference do not belong to it.
+                let mut end = self.i;
+                while end > start && self.s[end - 1].is_whitespace() {
+                    end -= 1;
+                }
                 self.ws();
                 let area = match &self.last_ref {
                     Some((a, s, e)) if (*s == start && *e == end) || (*s == usize::MAX && self.arg_is_word(start, end)) => Some(a.clone()),

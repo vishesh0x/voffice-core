@@ -245,6 +245,8 @@ fn cell_info() {
         ("=CELL(\"address\",C3:E9)", "$C$3"),
         ("=CELL(\"Address\",AA100)", "$AA$100"),
         ("=CELL(\"col\",C3)", "3"),
+        ("=CELL(\"width\",A:A )", "8"),
+        ("=CELL(\"width\",Z:Z)", "8"),
         ("=CELL(\"row\",C3:D9)", "3"),
         ("=CELL(\"row\")", "21"),
         ("=CELL(\"col\")", "21"),
