@@ -335,3 +335,22 @@ fn sections_have_their_own_page() {
     e.end_section();
     assert_eq!((e.doc.paras.len(), e.doc.section_pages().len(), e.head.at.para), (4, 2, 3));
 }
+
+#[test]
+fn a_paragraph_stands_on_the_side_that_was_asked_for() {
+    let mut e = doc(&["One", "Two"]);
+    e.select(at(0, 0), at(1, 1));
+    e.set_side(2);
+    assert_eq!((e.side(), e.doc.paras[0].align), (2, 2));
+    // From the right, text at the right side is at the start of its lines.
+    e.set_right_to_left(true);
+    assert_eq!((e.is_right_to_left(), e.side()), (true, 0));
+    e.set_side(2);
+    assert_eq!((e.side(), e.doc.paras[0].align, e.doc.paras[1].align), (2, 0, 0));
+    e.set_side(1);
+    assert_eq!((e.side(), e.doc.paras[1].align), (1, 1));
+    e.set_right_to_left(false);
+    assert_eq!((e.is_right_to_left(), e.side()), (false, 1));
+    while e.undo() {}
+    assert_eq!((e.is_right_to_left(), e.side()), (false, 0));
+}

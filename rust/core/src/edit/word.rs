@@ -4,7 +4,7 @@
 //! (notes, comments, headers, page setup), so that one list of steps can undo all of them.
 
 use super::text;
-use crate::doc::{endnotes, notes, object, runs, Bookmark, Comment, Doc, Image, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
+use crate::doc::{endnotes, geo, notes, object, runs, Bookmark, Comment, Doc, Image, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
 use std::time::{Duration, Instant};
 use super::place::{cell_paras, Addr, Pos};
 
@@ -1190,6 +1190,35 @@ impl WordEdit {
         let pending = self.pending.clone();
         self.put(&a.at, lo, hi, new, sel, kind);
         self.pending = pending;
+    }
+
+    /// Whether the lines of the paragraph at the cursor start at the right.
+    pub fn is_right_to_left(&self) -> bool {
+        let p = self.para(&self.range().0.at).unwrap_or_default();
+        geo::from_right(&p, &self.doc.looks.of(&p), self.doc.looks.told_sides)
+    }
+
+    /// The side on which the paragraph at the cursor stands: 0 left, 1 centre, 2 right, 3 both. The model counts from the side
+    /// where the lines start.
+    pub fn side(&self) -> i32 {
+        let a = self.para(&self.range().0.at).unwrap_or_default().align.clamp(0, 3);
+        if a % 2 == 0 && self.is_right_to_left() { 2 - a } else { a }
+    }
+
+    /// Puts the paragraphs of the selection on a side, as [`Self::side`] counts them.
+    pub fn set_side(&mut self, side: i32) {
+        let looks = self.doc.looks.clone();
+        self.format_paras(Kind::Other, |p| p.align = if side % 2 == 0 && geo::from_right(p, &looks.of(p), looks.told_sides) { 2 - side } else { side });
+    }
+
+    /// The lines of the paragraphs of the selection start at the right, or at the left. Text at the start of its lines goes to
+    /// the other side with them.
+    pub fn set_right_to_left(&mut self, on: bool) {
+        self.format_paras(Kind::Other, |p| {
+            let mut g = p.geo.as_deref().cloned().unwrap_or_default();
+            g.rtl = Some(on);
+            p.geo = g.packed();
+        });
     }
 
     pub fn set_style(&mut self, s: PStyle, id: Option<&str>) {
