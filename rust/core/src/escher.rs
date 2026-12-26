@@ -51,7 +51,16 @@ impl Props {
                 break;
             }
             let (Some(id), Some(v)) = (u16_at(b, o), i32_at(b, o + 2)) else { break };
-            self.all.insert(id & 0x3FFF, v);
+            let new = id & 0x3FFF;
+            // A set of yes and no: only those that it says change.
+            let v = match self.all.get(&new) {
+                Some(old) if new & 0x3F == 0x3F => {
+                    let said = v >> 16 & 0xFFFF;
+                    v & said | old & !said & 0xFFFF | (v | old) & !0xFFFF
+                }
+                _ => v,
+            };
+            self.all.insert(new, v);
             if id & 0x8000 != 0 {
                 let len = usize::try_from(v).unwrap_or(0);
                 let end = at.saturating_add(len).min(r.end);
@@ -284,6 +293,25 @@ pub(crate) fn pictures(b: &[u8]) -> Vec<Option<(Vec<u8>, String)>> {
         out.push(blip.and_then(|k| blip_of(b, &k)));
     }
     out
+}
+
+/// The picture that record `r` is or has in it.
+pub(crate) fn blip_in(b: &[u8], r: &Rec) -> Option<(Vec<u8>, String)> {
+    match r.kind {
+        0xF007 => {
+            let name = usize::from(b.get(r.body + 33).copied().unwrap_or(0));
+            records(b, r.body + 36 + name, r.end).first().and_then(|k| blip_of(b, k))
+        }
+        0xF018..=0xF117 => blip_of(b, r),
+        _ => None,
+    }
+}
+
+/// The picture whose record starts at `at`.
+pub(crate) fn blip_at(b: &[u8], at: usize) -> Option<(Vec<u8>, String)> {
+    let size = usize::try_from(i32_at(b, at.checked_add(4)?)?).ok()?;
+    let end = at.checked_add(8)?.checked_add(size)?;
+    records(b, at, end.min(b.len())).first().and_then(|k| blip_of(b, k))
 }
 
 fn blip_of(b: &[u8], r: &Rec) -> Option<(Vec<u8>, String)> {

@@ -581,7 +581,10 @@ fn a_doc_cut_short_shows_the_text_up_to_the_cut() {
     assert_eq!(text(&cut), text(&whole), "the text is before the cut, so all of it shows");
 
     let big = fixture("complex/complex.doc");
-    let all = text(&read_doc(&big).unwrap());
+    let doc = read_doc(&big).unwrap();
+    let all = text(&doc);
+    // With the tables in cells.
+    let deep = format!("{:?}", doc.paras);
     for pct in [70, 50, 30] {
         let d = read_doc(&big[..big.len() * pct / 100]).unwrap();
         assert!(d.damaged);
@@ -590,7 +593,7 @@ fn a_doc_cut_short_shows_the_text_up_to_the_cut() {
         assert!(t.len() < all.len(), "{pct}%: the text after the cut is gone");
         let lines: Vec<&str> = t.lines().collect();
         for line in &lines[..lines.len() - 1] {
-            assert!(all.contains(line), "{pct}%: only text that was in the file: {line}");
+            assert!(line.split(['\t', '|']).all(|w| all.contains(w) || deep.contains(w)), "{pct}%: only text that was in the file: {line}");
         }
     }
     // When the cut is before the text, say that the file is damaged (it said "Not a Word document").
@@ -705,6 +708,62 @@ fn word6(lid: u16, fonts: &[(&str, u8)], runs: &[(&[u8], bool, u16)]) -> Vec<u8>
     put32(&mut w, 0xB8, bin as i32);
     put32(&mut w, 0xBC, 10);
     w
+}
+
+/// Gives the paragraphs of such a stream their settings: the length of each one with its end mark, and the settings.
+fn word6_paragraphs(w: &mut Vec<u8>, ps: &[(usize, Vec<u8>)]) {
+    w.resize(w.len().div_ceil(512) * 512, 0);
+    let page = w.len();
+    w.resize(page + 512, 0);
+    let mut fc = 0x300usize;
+    let mut at = 511usize;
+    for (j, (n, set)) in ps.iter().enumerate() {
+        w[page + 4 * j..page + 4 * j + 4].copy_from_slice(&(fc as i32).to_le_bytes());
+        fc += n;
+        // Its length in words, the number of the style, the settings.
+        let words = (set.len() + 3) / 2;
+        at = (at - 1 - words * 2) & !1;
+        w[page + at] = words as u8;
+        w[page + at + 3..page + at + 3 + set.len()].copy_from_slice(set);
+        w[page + 4 * (ps.len() + 1) + 7 * j] = (at / 2) as u8;
+    }
+    w[page + 4 * ps.len()..page + 4 * ps.len() + 4].copy_from_slice(&(fc as i32).to_le_bytes());
+    w[page + 511] = ps.len() as u8;
+    let bin = w.len() as i32;
+    w.extend_from_slice(&0x300i32.to_le_bytes());
+    w.extend_from_slice(&(fc as i32).to_le_bytes());
+    w.extend_from_slice(&((page / 512) as u16).to_le_bytes());
+    w[0xC0..0xC4].copy_from_slice(&bin.to_le_bytes());
+    w[0xC4..0xC8].copy_from_slice(&10i32.to_le_bytes());
+}
+
+#[test]
+fn a_word_6_file_has_its_places_lists_and_tables() {
+    use documents_core::legacy::read_doc;
+    let mut w = word6(0x409, &[("Arial", 0)], &[(b"Middle\rOne\rTwo\rA\x07B\x07\x07End\r", false, 0)]);
+    // A list: a number, a point after it, from 4.
+    let mut list = vec![13u8, 10, 12, 52];
+    let mut look = vec![0u8; 52];
+    (look[2], look[10], look[20]) = (1, 4, b'.');
+    list.extend(look);
+    // The end of a row: two cells of an inch and two inches.
+    let mut row = vec![24u8, 1, 25, 1, 190];
+    let cells: Vec<u8> = [vec![2u8], [0i16, 1440, 4320].iter().flat_map(|v| v.to_le_bytes()).collect(), vec![0; 20]].concat();
+    row.extend((cells.len() as u16 + 1).to_le_bytes());
+    row.extend(cells);
+    // In the middle, a half inch from the left, with a line under it.
+    let first = vec![5u8, 1, 17, 0xD0, 0x02, 40, 0x09, 0x00];
+    word6_paragraphs(&mut w, &[(7, first), (4, list.clone()), (4, list), (2, vec![24, 1]), (2, vec![24, 1]), (1, row), (4, vec![])]);
+    let d = read_doc(&cfb_with(&w)).unwrap();
+    assert_eq!((d.paras[0].text().as_str(), d.paras[0].align), ("Middle", 1));
+    let g = d.paras[0].geo.as_deref().unwrap();
+    assert_eq!(g.left, Some(36.0));
+    assert!(g.rules[2].is_some_and(|r| r.width > 0.0), "{:?}", g.rules);
+    let labels = documents_core::doc::geo::labels(&d.paras, &|_| "*".into());
+    assert_eq!((d.paras[1].text().as_str(), &*labels[1], &*labels[2]), ("One", "4.", "5."));
+    let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    assert_eq!(t.rows, [["A", "B"]]);
+    assert_eq!(d.paras.last().unwrap().text(), "End");
 }
 
 /// word.md 1.14: Word 6 and Word 95 .doc files said "Unsupported Word version".

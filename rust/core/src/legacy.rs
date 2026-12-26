@@ -155,12 +155,33 @@ impl Cfb {
         }
         let mut cfb = Cfb { b, ssz, msz, cutoff, fat, mini_fat: Vec::new(), mini: Vec::new(), ents: Vec::new() };
         let dir = cfb.chain(dir_start);
+        let mut next: Vec<[i32; 3]> = Vec::new();
         for o in 0..dir.len() / 128 {
             let e = o * 128;
             let nl = u16_at(&dir, e + 0x40).unwrap_or(0).clamp(0, 64) as usize;
             let name = utf16le(&dir[e..e + nl.saturating_sub(2)]);
             let di = |x: usize| i32_at(&dir, e + x).unwrap_or(0);
             cfb.ents.push(Ent { name, kind: dir[e + 0x42] as i8, start: di(0x74), size: di(0x78) });
+            next.push([di(0x44), di(0x48), di(0x4C)]);
+        }
+        // The streams of the document itself come first: a document in it has streams with the same names.
+        if let Some(root) = cfb.ents.iter().position(|e| e.kind == 5) {
+            let mut own = vec![false; next.len()];
+            let mut todo = vec![next[root][2]];
+            while let Some(k) = todo.pop().and_then(|k| usize::try_from(k).ok()) {
+                if own.get(k) == Some(&false) {
+                    own[k] = true;
+                    todo.extend(next[k][..2].iter().filter(|k| **k >= 0));
+                }
+            }
+            let mut k = 0;
+            let (mut first, mut rest) = (Vec::new(), Vec::new());
+            for e in std::mem::take(&mut cfb.ents) {
+                if own[k] { first.push(e) } else { rest.push(e) }
+                k += 1;
+            }
+            first.append(&mut rest);
+            cfb.ents = first;
         }
         if let Some(root) = cfb.ents.iter().find(|e| e.kind == 5) {
             let start = root.start;
@@ -361,8 +382,14 @@ pub fn read_doc(bytes: &[u8]) -> Result<Doc, String> {
     let broken = || "Broken Word document".to_string();
     match u16_at(&wd, 0).ok_or_else(broken)? {
         0xA5EC => {}
-        0xA5DC => {
+        // Word 6 and 95, and those for East Asia.
+        0xA5DC | 0xA697 | 0xA699 => {
             let mut d = read_doc6(&wd)?;
+            if !d.paras.iter().all(|p| p.text().trim().is_empty()) {
+                if let Some(n) = crate::ww8::package(&wd, &wd, &wd).and_then(|p| crate::doc::docx::read_whole(&p, false, true).ok()) {
+                    d = n;
+                }
+            }
             d.damaged |= damaged;
             if damaged && d.paras.iter().all(|p| p.text().trim().is_empty()) {
                 return Err(DOC_DAMAGED.into());
@@ -399,6 +426,12 @@ pub fn read_doc(bytes: &[u8]) -> Result<Doc, String> {
         Err(_) if damaged => doc_plain_text(&wd, limit).ok_or(DOC_DAMAGED)?,
         Err(e) => return Err(e),
     };
+    // The whole document, with its looks. The simple way below is for files where this finds no text.
+    let whole = tbl.as_deref().and_then(|t| crate::ww8::package(&wd, t, &cfb.open("Data").unwrap_or_default()));
+    if let Some(mut d) = whole.and_then(|p| crate::doc::docx::read_whole(&p, false, true).ok()).filter(|d| !damaged || d.paras.iter().any(|p| p.table.is_some() || !p.text().trim().is_empty())) {
+        d.damaged = damaged;
+        return Ok(d);
+    }
     let empty: Vec<u8> = Vec::new();
     let flags = doc_char_flags(&wd, tbl.as_deref().unwrap_or(&empty), &pieces, sb.len()).unwrap_or_else(|| vec![0u8; sb.len()]);
     let mut d = doc_from_units(&sb, &flags);
@@ -551,7 +584,7 @@ fn doc_from_units(sb: &[u16], flags: &[u8]) -> Doc {
 }
 
 /// The Windows code page of a Word language id (lid), for text whose font names no character set.
-fn lid_code_page(lid: i32) -> u32 {
+pub(crate) fn lid_code_page(lid: i32) -> u32 {
     match lid & 0x3FF {
         0x19 | 0x22 | 0x02 | 0x23 | 0x2F | 0x3F | 0x40 | 0x43 | 0x44 | 0x50 => 1251,
         0x05 | 0x0E | 0x15 | 0x18 | 0x1B | 0x1C | 0x24 => 1250,
@@ -2844,7 +2877,8 @@ mod tests {
         assert!(t.contains("COMPLEX-DOCX-TITLE"), "doc title");
         assert!(t.contains("COMPLEX-FILLER-50"), "doc filler");
         assert!(m.paras.len() > 100, "doc paras {}", m.paras.len());
-        assert_eq!(m.paras.len(), 192);
+        assert_eq!(m.paras.len(), 180);
+        assert!(m.paras.iter().any(|p| p.table.is_some()));
     }
 
     #[test]
