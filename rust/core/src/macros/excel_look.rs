@@ -7,24 +7,15 @@ use crate::edit::sheet::Range;
 use crate::{Border, CellFmt, Sheet};
 
 /// The colour of a cell (ARGB) as a macro counts it (blue first).
-fn to_long(argb: u32) -> i32 {
+pub(super) fn to_long(argb: u32) -> i32 {
     ((argb & 0xFF) << 16 | argb & 0xFF00 | argb >> 16 & 0xFF) as i32
 }
 
-fn to_argb(c: i32) -> u32 {
+pub(super) fn to_argb(c: i32) -> u32 {
     let c = c as u32;
     0xFF00_0000 | (c & 0xFF) << 16 | c & 0xFF00 | c >> 16 & 0xFF
 }
 
-/// The 56 colours that a macro can name by a number.
-fn palette(i: i32) -> Option<u32> {
-    let i = usize::try_from(i).ok().filter(|i| (1..=56).contains(i))?;
-    crate::xls_look::PALETTE.get(i + 7).map(|c| 0xFF00_0000 | c)
-}
-
-fn palette_index(argb: u32) -> i32 {
-    crate::xls_look::PALETTE[8..].iter().position(|c| *c == argb & 0xFF_FFFF).map_or(-4142, |i| i as i32 + 1)
-}
 
 /// The usual theme colours: background 1, text 1, background 2, text 2, accents 1 to 6, links.
 fn theme(i: i32) -> u32 {
@@ -42,15 +33,6 @@ fn tint(argb: u32, t: f64) -> u32 {
     0xFF00_0000 | one(16) | one(8) | one(0)
 }
 
-/// A colour from one of the three members that set it.
-fn color_of(n: &str, v: &Value) -> Res<u32> {
-    let v = v.to_i32()?;
-    Ok(match n {
-        "color" => to_argb(v),
-        "colorindex" => palette(v).unwrap_or(0),
-        _ => theme(v),
-    })
-}
 
 /// The kinds and the comparisons of Excel, in the numbers of `Validation`.
 const KINDS: [u8; 7] = [1, 2, 0, 4, 5, 3, 6];
@@ -60,12 +42,33 @@ fn area(v: &crate::Validation) -> Range {
     Range { r1: v.r1, c1: v.c1, r2: v.r2, c2: v.c2 }
 }
 
+impl State {
+    /// The 56 colours that a macro can name by a number.
+    fn palette(&self, i: i32) -> u32 {
+        usize::try_from(i64::from(i) - 1).ok().and_then(|i| self.colors.borrow().get(i).copied()).map_or(0, |c| 0xFF00_0000 | c)
+    }
+
+    fn palette_index(&self, argb: u32) -> i32 {
+        self.colors.borrow().iter().position(|c| *c == argb & 0xFF_FFFF).map_or(-4142, |i| i as i32 + 1)
+    }
+
+    /// A colour from one of the three members that set it.
+    fn color_of(&self, n: &str, v: &Value) -> Res<u32> {
+        let v = v.to_i32()?;
+        Ok(match n {
+            "color" => to_argb(v),
+            "colorindex" => self.palette(v),
+            _ => theme(v),
+        })
+    }
+}
+
 impl Item {
     pub fn interior(&self, c: &Cells, n: &str) -> Res<Value> {
         let fill = |s: &Sheet, r: u32, c: u32| s.fmt_of(r, c).fill;
         match n {
             "" | "color" => c.same(&self.st, fill, |v| Value::Double(if v == 0 { 16_777_215.0 } else { f64::from(to_long(v)) })),
-            "colorindex" => c.same(&self.st, fill, |v| Value::Long(if v == 0 { -4142 } else { palette_index(v) })),
+            "colorindex" => c.same(&self.st, fill, |v| Value::Long(if v == 0 { -4142 } else { self.st.palette_index(v) })),
             "pattern" => c.same(&self.st, fill, |v| Value::Long(if v != 0 { 1 } else { -4142 })),
             "tintandshade" | "patterntintandshade" => Ok(Value::Double(0.0)),
             _ => fault(438),
@@ -74,7 +77,7 @@ impl Item {
 
     pub fn set_interior(&self, c: &Cells, n: &str, v: Value) -> Res<()> {
         let fill = match n {
-            "color" | "colorindex" | "themecolor" => color_of(n, &v)?,
+            "color" | "colorindex" | "themecolor" => self.st.color_of(n, &v)?,
             "pattern" if v.to_i32()? != -4142 => return Ok(()),
             "pattern" => 0,
             "tintandshade" => {
@@ -93,7 +96,7 @@ impl Item {
             ("color", 0) => Ok(Value::Bool(false)),
             ("color", c) => Ok(Value::Long(to_long(c))),
             ("colorindex", 0) => Ok(Value::Long(-4142)),
-            ("colorindex", c) => Ok(Value::Long(palette_index(c))),
+            ("colorindex", c) => Ok(Value::Long(self.st.palette_index(c))),
             _ => fault(438),
         }
     }
@@ -101,7 +104,7 @@ impl Item {
     pub fn set_tab(&self, id: u32, n: &str, v: Value) -> Res<()> {
         let c = match (n, &v) {
             ("color", Value::Bool(_)) => 0,
-            ("color" | "colorindex" | "themecolor", v) => color_of(n, v)?,
+            ("color" | "colorindex" | "themecolor", v) => self.st.color_of(n, v)?,
             ("tintandshade", _) => return Ok(()),
             _ => return fault(438),
         };
@@ -141,7 +144,7 @@ impl Item {
             ),
             "" | "name" => c.same(st, |s, r, c| more_of(&s.drawn(s.fmt_of(r, c))).font.unwrap_or_else(|| s.usual_font().0), Value::text),
             "color" => c.same(st, |s, r, c| s.fmt_of(r, c).color, |v| Value::Double(f64::from(to_long(v)))),
-            "colorindex" => c.same(st, |s, r, c| s.fmt_of(r, c).color, |v| Value::Long(if v == 0 { -4105 } else { palette_index(v) })),
+            "colorindex" => c.same(st, |s, r, c| s.fmt_of(r, c).color, |v| Value::Long(if v == 0 { -4105 } else { self.st.palette_index(v) })),
             "fontstyle" => c.same(
                 st,
                 |s, r, c| (s.fmt_of(r, c).bold, s.fmt_of(r, c).italic),
@@ -155,6 +158,8 @@ impl Item {
                 },
             ),
             "tintandshade" => Ok(Value::Double(0.0)),
+            "outlinefont" | "shadow" => Ok(self.kept(n).unwrap_or(Value::Bool(false))),
+            "background" => Ok(Value::Long(-4105)),
             _ => fault(438),
         }
     }
@@ -194,14 +199,18 @@ impl Item {
                 c.look(st, |m| m.raised = k)
             }
             "color" | "colorindex" | "themecolor" => {
-                let v = color_of(n, &v)?;
+                let v = self.st.color_of(n, &v)?;
                 c.format(st, |f| f.color = v)
             }
             "fontstyle" => {
                 let t = v.to_text()?.to_lowercase();
                 c.format(st, |f| (f.bold, f.italic) = (t.contains("bold"), t.contains("italic")))
             }
-            "tintandshade" | "themefont" | "outlinefont" | "shadow" => Ok(()),
+            "tintandshade" | "themefont" => Ok(()),
+            "outlinefont" | "shadow" | "background" => {
+                self.keep(n, v);
+                Ok(())
+            }
             _ => fault(438),
         }
     }
@@ -215,8 +224,8 @@ impl Item {
             _ => 3,
         };
         let get = |s: &Sheet, r: u32, c: u32| s.fmt_of(r, c).border[k];
-        let value: fn(Border) -> Value = match n {
-            "" | "linestyle" => |b| {
+        let value: Box<dyn Fn(Border) -> Value> = match n {
+            "" | "linestyle" => Box::new(|b| {
                 Value::Long(match b.style {
                     0 => -4142,
                     4 => -4119,
@@ -224,17 +233,17 @@ impl Item {
                     6 => -4118,
                     _ => 1,
                 })
-            },
-            "weight" => |b| {
+            }),
+            "weight" => Box::new(|b| {
                 Value::Long(match b.style {
                     2 => -4138,
                     3 | 4 => 4,
                     7 => 1,
                     _ => 2,
                 })
-            },
-            "color" => |b| Value::Double(f64::from(to_long(b.color))),
-            "colorindex" => |b| Value::Long(if b.color == 0 { -4105 } else { palette_index(b.color) }),
+            }),
+            "color" => Box::new(|b| Value::Double(f64::from(to_long(b.color)))),
+            "colorindex" => Box::new(|b| Value::Long(if b.color == 0 { -4105 } else { self.st.palette_index(b.color) })),
             _ => return fault(438),
         };
         c.same(&self.st, get, value)
@@ -244,7 +253,7 @@ impl Item {
     pub fn set_border(&self, c: &Cells, side: i32, all: bool, n: &str, v: &Value) -> Res<()> {
         self.st.guard(c)?;
         let color = match n {
-            "color" | "colorindex" | "themecolor" => Some(color_of(n, v)?),
+            "color" | "colorindex" | "themecolor" => Some(self.st.color_of(n, v)?),
             "tintandshade" => return Ok(()),
             "" | "linestyle" | "weight" => None,
             _ => return fault(438),
@@ -343,6 +352,7 @@ impl Item {
             "add" => {
                 let kind = int_at(m, a, 0, "type")?.unwrap_or(0);
                 let op = int_at(m, a, 2, "operator")?.unwrap_or(1);
+                let style = match int_at(m, a, 1, "alertstyle")? { Some(2) => "warning", Some(3) => "information", _ => "" };
                 let one = text_at(m, a, 3, "formula1")?.unwrap_or_default();
                 let two = text_at(m, a, 4, "formula2")?.unwrap_or_default();
                 let pick = |l: &[u8], i: i32| usize::try_from(i64::from(i) - 1).ok().and_then(|i| l.get(i)).copied();
@@ -353,7 +363,10 @@ impl Item {
                     s.validations.retain(|v| !c.areas.iter().any(|g| cross(area(v), *g).is_some()));
                     for g in c.areas.iter() {
                         let (items, v1, v2) = (items.clone(), v1.clone(), v2.clone());
-                        s.validations.push(crate::Validation { r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2, allow_blank: true, kind: k, op: pick(&OPS, op).unwrap_or(6), items, v1, v2, ..Default::default() });
+                        let mut v = crate::Validation { r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2, allow_blank: true, kind: k, op: pick(&OPS, op).unwrap_or(6), items, v1, v2, ..Default::default() };
+                        v.say("showInputMessage", "1");
+                        v.say("errorStyle", style);
+                        s.validations.push(v);
                     }
                 })?;
                 Ok(Value::Empty)
@@ -365,6 +378,13 @@ impl Item {
             "errormessage" => find(&|v| Value::text(&*v.error)),
             "errortitle" => find(&|v| Value::text(&*v.error_title)),
             "ignoreblank" => find(&|v| Value::Bool(v.allow_blank)),
+            "inputtitle" => find(&|v| Value::text(v.said("promptTitle").unwrap_or(""))),
+            "inputmessage" => find(&|v| Value::text(v.said("prompt").unwrap_or(""))),
+            // The word in the file says the opposite.
+            "incelldropdown" => find(&|v| Value::Bool(!matches!(v.said("showDropDown"), Some("1" | "true")))),
+            "showinput" => find(&|v| Value::Bool(matches!(v.said("showInputMessage"), Some("1" | "true")))),
+            "showerror" => find(&|v| Value::Bool(v.said("showErrorMessage").is_none_or(|t| t == "1" || t == "true"))),
+            "alertstyle" => find(&|v| Value::Long(match v.said("errorStyle") { Some("warning") => 2, Some("information") => 3, _ => 1 })),
             "modify" => fail("\"Validation.Modify\" does not work in Voffice: use Delete and Add"),
             n => self.quiet(n),
         }
@@ -375,9 +395,14 @@ impl Item {
         self.st.change(c.sheet, |s| {
             for r in s.validations.iter_mut().filter(|v| c.areas.iter().any(|g| cross(area(v), *g).is_some())) {
                 match n {
-                    "ignoreblank" => r.allow_blank = yes,
-                    "errortitle" => r.error_title = text.clone(),
-                    "errormessage" => r.error = text.clone(),
+                    "ignoreblank" => r.say("allowBlank", if yes { "1" } else { "" }),
+                    "errortitle" => r.say("errorTitle", &text),
+                    "errormessage" => r.say("error", &text),
+                    "inputtitle" => r.say("promptTitle", &text),
+                    "inputmessage" => r.say("prompt", &text),
+                    "incelldropdown" => r.say("showDropDown", if yes { "" } else { "1" }),
+                    "showinput" => r.say("showInputMessage", if yes { "1" } else { "0" }),
+                    "showerror" => r.say("showErrorMessage", if yes { "1" } else { "0" }),
                     _ => {}
                 }
             }

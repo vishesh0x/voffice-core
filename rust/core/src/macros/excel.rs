@@ -23,6 +23,8 @@ pub(super) struct State {
     /// What was copied, from where, and whether it was cut.
     pub clip: RefCell<Option<(Clip, Cells, bool)>>,
     pub name: String,
+    /// The module of the workbook: "ThisWorkbook", or its name in another language.
+    pub module: String,
     /// The settings that have no effect here, as the macro left them.
     pub settings: RefCell<Vec<(String, Value)>>,
     /// The last Find, for FindNext.
@@ -32,6 +34,14 @@ pub(super) struct State {
     /// The macro asked to save the workbook.
     pub save: Cell<bool>,
     pub alerts: Cell<bool>,
+    /// The 56 colours that a macro can name by a number.
+    pub colors: RefCell<Vec<u32>>,
+    /// Where the window is split, when nothing is frozen.
+    pub split: Cell<(u32, u32)>,
+    /// The cells that came in or went away, in order: ranges that a macro holds move with them.
+    pub moves: RefCell<Vec<Move>>,
+    /// Whether the macros have procedures for events of cells and sheets.
+    pub listens: Cell<Option<bool>>,
 }
 
 pub(super) struct Work(pub SheetEdit);
@@ -72,8 +82,9 @@ pub(super) enum What {
     /// One side: 7 left, 8 top, 9 bottom, 10 right, 11 and 12 inside, 5 and 6 across.
     Border(Cells, i32),
     Function,
-    Names,
-    Name(String),
+    /// The names of the workbook, or those of one sheet.
+    Names(Option<u32>),
+    Name(Option<u32>, String),
     Tab(u32),
     Note(Cells),
     Validation(Cells),
@@ -82,9 +93,52 @@ pub(super) enum What {
     /// `Worksheet.Sort`; true: its `SortFields`.
     Sorter(u32, bool),
     Window,
+    /// How a sheet is printed.
+    Page(u32),
+    /// The rows (true) or the columns that start a new page, and one of them.
+    Breaks(u32, bool),
+    Break(u32, bool, u32),
     Shapes(u32, &'static str),
     /// A thing whose settings are kept for the macro and have no effect.
     Quiet(&'static str),
+}
+
+/// Cells that came in (or went away) at a place of a sheet, and pushed the others down or to the right.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Move {
+    pub sheet: u32,
+    pub g: Range,
+    pub insert: bool,
+    pub down: bool,
+}
+
+impl Move {
+    /// Where a range is afterwards. None: all its cells went away.
+    fn of(&self, r: Range) -> Option<Range> {
+        let g = self.g;
+        let inside = if self.down { r.c1 >= g.c1 && r.c2 <= g.c2 } else { r.r1 >= g.r1 && r.r2 <= g.r2 };
+        let (a, b, x, y, max) = if self.down { (g.r1, g.r2, r.r1, r.r2, ROWS - 1) } else { (g.c1, g.c2, r.c1, r.c2, COLS - 1) };
+        if !inside || y < a || (x, y) == (0, max) {
+            return Some(r);
+        }
+        let n = b - a + 1;
+        let (x, y) = if self.insert {
+            (if x >= a { x + n } else { x }, (y + n).min(max))
+        } else {
+            let end = if y > b { y - n + 1 } else { a };
+            (if x > b { x - n } else { x.min(a) }, end.checked_sub(1)?)
+        };
+        (x <= y).then(|| if self.down { Range { r1: x, r2: y, ..r } } else { Range { c1: x, c2: y, ..r } })
+    }
+}
+
+impl What {
+    fn held(&mut self) -> Option<&mut Cells> {
+        match self {
+            What::Cells(c) | What::Areas(c) | What::Font(c) | What::Interior(c) | What::Borders(c) | What::Border(c, _) | What::Note(c) | What::Validation(c) | What::Conditions(c) => Some(c),
+            _ => None,
+        }
+    }
 }
 
 /// One object.
@@ -92,28 +146,69 @@ pub(super) enum What {
 pub(super) struct Item {
     pub st: Rc<State>,
     pub what: What,
+    /// How many of the moves are in `now`, and the cells after them. `NEW`: nobody used the object yet, as the next cells
+    /// of a loop, which start where they are when their turn comes.
+    pub at: Cell<usize>,
+    pub now: RefCell<Option<What>>,
+}
+
+const NEW: usize = usize::MAX;
+
+impl Item {
+    pub fn new(st: &Rc<State>, what: What) -> Item {
+        let at = Cell::new(st.moves.borrow().len());
+        Item { st: st.clone(), what, at, now: RefCell::new(None) }
+    }
+
+    /// What the object is now, after all rows and cells that came in or went away.
+    pub fn now(&self) -> What {
+        let l = self.st.moves.borrow();
+        if self.at.get() == NEW {
+            self.at.set(l.len());
+        }
+        let mut now = self.now.borrow_mut();
+        if let Some(new) = l.get(self.at.get()..).filter(|n| !n.is_empty()) {
+            let mut w = now.take().unwrap_or_else(|| self.what.clone());
+            if let Some(c) = w.held() {
+                for m in new.iter().filter(|m| m.sheet == c.sheet) {
+                    if c.areas.iter().any(|g| m.of(*g) != Some(*g)) {
+                        c.areas = c.areas.iter().filter_map(|g| m.of(*g)).collect();
+                    }
+                }
+            }
+            *now = Some(w);
+            self.at.set(l.len());
+        }
+        now.as_ref().unwrap_or(&self.what).clone()
+    }
+
+    /// As `now`, with an error when the cells do not exist any more.
+    fn alive(&self) -> Res<What> {
+        let mut w = self.now();
+        if w.held().is_some_and(|c| c.areas.is_empty()) { fault(424) } else { Ok(w) }
+    }
 }
 
 /// The program that the macros see.
 pub(super) struct Excel(pub Rc<State>);
 
 fn thing(st: &Rc<State>, what: What) -> Value {
-    Value::Object(Obj::Thing(Rc::new(Item { st: st.clone(), what })))
+    Value::Object(Obj::Thing(Rc::new(Item::new(st, what))))
 }
 
 pub(super) fn fail<T>(text: impl Into<String>) -> Res<T> {
     fault_with(1004, text)
 }
 
-fn what_of(v: &Value) -> Option<&What> {
+fn what_of(v: &Value) -> Option<What> {
     let Value::Object(Obj::Thing(t)) = v else { return None };
-    Some(&t.any().downcast_ref::<Item>()?.what)
+    Some(t.any().downcast_ref::<Item>()?.now())
 }
 
 /// The cells that a value is.
 pub(super) fn cells_of(v: &Value) -> Option<Cells> {
     match what_of(v)? {
-        What::Cells(c) => Some(c.clone()),
+        What::Cells(c) if !c.areas.is_empty() => Some(c),
         _ => None,
     }
 }
@@ -124,7 +219,7 @@ pub(super) fn need_cells(v: &Value) -> Res<Cells> {
 
 pub(super) fn sheet_of(v: &Value) -> Option<u32> {
     match what_of(v)? {
-        What::Sheet(c) => Some(*c),
+        What::Sheet(c) => Some(c),
         _ => None,
     }
 }
@@ -154,8 +249,9 @@ pub(super) fn error_name(n: i32) -> &'static str {
 }
 
 impl State {
-    pub fn new(ed: SheetEdit, name: &str) -> Rc<State> {
+    pub fn new(ed: SheetEdit, name: &str, documents: &[String]) -> Rc<State> {
         let n = ed.wb.book.sheets.len() as u32;
+        let module = documents.iter().find(|d| !ed.wb.book.sheets.iter().any(|s| s.code_name.eq_ignore_ascii_case(d))).cloned();
         Rc::new(State {
             ed: RefCell::new(Work(ed)),
             ids: RefCell::new((0..n).collect()),
@@ -163,11 +259,16 @@ impl State {
             changed: Cell::new(true),
             clip: RefCell::default(),
             name: name.into(),
+            module: module.unwrap_or_else(|| "ThisWorkbook".into()),
             settings: RefCell::default(),
             found: RefCell::default(),
             sorts: RefCell::default(),
             save: Cell::new(false),
             alerts: Cell::new(true),
+            colors: RefCell::new(crate::xls_look::PALETTE[8..].to_vec()),
+            split: Cell::default(),
+            moves: RefCell::default(),
+            listens: Cell::default(),
         })
     }
 
@@ -342,7 +443,14 @@ impl State {
         let mut sheet = id;
         let mut areas = Vec::new();
         for part in split_commas(text) {
-            let part = part.trim().trim_start_matches('=');
+            // " A2 : B4 " has no two ranges.
+            let mut part = part.trim().trim_start_matches('=').to_string();
+            for (a, b) in [(" :", ":"), (": ", ":"), ("! ", "!")] {
+                while part.contains(a) {
+                    part = part.replace(a, b);
+                }
+            }
+            let part = part.as_str();
             let (of, rest) = match part.rfind('!') {
                 Some(i) => {
                     let n = part[..i].trim_matches('\'').replace("''", "'");
@@ -354,6 +462,7 @@ impl State {
             sheet = of.unwrap_or(sheet);
             // Two ranges with a space between them: the cells that are in both.
             let mut both: Option<Range> = None;
+            let mut rest_of_name = Vec::new();
             for one in rest.split(' ').filter(|p| !p.is_empty()) {
                 let g = match range_of(one) {
                     Some(g) => g,
@@ -361,7 +470,7 @@ impl State {
                         let t = self.name_text(one).ok_or_else(bad)?;
                         let c = self.parse_to(sheet, &t, deep + 1)?;
                         sheet = c.sheet;
-                        areas.extend(c.areas.iter().skip(1));
+                        rest_of_name.extend(c.areas.iter().skip(1).copied());
                         c.first()
                     }
                 };
@@ -371,6 +480,7 @@ impl State {
                 });
             }
             areas.push(both.ok_or_else(bad)?);
+            areas.append(&mut rest_of_name);
         }
         Ok(Cells { sheet, areas: areas.into(), by: By::Cells })
     }
@@ -421,6 +531,24 @@ pub(super) fn set_format(s: &mut Sheet, r: u32, c: u32, f: CellFmt, code: Option
         None => s.num_fmt_text.remove(&(r, c)),
     };
     s.set_fmt(r, c, f);
+}
+
+/// Ranges that make one block together become one; a range inside another goes.
+pub(super) fn tidy(mut l: Vec<Range>) -> Vec<Range> {
+    let joined = |a: Range, b: Range| -> Option<Range> {
+        let all = Range { r1: a.r1.min(b.r1), c1: a.c1.min(b.c1), r2: a.r2.max(b.r2), c2: a.c2.max(b.c2) };
+        let rows = a.c1 == b.c1 && a.c2 == b.c2 && a.r1 <= b.r2 + 1 && b.r1 <= a.r2 + 1;
+        let cols = a.r1 == b.r1 && a.r2 == b.r2 && a.c1 <= b.c2 + 1 && b.c1 <= a.c2 + 1;
+        (rows || cols || all == a || all == b).then_some(all)
+    };
+    while l.len() < 2000 {
+        let n = l.len();
+        let hit = (0..n).flat_map(|i| (i + 1..n).map(move |k| (i, k))).find_map(|(i, k)| Some((i, k, joined(l[i], l[k])?)));
+        let Some((i, k, g)) = hit else { break };
+        l[i] = g;
+        l.remove(k);
+    }
+    l
 }
 
 /// 1: a date or a time, 2: money.
@@ -741,8 +869,12 @@ pub(super) fn lines(m: &mut Machine, c: &Cells, a: &Args, rows: bool) -> Res<Cel
             (x.min(y), x.max(y))
         }
         v => {
-            let n = v.to_i32()?.checked_sub(1).and_then(|n| u32::try_from(n).ok()).ok_or_else(bad)?;
-            (n, n)
+            // Rows(0) is the row before the first one.
+            let n = i64::from(v.to_i32()?) - 1;
+            let at = |first: u32, max: u32| u32::try_from(i64::from(first) + n).ok().filter(|k| *k < max).ok_or_else(bad);
+            let g = if rows { (at(g.r1, ROWS)?, g) } else { (at(g.c1, COLS)?, g) };
+            let g = if rows { Range { r1: g.0, r2: g.0, ..g.1 } } else { Range { c1: g.0, c2: g.0, ..g.1 } };
+            return Ok(Cells { sheet: c.sheet, areas: [g].into(), by });
         }
     };
     let far = |a: u32, b: u32, max: u32| a.checked_add(b).filter(|n| *n < max).ok_or_else(bad);
@@ -771,7 +903,7 @@ impl Host for Excel {
         if let Some(id) = self.0.coded(n).filter(|_| !APP.contains(&n)) {
             return Ok(thing(&self.0, What::Sheet(id)));
         }
-        Item { st: self.0.clone(), what: What::App }.app(m, n, a)
+        Item::new(&self.0, What::App).app(m, n, a)
     }
 
     fn set(&self, m: &mut Machine, n: &str, a: &Args, v: Value) -> Res<()> {
@@ -782,13 +914,13 @@ impl Host for Excel {
     fn module(&self, name: &str) -> Option<Value> {
         match self.0.coded(name) {
             Some(id) => Some(thing(&self.0, What::Sheet(id))),
-            None => name.eq_ignore_ascii_case("thisworkbook").then(|| thing(&self.0, What::Book)),
+            None => (name.eq_ignore_ascii_case("thisworkbook") || name.to_lowercase() == self.0.module.to_lowercase()).then(|| thing(&self.0, What::Book)),
         }
     }
 
     fn square(&self, m: &mut Machine, text: &str) -> Res<Value> {
         let _ = m;
-        Item { st: self.0.clone(), what: What::App }.evaluate(self.0.active(), text)
+        Item::new(&self.0, What::App).evaluate(self.0.active(), text)
     }
 }
 
@@ -807,14 +939,19 @@ impl Thing for Item {
             What::Borders(_) => "Borders",
             What::Border(..) => "Border",
             What::Function => "WorksheetFunction",
-            What::Names => "Names",
-            What::Name(_) => "Name",
+            What::Names(_) => "Names",
+            What::Name(..) => "Name",
             What::Tab(_) => "Tab",
             What::Note(_) => "Comment",
             What::Validation(_) => "Validation",
             What::Conditions(_) => "FormatConditions",
             What::Links(_) => "Hyperlinks",
             What::Window => "Window",
+            What::Page(_) => "PageSetup",
+            What::Breaks(_, true) => "HPageBreaks",
+            What::Breaks(_, false) => "VPageBreaks",
+            What::Break(_, true, _) => "HPageBreak",
+            What::Break(_, false, _) => "VPageBreak",
             What::Sorter(_, false) => "Sort",
             What::Sorter(_, true) => "SortFields",
             What::Shapes(_, n) | What::Quiet(n) => n,
@@ -826,13 +963,17 @@ impl Thing for Item {
         if n == "application" {
             return Ok(self.give(What::App));
         }
-        match &self.what {
+        match &self.alive()? {
             What::App => self.app(m, n, a),
             What::Books => self.books(m, n, a),
             What::Book => self.book(m, n, a),
             What::Sheets => self.sheets(m, n, a),
             What::Sheet(id) => self.sheet(m, *id, n, a),
-            What::Cells(c) => self.range(m, c, n, a),
+            What::Cells(c) => {
+                let v = self.range(m, c, n, a)?;
+                self.after(m, c, n, a)?;
+                Ok(v)
+            }
             What::Areas(c) => match n {
                 "count" => Ok(Value::Long(c.areas.len() as i32)),
                 "" | "item" => {
@@ -846,12 +987,15 @@ impl Thing for Item {
             What::Borders(c) => match n {
                 "" | "item" if !a.is_empty() => Ok(self.give(What::Border(c.clone(), int_at(m, a, 0, "index")?.unwrap_or(0)))),
                 "count" => Ok(Value::Long(6)),
-                _ => Item { st: self.st.clone(), what: What::Border(c.clone(), 9) }.get(m, n, a),
+                _ => Item::new(&self.st, What::Border(c.clone(), 9)).get(m, n, a),
             },
             What::Border(c, side) => self.border(c, *side, n),
             What::Function => self.function(m, n, a, true),
-            What::Names => self.names(m, n, a),
-            What::Name(name) => self.name(name, n),
+            What::Names(of) => self.names(m, *of, n, a),
+            What::Name(of, name) => self.name(*of, name, n),
+            What::Page(id) => self.page(*id, n),
+            What::Breaks(id, rows) => self.breaks(m, *id, *rows, n, a),
+            What::Break(id, rows, at) => self.one_break(*id, *rows, *at, n),
             What::Tab(id) => self.tab(*id, n),
             What::Note(c) => self.note(m, c, n, a),
             What::Validation(c) => self.validation(m, c, n, a),
@@ -869,11 +1013,24 @@ impl Thing for Item {
 
     fn set(&self, m: &mut Machine, n: &str, a: &Args, v: Value) -> Res<()> {
         let st = &self.st;
-        if let What::Cells(c) = &self.what {
-            return self.set_range(m, c, n, a, v);
+        let what = self.alive()?;
+        if let What::Cells(c) = &what {
+            self.set_range(m, c, n, a, v)?;
+            return if n.is_empty() || n.contains("value") || n.contains("formula") || n == "cells" { self.fire(m, c.sheet, "change", Some(c)) } else { Ok(()) };
+        }
+        if let What::Window = &what {
+            return self.set_window(m, n, v);
+        }
+        // Cells(1, 2) = 5: the value goes to what the member gives.
+        if !matches!(&what, What::Validation(_)) && (!a.is_empty() && n != "colors" || matches!(n, "range" | "cells" | "rows" | "columns" | "activecell" | "selection" | "usedrange")) {
+            let o = self.get(m, n, a)?;
+            if matches!(o, Value::Object(_)) {
+                return m.set_member(&o, "", &Args::default(), v, false);
+            }
+            return fault(438);
         }
         let v = m.plain(v)?;
-        match &self.what {
+        match &what {
             What::App if n == "displayalerts" => st.alerts.set(v.to_bool()?),
             What::App if n == "statusbar" => {
                 let t = if let Value::Text(t) = &v { t.to_string() } else { String::new() };
@@ -881,6 +1038,14 @@ impl Thing for Item {
                 self.keep(n, v);
             }
             What::Book if n == "saved" => {}
+            What::Book if n == "colors" => {
+                let i = usize::try_from(i64::from(int_at(m, a, 0, "index")?.unwrap_or(0)) - 1).unwrap_or(99);
+                let c = super::excel_look::to_argb(v.to_i32()?) & 0xFF_FFFF;
+                match st.colors.borrow_mut().get_mut(i) {
+                    Some(x) => *x = c,
+                    None => return fault(9),
+                }
+            }
             What::App | What::Book | What::Sheets | What::Books | What::Shapes(..) | What::Note(_) | What::Quiet(_) => self.keep(n, v),
             What::Sheet(id) => return self.set_sheet(*id, n, v),
             What::Font(c) => return self.set_font(c, n, v),
@@ -892,8 +1057,8 @@ impl Thing for Item {
             }
             What::Border(c, side) => return self.set_border(c, *side, false, n, &v),
             What::Tab(id) => return self.set_tab(*id, n, v),
-            What::Name(name) => return self.change_name(name, n, v),
-            What::Window => return self.set_window(n, v),
+            What::Name(of, name) => return self.change_name(*of, name, n, v),
+            What::Page(id) => return self.set_page(m, *id, n, v),
             What::Validation(c) => return self.set_validation(c, n, v),
             What::Sorter(id, false) => return self.set_sort_object(*id, n, v),
             _ => return fault(438),
@@ -903,10 +1068,14 @@ impl Thing for Item {
 
     fn each(&self, _m: &mut Machine) -> Res<Vec<Value>> {
         let st = &self.st;
-        Ok(match &self.what {
+        Ok(match &self.alive()? {
             What::Cells(c) => {
                 let mut out = Vec::new();
-                let part = |g: Range, by: By| self.cells(Cells { sheet: c.sheet, areas: [g].into(), by });
+                let part = |g: Range, by: By| {
+                    let i = Item::new(st, What::Cells(Cells { sheet: c.sheet, areas: [g].into(), by }));
+                    i.at.set(NEW);
+                    Value::Object(Obj::Thing(Rc::new(i)))
+                };
                 for g in c.areas.iter() {
                     match c.by {
                         By::Rows => out.extend((g.r1..=g.r2).map(|r| part(Range { r1: r, r2: r, ..*g }, By::Rows))),
@@ -920,11 +1089,26 @@ impl Thing for Item {
             What::Areas(c) => c.areas.iter().map(|g| self.cells(Cells::one(c.sheet, *g))).collect(),
             What::Sheets => st.ids.borrow().iter().map(|i| self.give(What::Sheet(*i))).collect(),
             What::Books => vec![self.give(What::Book)],
-            What::Names => st.ed.borrow().0.wb.book.names().iter().map(|n| self.give(What::Name(n.0.clone()))).collect(),
+            What::Names(of) => self.name_list(*of)?.into_iter().map(|(of, n)| self.give(What::Name(of, n))).collect(),
+            What::Breaks(id, rows) => self.break_list(*id, *rows)?.into_iter().map(|at| self.give(What::Break(*id, *rows, at))).collect(),
             What::Borders(c) => [7, 10, 8, 9].iter().map(|k| self.give(What::Border(c.clone(), *k))).collect(),
             What::Shapes(..) | What::Links(_) | What::Quiet(_) => Vec::new(),
             _ => return fault(438),
         })
+    }
+
+    fn over(&self, i: usize) -> bool {
+        // Rows that a loop deletes make the range shorter, and the loop ends sooner.
+        if self.at.get() == self.st.moves.borrow().len() && self.now.borrow().is_none() {
+            return false;
+        }
+        match self.now() {
+            What::Cells(c) => {
+                let n = c.areas.iter().map(|g| match c.by { By::Rows => rows_of(*g).into(), By::Cols => cols_of(*g).into(), By::Cells => count(*g) }).sum::<u64>();
+                i as u64 >= n
+            }
+            _ => false,
+        }
     }
 
     fn identity(&self) -> String {
@@ -975,6 +1159,44 @@ impl Item {
     pub fn list(&self, m: &mut Machine, what: What, a: &Args) -> Res<Value> {
         let l = self.give(what);
         if a.is_empty() { Ok(l) } else { m.member(&l, "", a) }
+    }
+
+    /// Tells the modules of the sheet and of the workbook that something happened, as Excel does while a macro runs.
+    pub fn fire(&self, m: &mut Machine, id: u32, what: &str, target: Option<&Cells>) -> Res<()> {
+        let st = &self.st;
+        let subs = [super::syntax::ProcKind::Sub];
+        let listens = st.listens.get().unwrap_or_else(|| {
+            let any = ["change", "selectionchange", "activate", "deactivate"].iter().any(|w| (0..m.units.len()).any(|u| m.find(u, &format!("worksheet_{w}"), &subs).or_else(|| m.find(u, &format!("workbook_sheet{w}"), &subs)).is_some()));
+            st.listens.set(Some(any));
+            any
+        });
+        let off = |n: &str| st.settings.borrow().iter().any(|x| x.0 == n && matches!(x.1, Value::Bool(false)));
+        if !listens || off("Application.enableevents") {
+            return Ok(());
+        }
+        let name = st.sheet(id, |s| s.code_name.clone())?;
+        let target: Vec<Value> = target.map(|c| self.cells(c.clone())).into_iter().collect();
+        let sheet = std::iter::once(self.give(What::Sheet(id)));
+        for (module, proc, args) in [(name.as_str(), format!("worksheet_{what}"), target.clone()), (st.module.as_str(), format!("workbook_sheet{what}"), sheet.chain(target).collect())] {
+            let u = m.units.iter().position(|u| !module.is_empty() && u.name.eq_ignore_ascii_case(module));
+            if let Some((u, p)) = u.and_then(|u| Some((u, m.find(u, &proc, &subs)?))) {
+                m.call_in(u, p, args)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The events of a member that was called.
+    fn after(&self, m: &mut Machine, c: &Cells, n: &str, a: &Args) -> Res<()> {
+        match n {
+            "clear" | "clearcontents" | "filldown" | "fillup" | "fillleft" | "fillright" | "pastespecial" | "insert" | "delete" | "sort" | "texttocolumns" | "removeduplicates" => self.fire(m, c.sheet, "change", Some(c)),
+            "autofill" | "copy" | "cut" => match a.at(0, "destination").and_then(cells_of) {
+                Some(c) => self.fire(m, c.sheet, "change", Some(&c)),
+                None => Ok(()),
+            },
+            "select" | "activate" | "goto" => self.fire(m, c.sheet, "selectionchange", Some(c)),
+            _ => Ok(()),
+        }
     }
 
     pub fn evaluate(&self, id: u32, t: &str) -> Res<Value> {

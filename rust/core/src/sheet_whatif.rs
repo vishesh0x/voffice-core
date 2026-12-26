@@ -175,3 +175,77 @@ pub(crate) fn tables(s: &Sheet) -> BTreeMap<(u32, u32), Option<String>> {
     }
     out
 }
+
+/// Looks for the number in the cell `x` that makes the formula in the cell `f` give `goal`. The cell keeps the number that was
+/// found; without one it keeps what it had.
+pub fn goal_seek(book: &mut crate::Book, i: usize, f: (u32, u32), goal: f64, x: (u32, u32)) -> Option<f64> {
+    let old = book.sheets.get(i)?.raw(x.0, x.1);
+    let start = old.parse::<f64>().unwrap_or(0.0);
+    let near = 1e-9 * goal.abs().max(1.0);
+    let best: std::cell::Cell<Option<(f64, f64)>> = Default::default();
+    let gap = |book: &mut crate::Book, v: f64| -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
+        book.sheets[i].set(x.0, x.1, &format!("{}", v + 0.0));
+        book.changed();
+        let crate::Value::Number(n) = book.value(i, f.0, f.1) else { return None };
+        let d = n - goal;
+        if d.is_finite() && best.get().is_none_or(|b| d.abs() < b.1.abs()) {
+            best.set(Some((v, d)));
+        }
+        d.is_finite().then_some(d)
+    };
+    let done = |d: f64| d.abs() <= near;
+    // The line through the last two points shows where to look next.
+    let step = (start.abs() * 0.01).max(0.01);
+    let (mut a, mut b) = (start, start + step);
+    let (mut fa, mut fb) = (gap(book, a), gap(book, b));
+    for _ in 0..100 {
+        let (Some(p), Some(q)) = (fa, fb) else { break };
+        if done(p) || done(q) || p == q {
+            break;
+        }
+        let c = b - q * (b - a) / (q - p);
+        (a, fa) = (b, fb);
+        (b, fb) = (c, gap(book, c));
+    }
+    if best.get().is_none_or(|b| !done(b.1)) {
+        // Two points around the goal, farther and farther from the start; then the half between them again and again.
+        let mut pair = None;
+        let mut last = [(start, gap(book, start)); 2];
+        'far: for k in 0..60 {
+            for (side, sign) in [(0, 1.0), (1, -1.0)] {
+                let v = start + sign * step * 2f64.powi(k);
+                let d = gap(book, v);
+                if let (Some(p), Some(q)) = (last[side].1, d) {
+                    if p.signum() != q.signum() {
+                        pair = Some((last[side].0, p, v));
+                        break 'far;
+                    }
+                }
+                last[side] = (v, d);
+            }
+        }
+        if let Some((mut a, p, mut b)) = pair {
+            for _ in 0..200 {
+                let c = a + (b - a) / 2.0;
+                match gap(book, c) {
+                    Some(d) if done(d) => break,
+                    Some(d) if d.signum() == p.signum() => a = c,
+                    Some(_) => b = c,
+                    None => break,
+                }
+            }
+        }
+    }
+    let found = best.get().filter(|b| done(b.1)).map(|b| b.0);
+    // 14.999999999998 is 15.
+    let found = found.map(|v| {
+        let short = format!("{v:.11e}").parse().unwrap_or(v);
+        if gap(book, short).is_some_and(done) { short } else { v }
+    });
+    book.sheets[i].set(x.0, x.1, &found.map_or(old, |v| format!("{}", v + 0.0)));
+    book.changed();
+    found
+}

@@ -122,7 +122,9 @@ impl Item {
                 let t = if r1c1 { c.r1c1() } else { c.address(rows, cols) };
                 if bool_at(m, a, 3, "external")?.unwrap_or(false) {
                     let name = st.sheet(id, |s| s.name.clone())?;
-                    return Ok(Value::text(format!("'[{}]{}'!{t}", st.name, name.replace('\'', "''"))));
+                    let plain = |t: &str| t.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')) && !t.starts_with(|c: char| c.is_ascii_digit());
+                    let book = format!("[{}]{}", st.name, name);
+                    return Ok(Value::text(if plain(&st.name) && plain(&name) { format!("{book}!{t}") } else { format!("'{}'!{t}", book.replace('\'', "''")) }));
                 }
                 Ok(Value::text(t))
             }
@@ -249,9 +251,8 @@ impl Item {
             ),
             "indentlevel" => c.same(st, |s, r, c| more_of(&s.fmt_of(r, c)).indent, |v| Value::Long(v as i32)),
             "rowheight" => {
-                let at = |r: u32| st.sheet(id, |s| if s.hidden_rows.contains(&r) { 0.0 } else { Grid::plain(s).rows.size(r) * 0.75 });
-                let (x, y) = (at(g.r1)?, at(g.r2)?);
-                Ok(if x == y { Value::Double(x) } else { Value::Null })
+                let at = |r: u32| st.sheet(id, |s| if !s.row_visible(r) { 0.0 } else { Grid::of(s, &mut guess).rows.size(r) * 0.75 });
+                same(c.areas.iter().map(|g| (g.r1, g.r2)), at)
             }
             "columnwidth" => {
                 let at = |c: u32| {
@@ -261,12 +262,11 @@ impl Item {
                         None => s.usual_col.map_or(8.43, shown_width),
                     })
                 };
-                let (x, y) = (at(g.c1)?, at(g.c2)?);
-                Ok(if x == y { Value::Double(x) } else { Value::Null })
+                same(c.areas.iter().map(|g| (g.c1, g.c2)), at)
             }
             "width" | "height" | "left" | "top" => {
                 let v = st.sheet(id, |s| {
-                    let k = Grid::plain(s);
+                    let k = Grid::of(s, &mut guess);
                     match n {
                         "left" => k.cols.pos(g.c1),
                         "top" => k.rows.pos(g.r1),
@@ -277,11 +277,11 @@ impl Item {
                 Ok(Value::Double(v * 0.75))
             }
             "hidden" => {
-                let (rows, cols) = (g.whole_rows(), g.whole_cols());
+                let (rows, cols) = (g.whole_rows() || c.by == By::Rows, g.whole_cols() || c.by == By::Cols);
                 if !rows && !cols {
                     return fail("\"Hidden\" needs whole rows or columns");
                 }
-                st.sheet(id, |s| Value::Bool(if rows { s.hidden_rows.contains(&g.r1) } else { s.hidden_cols.contains(&g.c1) }))
+                st.sheet(id, |s| Value::Bool(if rows { !s.row_visible(g.r1) } else { s.hidden_cols.contains(&g.c1) }))
             }
             "autofit" => self.fit(c).map(|()| Value::Empty),
             "mergecells" => {
@@ -314,7 +314,18 @@ impl Item {
                 }
                 nothing
             }
-            "clear" | "clearcontents" | "clearformats" | "clearcomments" | "clearnotes" | "clearhyperlinks" | "clearoutline" => {
+            "clearoutline" => {
+                st.change(id, |s| {
+                    if !g.whole_cols() {
+                        s.row_outline.retain(|k, _| !(g.r1..=g.r2).contains(k));
+                    }
+                    if !g.whole_rows() && c.by != By::Rows {
+                        s.col_outline.retain(|k, _| !(g.c1..=g.c2).contains(k));
+                    }
+                })?;
+                nothing
+            }
+            "clear" | "clearcontents" | "clearformats" | "clearcomments" | "clearnotes" | "clearhyperlinks" => {
                 st.guard(c)?;
                 let hit = |r: u32, k: u32| c.areas.iter().any(|g| g.has(r, k));
                 if n == "clear" || n == "clearcontents" {
@@ -461,7 +472,7 @@ impl Item {
                 let with = text_at(m, a, 1, "replacement")?.unwrap_or_default();
                 let whole = int_at(m, a, 2, "lookat")? == Some(1);
                 let case = bool_at(m, a, 4, "matchcase")?.unwrap_or(false);
-                self.replace(c, &what, &with, whole, case)
+                self.replace(m, c, &what, &with, whole, case)
             }
             "specialcells" => {
                 let kind = int_at(m, a, 0, "type")?.unwrap_or(0);
@@ -473,7 +484,7 @@ impl Item {
                 let t = self.full_address(c)?;
                 let ed = st.ed.borrow();
                 let hit = ed.0.wb.book.names().iter().find(|x| x.1.replace('\'', "").eq_ignore_ascii_case(&t.replace('\'', ""))).map(|x| x.0.clone());
-                hit.map_or_else(|| fail("These cells have no name"), |n| Ok(self.give(What::Name(n))))
+                hit.map_or_else(|| fail("These cells have no name"), |n| Ok(self.give(What::Name(None, n))))
             }
             "comment" => {
                 let is = st.sheet(id, |s| s.comments.contains_key(&(g.r1, g.c1)))?;
@@ -497,6 +508,21 @@ impl Item {
             "validation" => Ok(self.give(What::Validation(c.clone()))),
             "formatconditions" => Ok(self.give(What::Conditions(c.clone()))),
             "hyperlinks" => Ok(self.give(What::Links(id))),
+            "autooutline" => {
+                let all = g.one();
+                let (rows, cols) = st.sheet(id, |s| groups(s, &|r, k| all || c.areas.iter().any(|g| g.has(r, k))))?;
+                if rows.is_empty() && cols.is_empty() {
+                    return fail("No formula here adds up the rows or columns beside it");
+                }
+                st.change(id, |s| {
+                    for (l, new) in [(&mut s.row_outline, rows), (&mut s.col_outline, cols)] {
+                        if !new.is_empty() {
+                            l.extend(new);
+                        }
+                    }
+                })?;
+                nothing
+            }
             "group" | "ungroup" => {
                 let on = n == "group";
                 let rows = g.whole_rows() || !g.whole_cols() && c.by != By::Cols;
@@ -519,7 +545,32 @@ impl Item {
                 st.changed.set(true);
                 nothing
             }
+            "goalseek" => {
+                st.guard(c)?;
+                let goal = m.plain(a.need(0, "goal")?.clone())?.to_f64()?;
+                let x = need_cells(a.need(1, "changingcell")?)?;
+                if x.sheet != id {
+                    return fail("The two cells must be on the same sheet");
+                }
+                st.guard(&x)?;
+                let i = st.index(id)?;
+                st.changed.set(true);
+                let mut ed = st.ed.borrow_mut();
+                let x = x.first();
+                let found = crate::sheet_whatif::goal_seek(&mut ed.0.wb.book, i, (g.r1, g.c1), goal, (x.r1, x.c1));
+                Ok(Value::Bool(found.is_some()))
+            }
+            "showdetail" => {
+                let (rows, l) = self.detail(c)?;
+                st.sheet(id, |s| Value::Bool(!l.iter().any(|k| if rows { s.hidden_rows.contains(k) } else { s.hidden_cols.contains(k) })))
+            }
+            "pagebreak" => {
+                let rows = !g.whole_cols();
+                let is = self.break_list(id, rows)?.contains(if rows { &g.r1 } else { &g.c1 });
+                Ok(Value::Long(if is { -4135 } else { -4142 }))
+            }
             "style" => Ok(Value::text("Normal")),
+            "addindent" => Ok(self.kept(n).unwrap_or(Value::Bool(false))),
             "prefixcharacter" => st.sheet(id, |s| Value::text(if s.raw(g.r1, g.c1).starts_with('\'') { "'" } else { "" })),
             "errors" | "characters" | "displayformat" | "listobject" | "pivottable" | "sparklinegroups" => fail(format!("Macros in Voffice cannot use \"Range.{n}\" yet")),
             "printout" | "printpreview" | "exportasfixedformat" => no_files(&format!("Range.{n}")),
@@ -646,8 +697,8 @@ impl Item {
             "hidden" => {
                 let v = m.plain(v)?.to_bool()?;
                 for g in c.areas.iter() {
-                    let rows = g.whole_rows();
-                    if !rows && !g.whole_cols() {
+                    let rows = g.whole_rows() || c.by == By::Rows;
+                    if !rows && !g.whole_cols() && c.by != By::Cols {
                         return fail("\"Hidden\" needs whole rows or columns");
                     }
                     if v && rows && g.r2 - g.r1 > 200_000 {
@@ -667,11 +718,15 @@ impl Item {
             "name" => {
                 let t = m.plain(v)?.to_text()?;
                 let to = self.full_address(c)?;
-                self.add_name(&t, to)
+                self.add_name(None, &t, to)
             }
             "font" | "interior" | "borders" => {
                 let o = self.range(m, c, n, &Args::default())?;
                 m.set_member(&o, "", a, v, false)
+            }
+            "addindent" => {
+                self.keep(n, v);
+                Ok(())
             }
             "outlinelevel" => {
                 let k = (m.plain(v)?.to_i32()? - 1).clamp(0, 7) as u8;
@@ -685,7 +740,26 @@ impl Item {
                     (x..=y).for_each(|i| if k == 0 { _ = l.remove(&i) } else { _ = l.insert(i, k) });
                 })
             }
-            "style" | "readingorder" | "addindent" | "formulahidden" | "showdetail" | "id" => Ok(()),
+            "showdetail" => {
+                let on = m.plain(v)?.to_bool()?;
+                let (rows, l) = self.detail(c)?;
+                st.change(id, |s| {
+                    let set = if rows { &mut s.hidden_rows } else { &mut s.hidden_cols };
+                    if on { set.retain(|k| !l.contains(k)) } else { set.extend(l) }
+                })
+            }
+            "pagebreak" => {
+                let on = m.plain(v)?.to_i32()? != -4142;
+                let rows = !g.whole_cols();
+                let at = if rows { g.r1 } else { g.c1 };
+                let mut l = self.break_list(id, rows)?;
+                l.retain(|k| *k != at);
+                if on && at > 0 {
+                    l.push(at);
+                }
+                self.set_breaks(id, rows, l)
+            }
+            "style" | "readingorder" | "formulahidden" | "id" => Ok(()),
             _ => not_known(n),
         }
     }
@@ -935,21 +1009,7 @@ impl Item {
             }
             let last = st.sheet(c.sheet, |s| s.cols().max(1) - 1)?;
             for k in g.c1..=g.c2.min(last) {
-                // No fonts here: the usual width of each kind of letter.
-                let mut measure = |t: &str, f: &CellFmt, _: Option<f64>| {
-                    let wide = |c: char| match c {
-                        'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.26,
-                        ' ' | 'f' | 't' | 'r' | '(' | ')' | '-' => 0.35,
-                        'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.86,
-                        'A'..='Z' => 0.63,
-                        c if (c as u32) < 0x2E80 => 0.52,
-                        _ => 1.0,
-                    };
-                    let px = crate::sheet_grid::font_px(f);
-                    let w = t.lines().map(|l| l.chars().map(wide).sum::<f64>()).fold(0.0, f64::max);
-                    (w * px * if f.bold { 1.07 } else { 1.0 }, px * 1.36)
-                };
-                st.on(c.sheet, Range { r1: 0, c1: k, r2: ROWS - 1, c2: k }, |e| e.fit_width(k, &mut measure))?;
+                st.on(c.sheet, Range { r1: 0, c1: k, r2: ROWS - 1, c2: k }, |e| e.fit_width(k, &mut guess))?;
             }
         }
         Ok(())
@@ -966,6 +1026,7 @@ impl Item {
         for g in areas {
             if g.whole_rows() || g.whole_cols() {
                 let rows = g.whole_rows();
+                st.moves.borrow_mut().push(super::excel::Move { sheet: c.sheet, g, insert, down: rows });
                 let last = st.sheet(c.sheet, |s| if rows { s.rows() } else { s.cols() })?;
                 let (first, end) = if rows { (g.r1, g.r2) } else { (g.c1, g.c2) };
                 let n = if insert { end - first + 1 } else { end.min(last.max(first + 1) - 1) - first + 1 };
@@ -993,6 +1054,7 @@ impl Item {
                 // Without a word, a high block goes to the side.
                 _ => rows_of(g) <= cols_of(g),
             };
+            st.moves.borrow_mut().push(super::excel::Move { sheet: c.sheet, g, insert, down });
             let u = st.used(c.sheet)?;
             let rest = match (down, insert) {
                 (true, true) => Range { r2: u.r2.max(g.r1), ..g },
@@ -1025,6 +1087,21 @@ impl Item {
             st.clip.replace(old);
         }
         Ok(())
+    }
+
+    /// The rows (true) or columns that a summary line opens and closes: those beside it with a deeper level.
+    fn detail(&self, c: &Cells) -> Res<(bool, Vec<u32>)> {
+        let g = c.first();
+        let rows = !g.whole_cols() || g.whole_rows();
+        let at = if rows { g.r1 } else { g.c1 };
+        let l = self.st.sheet(c.sheet, |s| {
+            let levels = if rows { &s.row_outline } else { &s.col_outline };
+            let level = |k: u32| levels.get(&k).copied().unwrap_or(0);
+            let own = level(at);
+            let before: Vec<u32> = (0..at).rev().take_while(|k| level(*k) > own).collect();
+            if before.is_empty() { (at + 1..at + 100_000).take_while(|k| level(*k) > own).collect() } else { before }
+        })?;
+        Ok((rows, l))
     }
 
     // ------------------------------------------------------------ sort and filter
@@ -1124,7 +1201,7 @@ impl Item {
             }
             (Some(v), 1 | 2 | 7) => {
                 let mut list = vec![condition(v)?];
-                if let Some(v) = &two {
+                if let Some(v) = two.as_ref().filter(|_| !matches!(one, Some(Value::Array(_)))) {
                     list.push(condition(v)?);
                 }
                 Some(Test::Custom { all: op != 2, list })
@@ -1176,6 +1253,17 @@ impl Item {
         let c = if c.areas.len() == 1 && c.first().one() { Cells::all(c.sheet) } else { c.clone() };
         let st = &self.st;
         let mut hits = Vec::new();
+        if s.what.is_empty() {
+            // The empty cells, as far as the sheet is used and one more.
+            let u = st.used(c.sheet)?;
+            let near = Range { r1: 0, c1: 0, r2: (u.r2 + 1).min(ROWS - 1), c2: u.c2 };
+            for g in c.areas.iter().filter_map(|g| cross(*g, near)) {
+                if count(g) > MOST {
+                    return too_large();
+                }
+                st.sheet(c.sheet, |s| hits.extend((g.r1..=g.r2).flat_map(|r| (g.c1..=g.c2).map(move |k| (r, k))).filter(|(r, k)| s.raw(*r, *k).is_empty())))?;
+            }
+        }
         let cells: Vec<(u32, u32)> = if s.place == -4144 { st.sheet(c.sheet, |s| s.comments.keys().copied().collect())? } else { st.sheet(c.sheet, |s| s.filled().map(|x| x.0).collect())? };
         for (r, k) in cells.into_iter().filter(|(r, k)| c.areas.iter().any(|g| g.has(*r, *k))) {
             if matches(&self.text_for(c.sheet, r, k, s.place)?, &s.what, s.whole, s.case) {
@@ -1191,7 +1279,7 @@ impl Item {
         Ok(hit.map_or(Value::Nothing, |h| self.cells(Cells::one(c.sheet, Range::cell(h.0, h.1)))))
     }
 
-    fn replace(&self, c: &Cells, what: &str, with: &str, whole: bool, case: bool) -> Res<Value> {
+    fn replace(&self, m: &mut Machine, c: &Cells, what: &str, with: &str, whole: bool, case: bool) -> Res<Value> {
         let st = &self.st;
         let c = if c.areas.len() == 1 && c.first().one() { Cells::all(c.sheet) } else { c.clone() };
         let mut cells: Vec<(u32, u32)> = st.sheet(c.sheet, |s| s.filled().map(|x| x.0).collect())?;
@@ -1207,14 +1295,17 @@ impl Item {
             }
             return Ok(Value::Bool(true));
         }
+        cells.sort_unstable();
         for (r, k) in cells {
             let old = st.sheet(c.sheet, |s| formula_text(s, r, k))?;
             let new = if whole { matches(&old, what, true, case).then(|| with.to_string()) } else { replaced(&old, what, with, case) };
             match new {
                 Some(t) if t.starts_with('=') && t.len() > 1 => st.put_raw(c.sheet, r, k, &t, None)?,
                 Some(t) => st.put(c.sheet, r, k, &Value::text(t))?,
-                None => {}
+                None => continue,
             }
+            // Each cell has an event of its own.
+            self.fire(m, c.sheet, "change", Some(&Cells::one(c.sheet, Range::cell(r, k))))?;
         }
         Ok(Value::Bool(true))
     }
@@ -1429,6 +1520,85 @@ fn places(f: Range, t: Range, turn: bool) -> Res<Vec<(u32, u32, u32, u32)>> {
     Ok(out)
 }
 
+/// The one size of all rows or columns; Null when they differ. Of many, the first and the last count.
+fn same(l: impl Iterator<Item = (u32, u32)>, at: impl Fn(u32) -> Res<f64>) -> Res<Value> {
+    let mut all: Option<f64> = None;
+    for (a, b) in l {
+        for k in (a..=b.min(a + 300)).chain([b]) {
+            let v = at(k)?;
+            if all.is_some_and(|x| (x - v).abs() > 1e-9) {
+                return Ok(Value::Null);
+            }
+            all = Some(v);
+        }
+    }
+    Ok(all.map_or(Value::Null, Value::Double))
+}
+
+/// The groups of rows and of columns that the formulas make: what a formula adds up is one level under the row or column of
+/// the formula.
+type Levels = Vec<(u32, u8)>;
+fn groups(s: &Sheet, here: &dyn Fn(u32, u32) -> bool) -> (Levels, Levels) {
+    use std::collections::BTreeMap;
+    // For each row or column with a sum: what it adds up, from and to.
+    let mut spans: [BTreeMap<u32, (u32, u32)>; 2] = Default::default();
+    for (r, c) in s.formula_cells().into_iter().filter(|k| here(k.0, k.1)) {
+        let mut found: Vec<[u32; 4]> = Vec::new();
+        crate::refs::rewrite_refs(&s.raw(r, c), |a, b, x, y| {
+            found.push([a, b, x, y]);
+            None
+        });
+        for [r1, c1, r2, c2] in found {
+            for (m, at, across, (a, b), (x, y)) in [(0, r, c, (r1, r2), (c1, c2)), (1, c, r, (c1, c2), (r1, r2))] {
+                if b - a > 100_000 || !(x..=y).contains(&across) || (a..=b).contains(&at) {
+                    continue;
+                }
+                let e = spans[m].entry(at).or_insert((a, b));
+                *e = (e.0.min(a), e.1.max(b));
+            }
+        }
+    }
+    let levels = |l: &BTreeMap<u32, (u32, u32)>| -> Levels {
+        let mut out: BTreeMap<u32, u8> = BTreeMap::new();
+        for (at, (a, b)) in l {
+            // A total of subtotals has all their rows under it.
+            let (mut a, mut b) = (*a, *b);
+            for _ in 0..8 {
+                let more = l.range(a..=b).fold((a, b), |q, (_, s)| (q.0.min(s.0), q.1.max(s.1)));
+                if more == (a, b) || (more.0..=more.1).contains(at) {
+                    break;
+                }
+                (a, b) = more;
+            }
+            if (a..=b).contains(at) || b - a > 100_000 {
+                continue;
+            }
+            for k in a..=b {
+                let v = out.entry(k).or_insert(0);
+                *v = (*v + 1).min(7);
+            }
+        }
+        out.into_iter().collect()
+    };
+    (levels(&spans[0]), levels(&spans[1]))
+}
+
+/// The size of a text, without fonts: the usual width of each kind of letter.
+pub(super) fn guess(t: &str, f: &CellFmt, wrap: Option<f64>) -> (f64, f64) {
+    let wide = |c: char| match c {
+        'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.26,
+        ' ' | 'f' | 't' | 'r' | '(' | ')' | '-' => 0.35,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.86,
+        'A'..='Z' => 0.63,
+        c if (c as u32) < 0x2E80 => 0.52,
+        _ => 1.0,
+    };
+    let px = crate::sheet_grid::font_px(f) * if f.bold { 1.07 } else { 1.0 };
+    let l: Vec<f64> = t.lines().map(|l| l.chars().map(wide).sum::<f64>() * px).collect();
+    let lines: f64 = l.iter().map(|w| wrap.map_or(1.0, |k| (w / k.max(1.0)).ceil().max(1.0))).sum();
+    (l.iter().copied().fold(0.0, f64::max), lines.max(1.0) * px * 1.36)
+}
+
 /// The width that a macro sees leaves out the space around the text.
 fn shown_width(w: f32) -> f64 {
     let extra = f64::from(USUAL_COL) - 8.43;
@@ -1538,7 +1708,9 @@ fn replaced(text: &str, what: &str, with: &str, case: bool) -> Option<String> {
 
 /// ">=5", "<>x", "x*" as a condition of a filter.
 fn condition(v: &Value) -> Res<(Is, String)> {
-    let t = v.to_text()?;
+    // Of a list only the last text counts here.
+    let last = if let Value::Array(l) = v { l.borrow().items.last().cloned() } else { None };
+    let t = last.as_ref().unwrap_or(v).to_text()?;
     let (is, rest) = [("<>", Is::Not), (">=", Is::MoreEqual), ("<=", Is::LessEqual), (">", Is::More), ("<", Is::Less), ("=", Is::Equal)].into_iter().find_map(|(s, is)| t.strip_prefix(s).map(|r| (is, r))).unwrap_or((Is::Equal, &t));
     let mut rest = rest.to_string();
     // A date counts as its number.

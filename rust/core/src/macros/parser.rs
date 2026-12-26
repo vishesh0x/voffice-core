@@ -1285,6 +1285,16 @@ impl Parser {
     /// A value for a variable, or a call.
     fn other(&mut self) -> Res<()> {
         let from = self.i;
+        // "MsgBox .Name" in a With: the space says that the point begins a value.
+        if let Some(k) = self.with_value(from) {
+            let cut = std::mem::replace(&mut self.t[k], Token::End);
+            let head = self.primary();
+            self.t[k] = cut;
+            self.i = k;
+            let args = self.args(false)?;
+            self.push(Step::Do(Expr::Call(Box::new(head?), args)));
+            return Ok(());
+        }
         let e = self.primary()?;
         if self.sign("=") {
             let v = self.expr()?;
@@ -1315,6 +1325,17 @@ impl Parser {
         let args = self.args(false)?;
         self.push(Step::Do(Expr::Call(Box::new(head), args)));
         Ok(())
+    }
+
+    /// The point that begins the first value of a call without brackets.
+    fn with_value(&self, from: usize) -> Option<usize> {
+        let Some(Token::Word(first, _)) = self.t.get(from).filter(|_| !self.withs.is_empty()) else { return None };
+        let first = low(first);
+        if self.names.contains_key(&first) || self.unit.vars.iter().any(|v| v.name == first) {
+            return None;
+        }
+        let k = (from + 1..self.t.len()).find(|k| !matches!(&self.t[*k], Token::Word(..)) && (!matches!(&self.t[*k], Token::Sign(".")) || self.at[*k].1))?;
+        (self.t[k] == Token::Sign(".") && self.at[k].0 == self.at[k - 1].0).then_some(k)
     }
 
     /// The bracket that closes the one at `k`.

@@ -9,6 +9,7 @@ mod excel;
 mod excel_book;
 mod excel_look;
 mod excel_names;
+mod excel_page;
 mod excel_range;
 mod lexer;
 mod objects;
@@ -233,7 +234,8 @@ pub fn run_on_sheet(p: &Project, module: &str, name: &str, args: &[&str], ed: &m
     ed.one_step(|e| {
         let (mut back, mut save) = (None, false);
         out = with_machine(p, limits, screen, |m| {
-            let st = excel::State::new(e, file);
+            let documents: Vec<String> = p.modules.iter().filter(|m| m.kind == ModuleKind::Document).map(|m| m.name.clone()).collect();
+            let st = excel::State::new(e, file, &documents);
             m.host = Some(std::rc::Rc::new(excel::Excel(st.clone())));
             let done = m.start().and_then(|()| start(m, module, name, args));
             // The objects that end now can still work on the sheets.

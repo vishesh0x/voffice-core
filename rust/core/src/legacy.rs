@@ -1559,6 +1559,8 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 }
                 pending = None;
             }
+            // The name that the macros have for the sheet.
+            0x01BA if in_sheet && !biff5 => sheets[ci].code_name = str8(d).unwrap_or_default(),
             _ if in_sheet || !biff5 && stack == [0x0020] => pages.record(if in_sheet { ci } else { sheets.len() - 1 }, op, &wbs[d..d + len], biff5, || {
                 if len == 0 {
                     return None;

@@ -1,6 +1,7 @@
 //! The members of the application, the workbook, its sheets and names for a macro.
 
 use super::excel::*;
+use super::excel_look::to_long;
 use super::run::{no_files, Args, Machine};
 use super::syntax::{low, ProcKind, Type};
 use super::value::*;
@@ -24,7 +25,7 @@ impl Item {
             "selection" => self.cells(st.selection()),
             "sheets" | "worksheets" => self.list(m, What::Sheets, a)?,
             "workbooks" => self.list(m, What::Books, a)?,
-            "names" => self.list(m, What::Names, a)?,
+            "names" => self.list(m, What::Names(None), a)?,
             "charts" => self.list(m, What::Shapes(active, "Charts"), a)?,
             "range" => self.cells(range(st, m, active, a)?),
             "cells" => self.cells(cell_at(m, &Cells::all(active), a)?),
@@ -94,7 +95,7 @@ impl Item {
             "operatingsystem" => Value::text("Voffice"),
             // The name of the person stays private.
             "username" | "organizationname" => self.kept(n).unwrap_or_else(|| Value::text("")),
-            "path" | "defaultfilepath" | "startuppath" | "templatespath" | "international" => Value::text(""),
+            "path" | "defaultfilepath" | "startuppath" | "templatespath" | "librarypath" | "userlibrarypath" | "networktemplatespath" | "altstartuppath" | "international" => Value::text(""),
             "pathseparator" => Value::text("/"),
             "decimalseparator" => Value::text("."),
             "thousandsseparator" => Value::text(","),
@@ -140,19 +141,8 @@ impl Item {
             if l.iter().any(|c| c.sheet != first.sheet) {
                 return fail("The ranges are on different sheets");
             }
-            let mut areas: Vec<Range> = Vec::new();
-            for g in l.iter().flat_map(|c| c.areas.iter()) {
-                if areas.iter().any(|x| cross(*x, *g) == Some(*g)) {
-                    continue;
-                }
-                // Ranges side by side become one.
-                let beside = |x: &Range| x.c1 == g.c1 && x.c2 == g.c2 && x.r2 + 1 == g.r1 || x.r1 == g.r1 && x.r2 == g.r2 && x.c2 + 1 == g.c1;
-                match areas.last_mut().filter(|x| beside(x)) {
-                    Some(x) => (x.r2, x.c2) = (g.r2, g.c2),
-                    None => areas.push(*g),
-                }
-            }
-            return Ok(self.cells(first.with(areas)));
+            // A loop that adds cell after cell gets a block early.
+            return Ok(self.cells(first.with(tidy(l.iter().flat_map(|c| c.areas.iter().copied()).collect()))));
         }
         let mut areas = first.areas.to_vec();
         for c in &l[1..] {
@@ -161,7 +151,7 @@ impl Item {
             }
             areas = areas.iter().flat_map(|x| c.areas.iter().filter_map(|y| cross(*x, *y))).collect();
         }
-        Ok(if areas.is_empty() { Value::Nothing } else { self.cells(first.with(areas)) })
+        Ok(if areas.is_empty() { Value::Nothing } else { self.cells(first.with(tidy(areas))) })
     }
 
     /// A function of the sheet, with cells or values.
@@ -222,14 +212,25 @@ impl Item {
             }
             "saved" => Value::Bool(st.save.get()),
             "close" | "saveas" | "savecopyas" | "exportasfixedformat" | "sendmail" | "printout" | "followhyperlink" => return no_files(&format!("Workbook.{n}")),
-            "codename" => Value::text("ThisWorkbook"),
+            "codename" => Value::text(&*st.module),
             "hasvbproject" => Value::Bool(true),
             "readonly" | "protectstructure" | "protectwindows" | "date1904" => Value::Bool(false),
             "fileformat" => Value::Long(52),
+            "colors" => {
+                let l = st.colors.borrow();
+                match int_at(m, a, 0, "index")? {
+                    Some(i) => return usize::try_from(i64::from(i) - 1).ok().and_then(|i| l.get(i)).map_or_else(|| fault(9), |c| Ok(Value::Long(to_long(*c)))),
+                    None => Value::array(Array::list(Type::Variant, 1, l.iter().map(|c| Value::Long(to_long(*c))).collect())),
+                }
+            }
+            "resetcolors" => {
+                st.colors.replace(crate::xls_look::PALETTE[8..].to_vec());
+                Value::Empty
+            }
             "parent" => self.give(What::App),
             _ => match self.kept(n) {
                 Some(v) => v,
-                None => match self.own_member(m, "ThisWorkbook", n, a) {
+                None => match self.own_member(m, &st.module, n, a) {
                     Some(v) => v?,
                     None => return fault_with(438, format!("Voffice does not know \"Workbook.{n}\"")),
                 },
@@ -333,7 +334,12 @@ impl Item {
                 self.evaluate(id, &t)
             }
             "activate" | "select" => {
+                let old = st.active();
                 self.open_sheet(id)?;
+                if old != id {
+                    self.fire(m, old, "deactivate", None)?;
+                    self.fire(m, id, "activate", None)?;
+                }
                 Ok(Value::Empty)
             }
             "calculate" => {
@@ -374,10 +380,20 @@ impl Item {
                 st.change(id, |s| s.protected = n == "protect")?;
                 Ok(Value::Empty)
             }
+            "enablecalculation" | "displayautomaticpagebreaks" => Ok(self.kept(n).unwrap_or(Value::Bool(true))),
+            "enableautofilter" | "enableoutlining" | "enablepivottable" | "displaypagebreaks" => Ok(self.kept(n).unwrap_or(Value::Bool(false))),
+            "enableselection" => Ok(self.kept(n).unwrap_or(Value::Long(0))),
+            "scrollarea" => Ok(self.kept(n).unwrap_or_else(|| Value::text(""))),
             "protectcontents" => get(|s| Value::Bool(s.protected)),
             "protectdrawingobjects" | "protectscenarios" | "protectionmode" => Ok(Value::Bool(false)),
             "standardwidth" => get(|s| Value::Double(s.usual_col.map_or(8.43, f64::from))),
             "standardheight" => get(|s| Value::Double(s.usual_row.map_or(15.0, f64::from))),
+            "hpagebreaks" | "vpagebreaks" => self.list(m, What::Breaks(id, n == "hpagebreaks"), a),
+            "resetallpagebreaks" => {
+                self.set_breaks(id, true, Vec::new())?;
+                self.set_breaks(id, false, Vec::new())?;
+                Ok(Value::Empty)
+            }
             "sort" => Ok(self.give(What::Sorter(id, false))),
             "tab" => Ok(self.give(What::Tab(id))),
             "autofiltermode" => get(|s| Value::Bool(s.filter.is_some())),
@@ -404,10 +420,10 @@ impl Item {
                 self.paste(&to, Paste::All)?;
                 Ok(Value::Empty)
             }
-            "names" => self.list(m, What::Names, a),
+            "names" => self.list(m, What::Names(Some(id)), a),
             "hyperlinks" => Ok(self.give(What::Links(id))),
             "shapes" | "chartobjects" | "pictures" | "buttons" | "drawingobjects" | "oleobjects" | "listobjects" | "pivottables" | "comments" => self.list(m, What::Shapes(id, "Shapes"), a),
-            "pagesetup" => Ok(self.give(What::Quiet("PageSetup"))),
+            "pagesetup" => Ok(self.give(What::Page(id))),
             "parent" => Ok(self.give(What::Book)),
             "printout" | "printpreview" | "saveas" | "exportasfixedformat" => no_files(&format!("Worksheet.{n}")),
             _ => {
@@ -415,7 +431,14 @@ impl Item {
                     return Ok(v);
                 }
                 let name = st.sheet(id, |s| s.code_name.clone())?;
-                self.own_member(m, &name, n, a).unwrap_or_else(|| fault_with(438, format!("Voffice does not know \"Worksheet.{n}\"")))
+                if let Some(v) = self.own_member(m, &name, n, a) {
+                    return v;
+                }
+                // Sheets("x").[a1]
+                match st.parse(id, n) {
+                    Ok(c) if a.is_empty() => Ok(self.cells(c)),
+                    _ => fault_with(438, format!("Voffice does not know \"Worksheet.{n}\"")),
+                }
             }
         }
     }
@@ -474,37 +497,61 @@ impl Item {
                     st.change(id, |s| s.filter = None)?;
                 }
             }
-            _ => self.keep(n, v),
+            "enablecalculation" | "enableautofilter" | "enableoutlining" | "enableselection" | "enablepivottable" | "displaypagebreaks" | "displayautomaticpagebreaks" | "scrollarea" | "standardwidth" | "transitionexpeval"
+            | "transitionformentry" | "autoupdate" => self.keep(n, v),
+            _ => return fault_with(438, format!("Voffice does not know \"Worksheet.{n}\"")),
         }
         Ok(())
     }
 
     // ------------------------------------------------------------ names, links, the window
 
-    pub fn set_name(&self, name: &str, to: Option<String>) {
+    /// Gives a name to a formula, or takes it away.
+    pub fn set_name(&self, of: Option<u32>, name: &str, to: Option<String>) -> Res<()> {
+        let to = to.map(|t| t.trim_start_matches('=').to_string());
+        let put = |l: &mut Vec<(String, String)>| {
+            l.retain(|n| !n.0.eq_ignore_ascii_case(name));
+            l.extend(to.map(|t| (name.to_string(), t)));
+        };
+        if let Some(id) = of {
+            return self.st.change(id, |s| put(&mut s.own_names));
+        }
         self.st.changed.set(true);
         let mut ed = self.st.ed.borrow_mut();
         let mut l = ed.0.wb.book.names().to_vec();
-        l.retain(|n| !n.0.eq_ignore_ascii_case(name));
-        if let Some(t) = to {
-            l.push((name.to_string(), t.trim_start_matches('=').to_string()));
-        }
+        put(&mut l);
         ed.0.wb.book.set_names(l);
+        Ok(())
     }
 
-    pub fn names(&self, m: &mut Machine, n: &str, a: &Args) -> Res<Value> {
-        let list: Vec<String> = self.st.ed.borrow().0.wb.book.names().iter().map(|n| n.0.clone()).collect();
+    /// The names with the sheets that they belong to. The workbook has those of its sheets too.
+    pub fn name_list(&self, of: Option<u32>) -> Res<Vec<(Option<u32>, String)>> {
+        let st = &self.st;
+        let own = |id: u32| st.sheet(id, |s| s.own_names.iter().map(|n| (Some(id), n.0.clone())).collect::<Vec<_>>());
+        if let Some(id) = of {
+            return own(id);
+        }
+        let mut l: Vec<(Option<u32>, String)> = st.ed.borrow().0.wb.book.names().iter().map(|n| (None, n.0.clone())).collect();
+        let ids = st.ids.borrow().clone();
+        for id in ids {
+            l.extend(own(id)?);
+        }
+        Ok(l)
+    }
+
+    pub fn names(&self, m: &mut Machine, of: Option<u32>, n: &str, a: &Args) -> Res<Value> {
+        let list = self.name_list(of)?;
         match n {
             "count" => Ok(Value::Long(list.len() as i32)),
             "" | "item" => {
                 let hit = match which(m, a.need(0, "index")?)? {
                     Which::Number(i) => usize::try_from(i64::from(i) - 1).ok().and_then(|i| list.get(i)),
                     Which::Name(t) => {
-                        let t = t.rsplit('!').next().unwrap_or(&t).to_string();
-                        list.iter().find(|n| n.eq_ignore_ascii_case(&t))
+                        let (sheet, t) = self.name_place(&t);
+                        list.iter().find(|n| n.1.eq_ignore_ascii_case(&t) && (sheet.is_none() || n.0 == sheet))
                     }
                 };
-                hit.map_or_else(|| fail("There is no such name"), |n| Ok(self.give(What::Name(n.clone()))))
+                hit.map_or_else(|| fail("There is no such name"), |n| Ok(self.give(What::Name(n.0, n.1.clone()))))
             }
             "add" => {
                 let name = text_at(m, a, 0, "name")?.unwrap_or_default();
@@ -518,22 +565,30 @@ impl Item {
                         crate::spreadsheetml::r1c1_to_a1(&r, 0, 0).unwrap_or(r)
                     }
                 };
-                self.add_name(&name, to)?;
-                Ok(self.give(What::Name(name)))
+                let (sheet, name) = self.name_place(&name);
+                self.add_name(sheet.or(of), &name, to)?;
+                Ok(self.give(What::Name(sheet.or(of), name)))
             }
             "parent" => Ok(self.give(What::Book)),
             _ => fault(438),
         }
     }
 
-    pub fn add_name(&self, name: &str, to: String) -> Res<()> {
+    /// "Sheet1!Name" -> the sheet and the name.
+    fn name_place(&self, t: &str) -> (Option<u32>, String) {
+        match t.rsplit_once('!') {
+            Some((s, n)) => (self.st.sheet_named(&s.trim_matches('\'').replace("''", "'")), n.to_string()),
+            None => (None, t.to_string()),
+        }
+    }
+
+    pub fn add_name(&self, of: Option<u32>, name: &str, to: String) -> Res<()> {
         let good = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?');
         let start = name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '\\');
         if !start || !name.chars().all(good) || name.chars().count() > 255 || crate::refs::parse_ref(name).is_some() {
             return fail(format!("Cells cannot have the name \"{name}\""));
         }
-        self.set_name(name, Some(to));
-        Ok(())
+        self.set_name(of, name, Some(to))
     }
 
     /// The address with the sheet before each area.
@@ -542,37 +597,48 @@ impl Item {
         Ok(c.areas.iter().map(|g| format!("{p}{}", Cells::one(c.sheet, *g).address(true, true))).collect::<Vec<_>>().join(","))
     }
 
-    pub fn name(&self, name: &str, n: &str) -> Res<Value> {
-        let t = self.st.name_text(name).ok_or(Fault { number: 1004, text: "There is no such name".into() })?;
+    pub fn name(&self, of: Option<u32>, name: &str, n: &str) -> Res<Value> {
+        let find = |l: &[(String, String)]| l.iter().find(|x| x.0.eq_ignore_ascii_case(name)).map(|x| x.1.clone());
+        let t = match of {
+            Some(id) => self.st.sheet(id, |s| find(&s.own_names))?,
+            None => find(self.st.ed.borrow().0.wb.book.names()),
+        };
+        let t = t.ok_or(Fault { number: 1004, text: "There is no such name".into() })?;
         match n {
             "" | "value" | "refersto" | "referstolocal" => Ok(Value::text(format!("={t}"))),
-            "name" | "namelocal" => Ok(Value::text(name)),
+            "referstor1c1" | "referstor1c1local" => Ok(Value::text(super::excel_range::to_r1c1(&format!("={t}"), 0, 0))),
+            "name" | "namelocal" => Ok(Value::text(match of {
+                Some(id) => self.st.prefix(id)? + name,
+                None => name.to_string(),
+            })),
             "referstorange" => Ok(self.cells(self.st.parse(self.st.active(), &t)?)),
             "delete" => {
-                self.set_name(name, None);
+                self.set_name(of, name, None)?;
                 Ok(Value::Empty)
             }
             "visible" => Ok(Value::Bool(true)),
-            "parent" => Ok(self.give(What::Book)),
+            "parent" => Ok(self.give(of.map_or(What::Book, What::Sheet))),
+            "comment" => Ok(Value::text("")),
             _ => fault(438),
         }
     }
 
-    pub fn change_name(&self, name: &str, n: &str, v: Value) -> Res<()> {
+    pub fn change_name(&self, of: Option<u32>, name: &str, n: &str, v: Value) -> Res<()> {
         let t = v.to_text()?.to_string();
         match n {
-            "refersto" | "" | "value" | "referstolocal" => self.set_name(name, Some(t)),
+            "refersto" | "" | "value" | "referstolocal" => self.set_name(of, name, Some(t)),
+            "referstor1c1" | "referstor1c1local" => self.set_name(of, name, Some(crate::spreadsheetml::r1c1_to_a1(&t, 0, 0).unwrap_or(t))),
             "name" => {
-                let old = self.st.name_text(name).unwrap_or_default();
-                self.add_name(&t, old)?;
+                let old = self.name(of, name, "")?.to_text()?.to_string();
+                self.add_name(of, &t, old)?;
                 if !t.eq_ignore_ascii_case(name) {
-                    self.set_name(name, None);
+                    self.set_name(of, name, None)?;
                 }
+                Ok(())
             }
-            "visible" | "comment" => {}
-            _ => return fault(438),
+            "visible" | "comment" => Ok(()),
+            _ => fault(438),
         }
-        Ok(())
     }
 
     pub fn links(&self, m: &mut Machine, id: u32, n: &str, a: &Args) -> Res<Value> {
@@ -602,45 +668,79 @@ impl Item {
     }
 
     pub fn window(&self, n: &str) -> Res<Value> {
-        let sheet = |f: fn(&Sheet) -> Value| self.st.sheet(self.st.active(), f);
+        let st = &self.st;
+        let sheet = |f: fn(&Sheet) -> Value| st.sheet(st.active(), f);
+        let ice = st.sheet(st.active(), |s| (s.freeze_rows, s.freeze_cols))?;
+        let split = if ice == (0, 0) { st.split.get() } else { ice };
+        let or = |v: Value| Ok(self.kept(n).unwrap_or(v));
         match n {
-            "freezepanes" => sheet(|s| Value::Bool(s.freeze_rows + s.freeze_cols > 0)),
-            "splitrow" => sheet(|s| Value::Long(s.freeze_rows as i32)),
-            "splitcolumn" => sheet(|s| Value::Long(s.freeze_cols as i32)),
+            "freezepanes" => Ok(Value::Bool(ice != (0, 0))),
+            "split" => Ok(Value::Bool(split != (0, 0))),
+            "splitrow" => Ok(Value::Long(split.0 as i32)),
+            "splitcolumn" => Ok(Value::Long(split.1 as i32)),
             "displaygridlines" => sheet(|s| Value::Bool(!s.hide_gridlines)),
             "displayzeros" => sheet(|s| Value::Bool(!s.hide_zeros)),
-            "zoom" => Ok(self.kept(n).unwrap_or(Value::Long(100))),
-            "scrollrow" | "scrollcolumn" => Ok(self.kept(n).unwrap_or(Value::Long(1))),
+            "displayrighttoleft" => sheet(|s| Value::Bool(s.right_to_left)),
+            "displayheadings" | "displayoutline" | "displayworkbooktabs" | "displayhorizontalscrollbar" | "displayverticalscrollbar" | "visible" | "enableresize" => or(Value::Bool(true)),
+            "displayformulas" => or(Value::Bool(false)),
+            "zoom" => or(Value::Long(100)),
+            "scrollrow" | "scrollcolumn" | "view" | "windownumber" | "index" => or(Value::Long(1)),
+            // The size of a window that nobody sees.
+            "left" | "top" => or(Value::Double(0.0)),
+            "width" | "usablewidth" => or(Value::Double(1200.0)),
+            "height" | "usableheight" => or(Value::Double(700.0)),
+            "windowstate" => or(Value::Long(-4137)),
+            "splitvertical" | "splithorizontal" => or(Value::Double(0.0)),
+            "caption" => or(Value::text(&*st.name)),
+            "count" => Ok(Value::Long(1)),
             "selectedsheets" => Ok(self.give(What::Sheets)),
-            "activesheet" => Ok(self.give(What::Sheet(self.st.active()))),
-            "activate" | "smallscroll" | "largescroll" | "scrollintoview" | "scrollworkbooktabs" => Ok(Value::Empty),
-            "" | "item" => Ok(self.give(What::Window)),
+            "activesheet" => Ok(self.give(What::Sheet(st.active()))),
+            "activecell" => {
+                let at = st.ed.borrow().0.active;
+                Ok(self.cells(Cells::one(st.active(), Range::cell(at.0, at.1))))
+            }
+            "selection" | "rangeselection" => Ok(self.cells(st.selection())),
+            "visiblerange" => Ok(self.cells(Cells::one(st.active(), st.used(st.active())?))),
+            "activate" | "activatenext" | "activateprevious" | "smallscroll" | "largescroll" | "scrollintoview" | "scrollworkbooktabs" => Ok(Value::Empty),
+            "" | "item" | "activepane" | "panes" => Ok(self.give(What::Window)),
+            "parent" => Ok(self.give(What::Book)),
             n => self.quiet(n),
         }
     }
 
-    pub fn set_window(&self, n: &str, v: Value) -> Res<()> {
+    pub fn set_window(&self, m: &mut Machine, n: &str, v: Value) -> Res<()> {
         let st = &self.st;
         let id = st.active();
+        let ice = st.sheet(id, |s| (s.freeze_rows, s.freeze_cols))?;
+        if n == "activecell" {
+            let Some(c) = cells_of(&v) else { return Ok(()) };
+            return self.range(m, &c, "activate", &Args::default()).map(|_| ());
+        }
+        let v = m.plain(v)?;
         match n {
             "freezepanes" => {
                 let on = v.to_bool()?;
                 let g = st.selection().first();
-                st.change(id, |s| {
-                    if !on {
-                        (s.freeze_rows, s.freeze_cols) = (0, 0);
-                    } else if s.freeze_rows + s.freeze_cols == 0 {
-                        (s.freeze_rows, s.freeze_cols) = (g.r1.min(100), g.c1.min(50));
-                    }
-                })
+                let at = if !on { (0, 0) } else if ice != (0, 0) { ice } else if st.split.get() != (0, 0) { st.split.get() } else { (g.r1, g.c1) };
+                st.change(id, |s| (s.freeze_rows, s.freeze_cols) = (at.0.min(100), at.1.min(50)))
             }
-            "splitrow" => {
-                let k = v.to_i32()?.clamp(0, 100) as u32;
-                st.change(id, |s| s.freeze_rows = k)
+            "splitrow" | "splitcolumn" => {
+                let k = v.to_i32()?.max(0) as u32;
+                let with = |p: (u32, u32)| if n == "splitrow" { (k, p.1) } else { (p.0, k) };
+                if ice != (0, 0) {
+                    let at = with(ice);
+                    return st.change(id, |s| (s.freeze_rows, s.freeze_cols) = (at.0.min(100), at.1.min(50)));
+                }
+                st.split.set(with(st.split.get()));
+                Ok(())
             }
-            "splitcolumn" => {
-                let k = v.to_i32()?.clamp(0, 50) as u32;
-                st.change(id, |s| s.freeze_cols = k)
+            "split" => {
+                let at = st.ed.borrow().0.active;
+                st.split.set(if v.to_bool()? { at } else { (0, 0) });
+                if !v.to_bool()? {
+                    st.change(id, |s| (s.freeze_rows, s.freeze_cols) = (0, 0))?;
+                }
+                Ok(())
             }
             "displaygridlines" => {
                 let k = v.to_bool()?;
@@ -649,6 +749,10 @@ impl Item {
             "displayzeros" => {
                 let k = v.to_bool()?;
                 st.change(id, |s| s.hide_zeros = !k)
+            }
+            "displayrighttoleft" => {
+                let k = v.to_bool()?;
+                st.change(id, |s| s.right_to_left = k)
             }
             _ => {
                 self.keep(n, v);

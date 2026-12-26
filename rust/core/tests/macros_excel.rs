@@ -129,7 +129,7 @@ fn ranges_find_their_cells() {
     assert_eq!(l[2], ["$A$2:$A$3", "C2:E4", "$C$3", "$B$3:$C$3", "$B:$C", "$3:$3"]);
     assert_eq!(l[3], ["$A$1:$C$5", "$2:$2", "2", "$D$4:$E$5", "5"]);
     assert_eq!(l[4], ["$A$1:$A$2,$C$3", "$B$3:$B$5", "True"]);
-    assert_eq!(l[5], ["R3C3", "'[Test.xlsm]Sheet1'!$C$3"]);
+    assert_eq!(l[5], ["R3C3", "[Test.xlsm]Sheet1!$C$3"]);
     assert_eq!(l[6], ["abc123456", "123"]);
     assert_eq!(l[7], ["$B$2", "$B$2"]);
     assert_eq!(l[8], ["My", "data", "14", "2", "Sheet1", "2"]);
@@ -283,4 +283,69 @@ fn a_protected_sheet_and_a_failure() {
     // A fault in the text changes nothing.
     let (o, _) = go(e, "Sub T()\nRange(\"A2\") = \nEnd Sub");
     assert_eq!((o.failure.map(|f| f.line), e.can_undo()), (Some(2), false));
+}
+
+#[test]
+fn pages_groups_and_hints() {
+    let mut e = book(&[&["1", "2", "=SUM(A1:B1)"], &["3", "4", "=SUM(A2:B2)"], &["=SUM(A1:A2)", "=SUM(B1:B2)", ""], &["5", "6"], &["7", "8"], &["=SUM(A4:A5)", "=SUM(B4:B5)"], &["=A3+A6", "=B3+B6"]]);
+    let said = sub(
+        &mut e,
+        r#"
+Cells(9, "A").Value = 5: Cells(9, 2) = 6: Range("A9:B9").Cells(1, 3) = 7
+Debug.Print Range("A9") & Range("B9") & Range("C9")
+Range("A1:C7").AutoOutline
+Debug.Print Rows(1).OutlineLevel & Rows(3).OutlineLevel & Rows(7).OutlineLevel & Rows(5).OutlineLevel & "/" & Columns(1).OutlineLevel & Columns(3).OutlineLevel
+Debug.Print ActiveSheet.HPageBreaks.Count & " " & ActiveSheet.EnableCalculation
+Range("A400") = "x"
+ActiveSheet.HPageBreaks.Add Range("A3")
+Debug.Print (ActiveSheet.HPageBreaks.Count >= 2) & ActiveSheet.HPageBreaks(1).Type & ActiveSheet.HPageBreaks(2).Type
+With Range("E1:E2").Validation
+.Add xlValidateWholeNumber, xlValidAlertWarning, xlBetween, "5", "10"
+.InputTitle = "Look": .InputMessage = "5 to 10": .ErrorMessage = "No": .IgnoreBlank = False
+MsgBox .InputTitle & "!": Debug.Print .InputTitle & "," & .InputMessage & "," & .ErrorMessage & "," & .IgnoreBlank & "," & .AlertStyle & "," & .Formula2 & "," & .InCellDropdown
+End With
+"#,
+    );
+    assert_eq!(said.replace('\n', "|"), "567|3213/21|0 True|True-4135-4105|Look,5 to 10,No,False,2,10,True");
+    let v = &e.wb.book.sheets[0].validations;
+    assert!(v.len() == 1 && v[0].only_warns() && v[0].hint() == Some(("Look", "5 to 10")), "{v:?}");
+    // The texts are in the file too.
+    let bytes = e.wb.write("a.xlsx").unwrap();
+    let again = Workbook::read(&bytes, "xlsx").unwrap().book.sheets;
+    assert_eq!(again[0].validations[0].hint(), Some(("Look", "5 to 10")));
+    assert_eq!(again[0].validations[0].error, "No");
+}
+
+#[test]
+fn a_filter_and_ranges_that_move() {
+    let mut e = book(&[&["H", "1"], &["a", "2"], &["x", "3"], &["", "4"], &["x", "5"], &["c", "6"], &["", "7"], &["below", "8"]]);
+    let said = sub(
+        &mut e,
+        r#"
+Range("A1:A6").AutoFilter field:=1, Criteria1:="x"
+Debug.Print Rows(1).Hidden & Rows(2).Hidden & Rows(3).Hidden & Rows(4).Hidden & Rows(6).Hidden & Rows(7).Hidden
+Range("A1:A6").AutoFilter field:=1, Criteria1:="<>"
+Debug.Print Rows(2).Hidden & Rows(4).Hidden
+Range("A1:A6").AutoFilter field:=1, Criteria1:="="
+Debug.Print Rows(2).Hidden & Rows(4).Hidden
+ActiveSheet.AutoFilterMode = False
+Dim r As Range, s As Range, c As Range, n As Integer
+Set r = Range("B6"): Set s = Range("A2:B8")
+Rows(3).Insert
+Debug.Print r.Address(0, 0) & " " & s.Address(0, 0) & " " & r.Value
+Rows(3).Delete: Rows("4:5").Delete
+Debug.Print r.Address(0, 0) & " " & s.Address(0, 0) & " " & r.Value
+Set s = Range("A1:A6"): Set r = Range("A3")
+For Each c In s
+n = n + 1
+If c.Value = "" Or c.Value = "a" Then c.EntireRow.Delete
+Next
+Debug.Print n & " " & s.Address(0, 0) & " " & Range("A3").Value
+r.EntireRow.Delete
+On Error Resume Next
+Debug.Print r.Address
+Debug.Print Err.Number
+"#,
+    );
+    assert_eq!(said.replace('\n', "|"), "FalseTrueFalseTrueTrueFalse|FalseTrue|TrueFalse|B7 A2:B9 6|B4 A2:B6 6|4 A1:A4 c|424");
 }

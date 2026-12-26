@@ -34,6 +34,10 @@ pub(super) trait Thing: std::fmt::Debug {
     fn set(&self, m: &mut Machine, member: &str, a: &Args, v: Value) -> Res<()>;
     /// What For Each goes through.
     fn each(&self, m: &mut Machine) -> Res<Vec<Value>>;
+    /// Whether the list became shorter in the loop and has no item `i` (from 0) now.
+    fn over(&self, _i: usize) -> bool {
+        false
+    }
     /// Two values that are the same object have the same text here.
     fn identity(&self) -> String;
     fn any(&self) -> &dyn std::any::Any;
@@ -128,7 +132,8 @@ impl Passed {
 enum Hold {
     None,
     Count { to: Value, step: Value, down: bool },
-    List(std::vec::IntoIter<Value>),
+    /// The items that are left, the object that they came from, and how many had their turn.
+    List(std::vec::IntoIter<Value>, Option<Rc<dyn Thing>>, usize),
     Value(Value),
 }
 
@@ -654,8 +659,9 @@ impl Machine {
             }
             Step::Each { var, list, place, end } => {
                 let l = self.eval(f, list)?;
+                let of = if let Value::Object(Obj::Thing(t)) = &l { Some(t.clone()) } else { None };
                 let l = self.each(l)?;
-                f.holds[*place as usize] = Hold::List(l.into_iter());
+                f.holds[*place as usize] = Hold::List(l.into_iter(), of, 0);
                 if !self.next_of(f, var, *place)? {
                     f.at = *end;
                 }
@@ -897,7 +903,10 @@ impl Machine {
 
     fn next_of(&mut self, f: &mut Frame, var: &Expr, place: u32) -> Res<bool> {
         let v = match f.holds.get_mut(place as usize) {
-            Some(Hold::List(l)) => l.next(),
+            Some(Hold::List(l, of, i)) => {
+                *i += 1;
+                l.next().filter(|_| !of.as_ref().is_some_and(|o| o.over(*i - 1)))
+            }
             _ => return fault(92),
         };
         let Some(v) = v else { return Ok(false) };
