@@ -99,3 +99,53 @@ fn one_page_matches_the_whole_document_read() {
     assert_eq!(one.chars.len(), all[0].chars.len());
     assert!(page(FONTS, all.len()).is_err(), "a page past the end is an error");
 }
+
+/// One line of text at (50, 700) in 10 pt, in a font that the file only names: no font file and no widths, as the standard fonts may be.
+fn named_font_page(font: &str, line: &[u8]) -> Vec<u8> {
+    use lopdf::{dictionary, Document, Object, Stream};
+    let mut d = Document::with_version("1.4");
+    let pages = d.new_object_id();
+    let f = d.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => font, "Encoding" => "WinAnsiEncoding" });
+    let mut c = b"BT /F1 10 Tf 50 700 Td (".to_vec();
+    c.extend(line);
+    c.extend(b") Tj ET");
+    let contents = d.add_object(Stream::new(dictionary! {}, c));
+    let page = d.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()], "Contents" => contents,
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => f } },
+    });
+    d.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 }));
+    let root = d.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    d.trailer.set("Root", root);
+    let mut out = Vec::new();
+    d.save_to(&mut out).unwrap();
+    out
+}
+
+/// "Find and redact" blacks out these boxes: with the widths of the wrong face they ended before the last letters of a bold word, and
+/// the letters stayed on the page.
+#[test]
+fn boxes_cover_the_word_in_every_standard_face() {
+    // The widths of "Account holder: ", "Wilhelmina Montgomery" and "Zoë Díaz: " in 1/1000 em, from Adobe's metric files.
+    for (font, before, word, accents) in [
+        ("Helvetica", 7226.0, 10724.0, 4613.0),
+        ("Helvetica-Bold", 7945.0, 11557.0, 4723.0),
+        ("Helvetica-Oblique", 7226.0, 10724.0, 4613.0),
+        ("Helvetica-BoldOblique", 7945.0, 11557.0, 4723.0),
+        ("Arial,Bold", 7945.0, 11557.0, 4723.0),
+        ("Times-Roman", 6721.0, 10194.0, 4221.0),
+        ("Times-Bold", 7166.0, 10805.0, 4388.0),
+        ("Times-Italic", 6721.0, 9971.0, 4222.0),
+        ("Times-BoldItalic", 6945.0, 10363.0, 4277.0),
+        ("TimesNewRomanPS-BoldMT", 7166.0, 10805.0, 4388.0),
+        ("Courier-Bold", 9600.0, 12600.0, 6000.0),
+    ] {
+        for (line, start) in [(&b"Account holder: Wilhelmina Montgomery, signed"[..], before), (&b"Zo\xEB D\xEDaz: Wilhelmina Montgomery"[..], accents)] {
+            let r = hits(&named_font_page(font, line), "wilhelmina montgomery");
+            let b = r[0].1[0];
+            // 10 pt on a page 1000 pt wide: 1/1000 em is 0.00001 of the page.
+            let (l, e) = (0.05 + start * 1e-5, 0.05 + (start + word) * 1e-5);
+            assert!((b.l - l).abs() < 2e-4 && (b.r - e).abs() < 2e-4, "{font}: {b:?}, not {l}..{e}");
+        }
+    }
+}

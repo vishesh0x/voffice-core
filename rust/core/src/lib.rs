@@ -50,6 +50,7 @@ mod pdf_redact;
 pub mod pdf_repair;
 pub mod pdf_sign;
 pub mod pdf_text;
+mod pdf_widths;
 pub mod plot;
 mod plot_xml;
 pub mod refs;

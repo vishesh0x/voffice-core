@@ -5,6 +5,7 @@
 //! content-stream order, like PDFBox's default stripper; spaces and line breaks are inferred from gaps and baseline changes.
 
 use crate::pdf::{deref, flat_page, load, number, sub_dict};
+use crate::pdf_widths;
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::HashMap;
@@ -128,11 +129,6 @@ pub(crate) const HELVETICA: [u16; 95] = [
     722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
     556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
 ];
-const TIMES: [u16; 95] = [
-    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444, 921, 722, 667, 667, 722, 611, 556, 722,
-    722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500, 333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500,
-    500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
-];
 
 pub(crate) const CP1252_HIGH: [char; 32] = [
     '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
@@ -161,6 +157,10 @@ const GLYPH_NAMES: &[(&str, char)] = &[
     ("ecircumflex", 'ê'), ("edieresis", 'ë'), ("iacute", 'í'), ("igrave", 'ì'), ("icircumflex", 'î'), ("idieresis", 'ï'), ("ntilde", 'ñ'), ("oacute", 'ó'), ("ograve", 'ò'), ("ocircumflex", 'ô'),
     ("otilde", 'õ'), ("odieresis", 'ö'), ("oslash", 'ø'), ("uacute", 'ú'), ("ugrave", 'ù'), ("ucircumflex", 'û'), ("udieresis", 'ü'), ("yacute", 'ý'), ("ydieresis", 'ÿ'), ("scaron", 'š'),
     ("Scaron", 'Š'), ("zcaron", 'ž'), ("Zcaron", 'Ž'), ("OE", 'Œ'), ("oe", 'œ'), ("Ydieresis", 'Ÿ'), ("dotlessi", 'ı'), ("Lslash", 'Ł'), ("lslash", 'ł'), ("circumflex", 'ˆ'), ("tilde", '˜'),
+    ("Eth", 'Ð'), ("Thorn", 'Þ'), ("acute", '´'), ("breve", '˘'), ("brokenbar", '¦'), ("caron", 'ˇ'), ("cedilla", '¸'), ("dieresis", '¨'), ("dotaccent", '˙'), ("eth", 'ð'),
+    ("exclamdown", '¡'), ("fraction", '⁄'), ("hungarumlaut", '˝'), ("logicalnot", '¬'), ("macron", '¯'), ("mu", 'µ'), ("ogonek", '˛'), ("onehalf", '½'), ("onequarter", '¼'),
+    ("onesuperior", '¹'), ("ordfeminine", 'ª'), ("ordmasculine", 'º'), ("questiondown", '¿'), ("ring", '˚'), ("thorn", 'þ'), ("threequarters", '¾'), ("threesuperior", '³'),
+    ("twosuperior", '²'),
 ];
 
 fn glyph_unicode(name: &str) -> Option<String> {
@@ -429,20 +429,14 @@ fn load_font(doc: &Document, dict: &Dictionary) -> Font {
         }
     }
     if f.widths.is_empty() {
-        let table: Option<&[u16; 95]> = if base_font.contains("Courier") {
-            None
-        } else if base_font.contains("Times") {
-            Some(&TIMES)
-        } else {
-            Some(&HELVETICA)
-        };
-        match table {
-            None => f.default_width = 600.0,
-            Some(t) => {
-                f.default_width = 556.0;
-                for (i, w) in t.iter().enumerate() {
-                    f.widths.insert(32 + i as u32, *w as f64);
-                }
+        // A standard font may come without widths: those of its own face, by letter.
+        let flags = dict.get(b"FontDescriptor").ok().and_then(|o| deref(doc, o).as_dict().ok()).and_then(|d| number(deref(doc, d.get(b"Flags").ok()?))).unwrap_or(0.0) as i64;
+        let face = pdf_widths::face_of(&base_font, flags);
+        f.default_width = if face == pdf_widths::Face::Courier { 600.0 } else { 556.0 };
+        for code in 0..=255u8 {
+            let ch = f.encoding[code as usize].as_ref().and_then(|s| s.chars().next());
+            if let Some(w) = pdf_widths::width(face, code, ch) {
+                f.widths.insert(code as u32, w as f64);
             }
         }
     } else if let Some(Object::Dictionary(fd)) = dict.get(b"FontDescriptor").ok().map(|o| deref(doc, o)) {
