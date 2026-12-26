@@ -312,3 +312,33 @@ mod tests {
         assert!(scan_table_from_image(vec![], vec![0; 3], 2, 2).is_err());
     }
 }
+
+/// The magnified view of the crop screen, in the pixels of the shown picture: the place of the round view and its diameter, and
+/// the whole picture as the view shows it, from the top left of the view.
+#[derive(uniffi::Record, Clone, Copy, Debug)]
+pub struct ScanLoupe {
+    pub left: f32,
+    pub top: f32,
+    pub size: f32,
+    pub picture_left: f32,
+    pub picture_top: f32,
+    pub picture_width: f32,
+    pub picture_height: f32,
+}
+
+/// The magnified view for a crop corner at (`x`, `y`), 0 to 1, of a picture shown `width` by `height`. The corner is always under
+/// the middle of the view, and the view is not under the finger. See `documents_core::scan_loupe`.
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn scan_loupe(x: f32, y: f32, width: f32, height: f32, size: f32, margin: f32, finger: f32, zoom: f32) -> ScanLoupe {
+    let l = core::scan_loupe::loupe(x, y, width, height, size, margin, finger, zoom);
+    ScanLoupe {
+        left: l.left,
+        top: l.top,
+        size: l.size,
+        picture_left: l.picture_left,
+        picture_top: l.picture_top,
+        picture_width: l.picture_width,
+        picture_height: l.picture_height,
+    }
+}

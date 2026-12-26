@@ -59,6 +59,7 @@ pub mod review_ask;
 pub mod save_loss;
 mod save_parts;
 pub mod scan_export;
+pub mod scan_loupe;
 pub mod cell_look;
 pub mod charts;
 pub mod sheet;
