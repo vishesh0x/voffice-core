@@ -2,6 +2,7 @@
 //! other function files share. New functions go in the files beside this one (see `mod.rs`).
 
 use crate::parser::{Grid, Parser, Val, R};
+use crate::numfmt;
 use super::search::{last_not_above, picked, selected, Wanted};
 use crate::value::parse_number;
 use std::cmp::Ordering;
@@ -94,10 +95,10 @@ pub(crate) use crate::numfmt::{civil, days_from_civil, epoch};
 
 pub(crate) fn serial_date(v: &Val) -> R<(i64, i64, i64)> {
     let d = Parser::num(v)?;
-    if !(0.0..=2_958_465.0).contains(&d) {
+    if !numfmt::is_day(d) {
         return err("#NUM!");
     }
-    Ok(civil(d.floor() as i64 + epoch()))
+    Ok(numfmt::date_of(d.floor() as i64))
 }
 
 /// Today as a day number (UTC).
@@ -170,19 +171,29 @@ pub fn date_value(text: &str, this_year: i64) -> Option<i64> {
     } else {
         return None;
     };
-    if !(1900..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > month_days(y, m) {
+    if !(if numfmt::has_excel_days() { 1900 } else { 1 }..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > month_days(y, m) {
         return None;
     }
-    Some(days_from_civil(y, m, d) - epoch())
+    Some(numfmt::day_of(y, m, d))
 }
 
-pub(crate) fn u16s(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
+/// What LEN counts and MID cuts: a UTF-16 unit in Excel (a picture is two), a letter in an OpenDocument file.
+pub(crate) type Unit = u32;
+
+pub(crate) fn u16s(s: &str) -> Vec<Unit> {
+    if super::search::rules().odf { s.chars().map(|c| c as Unit).collect() } else { s.encode_utf16().map(Unit::from).collect() }
 }
-pub(crate) fn from16(v: &[u16]) -> String {
-    String::from_utf16_lossy(v)
+pub(crate) fn from16(v: &[Unit]) -> String {
+    let mut units = Vec::with_capacity(v.len());
+    for u in v {
+        match u16::try_from(*u) {
+            Ok(u) => units.push(u),
+            Err(_) => units.extend_from_slice(char::from_u32(*u).unwrap_or('\u{FFFD}').encode_utf16(&mut [0; 2])),
+        }
+    }
+    String::from_utf16_lossy(&units)
 }
-pub(crate) fn find16(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
+pub(crate) fn find16(hay: &[Unit], needle: &[Unit], from: usize) -> Option<usize> {
     if needle.is_empty() {
         return if from <= hay.len() { Some(from) } else { None };
     }
@@ -401,7 +412,7 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
         "ISLOGICAL" => Val::Bool(matches!(a(0)?, Val::Bool(_))),
         "ISERROR" => Val::Bool(matches!(a(0)?, Val::Err(_))),
         "ISNA" => Val::Bool(matches!(a(0)?, Val::Err(c) if c == "#N/A")),
-        "LEN" => Val::Num(text(0)?.encode_utf16().count() as f64),
+        "LEN" => Val::Num(u16s(&text(0)?).len() as f64),
         "UPPER" => Val::Text(text(0)?.to_uppercase()),
         "LOWER" => Val::Text(text(0)?.to_lowercase()),
         "PROPER" => {
@@ -427,7 +438,8 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
         }
         "TEXTJOIN" => {
             need(3)?;
-            let d = text(0)?;
+            // More delimiters take turns.
+            let ds: Vec<String> = grid(a(0)?)?.cells.iter().map(|d| Parser::text(d.as_ref().unwrap_or(&Val::Blank))).collect::<R<_>>()?;
             let skip = boolean(a(1)?)?;
             let mut parts = Vec::new();
             for v in &args[2..] {
@@ -443,7 +455,14 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
                     }
                 }
             }
-            Val::Text(parts.join(&d))
+            let mut out = String::new();
+            for (k, p) in parts.iter().enumerate() {
+                if k > 0 {
+                    out += &ds[(k - 1) % ds.len()];
+                }
+                out += p;
+            }
+            Val::Text(out)
         }
         "LEFT" | "RIGHT" => {
             let t = u16s(&text(0)?);
@@ -658,13 +677,18 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
             let mut y = int_arg(a(0)?)?;
             let m = int_arg(a(1)?)?;
             let d = int_arg(a(2)?)?;
-            if (0..=1899).contains(&y) {
-                y += 1900;
+            if numfmt::has_excel_days() {
+                if (0..=1899).contains(&y) {
+                    y += 1900;
+                }
+            } else if (0..100).contains(&y) {
+                // Two digits: 1930 to 2029.
+                y += if y < 30 { 2000 } else { 1900 };
             }
             y += (m - 1).div_euclid(12);
             let m = (m - 1).rem_euclid(12) + 1;
-            let serial = days_from_civil(y, m, 1) + d - 1 - epoch();
-            if serial < 0 {
+            let serial = numfmt::day_of(y, m, d);
+            if !numfmt::is_day(serial as f64) {
                 return err("#NUM!");
             }
             Val::Num(serial as f64)
@@ -674,7 +698,7 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
         "DAY" => Val::Num(serial_date(a(0)?)?.2 as f64),
         "WEEKDAY" => {
             let d = num(0)?.floor();
-            if !(0.0..=2_958_465.0).contains(&d) {
+            if !numfmt::is_day(d) {
                 return err("#NUM!");
             }
             // 0 is Sunday.
@@ -694,17 +718,22 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
         }
         "DATEVALUE" => {
             let this_year = civil(today_serial() as i64 + epoch()).0;
-            match date_value(&text(0)?, this_year) {
+            let t = text(0)?;
+            match date_value(&t, this_year) {
                 Some(v) => Val::Num(v as f64),
-                None => return err("#VALUE!"),
+                // A time after the date is left out.
+                None => match super::date::datetime_text(&t) {
+                    Some(v) => Val::Num(v.floor()),
+                    None => return err("#VALUE!"),
+                },
             }
         }
         "EOMONTH" => {
             let (y, m, _) = serial_date(a(0)?)?;
             let total = y * 12 + (m - 1) + int_arg(a(1)?)?;
             let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
-            let serial = days_from_civil(ny, nm, month_days(ny, nm)) - epoch();
-            if serial < 0 {
+            let serial = numfmt::day_of(ny, nm, month_days(ny, nm));
+            if !numfmt::is_day(serial as f64) {
                 return err("#NUM!");
             }
             Val::Num(serial as f64)

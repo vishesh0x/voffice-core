@@ -334,6 +334,19 @@ fn descriptive(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
             }
             Ok(Val::Num((x - m) / s))
         })(),
+        "COUNT" => Ok(Val::Num(
+            args.iter()
+                .enumerate()
+                .map(|(k, v)| match v {
+                    Val::Grid(g) => g.cells.iter().filter(|c| matches!(c, Some(Val::Num(_)))).count(),
+                    Val::Num(_) => 1,
+                    // Typed in the formula, TRUE and "4" count too.
+                    Val::Bool(_) => usize::from(cx.area(k).is_none()),
+                    Val::Text(_) => usize::from(cx.area(k).is_none() && Parser::num(v).is_ok()),
+                    _ => 0,
+                })
+                .sum::<usize>() as f64,
+        )),
         "FREQUENCY" => frequency(args, cx),
         "COUNTUNIQUE" => count_unique(args),
         "SUBTOTAL" => subtotal(args, cx),
@@ -424,7 +437,7 @@ fn moments(name: &str, v: &[f64]) -> R<f64> {
     let n = v.len() as f64;
     let need = match name {
         "KURT" => 4.0,
-        "SKEW" => 3.0,
+        "SKEW" | "SKEW.P" => 3.0,
         _ => 1.0,
     };
     if n < need {

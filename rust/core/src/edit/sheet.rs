@@ -159,7 +159,7 @@ fn date(s: &str) -> Option<f64> {
     let full = |y: i64, m: i64, d: i64| -> Option<f64> {
         let y = if y < 100 { y + if y < 30 { 2000 } else { 1900 } } else { y };
         let long = [31, if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        let ok = (1900..=9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= *long.get(m as usize - 1)?;
+        let ok = (if numfmt::has_excel_days() { 1900 } else { 1 }..=9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= *long.get(m as usize - 1)?;
         ok.then(|| numfmt::date_serial(&format!("{y:04}-{m:02}-{d:02}"))).flatten()
     };
     let p: Vec<&str> = s.split(['/', '-', '.']).collect();

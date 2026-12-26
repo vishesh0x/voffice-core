@@ -222,7 +222,8 @@ pub(super) fn call(name: &str, args: &[Val]) -> Option<R<Val>> {
         },
         "BETADIST" => |a| {
             let (x, al, b) = (num(a, 0)?, num(a, 1)?, num(a, 2)?);
-            beta_dist(x, al, b, true, opt_num(a, 3, 0.0)?, opt_num(a, 4, 1.0)?)
+            // LibreOffice has one more: FALSE gives the density.
+            beta_dist(x, al, b, a.len() < 6 || cumulative(a, 5)?, opt_num(a, 3, 0.0)?, opt_num(a, 4, 1.0)?)
         },
         "BETA.INV" | "BETAINV" => |a| {
             let (p, al, b) = (num(a, 0)?, num(a, 1)?, num(a, 2)?);

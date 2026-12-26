@@ -213,6 +213,12 @@ fn same(a: Option<char>, b: Option<char>) -> R<Option<char>> {
     }
 }
 
+/// The tangent (with the cosine of the real part) or, but for the sign of the imaginary part, the cotangent (with the sine).
+fn tan(z: C, part: f64) -> Option<R<C>> {
+    let d = part * part + z.im.sinh().powi(2);
+    (d > 0.0 && d.is_finite()).then(|| Ok(C::new(z.re.sin() * z.re.cos() / d, z.im.sinh() * z.im.cosh() / d)))
+}
+
 pub(super) fn call(name: &str, args: &[Val]) -> Option<R<Val>> {
     let one = |f: &dyn Fn(C) -> R<C>| -> R<Val> {
         count(args, 1, 1)?;
@@ -261,14 +267,15 @@ pub(super) fn call(name: &str, args: &[Val]) -> Option<R<Val>> {
         }),
         "IMSIN" => one(&|z| Ok(z.sin())),
         "IMCOS" => one(&|z| Ok(z.cos())),
-        "IMTAN" => one(&|z| z.sin().div(z.cos())),
+        // Not sin / cos: far from the real axis the difference to i is lost there.
+        "IMTAN" => one(&|z| tan(z, z.re.cos()).unwrap_or_else(|| z.sin().div(z.cos()))),
         "IMSINH" => one(&|z| Ok(z.sinh())),
         "IMCOSH" => one(&|z| Ok(z.cosh())),
         "IMSEC" => one(&|z| inv(z.cos())),
         "IMSECH" => one(&|z| inv(z.cosh())),
         "IMCSC" => one(&|z| inv(z.sin())),
         "IMCSCH" => one(&|z| inv(z.sinh())),
-        "IMCOT" => one(&|z| z.cos().div(z.sin())),
+        "IMCOT" => one(&|z| tan(z, z.re.sin()).map_or_else(|| z.cos().div(z.sin()), |t| t.map(|t| C::new(t.re, -t.im)))),
         "IMPOWER" => (|| {
             count(args, 2, 2)?;
             let (z, s) = parse(&args[0])?;

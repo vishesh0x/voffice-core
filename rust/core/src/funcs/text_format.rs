@@ -78,6 +78,9 @@ pub(crate) struct Section {
 }
 
 impl Section {
+    fn is_elapsed(&self) -> bool {
+        self.toks.iter().any(|t| matches!(t, Tok::Date(Dt::EH(_) | Dt::EM(_) | Dt::ES(_))))
+    }
     fn is_date(&self) -> bool {
         self.toks.iter().any(|t| matches!(t, Tok::Date(_)))
     }
@@ -538,6 +541,8 @@ fn pick(x: f64, secs: &[Section]) -> Option<(usize, bool)> {
 /// fractions, negative elapsed time); otherwise as Excel's TEXT gives it.
 fn show(x: f64, sec: &Section, minus: bool, cell: bool) -> Result<String, String> {
     let v = x.abs();
+    // A day before 1899-12-30 is no negative number.
+    let minus = minus && !(sec.is_date() && x < 0.0 && !numfmt::has_excel_days() && numfmt::is_day(x) && !sec.is_elapsed());
     let plain = |v: f64| if cell { numfmt::fmt(v) } else { general(v) };
     let general_of = |v: f64| -> String {
         sec.toks
@@ -916,18 +921,10 @@ fn scientific(v: f64, toks: &[Tok], e_at: usize) -> String {
     out
 }
 
-/// Year, month, day and weekday (0 = Sunday) of a day number, with Excel's 1900 leap-year bug (day 60 is 1900-02-29, day 0 is
-/// 1900-01-00).
+/// Year, month, day and weekday (0 = Sunday) of a day number, as the workbook counts days.
 pub(crate) fn ymd(day: i64) -> (i64, i64, i64, usize) {
-    let wd = ((day + 6).rem_euclid(7)) as usize;
-    if day == 0 {
-        return (1900, 1, 0, wd);
-    }
-    if day == 60 {
-        return (1900, 2, 29, wd);
-    }
-    let (y, m, d) = if day < 60 { civil(day + 1 + epoch()) } else { civil(day + epoch()) };
-    (y, m, d, wd)
+    let (y, m, d) = numfmt::date_of(day);
+    (y, m, d, (day + 6).rem_euclid(7) as usize)
 }
 
 /// The Japanese eras: first year, month and day, then the names.
@@ -953,26 +950,23 @@ fn iso_week(day: i64) -> i64 {
 
 fn date(v: f64, sec: &Section, negative: bool, cell: bool) -> Result<String, String> {
     let toks = &sec.toks[..];
-    let elapsed = toks.iter().any(|t| matches!(t, Tok::Date(Dt::EH(_) | Dt::EM(_) | Dt::ES(_))));
+    let elapsed = sec.is_elapsed();
     // Elapsed time in a cell may have any size and may be below zero (the caller writes the sign).
-    if !v.is_finite() || v >= 1e11 || (!(cell && elapsed) && (negative || v >= 2_958_466.0)) {
+    let before = negative && !elapsed && numfmt::is_day(-v);
+    let v = if before { -v } else { v };
+    if !v.is_finite() || v >= 1e11 || (!(cell && elapsed) && ((negative && !before) || v >= 2_958_466.0)) {
         return Err("#VALUE!".into());
     }
     let sub_n = toks.iter().filter_map(|t| if let Tok::Date(Dt::Sub(n)) = t { Some(*n as u32) } else { None }).max().unwrap_or(0);
     let unit = 10i128.pow(sub_n);
     let per_day = 86_400 * unit;
     let total = (v * per_day as f64).round() as i128;
-    let day = (total / per_day) as i64;
-    let rem = total % per_day;
+    let day = total.div_euclid(per_day) as i64;
+    let rem = total.rem_euclid(per_day);
     let secs = (rem / unit) as i64;
     let sub = (rem % unit) as i64;
     let (h, mi, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    let (y, mo, d, wd) = if cell {
-        let (y, m, d) = civil(day + epoch());
-        (y, m, d, (day + 6).rem_euclid(7) as usize)
-    } else {
-        ymd(day)
-    };
+    let (y, mo, d, wd) = ymd(day);
     let names = locale_names::names(sec.lcid);
     let with_day = toks.iter().any(|t| matches!(t, Tok::Date(Dt::D1 | Dt::D2)));
     // Calendar 7 of the language number is the Buddhist one.

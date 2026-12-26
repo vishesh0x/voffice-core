@@ -432,7 +432,7 @@ fn cell_text(cell: &Node) -> (String, Option<Value>) {
         // kept, so a time of day keeps its seconds.
         Some("date") => {
             let d = cell.attr("office:date-value").unwrap_or("");
-            crate::numfmt::date_serial(d).map(number).unwrap_or_else(|| crate::sheet::text_raw(d).into_owned())
+            crate::numfmt::odf_date_serial(d).map(number).unwrap_or_else(|| crate::sheet::text_raw(d).into_owned())
         }
         // Times are durations ("PT13H30M00S") and become fractions of a day.
         Some("time") => {
@@ -453,7 +453,7 @@ fn typed_value(cell: &Node) -> Option<Value> {
         _ if cell.attr("calcext:value-type") == Some("error") => Some(Value::Error(paragraphs())),
         Some("float" | "percentage" | "currency") => cell.attr("office:value").and_then(parse_number).map(Value::Number),
         Some("boolean") => Some(Value::Bool(cell.attr("office:boolean-value") == Some("true"))),
-        Some("date") => cell.attr("office:date-value").and_then(crate::numfmt::date_serial).map(Value::Number),
+        Some("date") => cell.attr("office:date-value").and_then(crate::numfmt::odf_date_serial).map(Value::Number),
         Some("time") => cell.attr("office:time-value").and_then(parse_duration).map(Value::Number),
         Some("string") => Some(Value::Text(cell.attr("office:string-value").map(str::to_string).unwrap_or_else(paragraphs))),
         _ => None,
@@ -729,7 +729,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     if fmt.num == 0 {
                         // A typed value with no data style still shows in its own format.
                         match cell.attr("office:value-type") {
-                            Some("date") if crate::numfmt::date_serial(cell.attr("office:date-value").unwrap_or("")).is_some() => fmt.num = 5,
+                            Some("date") if crate::numfmt::odf_date_serial(cell.attr("office:date-value").unwrap_or("")).is_some() => fmt.num = 5,
                             Some("time") => fmt.num = 8,
                             Some("currency") => {
                                 fmt.num = match cell.attr("office:currency") {
@@ -870,6 +870,8 @@ fn name_nodes(content: &Node, own: bool) -> Vec<&Node> {
             match c.name.as_str() {
                 "table:table" => {}
                 "table:named-range" | "table:named-expression" => out.push(c),
+                // A database range with a name of its own: formulas use it as a name.
+                "table:database-range" if c.attr("table:name").is_some_and(|n| !n.starts_with("__")) => out.push(c),
                 _ => walk(c, out),
             }
         }
@@ -896,7 +898,13 @@ fn read_names(nodes: &[&Node]) -> Vec<(String, String)> {
     };
     for node in nodes {
         let (r0, c0) = node.attr("table:base-cell-address").and_then(odf_cell).unwrap_or_default();
-        if node.name == "table:named-range" {
+        if node.name == "table:database-range" {
+            let (Some(name), Some(addr)) = (node.attr("table:name"), node.attr("table:target-range-address")) else { continue };
+            let Some((r1, c1, r2, c2)) = odf_range(addr) else { continue };
+            let sheet = odf_address_sheet(addr.split(':').next().unwrap_or(addr)).unwrap_or_default();
+            let corner = |r: u32, c: u32| format!("${}${}", crate::refs::col_name(c), r + 1);
+            push(name, format!("{}!{}:{}", crate::refs::sheet_ref_name(&sheet), corner(r1, c1), corner(r2, c2)));
+        } else if node.name == "table:named-range" {
             let (Some(name), Some(addr)) = (node.attr("table:name"), node.attr("table:cell-range-address")) else { continue };
             let Some((r1, c1, r2, c2)) = odf_range(addr) else { continue };
             let sheet = odf_address_sheet(addr.split(':').next().unwrap_or(addr)).unwrap_or_default();
@@ -1777,7 +1785,7 @@ fn date_time(n: f64) -> String {
     // A thousandth of a second is finer than a day number of our time can hold.
     let ms = (n * 86_400_000.0).round() as i64;
     let (day, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
-    let date = crate::numfmt::date_text(day as f64).unwrap_or_else(|| "9999-12-31".into());
+    let date = crate::numfmt::odf_date_text(day as f64).unwrap_or_else(|| "9999-12-31".into());
     let fraction = if rest % 1000 == 0 { String::new() } else { format!(".{:03}", rest % 1000) };
     format!("{date}T{:02}:{:02}:{:02}{fraction}", rest / 3_600_000, rest / 60_000 % 60, rest / 1000 % 60)
 }
@@ -1823,7 +1831,7 @@ fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey
     let (attrs, inner) = match s.value_in(r, c, book) {
         Value::Number(n) if n.is_finite() => {
             if fmt.num == 5 || fmt.num == 9 {
-                if let Some(d) = crate::numfmt::date_text(n) {
+                if let Some(d) = crate::numfmt::odf_date_text(n) {
                     // The time of the day stays, also when the format does not show it.
                     let value = if fmt.num == 9 || n.fract() != 0.0 { date_time(n) } else { d.clone() };
                     (format!(" office:value-type=\"date\" office:date-value=\"{value}\""), paragraph(&s.shown_in(r, c, book)))

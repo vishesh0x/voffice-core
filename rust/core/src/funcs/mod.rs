@@ -13,6 +13,7 @@ mod lookup;
 mod math;
 mod stat;
 pub(crate) mod text;
+mod libre;
 pub(crate) mod search;
 mod text_regex;
 
@@ -26,6 +27,8 @@ use crate::sheet::Sheet;
 pub(crate) struct Ctx<'p, 'a> {
     pub(crate) p: &'p Parser<'a>,
     pub(crate) refs: &'p [Option<Area>],
+    /// The arguments that are more than one area, as (A1:A3,C1:C3).
+    pub(crate) unions: &'p [(usize, Vec<Area>)],
 }
 
 impl<'p, 'a> Ctx<'p, 'a> {
@@ -45,6 +48,14 @@ impl<'p, 'a> Ctx<'p, 'a> {
     /// The area of argument `k` when it was written as a reference.
     pub(crate) fn area(&self, k: usize) -> Option<&Area> {
         self.refs.get(k).and_then(|a| a.as_ref())
+    }
+    /// The areas of argument `k` when it is references joined with commas.
+    pub(crate) fn areas(&self, k: usize) -> Option<&[Area]> {
+        self.unions.iter().find(|u| u.0 == k).map(|u| u.1.as_slice())
+    }
+    /// The value of the function is this area, so the function can stand where a reference has to: A1:INDEX(A:A,9).
+    pub(crate) fn gives(&self, a: Area) {
+        *self.p.place.borrow_mut() = Some(a);
     }
     /// The values in an area (a cell's value, or a grid).
     pub(crate) fn area_val(&self, a: &Area) -> R<Val> {
@@ -68,7 +79,7 @@ impl<'p, 'a> Ctx<'p, 'a> {
 type Group = fn(&str, &[Val], &Ctx) -> Option<R<Val>>;
 
 /// The groups, asked in this order before `base`.
-const GROUPS: &[Group] = &[math::call, stat::call, text::call, date::call, fin::call, lookup::call, info::call, extra::call];
+const GROUPS: &[Group] = &[libre::call, math::call, stat::call, text::call, date::call, fin::call, lookup::call, info::call, extra::call];
 
 /// Functions that work on single values and so are applied cell by cell when an argument is a range (=ABS(A1:A3) gives three values,
 /// as in Excel 365). Each group lists its own in its `ELEMENTWISE`.
@@ -84,7 +95,7 @@ pub(crate) fn elementwise(name: &str) -> bool {
 }
 
 /// The ELEMENTWISE lists of the groups.
-const LISTS: &[&[&str]] = &[math::ELEMENTWISE, stat::ELEMENTWISE, text::ELEMENTWISE, date::ELEMENTWISE, fin::ELEMENTWISE, lookup::ELEMENTWISE, info::ELEMENTWISE, extra::ELEMENTWISE];
+const LISTS: &[&[&str]] = &[libre::ELEMENTWISE, math::ELEMENTWISE, stat::ELEMENTWISE, text::ELEMENTWISE, date::ELEMENTWISE, fin::ELEMENTWISE, lookup::ELEMENTWISE, info::ELEMENTWISE, extra::ELEMENTWISE];
 
 pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> R<Val> {
     if elementwise(name) && args.iter().any(|a| matches!(a, Val::Grid(g) if g.rows * g.cols > 1)) {
@@ -103,7 +114,7 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> R<Val> {
                 let whole = Area { r2: r2 as u32, c2: c2 as u32, ..b.clone() };
                 let mut args = args.to_vec();
                 args[2] = cx.area_val(&whole)?;
-                return call(name, &args, &Ctx { p: cx.p, refs: &[] });
+                return call(name, &args, &Ctx { p: cx.p, refs: &[], unions: &[] });
             }
         }
         // More conditions in one argument give more results: =SUM(COUNTIF(A1:A9,{"a","b"})).
@@ -123,7 +134,22 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> R<Val> {
     one_call(name, args, cx)
 }
 
+/// Functions for which TRUE in a range is 1 in an OpenDocument file; in Excel it is no number there.
+const WITH_TRUTH: &[&str] = &[
+    "SUM", "SUMPRODUCT", "AVERAGE", "COUNT", "MAX", "MIN", "PRODUCT", "MEDIAN", "STDEV", "STDEVP", "STDEV.S", "STDEV.P", "VAR", "VARP", "VAR.S", "VAR.P",
+    "SUMSQ", "LARGE", "SMALL", "MMULT",
+];
+
 fn one_call(name: &str, args: &[Val], cx: &Ctx) -> R<Val> {
+    let truth = |v: &Val| matches!(v, Val::Grid(g) if g.cells.iter().any(|c| matches!(c, Some(Val::Bool(_)))));
+    if search::rules().odf && WITH_TRUTH.contains(&name) && args.iter().any(truth) {
+        let number = |c: &Option<Val>| match c {
+            Some(Val::Bool(b)) => Some(Val::Num(*b as u8 as f64)),
+            c => c.clone(),
+        };
+        let args: Vec<Val> = args.iter().map(|v| match v { Val::Grid(g) if truth(v) => Val::Grid(Grid { cells: g.cells.iter().map(number).collect(), ..*g }), v => v.clone() }).collect();
+        return one_call(name, &args, cx);
+    }
     for g in GROUPS {
         if let Some(v) = g(name, args, cx) {
             return v;
@@ -132,10 +158,16 @@ fn one_call(name: &str, args: &[Val], cx: &Ctx) -> R<Val> {
     base::call(name, args)
 }
 
+/// Whether there is a function with this name (in capitals).
+pub(crate) fn known(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| catalog().into_iter().map(|f| f.0).collect()).contains(name)
+}
+
 /// Every function with its signature and a short description, sorted by name. A group's entry wins over base's.
 pub(crate) fn catalog() -> Vec<(&'static str, &'static str, &'static str)> {
-    let lists: [&[(&str, &str, &str)]; 9] =
-        [math::HELP, stat::HELP, text::HELP, date::HELP, fin::HELP, lookup::HELP, info::HELP, extra::HELP, help::HELP];
+    let lists: [&[(&str, &str, &str)]; 10] =
+        [libre::HELP, math::HELP, stat::HELP, text::HELP, date::HELP, fin::HELP, lookup::HELP, info::HELP, extra::HELP, help::HELP];
     let mut out: Vec<(&str, &str, &str)> = Vec::new();
     for l in lists {
         for e in l {

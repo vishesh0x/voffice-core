@@ -36,6 +36,7 @@ thread_local! {
 /// The formula that starts now is in a workbook with these rules.
 pub(crate) fn set_rules(s: Search) {
     RULES.with(|r| r.set(s));
+    numfmt::excel_days(!s.odf);
 }
 pub(crate) fn rules() -> Search {
     RULES.with(|r| r.get())

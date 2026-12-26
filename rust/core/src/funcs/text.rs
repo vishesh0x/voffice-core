@@ -7,7 +7,7 @@
 pub(crate) mod text_format;
 use super::text_regex;
 
-use super::base::{err, from16, int_arg, u16s};
+use super::base::{err, from16, int_arg, u16s, Unit};
 use super::Ctx;
 use crate::parser::{spread, Grid, Parser, Val, R};
 use crate::value::parse_number;
@@ -167,16 +167,16 @@ fn lift_some(args: &[Val], which: &[usize], f: &dyn Fn(&[Val]) -> R<Val>) -> R<V
 }
 
 /// Each UTF-16 unit in lower case (when that keeps it one unit), so that positions stay the same.
-fn fold16(v: &[u16]) -> Vec<u16> {
+fn fold16(v: &[Unit]) -> Vec<Unit> {
     v.iter()
         .map(|&u| {
             if (0xD800..0xE000).contains(&u) {
                 return u;
             }
-            let c = char::from_u32(u as u32).unwrap_or(' ');
+            let c = char::from_u32(u).unwrap_or(' ');
             let mut l = c.to_lowercase();
             match (l.next(), l.next()) {
-                (Some(x), None) if (x as u32) < 0x10000 => x as u16,
+                (Some(x), None) if u > 0xFFFF || (x as u32) < 0x10000 => x as Unit,
                 _ => u,
             }
         })
@@ -519,13 +519,13 @@ fn replace(args: &[Val]) -> R<Val> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum W {
-    Lit(u16),
+    Lit(Unit),
     One,
     Any,
 }
 
 /// Whether the wildcard tokens match a prefix of `hay` (the tokens followed by an implicit "*").
-fn wild_prefix(toks: &[W], hay: &[u16]) -> bool {
+fn wild_prefix(toks: &[W], hay: &[Unit]) -> bool {
     let (mut ti, mut pi, mut star, mut mark) = (0usize, 0usize, usize::MAX, 0usize);
     loop {
         if pi == toks.len() {
@@ -563,17 +563,11 @@ fn search(args: &[Val]) -> R<Val> {
     if how.regex {
         if let Some(re) = Regex::new(&text(args, 0)?, true) {
             let hay: Vec<char> = text(args, 1)?.chars().collect();
-            // The start and the place are in UTF-16 units.
-            let mut from = 0;
-            let mut units = 0;
-            while from < hay.len() && units < st as usize - 1 {
-                units += hay[from].len_utf16();
-                from += 1;
-            }
+            let mut from = st as usize - 1;
             // A place where nothing fits the text is no place ("b?" in "abc" is at b).
             while let Ok(Some(m)) = re.find_at(&hay, from) {
                 match m.first().copied().flatten() {
-                    Some((at, end)) if end > at => return Ok(Val::Num((hay[..at].iter().map(|c| c.len_utf16()).sum::<usize>() + 1) as f64)),
+                    Some((at, end)) if end > at => return Ok(Val::Num((at + 1) as f64)),
                     Some((at, _)) if at < hay.len() => from = at + 1,
                     _ => break,
                 }
@@ -590,14 +584,14 @@ fn search(args: &[Val]) -> R<Val> {
             k += 1;
             continue;
         }
-        if u == '~' as u16 && k + 1 < needle.len() {
+        if u == '~' as Unit && k + 1 < needle.len() {
             toks.push(W::Lit(needle[k + 1]));
             k += 2;
             continue;
         }
-        toks.push(if u == '*' as u16 {
+        toks.push(if u == '*' as Unit {
             W::Any
-        } else if u == '?' as u16 {
+        } else if u == '?' as Unit {
             W::One
         } else {
             W::Lit(u)
@@ -625,7 +619,7 @@ fn delims(v: &Val) -> R<Vec<String>> {
 
 /// The non-overlapping places of any of `ds` in `t` (UTF-16, already folded when matching without case), left to right; at one
 /// place the longest delimiter wins.
-fn occurrences(t: &[u16], ds: &[Vec<u16>]) -> Vec<(usize, usize)> {
+fn occurrences(t: &[Unit], ds: &[Vec<Unit>]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < t.len() {
@@ -659,9 +653,9 @@ fn before_after(args: &[Val], after: bool) -> R<Val> {
     if n == 0 || n.unsigned_abs() as usize > t16.len().max(1) {
         return err("#VALUE!");
     }
-    let fold = |v: Vec<u16>| if icase { fold16(&v) } else { v };
+    let fold = |v: Vec<Unit>| if icase { fold16(&v) } else { v };
     let hay = fold(t16.clone());
-    let d16: Vec<Vec<u16>> = ds.iter().map(|d| fold(u16s(d))).collect();
+    let d16: Vec<Vec<Unit>> = ds.iter().map(|d| fold(u16s(d))).collect();
     let empty = d16.iter().any(|d| d.is_empty());
     let occ = occurrences(&hay, &d16);
     let m = n.unsigned_abs() as usize;
@@ -685,7 +679,7 @@ fn before_after(args: &[Val], after: bool) -> R<Val> {
 }
 
 /// Splits `t` at any of `ds` found in `hay` (t, folded or not); with `skip` the empty pieces go.
-fn split_at(t: &[u16], hay: &[u16], ds: &[Vec<u16>], skip: bool) -> Vec<Vec<u16>> {
+fn split_at(t: &[Unit], hay: &[Unit], ds: &[Vec<Unit>], skip: bool) -> Vec<Vec<Unit>> {
     let mut out = Vec::new();
     let mut last = 0;
     for (a, b) in occurrences(hay, ds) {
@@ -714,9 +708,9 @@ fn textsplit(args: &[Val]) -> R<Val> {
         Some(v) if !matches!(v, Val::Blank) => v.clone(),
         _ => Val::Err("#N/A".into()),
     };
-    let fold = |v: Vec<u16>| if icase { fold16(&v) } else { v };
-    let cd: Vec<Vec<u16>> = cols.iter().map(|d| fold(u16s(d))).collect();
-    let rd: Vec<Vec<u16>> = rows.iter().map(|d| fold(u16s(d))).collect();
+    let fold = |v: Vec<Unit>| if icase { fold16(&v) } else { v };
+    let cd: Vec<Vec<Unit>> = cols.iter().map(|d| fold(u16s(d))).collect();
+    let rd: Vec<Vec<Unit>> = rows.iter().map(|d| fold(u16s(d))).collect();
     let one = |t: &str| -> Vec<Vec<String>> {
         let t16 = u16s(t);
         let hay = fold(t16.clone());
@@ -1091,7 +1085,7 @@ fn split(args: &[Val]) -> R<Val> {
     }
     let each = opt_bool(args, 2, true)?;
     let remove = opt_bool(args, 3, true)?;
-    let ds: Vec<Vec<u16>> = if each { d.chars().map(|c| u16s(&c.to_string())).collect() } else { vec![u16s(&d)] };
+    let ds: Vec<Vec<Unit>> = if each { d.chars().map(|c| u16s(&c.to_string())).collect() } else { vec![u16s(&d)] };
     let t16 = u16s(&t);
     let parts = split_at(&t16, &t16, &ds, remove);
     if parts.is_empty() {

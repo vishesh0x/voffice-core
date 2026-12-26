@@ -140,7 +140,7 @@ T.INV.2T T.TEST TAKE TEXTAFTER TEXTBEFORE TEXTJOIN TEXTSPLIT TOCOL TOROW TRIMRAN
 WORKDAY.INTL WRAPCOLS WRAPROWS XLOOKUP XMATCH Z.TEST ";
 
 /// The functions of OpenOffice and LibreOffice that no standard has.
-const OPENOFFICE: &str = " CURRENT DAYSINMONTH DAYSINYEAR EASTERSUNDAY ERRORTYPE GOALSEEK ISLEAPYEAR MONTHS MULTIRANGE ROT13 STYLE WEEKS WEEKSINYEAR YEARS ";
+const OPENOFFICE: &str = " CONVERT_OOO CURRENT DAYSINMONTH DAYSINYEAR EASTERSUNDAY ERRORTYPE GOALSEEK ISLEAPYEAR MONTHS MULTIRANGE ROT13 STYLE WEEKS WEEKSINYEAR YEARS ";
 const LIBREOFFICE: &str = " COLOR FORECAST.ETS.MULT FORECAST.ETS.PI.MULT FORECAST.ETS.STAT.MULT FOURIER RAND.NV RANDBETWEEN.NV RAWSUBTRACT REGEX ROUNDSIG WEEKNUM_OOO ";
 
 /// Functions newer than Excel 2007: an .xlsx file has "_xlfn." before their names, or Excel shows #NAME?.
@@ -163,9 +163,17 @@ fn in_list(list: &str, name: &str) -> bool {
 /// The name in Excel of a function from an OpenDocument formula. `old`: from an OpenOffice 1 to 2 file ("oooc:"), which
 /// has Excel's own meaning for most names.
 fn excel_name(name: &str, old: bool) -> String {
+    if let Some(own) = name.strip_prefix("_xlpm.").or_else(|| name.strip_prefix("_xlop.")) {
+        // A LAMBDA under a name of LET.
+        return own.to_string();
+    }
     let up = name.to_uppercase();
     if let Some(n) = up.strip_prefix("COM.MICROSOFT.") {
         return n.to_string();
+    }
+    if up == "ORG.OPENOFFICE.CONVERT" {
+        // CONVERT is another function.
+        return "CONVERT_OOO".into();
     }
     if let Some(n) = up.strip_prefix("ORG.OPENOFFICE.").filter(|n| in_list(OPENOFFICE, n)) {
         return n.to_string();
@@ -208,6 +216,9 @@ fn odf_name(name: &str) -> String {
     let up = up.strip_prefix("_XLWS.").unwrap_or(up);
     if in_list(MICROSOFT, up) {
         return format!("COM.MICROSOFT.{up}");
+    }
+    if up == "CONVERT_OOO" {
+        return "ORG.OPENOFFICE.CONVERT".into();
     }
     if in_list(OPENOFFICE, up) {
         return format!("ORG.OPENOFFICE.{up}");
@@ -264,7 +275,7 @@ fn is_cell(s: &str) -> bool {
 }
 
 /// "[$Sales.A1:.B2]" without the brackets as Excel writes it; None when it is no reference.
-fn odf_reference(inner: &str) -> Option<String> {
+pub(crate) fn odf_reference(inner: &str) -> Option<String> {
     // The ":" between the two ends stands outside quotes.
     let mut cut = None;
     let mut i = 0;
@@ -319,6 +330,8 @@ pub(crate) fn from_odf(f: &str) -> String {
     }
     let old = f.starts_with("oooc:");
     let f = f.strip_prefix("of:").or_else(|| f.strip_prefix("oooc:")).unwrap_or(f);
+    // LibreOffice also takes "==A1".
+    let f = if f.starts_with("==") { &f[1..] } else { f };
     let p = pieces(f);
     let mut out = String::with_capacity(f.len());
     // For each open "(": is it of a function, where in `out` its argument starts, and does that argument join references.
@@ -345,7 +358,7 @@ pub(crate) fn from_odf(f: &str) -> String {
                 if next == Some(&T::Sign('(')) && !w.starts_with(|c: char| c.is_ascii_digit()) {
                     out += &excel_name(w, old);
                 } else {
-                    out += w;
+                    out += w.strip_prefix("_xlpm.").or_else(|| w.strip_prefix("_xlop.")).unwrap_or(w);
                 }
             }
             T::Sign('{') => {
@@ -422,6 +435,7 @@ fn cell_range<'a>(p: &[T<'a>], i: usize) -> Option<(&'a str, Option<&'a str>, us
 /// "=SUM(A1:B2,1)+Sales!B2" -> "of:=SUM([.A1:.B2];1)+[$Sales.B2]".
 pub(crate) fn to_odf(f: &str) -> String {
     let p = pieces(f.strip_prefix('=').unwrap_or(f));
+    let own = own_names(&p);
     let mut out = String::from("of:=");
     // For each open "(": is it of a function.
     let mut open: Vec<bool> = Vec::new();
@@ -469,7 +483,9 @@ pub(crate) fn to_odf(f: &str) -> String {
         match p[i] {
             T::Word(w) => {
                 let next = p[i + 1..].iter().find(|t| !matches!(t, T::Space(_)));
-                if next == Some(&T::Sign('(')) {
+                if is_own(&own, w, i) {
+                    out += &format!("_xlpm.{w}");
+                } else if next == Some(&T::Sign('(')) {
                     out += &odf_name(w);
                 } else if braces == 0 && (w.eq_ignore_ascii_case("TRUE") || w.eq_ignore_ascii_case("FALSE")) {
                     // LibreOffice takes a bare TRUE for a name that does not exist.
@@ -552,13 +568,9 @@ pub(crate) fn from_xlsx(f: &str) -> String {
     out
 }
 
-/// One of our formulas (with or without "=") as an .xlsx file has it, without "=": new functions get "_xlfn.", the names of
-/// LET and LAMBDA get "_xlpm.", and arguments have commas between them.
-pub(crate) fn to_xlsx(f: &str) -> String {
-    let f = f.strip_prefix('=').unwrap_or(f);
-    let p = pieces(f);
+/// The names that a LET or LAMBDA makes, each with the pieces from its call to the ")" of the call.
+fn own_names<'a>(p: &[T<'a>]) -> Vec<(&'a str, usize, usize)> {
     let next = |i: usize| p[i + 1..].iter().find(|t| !matches!(t, T::Space(_)));
-    // The names that a LET or LAMBDA makes, each with the pieces from its call to the ")" of the call.
     let mut own: Vec<(&str, usize, usize)> = Vec::new();
     for (i, t) in p.iter().enumerate() {
         let T::Word(w) = t else { continue };
@@ -590,6 +602,19 @@ pub(crate) fn to_xlsx(f: &str) -> String {
         }
         own.extend(names.into_iter().map(|n| (n, i, end)));
     }
+    own
+}
+fn is_own(own: &[(&str, usize, usize)], w: &str, i: usize) -> bool {
+    own.iter().any(|o| o.0.eq_ignore_ascii_case(w) && (o.1..=o.2).contains(&i))
+}
+
+/// One of our formulas (with or without "=") as an .xlsx file has it, without "=": new functions get "_xlfn.", the names of
+/// LET and LAMBDA get "_xlpm.", and arguments have commas between them.
+pub(crate) fn to_xlsx(f: &str) -> String {
+    let f = f.strip_prefix('=').unwrap_or(f);
+    let p = pieces(f);
+    let next = |i: usize| p[i + 1..].iter().find(|t| !matches!(t, T::Space(_)));
+    let own = own_names(&p);
     let mut out = String::with_capacity(f.len());
     let mut braces = 0usize;
     let mut i = 0;
@@ -598,7 +623,7 @@ pub(crate) fn to_xlsx(f: &str) -> String {
             T::Word(w) => {
                 let up = w.to_uppercase();
                 let called = next(i) == Some(&T::Sign('('));
-                if own.iter().any(|o| o.0.eq_ignore_ascii_case(w) && (o.1..=o.2).contains(&i)) {
+                if is_own(&own, w, i) {
                     out += &format!("_xlpm.{w}");
                 } else if called && matches!(up.as_str(), "FILTER" | "SORT") {
                     out += &format!("_xlfn._xlws.{up}");
@@ -649,6 +674,7 @@ pub(crate) fn to_xlsx(f: &str) -> String {
 /// brackets repeats.
 const ARGUMENTS: &[(&str, &str)] = &[
     ("VLOOKUP HLOOKUP", "VRVV"),
+    ("XLOOKUP XMATCH", "VAAVVV"),
     ("LOOKUP FORECAST FORECAST.LINEAR", "VAA"),
     ("MATCH RANK RANK.EQ RANK.AVG", "VRV"),
     ("INDEX", "AVVV"),
@@ -719,6 +745,7 @@ fn reference(p: &[T], i: usize, range_name: &dyn Fn(&str) -> bool) -> Option<(us
 /// whether the formula has something else that could give more than one value; the file means only the first one.
 pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool) -> (String, bool) {
     let p = pieces(f);
+    let own = own_names(&p);
     let is_op = |t: Option<&T>| matches!(t, Some(T::Sign('+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | '%')));
     let mut out = String::with_capacity(f.len() + 4);
     let mut several = false;
@@ -734,7 +761,9 @@ pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool) -> (String, bool
     let behind = |k: usize| (k..p.len()).find(|k| !matches!(p[*k], T::Space(_)));
     let mut i = 0;
     while i < p.len() {
-        if let Some((n, many)) = reference(&p, i, range_name) {
+        // A name of LET or LAMBDA is no name of the workbook.
+        let mine = matches!(p[i], T::Word(w) if is_own(&own, w, i));
+        if let Some((n, many)) = if mine { None } else { reference(&p, i, range_name) } {
             let mut mark = false;
             if many && p.get(i + n) != Some(&T::Sign(':')) {
                 let (mut lo, mut hi, mut level) = (i, i + n, open.len());

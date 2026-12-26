@@ -7,7 +7,7 @@
 
 use super::text_regex;
 
-use super::base::{boolean, civil, days_from_civil, epoch, err, grid, int_arg, month_days};
+use super::base::{boolean, err, grid, int_arg, month_days};
 use super::Ctx;
 use crate::parser::{Grid, Parser, Val, R};
 use std::cmp::Ordering;
@@ -64,7 +64,8 @@ pub(crate) const HELP: &[(&str, &str, &str)] = &[
     ("MONTHS", "MONTHS(start_date, end_date, [type])", "Whole months between two dates (LibreOffice)."),
     ("WEEKS", "WEEKS(start_date, end_date, [type])", "Whole weeks between two dates (LibreOffice)."),
     ("YEARS", "YEARS(start_date, end_date, [type])", "Whole years between two dates (LibreOffice)."),
-    ("CURRENT", "CURRENT()", "The current value of this cell's formula so far (LibreOffice); here, 0."),
+    ("CURRENT", "CURRENT()", "The current value of this cell's formula so far (LibreOffice)."),
+    ("STYLE", "STYLE(style, [time], [style2])", "0; LibreOffice also gives the cell a style."),
     ("FORMULA", "FORMULA(reference)", "The formula of a cell as text (LibreOffice)."),
     ("SPARKLINE", "SPARKLINE(data, [options])", "A tiny in-cell chart as block characters (Google Sheets)."),
     ("DETECTLANGUAGE", "DETECTLANGUAGE(text)", "The likely language of a text, by its script, as a code such as \"en\" or \"hi\"."),
@@ -87,6 +88,10 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
         "FORECAST.ETS.SEASONALITY" => |a, _| ets_seasonality(a),
         "FORECAST.ETS.STAT" => |a, _| ets_stat(a),
         "EUROCONVERT" => |a, _| euroconvert(a),
+        "CONVERT_OOO" => |a, _| match a {
+            [n, from, to] => euroconvert(&[n.clone(), from.clone(), to.clone(), Val::Bool(true)]),
+            _ => err("#ERR!"),
+        },
         "ENCODEURL" => |a, _| encodeurl(a),
         "FILTERXML" => |a, _| filterxml(a),
         "FORMATNUMBER" => |a, cx| super::text::call("TEXT", a, cx).unwrap_or_else(|| err("#VALUE!")),
@@ -125,21 +130,22 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
         "UNARY_PERCENT" => |a, _| Ok(Val::Num(num(a, 0)? / 100.0)),
         "EASTERSUNDAY" => |a, _| eastersunday(a),
         "DAYSINMONTH" => |a, _| {
-            let (y, m, _) = civil(num(a, 0)?.floor() as i64 + epoch());
+            let (y, m, _) = crate::numfmt::date_of(num(a, 0)?.floor() as i64);
             Ok(Val::Num(month_days(y, m) as f64))
         },
         "DAYSINYEAR" => |a, _| {
-            let (y, _, _) = civil(num(a, 0)?.floor() as i64 + epoch());
+            let (y, _, _) = crate::numfmt::date_of(num(a, 0)?.floor() as i64);
             Ok(Val::Num(if leap(y) { 366.0 } else { 365.0 }))
         },
         "ISLEAPYEAR" => |a, _| {
-            let (y, _, _) = civil(num(a, 0)?.floor() as i64 + epoch());
+            let (y, _, _) = crate::numfmt::date_of(num(a, 0)?.floor() as i64);
             Ok(Val::Bool(leap(y)))
         },
         "MONTHS" => |a, _| months_between(a),
-        "WEEKS" => |a, _| Ok(Val::Num(((num(a, 1)? - num(a, 0)?) / 7.0).trunc())),
         "YEARS" => |a, _| years_between(a),
-        "CURRENT" => |_, _| Ok(Val::Num(0.0)),
+        "CURRENT" => |_, cx| Ok(cx.p.current.clone()),
+        // The style that it gives the cell is not shown here.
+        "STYLE" => |a, _| a.first().map_or_else(|| err("#ERR!"), |v| match v { Val::Err(e) => err(e), _ => Ok(Val::Num(0.0)) }),
         "FORMULA" => formula_text,
         "SPARKLINE" => |a, _| sparkline(a),
         "DETECTLANGUAGE" => |a, _| detect_language(a),
@@ -1376,7 +1382,11 @@ fn to_dollars(args: &[Val]) -> R<Val> {
 
 fn eastersunday(args: &[Val]) -> R<Val> {
     // Anonymous Gregorian computus.
-    let y = int_arg(arg(args, 0)?)?;
+    let y = match int_arg(arg(args, 0)?)? {
+        y @ 0..=29 => y + 2000,
+        y @ 30..=99 => y + 1900,
+        y => y,
+    };
     if !(1583..=9999).contains(&y) {
         return err("#VALUE!");
     }
@@ -1390,14 +1400,14 @@ fn eastersunday(args: &[Val]) -> R<Val> {
     let m = (a + 11 * h + 22 * l) / 451;
     let month = (h + l - 7 * m + 114) / 31;
     let day = (h + l - 7 * m + 114) % 31 + 1;
-    Ok(Val::Num((days_from_civil(y, month, day) - epoch()) as f64))
+    Ok(Val::Num(crate::numfmt::day_of(y, month, day) as f64))
 }
 
 fn months_between(args: &[Val]) -> R<Val> {
     let (s, e) = (num(args, 0)?.floor() as i64, num(args, 1)?.floor() as i64);
     let kind = opt_num(args, 2, 0.0)? as i64;
-    let (sy, sm, sd) = civil(s + epoch());
-    let (ey, em, ed) = civil(e + epoch());
+    let (sy, sm, sd) = crate::numfmt::date_of(s);
+    let (ey, em, ed) = crate::numfmt::date_of(e);
     let mut months = (ey - sy) * 12 + (em - sm);
     if kind == 0 {
         // Whole calendar months: the end day must reach the start day.

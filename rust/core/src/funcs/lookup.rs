@@ -111,7 +111,7 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
         "FORMULATEXT" => |a, cx| formula_info(a, cx, true),
         "ISFORMULA" => |a, cx| formula_info(a, cx, false),
         "HYPERLINK" => hyperlink,
-        "INDEX" => |a, _| index(a),
+        "INDEX" => index,
         // Base MATCH / VLOOKUP / HLOOKUP, once for each value of an array of lookup values (=MATCH({"a";"b"}, A:A, 0) spills).
         "MATCH" | "VLOOKUP" | "HLOOKUP" if matches!(args.first(), Some(Val::Grid(g)) if g.rows * g.cols > 1) => {
             return Some(lift1(&args[0], &|x| {
@@ -121,6 +121,12 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
             }));
         }
         "CHOOSE" if matches!(args.first(), Some(Val::Grid(g)) if g.rows * g.cols > 1) => |a, _| choose(a),
+        "CHOOSE" => |a, cx| {
+            if let Some(area) = a.first().and_then(|v| Parser::num(v).ok()).filter(|k| *k >= 1.0).and_then(|k| cx.area(k as usize)) {
+                cx.gives(area.clone());
+            }
+            base::call("CHOOSE", a)
+        },
         "XMATCH" => |a, _| xmatch(a),
         "XLOOKUP" => xlookup,
         "LOOKUP" => |a, _| lookup(a),
@@ -390,7 +396,7 @@ fn address(args: &[Val]) -> R<Val> {
         format!("R{}C{}", part(r, row_abs), part(c, col_abs))
     };
     Ok(Val::Text(match sheet {
-        Some(s) if !s.is_empty() => format!("{}!{}", quote_sheet(&s), body),
+        Some(s) if !s.is_empty() => format!("{}{}{}", quote_sheet(&s), if super::search::rules().odf && a1 { '.' } else { '!' }, body),
         _ => body,
     }))
 }
@@ -424,11 +430,16 @@ fn offset(args: &[Val], cx: &Ctx) -> R<Val> {
     if r1 < 0 || c1 < 0 || r2 >= MAX_ROW || c2 >= MAX_COL {
         return err("#REF!");
     }
-    cx.area_val(&Area { sheet: a.sheet, r1: r1 as u32, c1: c1 as u32, r2: r2 as u32, c2: c2 as u32 })
+    let to = Area { sheet: a.sheet, r1: r1 as u32, c1: c1 as u32, r2: r2 as u32, c2: c2 as u32 };
+    cx.gives(to.clone());
+    cx.area_val(&to)
 }
 
-/// AREAS(reference): the engine has no multi-area references, so a reference is one area.
+/// AREAS(reference): the number of areas, as in AREAS((A1:A3,C1)).
 fn areas(args: &[Val], cx: &Ctx) -> R<Val> {
+    if let Some(all) = cx.areas(0) {
+        return Ok(Val::Num(all.len() as f64));
+    }
     reference(args, cx, 0)?;
     Ok(Val::Num(1.0))
 }
@@ -439,8 +450,11 @@ fn formula_info(args: &[Val], cx: &Ctx, text: bool) -> R<Val> {
     let a = reference(args, cx, 0)?;
     let on = cx.area_sheet(a)?;
     let one = |r: u32, c: u32| -> Val {
-        let raw = on.raw(r, c);
+        // Each cell of an array has the formula of it, in braces.
+        let start = on.array_start(r, c);
+        let raw = start.map_or_else(|| on.raw(r, c), |(r, c)| on.raw(r, c));
         match (text, raw.starts_with('=')) {
+            (true, true) if start.is_some() => Val::Text(format!("{{{raw}}}")),
             (true, true) => Val::Text(raw),
             (true, false) => Val::Err("#N/A".into()),
             (false, f) => Val::Bool(f),
@@ -471,6 +485,8 @@ fn hyperlink(args: &[Val], cx: &Ctx) -> R<Val> {
 fn indirect(args: &[Val], cx: &Ctx) -> R<Val> {
     let t = Parser::text(arg(args, 0)?)?;
     let a1 = opt_bool(args, 1, true)?;
+    // "Sales.B2" is a cell of a sheet in an OpenDocument file.
+    let t = if super::search::rules().odf && a1 && t.contains('.') && !t.contains('!') { crate::formula_text::odf_reference(t.trim()).unwrap_or(t) } else { t };
     let area = match ref_area(&t, a1, cx) {
         Some(a) => a,
         None => {
@@ -479,6 +495,7 @@ fn indirect(args: &[Val], cx: &Ctx) -> R<Val> {
             ref_area(f.strip_prefix('=').unwrap_or(&f).trim(), true, cx).ok_or_else(|| "#REF!".to_string())?
         }
     };
+    cx.gives(area.clone());
     cx.area_val(&area)
 }
 
@@ -606,13 +623,25 @@ fn first(v: &Val) -> Val {
 /// INDEX(array, row_num, [column_num], [area_num]): row 0 gives the whole column, column 0 the whole row (both 0: the whole
 /// array); with only row_num, a single row or column is indexed along its length and a table gives a whole row. Arrays of row
 /// or column numbers give an array of values. Base INDEX had no 0 / whole-line forms.
-fn index(args: &[Val]) -> R<Val> {
-    let g = grid(arg(args, 0)?)?;
-    if let Some(a) = opt(args, 3) {
-        if int(a)? != 1 {
-            return err("#REF!");
+fn index(args: &[Val], cx: &Ctx) -> R<Val> {
+    let which = match opt(args, 3) {
+        Some(a) => int(a)?,
+        None => 1,
+    };
+    let one;
+    let area = match cx.areas(0) {
+        Some(all) => {
+            let a = usize::try_from(which - 1).ok().and_then(|k| all.get(k)).ok_or("#REF!")?;
+            one = cx.area_val(a)?;
+            Some(a)
         }
-    }
+        None if which != 1 => return err("#REF!"),
+        None => {
+            one = arg(args, 0)?.clone();
+            cx.area(0)
+        }
+    };
+    let g = grid(&one)?;
     let rv = arg(args, 1)?;
     let two = args.len() < 3;
     let blank = Val::Blank;
@@ -636,6 +665,11 @@ fn index(args: &[Val]) -> R<Val> {
         if r as usize > g.rows || c as usize > g.cols {
             return err("#REF!");
         }
+        if let Some(a) = area {
+            let part = |k: i64, lo: u32, hi: u32| if k == 0 { (lo, hi) } else { (lo + k as u32 - 1, lo + k as u32 - 1) };
+            let ((r1, r2), (c1, c2)) = (part(r, a.r1, a.r2), part(c, a.c1, a.c2));
+            cx.gives(Area { sheet: a.sheet.clone(), r1, c1, r2, c2 });
+        }
         let (r, c) = (r as usize, c as usize);
         Ok(match (r, c) {
             (0, 0) => out(g.clone()),
@@ -646,11 +680,14 @@ fn index(args: &[Val]) -> R<Val> {
     };
     match spread_size(&[rv, cv]) {
         Some((rows, cols)) if rows * cols > 1 => {
-            Ok(Val::Grid(Grid::build(rows, cols, |r, c| match pick(&spread(rv, r, c), &spread(cv, r, c)) {
+            let all = Val::Grid(Grid::build(rows, cols, |r, c| match pick(&spread(rv, r, c), &spread(cv, r, c)) {
                 Ok(Val::Grid(g)) => cell_in_array(&g.cells[0]),
                 Ok(v) => cell_in_array(&Some(v)),
                 Err(e) => Val::Err(e),
-            })))
+            }));
+            // More than one place is no reference.
+            cx.p.place.take();
+            Ok(all)
         }
         _ => pick(&first(rv), &first(cv)),
     }
@@ -685,6 +722,11 @@ fn choose(args: &[Val]) -> R<Val> {
 fn xfind(v: &Val, cells: &std::sync::Arc<[Option<Val>]>, mode: i64, search: i64) -> R<Option<usize>> {
     if !(-1..=2).contains(&mode) || !matches!(search, -2 | -1 | 1 | 2) {
         return err("#VALUE!");
+    }
+    if matches!(v, Val::Blank) && mode != 2 {
+        // No value to look for: the first empty cell.
+        let empty = |c: &Option<Val>| matches!(c, None | Some(Val::Blank));
+        return Ok(if search < 0 { cells.iter().rposition(empty) } else { cells.iter().position(empty) });
     }
     if search.abs() == 2 {
         return Ok(binary(v, cells, mode, search == -2));
@@ -802,7 +844,12 @@ fn xlookup(args: &[Val], cx: &Ctx) -> R<Val> {
         if let Val::Err(c) = x {
             return Err(c.clone());
         }
-        match xfind(x, &look.cells, mode, search)? {
+        let hit = xfind(x, &look.cells, mode, search)?;
+        if let (Some(i), Some(a), false) = (hit, cx.area(2), matches!(v, Val::Grid(_))) {
+            let i = i as u32;
+            cx.gives(if down { Area { r1: a.r1 + i, r2: a.r1 + i, ..a.clone() } } else { Area { c1: a.c1 + i, c2: a.c1 + i, ..a.clone() } });
+        }
+        match hit {
             Some(i) if down => Ok(out(make(1, ret.cols, |_, c| ret.at(i, c).clone()))),
             Some(i) => Ok(out(make(ret.rows, 1, |r, _| ret.at(r, i).clone()))),
             None => missing.clone().ok_or_else(|| "#N/A".to_string()),
@@ -827,10 +874,12 @@ fn lookup(args: &[Val]) -> R<Val> {
     let (keys, res): (Vec<Option<Val>>, Vec<Option<Val>>) = match args.get(2) {
         Some(r) => {
             let rg = grid(r)?;
-            if !g.is_line() || !rg.is_line() {
+            if !rg.is_line() || (!g.is_line() && !super::search::rules().odf) {
                 return err("#N/A");
             }
-            (g.cells.to_vec(), rg.cells.to_vec())
+            // LibreOffice looks in the first column of a table, or in the first row of a wide one.
+            let keys = if g.is_line() { g.cells.to_vec() } else if g.cols > g.rows { (0..g.cols).map(|c| g.at(0, c).clone()).collect() } else { (0..g.rows).map(|r| g.at(r, 0).clone()).collect() };
+            (keys, rg.cells.to_vec())
         }
         None if g.cols > g.rows => {
             ((0..g.cols).map(|c| g.at(0, c).clone()).collect(), (0..g.cols).map(|c| g.at(g.rows - 1, c).clone()).collect())
@@ -1001,7 +1050,8 @@ fn transpose(args: &[Val]) -> R<Val> {
 
 /// SEQUENCE(rows, [columns], [start], [step]): numbers row by row.
 fn sequence(args: &[Val]) -> R<Val> {
-    let rows = int(arg(args, 0)?)?;
+    arg(args, 0)?;
+    let rows = opt_int(args, 0, 1)?;
     let cols = opt_int(args, 1, 1)?;
     let start = opt(args, 2).map_or(Ok(1.0), Parser::num)?;
     let step = opt(args, 3).map_or(Ok(1.0), Parser::num)?;

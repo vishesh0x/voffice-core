@@ -282,6 +282,12 @@ pub(crate) struct Parser<'a> {
     last_ref: Option<(Area, usize, usize)>,
     /// The next reference gives only its cell in the row or column of the formula (after "@").
     one: bool,
+    /// The value that CURRENT() gives.
+    pub(crate) current: Val,
+    /// The last joined references read, as (A1:A3,C1:C3), and where they end.
+    last_union: Option<(Vec<Area>, usize)>,
+    /// Where the value of a function is, when the function gives a reference (INDEX, OFFSET, INDIRECT, CHOOSE).
+    pub(crate) place: std::cell::RefCell<Option<Area>>,
 }
 
 thread_local! {
@@ -292,7 +298,7 @@ thread_local! {
 impl<'a> Parser<'a> {
 
     pub(crate) fn at(src: &str, sheet: &'a Sheet, book: Option<&'a [Sheet]>, row: u32, col: u32) -> Self {
-        Parser { s: src.chars().collect(), i: 0, nest: 0, sheet, book, row, col, vars: Vec::new(), last_ref: None, one: false }
+        Parser { s: src.chars().collect(), i: 0, nest: 0, sheet, book, row, col, vars: Vec::new(), last_ref: None, one: false, current: Val::Num(0.0), last_union: None, place: Default::default() }
     }
 
     /// The sheet called `name` in the workbook (any case).
@@ -332,7 +338,7 @@ impl<'a> Parser<'a> {
         }
         let a = self.read_ref_word();
         let Some(target) = self.find_sheet(name) else { return err("#REF!") };
-        let b = if self.s.get(self.i) == Some(&':') {
+        let b = if self.s.get(self.i) == Some(&':') && !self.function_at(self.i + 1) && self.s.get(self.i + 1) != Some(&'(') {
             self.i += 1;
             Some(self.read_ref_word())
         } else {
@@ -633,8 +639,16 @@ impl<'a> Parser<'a> {
                 continue;
             };
             self.i += op.len();
+            self.keep_current(&l);
             let r = self.cat()?;
             l = lift2(&l, &r, &|a, b| Self::compare(a, b, op))?;
+        }
+    }
+
+    /// CURRENT() gives what the formula has so far: =A1+STYLE(IF(CURRENT()>3,"Red","Green")).
+    fn keep_current(&mut self, v: &Val) {
+        if self.sheet.rules.search.odf {
+            self.current = v.clone();
         }
     }
 
@@ -642,6 +656,7 @@ impl<'a> Parser<'a> {
         let mut l = self.add()?;
         while self.peek(&["&"]).is_some() {
             self.i += 1;
+            self.keep_current(&l);
             let r = self.add()?;
             l = lift2(&l, &r, &|a, b| Ok(Val::Text(Self::text(a)? + &Self::text(b)?)))?;
         }
@@ -653,6 +668,7 @@ impl<'a> Parser<'a> {
         loop {
             let Some(op) = self.peek(&["+", "-"]) else { return Ok(l) };
             self.i += 1;
+            self.keep_current(&l);
             let r = self.mul()?;
             l = lift2(&l, &r, &|a, b| {
                 let (a, b) = (Self::num(a)?, Self::num(b)?);
@@ -668,6 +684,7 @@ impl<'a> Parser<'a> {
         loop {
             let Some(op) = self.peek(&["*", "/"]) else { return Ok(l) };
             self.i += 1;
+            self.keep_current(&l);
             let r = self.pow()?;
             l = lift2(&l, &r, &|a, b| {
                 if op == "*" {
@@ -762,7 +779,102 @@ impl<'a> Parser<'a> {
         Ok(Val::Grid(Grid { rows: n, cols, cells: rows.into_iter().flatten().map(Some).collect() }))
     }
 
+    /// A value, or references with a space between them: B2:D4 A3:C3 is the cells that both have.
     fn prim(&mut self) -> R<Val> {
+        self.ws();
+        let start = self.i;
+        if self.one {
+            return self.single();
+        }
+        let mut v = self.span()?;
+        while self.s.get(self.i) == Some(&' ') {
+            let Some(a) = self.area_read(start) else { break };
+            let save = self.i;
+            self.ws();
+            if !self.starts_a_reference() {
+                self.i = save;
+                break;
+            }
+            let b = self.second(&a, false)?;
+            let both = Area { sheet: a.sheet.clone(), r1: a.r1.max(b.r1), c1: a.c1.max(b.c1), r2: a.r2.min(b.r2), c2: a.c2.min(b.c2) };
+            if both.r1 > both.r2 || both.c1 > both.c2 {
+                self.last_ref = None;
+                v = Val::Err("#NULL!".into());
+            } else {
+                v = self.area_val(&both)?;
+                self.last_ref = Some((both, start, self.i));
+            }
+        }
+        Ok(v)
+    }
+
+    /// A value, or references with ":" between them: A1:INDEX(A:A,9) is all the cells from one to the other.
+    fn span(&mut self) -> R<Val> {
+        self.ws();
+        let start = self.i;
+        let mut v = self.single()?;
+        while self.s.get(self.i) == Some(&':') {
+            let Some(a) = self.area_read(start) else { break };
+            self.i += 1;
+            self.ws();
+            let b = self.second(&a, true)?;
+            let both = Area { sheet: a.sheet.clone(), r1: a.r1.min(b.r1), c1: a.c1.min(b.c1), r2: a.r2.max(b.r2), c2: a.c2.max(b.c2) };
+            v = self.area_val(&both)?;
+            self.last_ref = Some((both, start, self.i));
+        }
+        Ok(v)
+    }
+
+    /// The reference after ":" (`to`) or a space, on the same sheet as `a`.
+    fn second(&mut self, a: &Area, to: bool) -> R<Area> {
+        let from = self.i;
+        let v = if to { self.single() } else { self.span() };
+        let Some(b) = self.area_read(from) else {
+            return match v? {
+                Val::Err(e) => Err(e),
+                _ => err("#VALUE!"),
+            };
+        };
+        let on = |a: &Area| a.sheet.clone().unwrap_or_else(|| self.sheet.name.clone()).to_lowercase();
+        // Data!A1:B2 has the sheet only once.
+        if on(a) != on(&b) && !(to && b.sheet.is_none()) {
+            return err("#VALUE!");
+        }
+        Ok(b)
+    }
+
+    /// The area of the reference that was read from `start` to here.
+    fn area_read(&self, start: usize) -> Option<Area> {
+        match &self.last_ref {
+            Some((a, s, e)) if (*s == start && *e == self.i) || (*s == usize::MAX && self.arg_is_word(start, self.i)) => Some(a.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether a reference stands here, and not another word or sign.
+    fn starts_a_reference(&self) -> bool {
+        let rest = &self.s[self.i..];
+        match rest.first() {
+            Some('\'' | '$') => true,
+            Some(c) if c.is_alphabetic() => {
+                let word: String = rest.iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$')).collect();
+                match rest.get(word.chars().count()) {
+                    Some('(') => matches!(word.to_uppercase().as_str(), "INDEX" | "OFFSET" | "INDIRECT" | "CHOOSE"),
+                    Some('!') => true,
+                    _ => parse_ref(&word).is_some() || self.sheet.name_text(&word).is_some(),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the word at `i` is a function.
+    fn function_at(&self, i: usize) -> bool {
+        let n = self.s[i..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.')).count();
+        n > 0 && self.s.get(i + n) == Some(&'(')
+    }
+
+    fn single(&mut self) -> R<Val> {
         self.ws();
         let start = self.i;
         let Some(&ch) = self.s.get(self.i) else { return err("#ERR!") };
@@ -789,11 +901,19 @@ impl<'a> Parser<'a> {
             let v = self.cmp();
             self.nest -= 1;
             let v = v?;
+            let inner = start + 1 + self.s[start + 1..].iter().take_while(|c| c.is_whitespace()).count();
+            let area = self.area_read(inner);
             self.ws();
+            if let (Some(a), Some(&(',' | ';' | '~'))) = (&area, self.s.get(self.i)) {
+                return self.union(a.clone(), v);
+            }
             if self.peek(&[")"]).is_none() {
                 return err("#ERR!");
             }
             self.i += 1;
+            if let Some(a) = area {
+                self.last_ref = Some((a, start, self.i));
+            }
             return self.maybe_invoke(v);
         }
         if ch == '{' {
@@ -904,7 +1024,9 @@ impl<'a> Parser<'a> {
                 self.one = false;
                 self.i += 1;
                 // A LAMBDA kept under a LET name or a workbook name is called like a function.
-                if let Some(Val::Lambda(l)) = self.lookup(&word) {
+                // SUM( is always the function, also in a workbook with a name SUM.
+                let own = self.vars.iter().any(|(n, _)| n.eq_ignore_ascii_case(&word));
+                if let Some(Val::Lambda(l)) = if own || !crate::funcs::known(&word.to_uppercase()) { self.lookup(&word) } else { None } {
                     let args = self.args()?;
                     let v = self.invoke(&l, &args)?;
                     return self.maybe_invoke(v);
@@ -912,9 +1034,13 @@ impl<'a> Parser<'a> {
                 self.enter()?;
                 let v = self.call(&word.to_uppercase());
                 self.nest -= 1;
-                return self.maybe_invoke(v?);
+                let place = self.place.take();
+                let v = v?;
+                self.last_ref = place.map(|a| (a, start, self.i));
+                self.last_union = None;
+                return self.maybe_invoke(v);
             }
-            if self.s.get(self.i) == Some(&':') {
+            if self.s.get(self.i) == Some(&':') && !self.function_at(self.i + 1) {
                 let save = self.i;
                 self.i += 1;
                 // Jan:Dec!B4 is a cell on each sheet from Jan to Dec.
@@ -1177,11 +1303,44 @@ impl<'a> Parser<'a> {
 
     /// The arguments of a call, after its "(", up to and with its ")".
     fn args(&mut self) -> R<Vec<Val>> {
-        Ok(self.args_refs()?.into_iter().map(|(v, _)| v).collect())
+        Ok(self.args_refs()?.into_iter().map(|a| a.0).collect())
     }
 
-    /// The arguments of a call with, for each one that is a plain reference, its area.
-    fn args_refs(&mut self) -> R<Vec<(Val, Option<Area>)>> {
+    /// References joined with commas, from the first comma to the ")": all their cells below each other.
+    fn union(&mut self, first: Area, v: Val) -> R<Val> {
+        let mut areas = vec![first];
+        let mut cells = Vec::new();
+        let mut add = |v: Val| match v {
+            Val::Grid(g) => cells.extend(g.cells.iter().cloned()),
+            Val::Blank => cells.push(None),
+            v => cells.push(Some(v)),
+        };
+        add(v);
+        loop {
+            match self.peek(&[",", ";", "~", ")"]) {
+                Some(")") => {
+                    self.i += 1;
+                    break;
+                }
+                Some(_) => self.i += 1,
+                None => return err("#ERR!"),
+            }
+            self.ws();
+            let from = self.i;
+            let v = self.prim()?;
+            // A list of other values is no value.
+            let Some(a) = self.area_read(from) else { return err("#ERR!") };
+            areas.push(a);
+            add(v);
+        }
+        self.last_ref = None;
+        self.last_union = Some((areas, self.i));
+        Ok(Val::Grid(Grid { rows: cells.len(), cols: 1, cells: cells.into() }))
+    }
+
+    /// The arguments of a call with, for each one that is a plain reference, its area, and for joined references all of theirs.
+    #[allow(clippy::type_complexity)]
+    fn args_refs(&mut self) -> R<Vec<(Val, Option<Area>, Option<Vec<Area>>)>> {
         let mut args = Vec::new();
         self.ws();
         if self.peek(&[")"]).is_some() {
@@ -1194,9 +1353,10 @@ impl<'a> Parser<'a> {
             let start = self.i;
             if matches!(self.s.get(self.i), Some(',' | ';' | ')')) {
                 // An empty argument (=IF(A1,,2)) is Blank.
-                args.push((Val::Blank, None));
+                args.push((Val::Blank, None, None));
             } else {
                 self.last_ref = None;
+                self.last_union = None;
                 let v = match self.cmp() {
                     Ok(v) => v,
                     Err(c) if c == "#ERR!" => return Err(c),
@@ -1211,7 +1371,8 @@ impl<'a> Parser<'a> {
                     Some((a, s, e)) if (*s == start && *e == end) || (*s == usize::MAX && self.arg_is_word(start, end)) => Some(a.clone()),
                     _ => None,
                 };
-                args.push((v, area));
+                let union = self.last_union.take().filter(|u| u.1 == end).map(|u| u.0);
+                args.push((v, area, union));
             }
             let Some(op) = self.peek(&[",", ";", ")"]) else { return err("#ERR!") };
             self.i += 1;
@@ -1246,8 +1407,14 @@ impl<'a> Parser<'a> {
                 return Err(e);
             }
         };
-        let (args, refs): (Vec<Val>, Vec<Option<Area>>) = list.into_iter().unzip();
-        let cx = crate::funcs::Ctx { p: self, refs: &refs };
+        let (mut args, mut refs, mut unions) = (Vec::with_capacity(list.len()), Vec::with_capacity(list.len()), Vec::new());
+        for (k, (v, area, union)) in list.into_iter().enumerate() {
+            args.push(v);
+            refs.push(area);
+            unions.extend(union.map(|u| (k, u)));
+        }
+        self.place.take();
+        let cx = crate::funcs::Ctx { p: self, refs: &refs, unions: &unions };
         crate::funcs::call(name, &args, &cx)
     }
 }

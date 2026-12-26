@@ -2,7 +2,7 @@
 //!
 //! Day numbers are spreadsheet serials (day 0 is 1899-12-30, as in base.rs). Where Excel and LibreOffice differ, these follow Excel.
 
-use super::base::{boolean, civil, date_value, days_from_civil, epoch, err, int_arg, month_days, today_serial};
+use super::base::{boolean, civil, date_value, epoch, err, int_arg, month_days, today_serial};
 use super::Ctx;
 use crate::parser::{Parser, Val, R};
 
@@ -46,7 +46,7 @@ pub(crate) const HELP: &[(&str, &str, &str)] = &[
 ];
 
 /// The last day number a date can have (9999-12-31).
-pub(crate) const MAX_DAY: f64 = 2_958_465.0;
+pub(crate) const MAX_DAY: f64 = crate::numfmt::LAST_DAY;
 
 /// The standard weekend, Saturday and Sunday (Monday is index 0).
 const SAT_SUN: [bool; 7] = [false, false, false, false, false, true, true];
@@ -83,7 +83,7 @@ fn eval(name: &str, args: &[Val]) -> R<f64> {
         },
         "HOUR" | "MINUTE" | "SECOND" => {
             let v = date_num(&args[0])?;
-            if !(0.0..MAX_DAY + 1.0).contains(&v) {
+            if !crate::numfmt::is_day(v) {
                 return err("#NUM!");
             }
             // Rounded to the nearest second first, as Excel: 0.99999999 is 0:00:00.
@@ -196,7 +196,7 @@ pub(crate) fn date_num(v: &Val) -> R<f64> {
 /// A date argument as a whole day number up to 9999-12-31 (the time is dropped), else #NUM!.
 pub(crate) fn day_arg(v: &Val) -> R<i64> {
     let d = date_num(v)?;
-    if !(0.0..MAX_DAY + 1.0).contains(&d) {
+    if !crate::numfmt::is_day(d) {
         return err("#NUM!");
     }
     Ok(d.floor() as i64)
@@ -204,7 +204,7 @@ pub(crate) fn day_arg(v: &Val) -> R<i64> {
 
 /// A day number result, or #NUM! when it is not a date.
 fn checked(v: f64) -> R<f64> {
-    if (0.0..MAX_DAY + 1.0).contains(&v) {
+    if crate::numfmt::is_day(v) {
         Ok(v)
     } else {
         err("#NUM!")
@@ -304,12 +304,12 @@ fn time_text(t: &str) -> Option<f64> {
 
 /// (year, month, day) of a day number.
 pub(crate) fn ymd(d: i64) -> (i64, i64, i64) {
-    civil(d + epoch())
+    crate::numfmt::date_of(d)
 }
 
 /// The day number of a date; the day may run past the month's end (January 32 is February 1).
 pub(crate) fn serial(y: i64, m: i64, d: i64) -> i64 {
-    days_from_civil(y, m, 1) + d - 1 - epoch()
+    crate::numfmt::day_of(y, m, d)
 }
 
 pub(crate) fn is_leap(y: i64) -> bool {
@@ -548,7 +548,7 @@ fn weeknum(d: i64, t: i64) -> R<i64> {
     Ok((d - jan1 + offset as i64) / 7 + 1)
 }
 
-fn iso_week(d: i64) -> i64 {
+pub(crate) fn iso_week(d: i64) -> i64 {
     let thu = d + 3 - weekday_mon0(d) as i64;
     (thu - serial(ymd(thu).0, 1, 1)) / 7 + 1
 }

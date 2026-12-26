@@ -473,7 +473,7 @@ fn database_criteria() {
         &[
             ("=DCOUNTA(A1:C5,\"Name\",E1:E2)", "1"),
             ("=DGET(A1:C5,\"Name\",E1:E2)", "c"),
-            ("=DCOUNTA(A1:C5,\"Score\",F1:F2)", "2"),
+            ("=DCOUNTA(A1:C5,\"Score\",F1:F2)", "3"),
             ("=DCOUNTA(A1:C5,\"Name\",G1:G2)", "2"),
             ("=DCOUNT(A1:C5,\"Score\",G1:G2)", "1"),
             ("=DSUM(A1:C5,2,H1:H2)", "1"),

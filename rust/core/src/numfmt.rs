@@ -243,13 +243,67 @@ pub(crate) fn civil(z0: i64) -> (i64, i64, i64) {
 pub(crate) fn epoch() -> i64 {
     days_from_civil(1899, 12, 30)
 }
-/// A day number as "YYYY-MM-DD" (the Date format), or None outside 0..=2958465 (year 9999).
+
+thread_local! {
+    /// The workbook counts days as Excel does (true) or as an OpenDocument file does.
+    static EXCEL_DAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Excel has a day 1900-02-29 that never was (day 60): the days before it are one later than in an OpenDocument file (day 1 is
+/// 1900-01-01), and there are none before day 0. An OpenDocument file counts from 1899-12-30, also below zero.
+pub(crate) fn excel_days(on: bool) {
+    EXCEL_DAYS.with(|d| d.set(on));
+}
+pub(crate) fn has_excel_days() -> bool {
+    EXCEL_DAYS.with(|d| d.get())
+}
+
+/// The last day number: 9999-12-31.
+pub(crate) const LAST_DAY: f64 = 2_958_465.0;
+
+/// Whether a number is a day (or a time in it) that the workbook can show as a date.
+pub(crate) fn is_day(v: f64) -> bool {
+    // 0001-01-01 in an OpenDocument file.
+    (if has_excel_days() { 0.0 } else { -693_593.0 }..LAST_DAY + 1.0).contains(&v)
+}
+
+/// Year, month and day of a day number.
+pub(crate) fn date_of(day: i64) -> (i64, i64, i64) {
+    match day {
+        0 if has_excel_days() => (1900, 1, 0),
+        60 if has_excel_days() => (1900, 2, 29),
+        1..=59 if has_excel_days() => civil(day + 1 + epoch()),
+        _ => civil(day + epoch()),
+    }
+}
+
+/// The day number of a date.
+pub(crate) fn day_of(y: i64, m: i64, d: i64) -> i64 {
+    let day = days_from_civil(y, m, 1) - epoch();
+    // The first of January and of February 1900 are the days 2 and 33 of an OpenDocument file.
+    day + d - if has_excel_days() && day <= 60 { 2 } else { 1 }
+}
+
+/// A day number as "YYYY-MM-DD" (the Date format), or None when it is no date.
 pub fn date_text(v: f64) -> Option<String> {
-    if !(0.0..=2_958_465.0).contains(&v) {
+    if !is_day(v) {
         return None;
     }
-    let (y, m, d) = civil(v.floor() as i64 + epoch());
+    let (y, m, d) = date_of(v.floor() as i64);
     Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+/// The same for an OpenDocument file, whatever the workbook counts.
+pub(crate) fn odf_date_text(v: f64) -> Option<String> {
+    let (y, m, d) = (v.is_finite() && v.abs() <= LAST_DAY).then(|| civil(v.floor() as i64 + epoch()))?;
+    (1..=9999).contains(&y).then(|| format!("{y:04}-{m:02}-{d:02}"))
+}
+/// The day number of a date in an OpenDocument file.
+pub(crate) fn odf_date_serial(s: &str) -> Option<f64> {
+    let excel = has_excel_days();
+    excel_days(false);
+    let v = date_serial(s);
+    excel_days(excel);
+    v
 }
 /// "YYYY-MM-DD" (optionally followed by a time, which is kept as a fraction of the day) as a day number.
 pub fn date_serial(s: &str) -> Option<f64> {
@@ -260,12 +314,16 @@ pub fn date_serial(s: &str) -> Option<f64> {
         Some(i) if i > 0 => &time[..i],
         _ => time,
     };
-    let mut it = date.splitn(3, '-');
-    let (y, m, d): (i64, i64, i64) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    // A year before the year 1 has a sign.
+    if date.starts_with('-') {
         return None;
     }
-    let mut v = (days_from_civil(y, m, d) - epoch()) as f64;
+    let mut it = date.splitn(3, '-');
+    let (y, m, d): (i64, i64, i64) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) && (y, m, d) != (1900, 1, 0) {
+        return None;
+    }
+    let mut v = day_of(y, m, d) as f64;
     if !time.is_empty() {
         let p: Vec<f64> = time.split(':').filter_map(|x| x.parse().ok()).collect();
         v += (p.first().copied().unwrap_or(0.0) * 3600.0 + p.get(1).copied().unwrap_or(0.0) * 60.0 + p.get(2).copied().unwrap_or(0.0)) / 86400.0;

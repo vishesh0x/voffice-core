@@ -480,6 +480,7 @@ fn math(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
         "ASINH" => one(&|x| Ok(x.asinh())),
         "ATAN" => one(&|x| Ok(x.atan())),
         "ATANH" => one(&|x| dom(x.abs() < 1.0, x.atanh())),
+        "ATAN2" if super::search::rules().odf && matches!(args, [Val::Num(x), Val::Num(y)] if *x == 0.0 && *y == 0.0) => Ok(Val::Num(0.0)),
         "ATAN2" => (|| {
             count(args, 2, 2)?;
             let (x, y) = (num(args, 0)?, num(args, 1)?);
@@ -691,7 +692,7 @@ fn math(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
                     return err("#NUM!");
                 }
                 total += x;
-                if total > 170.0 {
+                if total > 1e7 {
                     return err("#NUM!");
                 }
                 r *= choose(total, x);

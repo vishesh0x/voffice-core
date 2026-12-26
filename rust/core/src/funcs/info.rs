@@ -323,7 +323,7 @@ fn cell(args: &[Val], cx: &Ctx) -> R<Val> {
             if std::ptr::eq(on, cx.sheet()) {
                 Val::Text(a)
             } else {
-                Val::Text(format!("{}!{a}", sheet_ref_name(&on.name)))
+                Val::Text(if super::search::rules().odf { format!("${}.{a}", sheet_ref_name(&on.name)) } else { format!("{}!{a}", sheet_ref_name(&on.name)) })
             }
         }
         "col" => Val::Num((c + 1) as f64),
@@ -425,6 +425,7 @@ fn database(name: &str, args: &[Val]) -> R<Val> {
         }
         _ => return err("#VALUE!"),
     };
+    let odf = super::search::rules().odf;
     let mut rows: Vec<Vec<Test>> = Vec::with_capacity(cr.rows.saturating_sub(1));
     for r in 1..cr.rows {
         let mut tests = Vec::new();
@@ -438,10 +439,17 @@ fn database(name: &str, args: &[Val]) -> R<Val> {
                 }
             }
         }
-        rows.push(tests);
+        // LibreOffice passes over a row with no condition; in Excel it takes every record.
+        if !(odf && tests.is_empty() && cr.rows > 2) {
+            rows.push(tests);
+        }
     }
     let pass = |rec: usize| -> bool {
-        rows.is_empty() || rows.iter().any(|t| t.iter().all(|(col, c)| col.is_some_and(|k| c.meets(db.at(rec, k)))))
+        rows.is_empty() || rows.iter().any(|t| t.iter().all(|(col, c)| col.is_some_and(|k| match db.at(rec, k) {
+            // An empty text is an empty cell there.
+            Some(Val::Text(t)) if odf && t.is_empty() => c.meets(&None),
+            v => c.meets(v),
+        })))
     };
     let records = (1..db.rows).filter(|&r| pass(r));
     let Some(f) = field else { return Ok(Val::Num(records.count() as f64)) };

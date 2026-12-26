@@ -238,6 +238,6 @@ fn catalog_includes_new_functions() {
     ] {
         assert!(all.iter().any(|f| f.name == name), "{name} missing from catalog of {}", all.len());
     }
-    // 504 before this work + 49 added, then ROUNDSIG.
-    assert_eq!(all.len(), 554, "catalog size");
+    // 504 before this work + 49 added, then ROUNDSIG and six of LibreOffice.
+    assert_eq!(all.len(), 560, "catalog size");
 }

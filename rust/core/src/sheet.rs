@@ -499,6 +499,7 @@ impl Sheet {
     /// A number with the cell's number format (custom format text when the code is 16).
     pub fn fmt_number(&self, r: u32, c: u32, n: f64) -> String {
         let code = self.fmt_of(r, c).num;
+        self.count_days();
         if code == 16 {
             if let Some(text) = self.num_text(r, c) {
                 return crate::numfmt::fmt_custom(n, text);
@@ -518,6 +519,11 @@ impl Sheet {
     /// The text of the custom number format of a cell.
     fn custom_format(&self, r: u32, c: u32) -> Option<&str> {
         (self.fmt_of(r, c).num == 16).then(|| self.num_text(r, c).map(String::as_str)).flatten()
+    }
+
+    /// Dates that are read and shown now count as this workbook does.
+    pub(crate) fn count_days(&self) {
+        crate::numfmt::excel_days(!self.rules.search.odf);
     }
 
     /// The text colour (0xRRGGBB) that the number format of a cell gives its value ("[Red]-0.00"); None when it asks for none.
@@ -818,6 +824,11 @@ impl Sheet {
     }
 
     /// True when an array formula with a fixed size covers the cell.
+    /// The cell with the formula of the array that was typed with Ctrl+Shift+Enter and that covers this cell.
+    pub(crate) fn array_start(&self, r: u32, c: u32) -> Option<(u32, u32)> {
+        self.fixed.range(..=(r, c)).rev().find(|(a, size)| r - a.0 < size.0 && c >= a.1 && c - a.1 < size.1).map(|(a, _)| *a)
+    }
+
     fn in_fixed(&self, r: u32, c: u32) -> bool {
         self.fixed.range(..=(r, c)).rev().any(|(a, size)| r - a.0 < size.0 && c >= a.1 && c - a.1 < size.1)
     }
