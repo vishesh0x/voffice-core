@@ -3,7 +3,7 @@
 use super::excel::*;
 use super::excel_look::to_long;
 use super::run::{no_files, Args, Machine};
-use super::syntax::{low, ProcKind, Type};
+use super::syntax::{ProcKind, Type};
 use super::value::*;
 use crate::edit::sheet::{Paste, Range};
 use crate::sheet_grid::{COLS, ROWS};
@@ -37,17 +37,7 @@ impl Item {
                 let t = m.plain(a.need(0, "name")?.clone())?.to_text()?;
                 self.evaluate(active, &t)?
             }
-            "run" => {
-                let name = m.plain(a.need(0, "macro")?.clone())?.to_text()?;
-                let name = low(name.rsplit('!').next().unwrap_or(&name));
-                let (module, name) = name.rsplit_once('.').map_or((None, &*name), |(x, n)| (x.rsplit('.').next(), n));
-                let kinds = [ProcKind::Sub, ProcKind::Function];
-                let of = |u: &usize| module.is_none_or(|x| m.units[*u].name.eq_ignore_ascii_case(x));
-                match (0..m.units.len()).filter(of).find_map(|u| m.find(u, name, &kinds).map(|p| (u, p))) {
-                    Some((u, p)) => m.call_in(u, p, a.items.get(1..).unwrap_or(&[]).to_vec())?,
-                    None => return fail(format!("There is no macro with the name \"{name}\"")),
-                }
-            }
+            "run" => m.run_by_name(a)?,
             "goto" => {
                 let c = match a.need(0, "reference")? {
                     v @ Value::Object(_) => need_cells(v)?,

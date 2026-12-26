@@ -51,6 +51,10 @@ pub struct WordEdit {
     redo: Vec<Step>,
     rev: u64,
     count: u64,
+    /// Steps that become one step in the end must all stay (see `as_one`).
+    whole: bool,
+    /// A macro works: its changes are no steps, and the whole run is one (see `one_step`).
+    quiet: bool,
 }
 
 const MAX_STEPS: usize = 500;
@@ -80,7 +84,7 @@ pub fn slice_runs(l: &[Run], from: usize, to: usize) -> Vec<Run> {
 }
 
 /// The format of the letter before a place (or after it, at the start).
-fn format_at(l: &[Run], at: usize) -> Run {
+pub(crate) fn format_at(l: &[Run], at: usize) -> Run {
     let mut o = 0;
     for r in l {
         o += r.text.len();
@@ -132,6 +136,8 @@ impl WordEdit {
             redo: Vec::new(),
             rev: 0,
             count: 0,
+            whole: false,
+            quiet: false,
         };
         e.head = e.start_of(0);
         e.anchor = e.head;
@@ -168,7 +174,7 @@ impl WordEdit {
     }
 
     /// Text length, or 1 for a picture, a table or a text box: before it is 0 and after it is 1.
-    fn len_of(p: &Para) -> usize {
+    pub(crate) fn len_of(p: &Para) -> usize {
         if p.is_block() { 1 } else { p.runs.iter().map(|r| r.text.len()).sum() }
     }
 
@@ -393,6 +399,9 @@ impl WordEdit {
         self.count += 1;
         let old = std::mem::replace(&mut self.rev, self.count);
         s.revs = (old, self.rev);
+        if self.quiet {
+            return;
+        }
         self.redo.clear();
         if let Some(last) = self.undo.last_mut() {
             let close = s.when.duration_since(last.when) < Duration::from_secs(3) || matches!(s.kind, Kind::Live(_));
@@ -407,7 +416,7 @@ impl WordEdit {
             }
         }
         self.undo.push(s);
-        if self.undo.len() > MAX_STEPS {
+        if self.undo.len() > MAX_STEPS && !self.whole {
             self.undo.remove(0);
         }
     }
@@ -481,8 +490,10 @@ impl WordEdit {
         if let Some(s) = self.undo.last_mut() {
             s.kind = Kind::Other;
         }
+        let whole = std::mem::replace(&mut self.whole, true);
         let out = f(self);
-        if self.undo.len() <= n + 1 {
+        self.whole = whole;
+        if self.quiet || self.undo.len() <= n + 1 {
             return out;
         }
         // One step with every changed paragraph.
@@ -521,7 +532,41 @@ impl WordEdit {
             kind: Kind::Other,
             when,
         });
+        if self.undo.len() > MAX_STEPS && !self.whole {
+            self.undo.remove(0);
+        }
         out
+    }
+
+    /// Lets `f` work with the document, and makes one step of all that it changes. None: the work is lost, and the document is as
+    /// it was.
+    pub fn one_step(&mut self, f: impl FnOnce(WordEdit) -> Option<WordEdit>) -> bool {
+        let before = (self.anchor, self.head);
+        let old = self.doc.clone();
+        let mut e = WordEdit::new(std::mem::replace(&mut self.doc, Doc::new(Vec::new(), Default::default())));
+        (e.anchor, e.head, e.track, e.author, e.show_hidden, e.quiet) = (before.0, before.1, self.track, self.author.clone(), self.show_hidden, true);
+        let Some(e) = f(e) else {
+            self.doc = old;
+            return false;
+        };
+        self.doc = e.doc;
+        self.track = e.track;
+        self.anchor = self.fit(e.anchor);
+        self.head = self.fit(e.head);
+        self.pending = None;
+        if self.doc == old {
+            return true;
+        }
+        let head = old.paras.iter().zip(&self.doc.paras).take_while(|(a, b)| a == b).count();
+        let tail = old.paras[head..].iter().rev().zip(self.doc.paras[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let (n, m) = (old.paras.len(), self.doc.paras.len());
+        let mut rest = old;
+        let gone = std::mem::take(&mut rest.paras);
+        let new = self.doc.paras[head..m - tail].to_vec();
+        let after = (self.anchor, self.head);
+        let now = Box::new(self.rest());
+        self.push(Step { at: head, old: gone[head..n - tail].to_vec(), new, marks: None, rest: Some((Box::new(rest), now)), before, after, revs: (0, 0), kind: Kind::Other, when: Instant::now() });
+        true
     }
 
     pub fn undo(&mut self) -> bool {

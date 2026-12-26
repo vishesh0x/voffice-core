@@ -21,11 +21,20 @@ mod run;
 mod source;
 mod syntax;
 mod uno;
+mod word;
+mod word_find;
+mod word_form;
+mod word_look;
+mod word_names;
+mod word_range;
+mod word_table;
+mod word_text;
 mod value;
 
 pub use source::read;
 
 use crate::edit::sheet::SheetEdit;
+use crate::edit::word::WordEdit;
 use crate::file::workbook::Workbook;
 
 /// Which Basic a project is written in.
@@ -266,6 +275,27 @@ pub fn run_on_sheet(s: &Start, ed: &mut SheetEdit, file: &str, screen: Box<dyn S
             let mut ed = st.ed.borrow_mut();
             let empty = Workbook { book: Default::default(), current: 0, fonts: Default::default(), form: None };
             back = Some(std::mem::replace(&mut ed.0, SheetEdit::new(empty)));
+            done
+        });
+        out.save = save;
+        back
+    });
+    out
+}
+
+/// Runs a procedure that works on a document. All that it changes is one step for undo.
+pub fn run_on_text(s: &Start, ed: &mut WordEdit, file: &str, screen: Box<dyn Screen>) -> Outcome {
+    let mut out = Outcome::default();
+    ed.one_step(|e| {
+        let (mut back, mut save) = (None, false);
+        out = with_machine(s, screen, |m| {
+            let st = word_text::State::new(e, file);
+            m.host = Some(std::rc::Rc::new(word::Word(st.clone())));
+            let done = m.start().and_then(|()| start(m, s.module, s.name, s.args));
+            m.finish();
+            st.end();
+            save = st.save.get();
+            back = Some(std::mem::replace(&mut *st.ed.borrow_mut(), WordEdit::new(crate::doc::Doc::new(Vec::new(), Default::default()))));
             done
         });
         out.save = save;

@@ -56,6 +56,14 @@ pub(super) trait Host {
     fn module(&self, name: &str) -> Option<Value>;
     /// [A1]
     fn square(&self, m: &mut Machine, text: &str) -> Res<Value>;
+    /// Whether the object of a module (a sheet, the document) has this member, so that its macros need no object before it.
+    fn own(&self, _module: &str, _name: &str) -> bool {
+        false
+    }
+    /// An object that `New` makes.
+    fn make(&self, _name: &str) -> Option<Value> {
+        None
+    }
 }
 
 impl Obj {
@@ -1001,6 +1009,9 @@ impl Machine {
         if &**n == "me" {
             return Ok(Where::Me);
         }
+        if self.units[f.unit].class && self.host.as_ref().is_some_and(|h| h.own(&self.units[f.unit].name, n)) {
+            return Ok(Where::Own);
+        }
         for (u, unit) in self.units.iter().enumerate() {
             if !unit.class {
                 if let Some(w) = of(u, unit) {
@@ -1032,6 +1043,12 @@ impl Machine {
         f.proc.names.borrow_mut().insert(n.clone(), i);
         f.locals.push(Rc::default());
         Ok(Where::Local(i))
+    }
+
+    /// The object of the module that runs.
+    fn eval_own(&mut self, f: &Frame) -> Res<Value> {
+        let name = self.units[f.unit].name.clone();
+        self.host.as_ref().and_then(|h| h.module(&name)).map_or_else(|| fault(91), Ok)
     }
 
     fn found(&mut self, f: &mut Frame, n: &Rc<str>, at: &Cell<Where>) -> Res<Where> {
@@ -1105,6 +1122,9 @@ impl Machine {
     }
 
     pub fn new_object(&mut self, name: &str) -> Res<Value> {
+        if let Some(v) = self.host.as_ref().and_then(|h| h.make(name)) {
+            return Ok(v);
+        }
         Ok(Value::Object(match name {
             "collection" => self.collection(),
             "dictionary" | "scripting.dictionary" => self.dictionary(),
@@ -1114,6 +1134,24 @@ impl Machine {
                 None => return fault_with(429, format!("Macros in Voffice cannot make an object of the kind \"{name}\"")),
             },
         }))
+    }
+
+    /// `Application.Run "Module1.Name", 1, 2`
+    pub fn run_by_name(&mut self, a: &Args) -> Res<Value> {
+        let name = self.plain(a.items.first().or(a.names.first().map(|n| &n.1)).cloned().unwrap_or_default())?.to_text()?;
+        let name = low(name.rsplit('!').next().unwrap_or(&name));
+        let (module, name) = name.rsplit_once('.').map_or((None, &*name), |(x, n)| (x.rsplit('.').next(), n));
+        let kinds = [ProcKind::Sub, ProcKind::Function];
+        let of = |u: &usize| module.is_none_or(|x| self.units[*u].name.eq_ignore_ascii_case(x));
+        match (0..self.units.len()).filter(of).find_map(|u| self.find(u, name, &kinds).map(|p| (u, p))) {
+            Some((u, p)) => self.call_in(u, p, a.items.get(1..).unwrap_or(&[]).to_vec()),
+            None => fault_with(1004, format!("There is no macro with the name \"{name}\"")),
+        }
+    }
+
+    /// A function of the language.
+    pub fn builtin(&mut self, n: &str, a: &Args) -> Res<Value> {
+        builtins::call(self, n, a.clone())
     }
 
     pub fn collection(&mut self) -> Obj {
@@ -1387,6 +1425,10 @@ impl Machine {
                 }
                 builtins::call(self, n, a)
             }
+            Where::Own => {
+                let me = self.eval_own(f)?;
+                self.member_or_call(f, &me, n, args)
+            }
             Where::Host => {
                 let a = self.args(f, args)?;
                 match self.host.clone() {
@@ -1621,6 +1663,10 @@ impl Machine {
                         }
                         None => fault(51),
                     },
+                    Where::Own => {
+                        let me = self.eval_own(f)?;
+                        self.set_member(&me, n, &Args::default(), v, set)
+                    }
                     Where::Builtin => builtins::assign(self, n, v),
                     Where::Unit(_) | Where::Me => {
                         let o = self.eval(f, to)?;

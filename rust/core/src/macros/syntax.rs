@@ -40,6 +40,8 @@ pub(super) enum Where {
     Builtin,
     /// The document gives it.
     Host,
+    /// A member of the sheet or the document that the module belongs to.
+    Own,
     Me,
 }
 

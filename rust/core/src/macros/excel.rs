@@ -953,6 +953,11 @@ impl Host for Excel {
         m.set_member(&o, "", &Args::default(), v, false)
     }
 
+    fn own(&self, module: &str, name: &str) -> bool {
+        const SHEET: [&str; 14] = ["range", "cells", "rows", "columns", "usedrange", "shapes", "hyperlinks", "pagesetup", "listobjects", "chartobjects", "oleobjects", "protect", "unprotect", "calculate"];
+        self.0.coded(module).is_some() && SHEET.contains(&name)
+    }
+
     fn module(&self, name: &str) -> Option<Value> {
         match self.0.coded(name) {
             Some(id) => Some(thing(&self.0, What::Sheet(id))),
