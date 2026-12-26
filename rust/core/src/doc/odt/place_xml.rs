@@ -50,7 +50,10 @@ pub(super) fn para_props(l: &Look, at: &Place, align: i32, (before, after): (f32
         Some(LineRule::AtLeast(v)) => sb.push_str(&format!(" style:line-height-at-least=\"{}\"", n_pt(v))),
         None => sb.push_str(&format!(" fo:line-height=\"{}%\"", kt::round(at.spacing * 100.0))),
     }
-    sb.push_str(&format!(" fo:text-align=\"{}\" style:contextual-spacing=\"{}\"", ["start", "center", "end", "justify"][align.clamp(0, 3) as usize], l.contextual));
+    sb.push_str(&format!(" fo:text-align=\"{}\" style:contextual-spacing=\"{}\"", ["start", "center", "end", "justify"][super::place::logical(align.clamp(0, 3), at.rtl == Some(true)) as usize], l.contextual));
+    if let Some(v) = at.rtl {
+        sb.push_str(if v { " style:writing-mode=\"rl-tb\"" } else { " style:writing-mode=\"lr-tb\"" });
+    }
     let lined = at.rules.iter().any(|r| r.width > 0.0);
     let room = |k: usize| if at.rules[k].width > 0.0 { at.rules[k].width + at.rules[k].space } else { 0.0 };
     if margins == Margins::Own {
@@ -118,11 +121,17 @@ fn level_xml(k: usize, l: &ListLevel, chars: Option<&str>) -> String {
     let follow = ["listtab", "space", "nothing"][usize::from(l.after.min(2))];
     let stop = l.stop.map_or(String::new(), |v| format!(" text:list-tab-stop-position=\"{}\"", n_pt(v)));
     let align = ["", " fo:text-align=\"center\"", " fo:text-align=\"end\""][l.align.clamp(0, 2) as usize];
-    let props = format!(
+    let old = format!(
+        "<style:list-level-properties text:space-before=\"{}\" text:min-label-width=\"{}\" text:min-label-distance=\"{}\"{align}/>",
+        n_pt(l.left + l.first),
+        n_pt(-l.first),
+        n_pt(l.gap)
+    );
+    let props = if l.gap > 0.0 && l.first <= 0.0 { old } else { format!(
         "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"{align}><style:list-level-label-alignment text:label-followed-by=\"{follow}\"{stop} fo:text-indent=\"{}\" fo:margin-left=\"{}\"/></style:list-level-properties>",
         n_pt(l.first),
         n_pt(l.left)
-    );
+    ) };
     let style = chars.map_or(String::new(), |c| format!(" text:style-name=\"{c}\""));
     if l.format == "bullet" {
         let mark = if l.text.is_empty() { "\u{2022}" } else { &l.text };
@@ -444,10 +453,10 @@ pub(super) fn clip_of(im: &Image) -> Option<String> {
 pub(super) fn settings_xml(looks: &Looks) -> String {
     let items: String = [
         ("AddParaTableSpacing", looks.add_space),
-        ("AddParaTableSpacingAtStart", true),
+        ("AddParaTableSpacingAtStart", !looks.bare_top),
         ("TabOverSpacing", looks.skip_top),
         ("TabsRelativeToIndent", false),
-        ("AddParaSpacingToTableCells", true),
+        ("AddParaSpacingToTableCells", !looks.tight_cells),
         // A picture in a line counts with the height of its font.
         ("IgnoreTabsAndBlanksForLineCalculation", true),
         ("AddParaLineSpacingToTableCells", true),

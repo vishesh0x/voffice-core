@@ -1165,9 +1165,9 @@ impl<'a> Reader<'a> {
 
     /// The settings of text that the app does not show.
     fn more(&self, style: Option<&str>, rpr: Option<&Node>) -> Option<Arc<More>> {
-        const KNOWN: [&str; 24] = [
+        const KNOWN: [&str; 26] = [
             "rStyle", "rFonts", "b", "i", "caps", "smallCaps", "strike", "dstrike", "vanish", "specVanish", "color", "spacing", "sz", "szCs", "u", "highlight", "shd", "vertAlign", "rPrChange", "ins", "del", "moveFrom",
-            "moveTo", "noProof",
+            "moveTo", "noProof", "bCs", "iCs",
         ];
         let style = self.looks.kept_style(style);
         let mut xml = String::new();
@@ -1399,7 +1399,8 @@ impl<'a> Reader<'a> {
             }
             let rpr = node.child("w:rPr");
             let char_id = rpr.and_then(|r| r.child("w:rStyle")).and_then(|n| n.attr("w:val"));
-            let fmt = Run { more: self.more(char_id, rpr), ..self.looks.char_look(char_id, rpr).run(&all_fmt, &style_fmt, &style_look) };
+            let look = self.looks.char_look(char_id, rpr);
+            let fmt = Run { more: self.more(char_id, rpr), ..look.run(&all_fmt, &style_fmt, &style_look) };
             let mut sb = String::new();
             // The text of the run in pieces: an object in the line of text and a reading over text are runs of their own.
             let mut pieces: Vec<Piece> = Vec::new();
@@ -1497,6 +1498,20 @@ impl<'a> Reader<'a> {
             }
             pieces.push(self.piece(&mut sb));
             for Piece { text, art, object, field, code, link: goes } in pieces.into_iter().filter(|p| !p.text.is_empty()) {
+                // Letters of complex scripts have a look of their own.
+                let parts = match look.is_complex {
+                    _ if art.is_some() || object.is_some() || field.is_some() => vec![(0..text.len(), false)],
+                    Some(true) => vec![(0..text.len(), true)],
+                    _ => crate::doc::geo::scripts(&text),
+                };
+                if parts.iter().any(|p| p.1) {
+                    let complex = Run { more: fmt.more.clone(), ..look.for_complex().run(&all_fmt.for_complex(), &style_fmt.for_complex(), &style_look.complex()) };
+                    for (at, c) in parts {
+                        let own = if c { &complex } else { &fmt };
+                        run_list.push(Run { text: text[at].to_string(), code: code.clone(), marks: self.codes.marks(), link: link.clone().or(goes.clone()), rev: self.rev_out(rev), by: self.rev_by(rev), control: control.clone(), ..own.clone() });
+                    }
+                    continue;
+                }
                 run_list.push(Run {
                     text,
                     art,
@@ -1665,8 +1680,8 @@ impl<'a> Reader<'a> {
                     (para.end_rev, para.end_by) = (kind, self.rev_by(rev));
                 }
             }
-            const KNOWN: [&str; 17] = [
-                "pStyle", "keepNext", "keepLines", "pageBreakBefore", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "spacing", "ind", "jc", "cnfStyle", "rPr", "sectPr", "pPrChange",
+            const KNOWN: [&str; 18] = [
+                "bidi", "pStyle", "keepNext", "keepLines", "pageBreakBefore", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "spacing", "ind", "jc", "cnfStyle", "rPr", "sectPr", "pPrChange",
             ];
             para.more = if para.drop_cap { rest(ppr, &[&KNOWN[..], &["framePr"]].concat()) } else { rest(ppr, &KNOWN) };
             para.no_line_numbers = on(ppr.and_then(|x| x.child("w:suppressLineNumbers")));

@@ -95,9 +95,7 @@ fn looks(old: &Looks, new: Looks, seen: &Seen) -> Looks {
             line_numbers: p.line_numbers, color: p.color, ..old.page.clone()
         },
         bullets: new.bullets,
-        add_space: old.add_space,
-        skip_top: old.skip_top,
-        tab: old.tab,
+        ..old.clone()
     }
 }
 

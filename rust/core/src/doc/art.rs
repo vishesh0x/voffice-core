@@ -34,6 +34,8 @@ pub struct Part {
     pub insets: [f32; 4],
     /// Where the text stands: 0 at the top, 1 in the middle, 2 at the bottom.
     pub anchor: i32,
+    /// The shape is as high as its text needs, and at least as high as its box.
+    pub grow: bool,
     /// The text runs from top to bottom: 0 no, 90 turned to the right, 270 to the left.
     pub turn: i32,
 }

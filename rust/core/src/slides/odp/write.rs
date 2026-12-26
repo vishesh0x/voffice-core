@@ -104,6 +104,18 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
                             format!(" fo:clip=\"rect({} {} {} {})\"", cm(c.top * oh), cm(c.right * ow), cm(c.bottom * oh), cm(c.left * ow))
                         })
                         .unwrap_or_default();
+                    // The room around the text, and what the box does with text that does not fit.
+                    let mut room = match sh.insets.as_slice() {
+                        [l, t, r, b] => format!(" fo:padding-left=\"{}\" fo:padding-top=\"{}\" fo:padding-right=\"{}\" fo:padding-bottom=\"{}\"", cm(*l), cm(*t), cm(*r), cm(*b)),
+                        _ => String::new(),
+                    };
+                    room += match sh.text_fit {
+                        1 => " draw:fit-to-size=\"shrink-to-fit\"",
+                        2 => " draw:auto-grow-height=\"true\"",
+                        0 => " draw:auto-grow-height=\"false\"",
+                        _ => "",
+                    };
+                    let clip = format!("{room}{clip}");
                     style!(format!("g|{:?}|{:?}|{}|{}|{clip}", sh.fill, sh.line, sh.line_w, sh.anchor), |name: &str| format!(
                         "<style:style style:name=\"{name}\" style:family=\"graphic\"><style:graphic-properties {}{}draw:textarea-vertical-align=\"{}\"{clip}/></style:style>",
                         sh.fill.map(|f| format!("draw:fill=\"solid\" draw:fill-color=\"{}\" ", hex(f))).unwrap_or_else(|| "draw:fill=\"none\" ".into()),

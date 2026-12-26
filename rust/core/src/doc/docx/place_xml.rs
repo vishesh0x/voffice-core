@@ -315,6 +315,11 @@ pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, 
         sb.push_str("<w:suppressLineNumbers/>");
     }
     sb.push_str(&frame_xml(g));
+    match g.rtl {
+        Some(false) => sb.push_str("<w:bidi w:val=\"0\"/>"),
+        None if m.looks.told_sides || p.is_block() || !geo::from_right(p, &look, false) => {}
+        _ => sb.push_str("<w:bidi/>"),
+    }
     let (before, after) = (p.before.or(plain.then_some(0.0)), p.after.or(plain.then_some(0.0)));
     let own_line = plain.then(|| if p.style == PStyle::Body && p.style_id.is_none() { 1.0 } else { look.line.min(1.15) });
     let line = line_attrs(g.line, p.line.or(own_line));

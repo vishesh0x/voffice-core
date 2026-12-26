@@ -113,6 +113,9 @@ pub(super) fn add_geo(g: &mut Geo, p: &Node) {
     if let Some(c) = shade_of(p.child("w:shd")) {
         g.shade = Some(c);
     }
+    if let Some(v) = on_opt(p.child("w:bidi")) {
+        g.rtl = Some(v);
+    }
     if let Some(f) = p.child("w:framePr") {
         g.frame = frame_over(g.frame, f);
     }
@@ -233,6 +236,7 @@ fn level(l: &Node, looks: &DocxLooks) -> ListLevel {
     let r = l.child("w:rPr");
     let fmt = looks.char_look(None, r);
     ListLevel {
+        gap: 0.0,
         left: g.left.unwrap_or(0.0),
         first: g.first.unwrap_or(0.0),
         stop: g.stops.first().map(|s| s.at),

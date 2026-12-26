@@ -65,6 +65,8 @@ pub struct ListLevel {
     pub stop: Option<f32>,
     /// Word's name of the number format: decimal, lowerLetter, upperRoman, bullet, none...
     pub format: String,
+    /// The least room between the mark and the text.
+    pub gap: f32,
     /// The mark: "%1.%2" with the numbers of the levels, or the bullet.
     pub text: String,
     pub start: i32,
@@ -113,6 +115,73 @@ pub struct Geo {
     pub floats: Vec<Float>,
     /// The paragraph stands in a frame on the page. Neighbours with the same frame share it.
     pub frame: Option<TextFrame>,
+    /// The paragraph starts at the right (Arabic, Hebrew). Its left indent, its left and its right side change places then:
+    /// `align` 0 is the side where the lines start.
+    pub rtl: Option<bool>,
+    /// The letters of complex scripts in a style.
+    pub complex: Option<Complex>,
+}
+
+/// The look of letters of complex scripts (Arabic, Hebrew, Devanagari, Thai), which files give beside that of the others.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Complex {
+    /// Empty: the font of the other letters.
+    pub font: String,
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// Whether a letter is of a complex script. None: it is of no script (a space, a digit, a sign).
+fn script(c: char) -> Option<bool> {
+    match c as u32 {
+        0x0590..=0x109F | 0x1780..=0x17FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE => Some(true),
+        _ if c.is_alphabetic() => Some(false),
+        _ => None,
+    }
+}
+
+/// The parts of a text whose letters are of complex scripts (true) and of others. Signs go with the letters before them.
+pub fn scripts(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+    let mut out: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+    if text.is_ascii() {
+        return vec![(0..text.len(), false)];
+    }
+    let mut now = None;
+    let mut from = 0;
+    for (i, c) in text.char_indices() {
+        let s = script(c);
+        if let (Some(a), Some(b)) = (now, s) {
+            if a != b {
+                out.push((from..i, a));
+                from = i;
+            }
+        }
+        now = s.or(now);
+    }
+    out.push((from..text.len(), now.unwrap_or(false)));
+    out
+}
+
+/// Whether the first letter of a text is of a script that runs from right to left.
+fn starts_right(text: &str) -> bool {
+    text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE))
+}
+
+/// Whether the lines of a paragraph start at the right. `told`: only the file says so, and not the text ([`super::Looks::told_sides`]).
+pub fn from_right(p: &Para, look: &Look, told: bool) -> bool {
+    let of = |g: &Option<Arc<Geo>>| g.as_ref().and_then(|g| g.rtl);
+    of(&p.geo).or(of(&look.geo)).unwrap_or_else(|| !told && starts_right(&p.text()))
+}
+
+impl Look {
+    /// The look for letters of complex scripts.
+    pub fn complex(&self) -> std::borrow::Cow<'_, Look> {
+        match self.geo.as_ref().and_then(|g| g.complex.as_ref()) {
+            Some(c) => std::borrow::Cow::Owned(Look { font: if c.font.is_empty() { self.font.clone() } else { c.font.clone() }, size_pt: c.size, bold: c.bold, italic: c.italic, ..self.clone() }),
+            None => std::borrow::Cow::Borrowed(self),
+        }
+    }
 }
 
 /// A frame of Word: a box on the page that holds paragraphs, and the text goes around it.
@@ -175,10 +244,14 @@ impl Geo {
         }
         put(self.shade.map_or(1, |c| c as u32));
         put(self.kern.map_or(2, u32::from));
+        put(self.rtl.map_or(2, u32::from));
         put(u32::from(self.numbered));
         put(self.end_size.to_bits());
         for f in &self.floats {
             f.hash_into(h);
+        }
+        if let Some(c) = &self.complex {
+            (&c.font, c.size.to_bits(), c.bold, c.italic).hash(h);
         }
         if let Some(f) = &self.frame {
             [f.w, f.h, f.x.by, f.y.by, f.gap.0, f.gap.1].map(f32::to_bits).hash(h);
@@ -204,6 +277,8 @@ pub struct Place {
     pub shade: i32,
     /// The list level of the file that places the number. None: the rules of the app.
     pub level: Option<ListLevel>,
+    /// The lines start at the right. None: nothing says so.
+    pub rtl: Option<bool>,
 }
 
 /// The level that numbers a paragraph: that of its list, or of a numbered heading.
@@ -251,6 +326,7 @@ pub fn place(p: &Para, look: &Look) -> Place {
         rules,
         shade: own.shade.or(style.shade).unwrap_or(0),
         level,
+        rtl: own.rtl.or(style.rtl),
     }
 }
 

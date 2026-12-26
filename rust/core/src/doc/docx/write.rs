@@ -104,10 +104,14 @@ pub(super) fn style_xml(id: &str, name: &str, l: &Look, default: bool) -> String
     }
     let none = crate::doc::geo::Geo::default();
     let g = l.geo.as_deref().unwrap_or(&none);
+    let c = l.complex();
     if l.rule_below != 0 && g.rules.iter().all(Option::is_none) {
         sb.push_str(&format!("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"4\" w:color=\"{}\"/></w:pBdr>", hex(l.rule_below)));
     }
     sb.push_str(&frame_xml(g));
+    if let Some(v) = g.rtl {
+        sb.push_str(if v { "<w:bidi/>" } else { "<w:bidi w:val=\"0\"/>" });
+    }
     sb.push_str(&format!("<w:spacing w:before=\"{}\" w:after=\"{}\"{}/>", round(l.before * 20.0), round(l.after * 20.0), line_attrs(g.line, Some(l.line))));
     sb.push_str(&ind_xml(g.left, g.right, g.first));
     if l.contextual {
@@ -120,18 +124,25 @@ pub(super) fn style_xml(id: &str, name: &str, l: &Look, default: bool) -> String
         _ => {}
     }
     sb.push_str(&format!(
-        "</w:pPr><w:rPr><w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"/>",
-        esc(&l.font)
+        "</w:pPr><w:rPr><w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{1}\"/>",
+        esc(&l.font),
+        esc(&c.font)
     ));
     sb.push_str(if l.bold { "<w:b/>" } else { "<w:b w:val=\"0\"/>" });
+    if c.bold || g.complex.is_some() && l.bold {
+        sb.push_str(if c.bold { "<w:bCs/>" } else { "<w:bCs w:val=\"0\"/>" });
+    }
     sb.push_str(if l.italic { "<w:i/>" } else { "<w:i w:val=\"0\"/>" });
+    if c.italic || g.complex.is_some() && l.italic {
+        sb.push_str(if c.italic { "<w:iCs/>" } else { "<w:iCs w:val=\"0\"/>" });
+    }
     sb.push_str(&format!(
         "<w:color w:val=\"{}\"/><w:kern w:val=\"{}\"/><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr></w:style>",
         if l.color != 0 { hex(l.color) } else { "auto".to_string() },
         // Letter pairs move closer in every document of the app, and in a Word file only where it says so.
         if g.kern == Some(false) { 0 } else { 2 },
         round(l.size_pt * 2.0),
-        round(l.size_pt * 2.0)
+        round(c.size_pt * 2.0)
     ));
     sb
 }
@@ -253,9 +264,14 @@ pub(super) fn run_xml(r: &Run) -> String {
     if let Some(f) = r.font.as_ref().filter(|_| r.font != s.font) {
         pr.push_str(&format!("<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"/>", esc(f)));
     }
+    // Letters of complex scripts take the settings of their own.
+    let complex = crate::doc::geo::scripts(&r.text).iter().any(|p| p.1);
     let mut flag = |tag: &str, on: bool, given: bool, off: bool| {
         if on != given || off {
             pr.push_str(&format!("<w:{tag}{}/>", if on { "" } else { " w:val=\"0\"" }));
+        }
+        if complex && matches!(tag, "b" | "i") && (on || given || off) {
+            pr.push_str(&format!("<w:{tag}Cs{}/>", if on { "" } else { " w:val=\"0\"" }));
         }
     };
     flag("b", r.b, s.b, !r.b && r.off & Run::NOT_BOLD != 0);

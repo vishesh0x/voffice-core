@@ -296,7 +296,7 @@ impl<'a> Reader<'a> {
             .map(|mut shape| {
                 let no = shape.alt_text.take_if(|t| t.starts_with(TEXT_NO)).and_then(|t| t[TEXT_NO.len()..].parse::<usize>().ok());
                 let t = no.and_then(|k| words.get_mut(k)).map(std::mem::take).unwrap_or_default();
-                Part { shape, text: t.paras, insets: t.insets, anchor: t.anchor, turn: t.turn }
+                Part { shape, text: t.paras, insets: t.insets, anchor: t.anchor, turn: t.turn, grow: false }
             })
             .collect();
         if parts.is_empty() {

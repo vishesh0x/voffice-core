@@ -2,7 +2,7 @@
 //! around the paragraphs again.
 
 use super::super::{Para, Region};
-use super::Reader;
+use super::{pt, Reader};
 use crate::xml::Node;
 use std::sync::Arc;
 
@@ -50,9 +50,16 @@ impl Reader<'_> {
         let mut head = Node { name: n.name.clone(), attrs: n.attrs.iter().filter(|a| a.0 != "xml:id").cloned().collect(), children: n.children.iter().filter(|c| !holds(c)).cloned().collect(), ..Default::default() };
         head.order = (0..head.children.len()).map(crate::xml::Item::Child).collect();
         let mut style = None;
+        let (mut cols, mut gap) = (0, 0.0);
         if let Some(name) = n.attr("text:style-name") {
             if let Some(s) = self.section_styles.get(name) {
                 let mut s = s.clone();
+                if let Some(c) = s.child("style:section-properties").and_then(|p| p.child("style:columns")) {
+                    cols = c.attr("fo:column-count").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(1).clamp(1, 20);
+                    // Without a space of its own, each column has room at its sides.
+                    let sides = c.kids("style:column").nth(1).map(|k| 2.0 * pt(k.attr("fo:start-indent")).unwrap_or(0.0));
+                    gap = pt(c.attr("fo:column-gap")).or(sides).unwrap_or(0.0).clamp(0.0, 300.0);
+                }
                 let new = if name.starts_with("Reg_") { name.to_string() } else { format!("Reg_{name}") };
                 s.set_attr("style:name", Some(&new));
                 // A picture behind the section is a part of the old file.
@@ -74,6 +81,8 @@ impl Reader<'_> {
             close: format!("{}{close}", if body { "</text:index-body>" } else { "" }),
             style,
             inside: self.region.clone(),
+            cols,
+            gap,
         }
     }
 }

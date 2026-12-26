@@ -20,6 +20,7 @@ impl Writer {
             (s.x, s.y, s.w, s.h) = ((s.x * w + dx) / dw, (s.y * h + dy) / dh, s.w * w / dw, s.h * h / dh);
             s.anchor = part.anchor;
             s.insets = part.insets.to_vec();
+            s.text_fit = if part.grow { 2 } else { 0 };
             s.lines = if part.text.is_empty() { Vec::new() } else { vec![SLine::new(format!("{TEXT_MARK}{k}{TEXT_MARK}"), 10.0)] };
             slide.shapes.push(s);
         }

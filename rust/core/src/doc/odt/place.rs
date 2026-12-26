@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 pub(super) const LEVELS: usize = lists::MAX as usize + 1;
 
-fn clean(v: f32, lo: f32, hi: f32) -> f32 {
+pub(super) fn clean(v: f32, lo: f32, hi: f32) -> f32 {
     if v.is_finite() { v.clamp(lo, hi) } else { 0.0 }
 }
 
@@ -95,6 +95,21 @@ pub(super) fn add_geo(g: &mut Geo, p: &Node) {
     if let Some(c) = p.attr("fo:background-color") {
         g.shade = Some(hex_color(Some(c)));
     }
+    match p.attr("style:writing-mode") {
+        Some("rl-tb" | "rl") => g.rtl = Some(true),
+        Some("lr-tb" | "lr" | "page") => g.rtl = Some(false),
+        _ => {}
+    }
+}
+
+/// Offices of this family write the left side as "start" also where lines start at the right. In the model `align` 0 is the
+/// side where they start.
+pub(super) fn logical(align: i32, rtl: bool) -> i32 {
+    match align {
+        0 if rtl => 2,
+        2 if rtl => 0,
+        a => a,
+    }
 }
 
 /// The same with the text at its real place: a line at the side of a paragraph stands inside its margin and moves the text, and
@@ -149,6 +164,7 @@ pub(super) fn list_of(n: &Node, chars: &dyn Fn(&str) -> Option<F>, faces: &HashM
         let props = l.child("style:list-level-properties");
         let at = props.and_then(|p| p.child("style:list-level-label-alignment")).filter(|_| props.and_then(|p| p.attr("text:list-level-position-and-space-mode")) == Some("label-alignment"));
         let plen = |a: &str| pt(props.and_then(|p| p.attr(a))).unwrap_or(0.0);
+        let mut gap = 0.0;
         let (left, first, after, stop) = match at {
             Some(a) => (
                 pt(a.attr("fo:margin-left")).unwrap_or(0.0),
@@ -159,6 +175,7 @@ pub(super) fn list_of(n: &Node, chars: &dyn Fn(&str) -> Option<F>, faces: &HashM
             None => {
                 old[k - 1] = true;
                 let width = plen("text:min-label-width");
+                gap = clean(plen("text:min-label-distance"), 0.0, 1000.0);
                 (plen("text:space-before") + width, 0.0 - width, if width > 0.0 { 0 } else { 2 }, None)
             }
         };
@@ -167,6 +184,7 @@ pub(super) fn list_of(n: &Node, chars: &dyn Fn(&str) -> Option<F>, faces: &HashM
             first: clean(first, -1000.0, 1000.0),
             stop,
             format: format.into(),
+            gap,
             text,
             start: l.attr("text:start-value").and_then(|v| v.trim().parse().ok()).unwrap_or(1),
             after,
@@ -228,7 +246,7 @@ fn number_mark(l: &Node, k: usize, format: &str) -> String {
 }
 
 /// The place in one direction of a frame that is not in the text.
-fn spot(pos: Option<&str>, rel: Option<&str>, by: Option<f32>) -> Spot {
+pub(super) fn spot(pos: Option<&str>, rel: Option<&str>, by: Option<f32>) -> Spot {
     Spot {
         from: match rel {
             Some("page") => 0,
@@ -581,6 +599,15 @@ impl Reader<'_> {
             under: clean(len("fo:margin-bottom").unwrap_or(0.0), 0.0, 1600.0),
             ..Default::default()
         };
+        place.rtl = match style.and_then(|p| p.attr("style:writing-mode")) {
+            Some("rl-tb" | "rl") => true,
+            None | Some("page") => self.looks.page_rtl,
+            _ => false,
+        };
+        if place.rtl && place.align == 0 {
+            // The place counts from the right then.
+            place.x = clean(if align == "left" { text - left - place.width } else { right }, -500.0, 2000.0);
+        }
         for (r, n) in rows.iter().enumerate() {
             let Some(p) = n.attr("table:style-name").and_then(|n| self.row_props.get(n)) else { continue };
             let exact = pt(p.attr("style:row-height")).filter(|_| p.attr("style:use-optimal-row-height") != Some("true"));

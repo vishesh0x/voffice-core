@@ -366,23 +366,32 @@ pub fn read(data: &[u8]) -> Result<Deck, String> {
     Ok(odp_deck(&entries, &root, &pages, false).0)
 }
 
-/// How elements of an OpenDocument drawing look: each one in a box (left, top, width, height in points) that is its whole page.
-pub(crate) fn drawing_shapes(entries: &Entries, root: &Node, elements: &[(&Node, [f32; 4])]) -> Vec<Vec<SShape>> {
-    let reader = Reader::new(entries, root);
-    elements
-        .iter()
-        .map(|(n, [x, y, w, h])| {
-            let mut out = Vec::new();
-            if *w > 0.0 && *h > 0.0 {
-                reader.children(&Node { name: "draw:g".into(), children: vec![(*n).clone()], ..Default::default() }, &None, *w, *h, &mut out);
-                for s in &mut out {
-                    s.x -= x / w;
-                    s.y -= y / h;
-                }
+/// Gives the look of single elements of an OpenDocument drawing.
+pub(crate) struct Drawer<'a>(Reader<'a>);
+
+impl<'a> Drawer<'a> {
+    pub(crate) fn new(entries: &'a Entries, content: &Node) -> Drawer<'a> {
+        Drawer(Reader::new(entries, content))
+    }
+
+    /// The shapes of an element, in a box (left, top, width, height in points) that is its whole page.
+    pub(crate) fn shapes(&self, n: &Node, [x, y, w, h]: [f32; 4]) -> Vec<SShape> {
+        let mut out = Vec::new();
+        if w > 0.0 && h > 0.0 {
+            self.0.shape(n, &None, w, h, &mut out);
+            for s in &mut out {
+                s.x -= x / w;
+                s.y -= y / h;
             }
-            out
-        })
-        .collect()
+        }
+        out
+    }
+}
+
+/// How elements of an OpenDocument drawing look, each one in its box.
+pub(crate) fn drawing_shapes(entries: &Entries, root: &Node, elements: &[(&Node, [f32; 4])]) -> Vec<Vec<SShape>> {
+    let drawer = Drawer::new(entries, root);
+    elements.iter().map(|(n, b)| drawer.shapes(n, *b)).collect()
 }
 
 /// The deck plus the paragraph paths its lines' `ref_id`s name (1-based, in registration order).

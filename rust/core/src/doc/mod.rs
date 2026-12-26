@@ -677,6 +677,9 @@ pub struct Region {
     pub style: Option<(String, String)>,
     /// The section around this one.
     pub inside: Option<std::sync::Arc<Region>>,
+    /// The columns of its text and the space between them in points. 0: those of the page.
+    pub cols: i32,
+    pub gap: f32,
 }
 
 impl Default for Para {
@@ -735,7 +738,7 @@ impl Para {
 
     /// Whether nothing of the paragraph shows: its end and all of its text are hidden.
     pub fn is_hidden(&self) -> bool {
-        self.hidden && !self.is_block() && self.mark.is_none() && self.runs.iter().all(|r| r.hidden || r.text.is_empty())
+        self.hidden && (self.table.is_some() || !self.is_block()) && self.mark.is_none() && self.runs.iter().all(|r| r.hidden || r.text.is_empty())
     }
 
     /// The text that shows: without the hidden parts.
@@ -1030,8 +1033,16 @@ pub struct Looks {
     /// The space between two paragraphs is that under the first and that over the second together. Without it the larger of the
     /// two counts, as in Word since 2013.
     pub add_space: bool,
+    /// The space under the last paragraph of a cell is left out, as in old text files.
+    pub tight_cells: bool,
+    /// Only the file says which paragraphs start at the right, not the letters in them.
+    pub told_sides: bool,
+    /// The endnotes start on a page of their own.
+    pub end_page: bool,
     /// The space over a paragraph is left out where a page break puts it at the top of a page, as in Word since 2013.
     pub skip_top: bool,
+    /// The first paragraph of a page, a cell or a header has no space over it.
+    pub bare_top: bool,
     /// The distance of the tab stops that no paragraph sets, in points (0: half an inch).
     pub tab: f32,
 }

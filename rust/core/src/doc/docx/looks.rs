@@ -64,7 +64,7 @@ impl DocxLooks {
         let numbering = z.get("word/numbering.xml").and_then(|b| parse_part(b).ok());
         looks.lists = Lists::new(numbering.as_ref(), &looks);
         // Document defaults over Word's built-in defaults (10 pt minor font, no spacing).
-        let mut base = Look { font: looks.minor.clone(), size_pt: 10.0, after: 0.0, line: 1.0, widow: true, geo: crate::doc::geo::Geo { kern: Some(false), ..Default::default() }.packed(), ..Look::default() };
+        let mut base = Look { font: looks.minor.clone(), size_pt: 10.0, after: 0.0, line: 1.0, widow: true, geo: crate::doc::geo::Geo { kern: Some(false), complex: Some(crate::doc::geo::Complex { size: 10.0, ..Default::default() }), ..Default::default() }.packed(), ..Look::default() };
         if let Some(d) = styles.as_ref().and_then(|s| s.child("w:docDefaults")) {
             let all = d.child("w:rPrDefault").and_then(|n| n.child("w:rPr"));
             base = looks.apply_run(base, all);
@@ -131,6 +131,12 @@ impl DocxLooks {
         Some(if t.starts_with("major") { self.major.clone() } else { self.minor.clone() })
     }
 
+    /// The font for complex scripts. A font of the theme is mostly empty there: then the font of the other letters counts.
+    fn complex_font(&self, r_fonts: Option<&Node>) -> Option<String> {
+        let r = r_fonts?;
+        r.attr("w:cs").map(str::to_string).filter(|f| !f.is_empty() && r.attr("w:cstheme").is_none())
+    }
+
     pub(super) fn color(&self, n: Option<&Node>) -> Option<i32> {
         let v = n?.attr("w:val")?;
         if v != "auto" && v.len() == 6 {
@@ -156,6 +162,17 @@ impl DocxLooks {
         }
         if let Some(i) = on_opt(r.child("w:i")) {
             l.italic = i;
+        }
+        let (font, size) = (self.complex_font(r.child("w:rFonts")), f32_of(r.child("w:szCs").and_then(|n| n.attr("w:val"))));
+        let (bold, italic) = (on_opt(r.child("w:bCs")), on_opt(r.child("w:iCs")));
+        if font.is_some() || size.is_some() || bold.is_some() || italic.is_some() {
+            let mut geo = l.geo.as_deref().cloned().unwrap_or_default();
+            let c = geo.complex.get_or_insert_with(|| crate::doc::geo::Complex { size: 10.0, ..Default::default() });
+            c.font = font.unwrap_or(std::mem::take(&mut c.font));
+            c.size = size.map_or(c.size, |v| (v / 2.0).clamp(0.5, 1638.0));
+            c.bold = bold.unwrap_or(c.bold);
+            c.italic = italic.unwrap_or(c.italic);
+            l.geo = geo.packed();
         }
         if let Some(k) = f32_of(r.child("w:kern").and_then(|n| n.attr("w:val"))) {
             let mut geo = l.geo.as_deref().cloned().unwrap_or_default();
@@ -276,6 +293,11 @@ impl DocxLooks {
         set(&mut fmt.italic, on_opt(r.child("w:i")));
         set(&mut fmt.size, f32_of(val("w:sz")).map(|v| v / 2.0));
         set(&mut fmt.color, self.color(r.child("w:color")));
+        set(&mut fmt.complex.0, on_opt(r.child("w:bCs")));
+        set(&mut fmt.complex.1, on_opt(r.child("w:iCs")));
+        set(&mut fmt.complex.2, f32_of(val("w:szCs")).map(|v| (v / 2.0).clamp(0.5, 1638.0)));
+        set(&mut fmt.complex.3, self.complex_font(r.child("w:rFonts")));
+        set(&mut fmt.is_complex, on_opt(r.child("w:cs")).or(on_opt(r.child("w:rtl"))));
         set(&mut fmt.font, self.font(r.child("w:rFonts")));
         // Word hides text with w:vanish. (w:webHidden hides it on web pages only.)
         set(&mut fmt.hidden, on_opt(r.child("w:vanish")).or_else(|| on_opt(r.child("w:specVanish"))));
@@ -415,7 +437,7 @@ impl DocxLooks {
                 (s, look)
             })
             .collect();
-        Looks { by_style, by_id, page: self.page.clone(), ..Default::default() }
+        Looks { by_style, by_id, page: self.page.clone(), told_sides: true, ..Default::default() }
     }
 }
 
@@ -436,9 +458,19 @@ pub(super) struct RunFmt {
     pub(super) under: Option<Option<i32>>,
     pub(super) va: Option<i32>,
     pub(super) hl: Option<i32>,
+    /// The same for complex scripts: bold, italic, size and font.
+    pub(super) complex: (Option<bool>, Option<bool>, Option<f32>, Option<String>),
+    /// All of the text counts as one of a complex script, or none of it.
+    pub(super) is_complex: Option<bool>,
 }
 
 impl RunFmt {
+    /// The format for letters of complex scripts.
+    pub(super) fn for_complex(&self) -> RunFmt {
+        let c = self.complex.clone();
+        RunFmt { bold: c.0, italic: c.1, size: c.2, font: c.3, ..self.clone() }
+    }
+
     /// The run with this format, of a character style and the text itself. `all` and `para`: what the document and the style of
     /// the paragraph say; `look`: the look of the paragraph, which the app adds by itself.
     pub(super) fn run(&self, all: &RunFmt, para: &RunFmt, look: &Look) -> Run {

@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
 mod regions;
+mod drawing;
 mod place;
 mod place_xml;
 mod shapes;
@@ -604,6 +605,8 @@ struct OdtLooks {
     by_name: HashMap<String, Node>,
     order: Vec<String>,
     base: Look,
+    /// Tables start at the right unless they say something else.
+    page_rtl: bool,
     page: PageSetup,
     /// The page of each master page, by its name.
     masters: HashMap<String, PageSetup>,
@@ -640,7 +643,7 @@ impl OdtLooks {
                 }
             }
         }
-        let mut looks = OdtLooks { faces, by_name, order, base: Look::default(), page: PageSetup::default(), masters: HashMap::new(), tab: 0.0, relative_tabs, cache: Default::default() };
+        let mut looks = OdtLooks { faces, by_name, order, base: Look::default(), page: PageSetup::default(), page_rtl: false, masters: HashMap::new(), tab: 0.0, relative_tabs, cache: Default::default() };
         let default_style = roots.iter().find_map(|r| r.all("style:default-style").into_iter().find(|s| s.attr("style:family") == Some("paragraph")));
         looks.base = looks.apply(Look { font: "Liberation Serif".into(), size_pt: 12.0, after: 0.0, line: 1.0, ..Look::default() }, default_style);
         looks.tab = pt(default_style.and_then(|s| s.child("style:paragraph-properties")).and_then(|p| p.attr("style:tab-stop-distance"))).filter(|v| *v > 1.0).unwrap_or(0.0);
@@ -651,6 +654,8 @@ impl OdtLooks {
             Self::page_layout(&layouts, master.and_then(|m| m.attr("style:page-layout-name")), shows("style:header"), shows("style:footer"))
         };
         looks.page = of(masters.iter().find(|m| m.attr("style:name") == Some("Standard")).or_else(|| masters.first()));
+        let mode = |m: &&Node| layouts.iter().find(|l| l.attr("style:name") == m.attr("style:page-layout-name"))?.child("style:page-layout-properties")?.attr("style:writing-mode").map(str::to_string);
+        looks.page_rtl = masters.iter().find(|m| m.attr("style:name") == Some("Standard")).or(masters.first()).and_then(mode).is_some_and(|v| v.starts_with("rl"));
         for m in &masters {
             // A master for one page only (a title page) gives the page to the next one.
             let next = m.attr("style:next-style-name").and_then(|n| masters.iter().find(|k| k.attr("style:name") == Some(n)));
@@ -665,7 +670,8 @@ impl OdtLooks {
     fn page_layout(layouts: &[&Node], name: Option<&str>, header: bool, footer: bool) -> PageSetup {
         let layout = layouts.iter().find(|l| l.attr("style:name") == name).copied();
         let props = layout.and_then(|l| l.child("style:page-layout-properties"));
-        let d = PageSetup::default();
+        // A layout without margins has those of LibreOffice.
+        let d = PageSetup { left: 56.7, right: 56.7, top: 56.7, bottom: 56.7, ..PageSetup::default() };
         let margin = |a: &str, d: f32| pt(props.and_then(|p| p.attr(a).or_else(|| p.attr("fo:margin")))).unwrap_or(d);
         let (top, bottom) = (margin("fo:margin-top", d.top), margin("fo:margin-bottom", d.bottom));
         let (head, head_gap) = if header { place::hf_room(layout, "style:header-style", "fo:margin-bottom") } else { (0.0, 0.0) };
@@ -698,6 +704,19 @@ impl OdtLooks {
             i64::from_str_radix(&v[1..], 16).ok().map(|x| (0xFF000000i64 | x) as i32)
         } else {
             None
+        }
+    }
+
+    /// What text properties say for the letters of complex scripts.
+    fn complex_of(&self, t: &Node) -> Script {
+        Script {
+            b: t.attr("style:font-weight-complex").map(|w| w == "bold" || w.parse::<i32>().unwrap_or(0) >= 600),
+            i: t.attr("style:font-style-complex").map(|s| s == "italic" || s == "oblique"),
+            size: t.attr("style:font-size-complex").filter(|v| !v.ends_with('%')).and_then(|v| pt(Some(v))).unwrap_or(0.0).clamp(0.0, 1638.0),
+            font: t
+                .attr("style:font-name-complex")
+                .map(|n| self.faces.get(n).cloned().unwrap_or_else(|| n.to_string()))
+                .or_else(|| t.attr("style:font-family-complex").map(|f| f.trim_matches(|c| c == '\'' || c == '"').to_string())),
         }
     }
 
@@ -734,6 +753,11 @@ impl OdtLooks {
             }
             if let Some(s) = t.attr("fo:font-style") {
                 l.italic = s == "italic" || s == "oblique";
+            }
+            let c = self.complex_of(t);
+            if c.b.is_some() || c.i.is_some() || c.size > 0.0 || c.font.is_some() {
+                let old = g.complex.take().unwrap_or(super::geo::Complex { font: String::new(), size: l.size_pt, bold: l.bold, italic: l.italic });
+                g.complex = Some(super::geo::Complex { font: c.font.unwrap_or(old.font), size: if c.size > 0.0 { c.size } else { old.size }, bold: c.b.unwrap_or(old.bold), italic: c.i.unwrap_or(old.italic) });
             }
         }
         if let Some(p) = st.child("style:paragraph-properties") {
@@ -804,6 +828,7 @@ impl OdtLooks {
         }
         if let Some(g) = &mut l.geo {
             place::settle(std::sync::Arc::make_mut(g), self.relative_tabs);
+            l.align = place::logical(l.align, g.rtl == Some(true));
         }
         self.cache.borrow_mut().insert(key.to_string(), l.clone());
         l
@@ -880,9 +905,41 @@ struct F {
     hidden: Option<bool>,
     /// `Run::off`.
     off: u8,
+    /// The same for letters of complex scripts.
+    complex: Script,
+}
+
+/// The settings that a style has for the letters of one kind of script.
+#[derive(Clone, Default)]
+struct Script {
+    b: Option<bool>,
+    i: Option<bool>,
+    size: f32,
+    font: Option<String>,
+}
+
+impl Script {
+    /// What a style writes for them: nothing when it does not know them.
+    fn of(l: &Look) -> Script {
+        let c = l.geo.as_ref().and_then(|g| g.complex.as_ref());
+        c.map_or(Script::default(), |c| Script { b: Some(c.bold), i: Some(c.italic), size: c.size, font: Some(c.font.clone()).filter(|f| !f.is_empty()) })
+    }
 }
 
 impl F {
+    /// Adds text, in parts where its letters are of different kinds of script.
+    fn push(&self, t: &str, out: &mut Vec<Run>) {
+        for (at, complex) in super::geo::scripts(t) {
+            let mut r = self.run(t[at].to_string());
+            if complex {
+                let c = &self.complex;
+                (r.b, r.i, r.size, r.font) = (c.b == Some(true), c.i == Some(true), c.size, c.font.clone());
+                r.off = if c.b == Some(false) { Run::NOT_BOLD } else { 0 } | if c.i == Some(false) { Run::NOT_ITALIC } else { 0 };
+            }
+            out.push(r);
+        }
+    }
+
     fn run(&self, t: String) -> Run {
         Run {
             object: None,
@@ -937,6 +994,7 @@ impl F {
             caps: self.caps || o.caps,
             hidden: o.hidden.or(self.hidden),
             off: self.off | o.off,
+            complex: Script { b: o.complex.b.or(self.complex.b), i: o.complex.i.or(self.complex.i), size: if o.complex.size > 0.0 { o.complex.size } else { self.complex.size }, font: o.complex.font.clone().or_else(|| self.complex.font.clone()) },
         }
     }
 }
@@ -1045,6 +1103,8 @@ struct Reader<'a> {
     /// A header or footer is read: pictures stay in their line, and page fields are {PAGE} and {PAGES}.
     in_header: bool,
     floats: Vec<super::geo::Float>,
+    /// Pictures and shapes show in their place, and not as paragraphs of their own.
+    drawings: Option<drawing::Drawings<'a>>,
     /// The header has a text box with text, which only the plain text shows.
     boxed: bool,
     looks: OdtLooks,
@@ -1182,7 +1242,7 @@ impl<'a> Reader<'a> {
             match item {
                 Item::Text(t) => {
                     if !t.is_empty() {
-                        out.push(f.run(t.clone()));
+                        f.push(t, out);
                     }
                 }
                 Item::Child(i) => {
@@ -1194,7 +1254,9 @@ impl<'a> Reader<'a> {
                             self.inline(c, merged.as_ref().unwrap_or(f), out);
                         }
                         "text:a" => {
-                            let mut lf = f.clone();
+                            // A link that names no style has the one of links.
+                            let look = self.fmt.get(c.attr("text:style-name").unwrap_or("Internet_20_link"));
+                            let mut lf = look.map_or_else(|| f.clone(), |l| f.with(l));
                             lf.link = c.attr("xlink:href").map(|v| v.to_string());
                             self.inline(c, &lf, out);
                         }
@@ -1229,6 +1291,7 @@ impl<'a> Reader<'a> {
             }
             "text:page-number" if self.in_header => out.push(f.run(notes::PAGE.into())),
             "text:page-count" if self.in_header => out.push(f.run(notes::PAGES.into())),
+            k if self.drawn() && k.starts_with("draw:") => self.drawing(c, f, Some(out)),
             "draw:frame" if self.in_header => self.header_frame(c, f, out),
             k @ ("text:change-start" | "text:change-end") => {
                 if let Some(id) = c.attr("text:change-id") {
@@ -1441,6 +1504,7 @@ impl<'a> Reader<'a> {
             in_header: false,
             floats: Vec::new(),
             boxed: false,
+            drawings: None,
             looks: OdtLooks::new(roots, relative_tabs),
             paras: Vec::new(),
             notes: Vec::new(),
@@ -1560,6 +1624,7 @@ impl<'a> Reader<'a> {
                     small_caps: tp.attr("fo:font-variant") == Some("small-caps") || tp.attr("style:font-variant") == Some("small-caps"),
                     ds: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") == Some("double"),
                     caps: tp.attr("fo:text-transform") == Some("uppercase"),
+                    complex: self.looks.complex_of(tp),
                 },
             );
         }
@@ -1664,6 +1729,9 @@ impl<'a> Reader<'a> {
     /// [Self::block], which calls itself once for each level of lists and sections, stays small.
     #[inline(never)]
     fn shape_block(&mut self, c: &Node) {
+        if self.drawn() {
+            return self.drawing(c, &F::default(), None);
+        }
         let mut created: Vec<Para> = Vec::new();
         for im in self.images_in(c, true) {
             if let Img::Some(im) = im {
@@ -1774,8 +1842,12 @@ impl<'a> Reader<'a> {
         }
         let here = std::mem::take(&mut self.pending);
         let marks_here = std::mem::take(&mut self.pending_bookmarks);
-        let mut imgs = self.images_in(c, false);
-        let boxes = if self.in_header { Vec::new() } else { self.text_boxes_in(c, false) };
+        let lone = self.lone_picture(&runs).filter(|_| parts.is_empty());
+        if lone.is_some() {
+            runs.clear();
+        }
+        let mut imgs = if self.drawn() { lone.into_iter().map(Img::Some).collect() } else { self.images_in(c, false) };
+        let boxes = if self.in_header || self.drawn() { Vec::new() } else { self.text_boxes_in(c, false) };
         let text_blank = !runs.iter().any(|r| !kt::blank(&r.text));
         let mut created: Vec<Para> = Vec::new();
         let para_of = |reader: &Reader, runs: Vec<Run>, look: &Gone| -> Para {
@@ -1797,6 +1869,7 @@ impl<'a> Reader<'a> {
                 .lineage(sn)
                 .iter()
                 .find_map(|n| reader.align_of.get(n).copied())
+                .map(|a| place::logical(a, reader.looks.look(Some(sn)).geo.is_some_and(|g| g.rtl == Some(true))))
                 .or_else(|| {
                     let a = reader.looks.look(if sn.is_empty() { None } else { Some(sn) }).align;
                     if a >= 0 {
@@ -1909,7 +1982,13 @@ impl<'a> Reader<'a> {
     /// The paragraphs of a cell: a list around the table has no part in them.
     fn cell_block(&mut self, cell: &Node) {
         let (depth, item) = (std::mem::take(&mut self.list_depth), std::mem::take(&mut self.item));
+        if let Some(d) = &mut self.drawings {
+            d.cells += 1;
+        }
         self.block(cell, None, false);
+        if let Some(d) = &mut self.drawings {
+            d.cells -= 1;
+        }
         (self.list_depth, self.item) = (depth, item);
     }
 
@@ -2048,6 +2127,7 @@ impl<'a> Reader<'a> {
             td.repeat_header = c.child("table:table-header-rows").is_some();
             let mut tp = Para::default();
             tp.table = Some(td);
+            tp.hidden = self.concealed;
             let idx = self.paras.len();
             self.paras.push(tp);
             if let Some(m) = c.attr("table:style-name").and_then(|sn| self.style_master.get(sn).cloned()).filter(|m| !m.is_empty()) {
@@ -2083,15 +2163,21 @@ fn plain_cell(ps: Vec<Para>) -> Vec<Para> {
 /// Reads an .odt (or flat .fodt); tracked changes are accepted, or rejected with `reject` (the document as it
 /// was before them).
 pub fn read(data: &[u8], reject: bool) -> Result<Doc, DocError> {
-    read_as(data, reject, false)
+    read_as(data, reject, false, false)
 }
 
 /// Reads an .odt (or flat .fodt) with its recorded changes kept, marked in the runs and at the ends of paragraphs.
 pub fn read_kept(data: &[u8]) -> Result<Doc, DocError> {
-    read_as(data, false, true)
+    read_as(data, false, true, false)
 }
 
-fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
+/// Like [`read_kept`], with pictures, shapes, text boxes and charts where the file has them: in the line of text or on the page.
+/// Only a picture that is alone in its line is a picture paragraph.
+pub fn read_whole(data: &[u8]) -> Result<Doc, DocError> {
+    read_as(data, false, true, true)
+}
+
+fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, DocError> {
     let z = package(data)?;
     let Some(content) = z.get("content.xml") else {
         let zip = data.starts_with(b"PK");
@@ -2123,9 +2209,16 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let roots: Vec<&Node> = [faces, auto, masters_node, named].into_iter().flatten().chain(own.iter().copied()).collect();
     let mut reader = Reader::new(&z, &roots, own.iter().find(|n| n.name == "office:automatic-styles").copied(), relative_tabs);
     reader.changes = changes;
+    // The parts for the reader of shapes, when the text has any.
+    let has = |n: Option<&Node>| objects && n.is_some_and(drawing::any);
+    let entries: Vec<(String, Vec<u8>)> = if has(Some(&root)) || has(styles_root.as_ref()) { z.iter().map(|(k, v)| (k.clone(), v.clone())).collect() } else { Vec::new() };
+    reader.drawings = objects.then(|| drawing::Drawings::new(&entries, &root));
     let style_roots: Vec<&Node> = [Some(&root), styles_root.as_ref()].into_iter().flatten().collect();
     if let Some(body) = root.all("office:text").first() {
         reader.block(body, None, true);
+        let mut paras = std::mem::take(&mut reader.paras);
+        reader.end_floats(&mut paras);
+        reader.paras = paras;
     }
     let field_decls = root.all("office:text").first().map(|b| decls_of(b)).unwrap_or_default();
     let orphans = std::mem::take(&mut reader.orphan_bookmarks);
@@ -2232,7 +2325,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
             set(std::sync::Arc::make_mut(p));
         }
     }
-    let looks = Looks { by_style: base_looks.by_style, by_id, page, tab: base_looks.tab, add_space: setting(&z, "AddParaTableSpacing") != Some(false), skip_top: setting(&z, "TabOverSpacing") == Some(true), ..Default::default() };
+    let looks = Looks { by_style: base_looks.by_style, by_id, page, tab: base_looks.tab, add_space: setting(&z, "AddParaTableSpacing") != Some(false), skip_top: setting(&z, "TabOverSpacing") == Some(true), tight_cells: z.contains_key("settings.xml") && setting(&z, "AddParaSpacingToTableCells") != Some(true) && setting(&z, "AddParaTableSpacing").is_some(), bare_top: setting(&z, "AddParaTableSpacingAtStart") == Some(false), end_page: setting(&z, "ContinuousEndnotes") != Some(true), told_sides: true, ..Default::default() };
     let mut paras = reader.paras;
     lists::drop_needless_starts(&mut paras);
     let mut doc = Doc::new(paras, looks);
@@ -2304,6 +2397,8 @@ fn read_as(data: &[u8], reject: bool, keep: bool) -> Result<Doc, DocError> {
     let own_styles: Vec<&Node> = [faces, masters_node, named, auto].into_iter().flatten().collect();
     let mut hf = Reader::new(&z, &own_styles, auto, relative_tabs);
     hf.in_header = true;
+    let bare = Node::default();
+    hf.drawings = objects.then(|| drawing::Drawings::new(&entries, &bare));
     let mut bodies = Vec::new();
     for (m, tag, footer, kind, section, text) in wanted {
         let Some(h) = m.and_then(|m| m.child(tag)).filter(|h| h.attr("style:display") != Some("false")) else { continue };
@@ -2410,16 +2505,27 @@ struct Writer {
 }
 
 impl Writer {
-    fn text_props(&mut self, font: Option<&str>, size: f32, color: i32, b: Option<bool>, i: Option<bool>, u: bool, strike: bool, hl: i32, va: i32, u_style: i32, spacing: f32, small_caps: bool) -> String {
+    fn text_props(&mut self, complex: Option<Script>, font: Option<&str>, size: f32, color: i32, b: Option<bool>, i: Option<bool>, u: bool, strike: bool, hl: i32, va: i32, u_style: i32, spacing: f32, small_caps: bool) -> String {
         let mut sb = String::from("<style:text-properties");
-        if let Some(f) = font {
+        let complex = complex.unwrap_or(Script { b, i, size, font: font.map(str::to_string) });
+        for (f, attr) in [(font, "font-name"), (complex.font.as_deref(), "font-name-complex")] {
+            let Some(f) = f else { continue };
             if !self.fonts.iter().any(|x| x == f) {
                 self.fonts.push(f.to_string());
             }
-            sb.push_str(&format!(" style:font-name=\"{}\"", esc(f)));
+            sb.push_str(&format!(" style:{attr}=\"{}\"", esc(f)));
         }
         if size > 0.0 {
             sb.push_str(&format!(" fo:font-size=\"{}\"", n_pt(size)));
+        }
+        if complex.size > 0.0 {
+            sb.push_str(&format!(" style:font-size-complex=\"{}\"", n_pt(complex.size)));
+        }
+        if let Some(b) = complex.b {
+            sb.push_str(if b { " style:font-weight-complex=\"bold\"" } else { " style:font-weight-complex=\"normal\"" });
+        }
+        if let Some(i) = complex.i {
+            sb.push_str(if i { " style:font-style-complex=\"italic\"" } else { " style:font-style-complex=\"normal\"" });
         }
         if color != 0 {
             sb.push_str(&format!(" fo:color=\"{}\"", c_hex(color)));
@@ -2470,6 +2576,9 @@ impl Writer {
         let l = doc.looks.of(p);
         let at = super::geo::place(p, &l);
         let mut at = at;
+        if at.rtl.is_none() && !doc.looks.told_sides && !p.is_block() && super::geo::from_right(p, &l, false) {
+            at.rtl = Some(true);
+        }
         // Between the paragraphs of a cell of the app is no space.
         let none = |v: f32| if self.plain { 0.0 } else { v };
         let space = (p.before.unwrap_or(none(l.before)), p.after.unwrap_or(none(l.after)));
@@ -2494,7 +2603,7 @@ impl Writer {
         let size = p.geo.as_ref().map_or(0.0, |g| g.end_size);
         let size = if size > 0.0 && p.runs.is_empty() { size } else { l.size_pt };
         let props = with_numbers(with_keeps(para_props(&l, &at, p.align, space, margins, self.used, p.page_break, p.drop_cap), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
-            + &with_kern(self.text_props(Some(&l.font.clone()), size, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), &l).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
+            + &with_kern(self.text_props(Some(Script::of(&l)), Some(&l.font.clone()), size, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), &l).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
         let parent = p
             .style_id
             .as_ref()
@@ -2516,7 +2625,10 @@ impl Writer {
         if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps || r.double_strike || r.caps || r.hidden || r.off != 0) {
             return None;
         }
+        // Only letters of complex scripts need the settings for them.
+        let complex = if super::geo::scripts(&r.text).iter().any(|p| p.1) { None } else { Some(Script::default()) };
         let props = self.text_props(
+            complex,
             r.font.as_deref(),
             r.size,
             r.color,
@@ -3322,7 +3434,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
 <style:style style:name=\"Footnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>{endnote_style}{line_nums}</office:styles>\
 <office:automatic-styles>{hf_auto}{layouts}</office:automatic-styles>\
 <office:master-styles>{masters}</office:master-styles></office:document-styles>",
-        w.text_props(Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
+        w.text_props(Some(Script::default()), Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
     );
     let xml = format!(
         "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}{}</office:text></office:body></office:document-content>",
@@ -3351,7 +3463,7 @@ fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &L
 fn look_props(w: &mut Writer, l: &Look) -> String {
     let at = super::geo::place(&Para::default(), l);
     with_numbers(with_keeps(para_props(l, &at, l.align.max(0), (l.before, l.after), Margins::Own, w.used, false, false), look_keeps(l, w.keeps_used)), l.no_line_numbers)
-        + &with_kern(w.text_props(Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), l)
+        + &with_kern(w.text_props(Some(Script::of(l)), Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), l)
 }
 
 /// The name of style `key` in `list` (P1, T3, ...), added at the end when it is new. `index` finds it in constant time.
@@ -3391,7 +3503,7 @@ fn write_table(w: &mut Writer, m: &Doc, pi: Option<usize>, t: &Table) {
             let width = if p.width > 0.0 { p.width } else { text };
             let align = ["left", "center", "right"][p.align.clamp(0, 2) as usize];
             let left = if p.align == 0 { format!(" fo:margin-left=\"{}\"", n_pt(p.x)) } else { String::new() };
-            (width, format!(" style:width=\"{}\"{left} fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" table:align=\"{align}\" table:border-model=\"collapsing\"", n_pt(width), n_pt(p.over), n_pt(p.under)))
+            (width, format!(" style:width=\"{}\"{left} fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" table:align=\"{align}\" table:border-model=\"collapsing\"{}", n_pt(width), n_pt(p.over), n_pt(p.under), if p.rtl { " style:writing-mode=\"rl-tb\"" } else { "" }))
         }
         None => (text, format!(" style:width=\"{}\" table:align=\"margins\"", n_pt(text))),
     };
