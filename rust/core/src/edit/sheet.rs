@@ -87,6 +87,8 @@ pub struct SheetEdit {
     redo: Vec<Step>,
     rev: u64,
     count: u64,
+    /// A macro works: the steps are not kept one by one, because the whole macro is one step.
+    quiet: bool,
 }
 
 const MAX_WEIGHT: usize = 4_000_000;
@@ -98,11 +100,15 @@ const MAX_CELLS: u64 = 2_000_000;
 pub struct Clip {
     pub text: String,
     raw: Vec<Vec<String>>,
+    /// The values that the formulas gave, with all their digits.
+    values: Vec<Vec<Option<String>>>,
     cells: Vec<Vec<CellState>>,
     from: (u32, u32),
     merges: Vec<[u32; 4]>,
     /// The sheet and block that a cut takes away when it is pasted.
     cut: Option<(usize, Range)>,
+    /// Whole rows or columns were copied: they are pasted once.
+    whole: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,11 +117,12 @@ pub enum Paste {
     Values,
     Formats,
     Transposed,
+    Formulas,
 }
 
 impl SheetEdit {
     pub fn new(wb: Workbook) -> SheetEdit {
-        SheetEdit { wb, active: (0, 0), corner: (0, 0), undo: Vec::new(), redo: Vec::new(), rev: 0, count: 0 }
+        SheetEdit { wb, active: (0, 0), corner: (0, 0), undo: Vec::new(), redo: Vec::new(), rev: 0, count: 0, quiet: false }
     }
 
     pub fn sheet(&self) -> &Sheet {
@@ -300,6 +307,9 @@ impl SheetEdit {
     }
 
     fn push(&mut self, change: Change, before: (usize, (u32, u32), (u32, u32)), live: u32, weight: usize) {
+        if self.quiet {
+            return;
+        }
         self.count += 1;
         let old = std::mem::replace(&mut self.rev, self.count);
         self.redo.clear();
@@ -354,6 +364,11 @@ impl SheetEdit {
 
     /// Changes the structure: whole sheets are kept for undo.
     pub fn book<T>(&mut self, live: u32, f: impl FnOnce(&mut SheetEdit) -> T) -> T {
+        if self.quiet {
+            let out = f(self);
+            self.wb.book.changed();
+            return out;
+        }
         let before = self.place();
         let old = self.wb.clone();
         let steps = self.undo.len();
@@ -438,6 +453,26 @@ impl SheetEdit {
         self.go(s.after);
         self.undo.push(s);
         true
+    }
+
+    /// Lets `f` work on the workbook, as one step for undo. `f` gets an editor of its own and gives it back; None: something
+    /// failed, and the workbook stays as it was.
+    pub(crate) fn one_step(&mut self, f: impl FnOnce(SheetEdit) -> Option<SheetEdit>) -> bool {
+        let before = self.place();
+        let old = self.wb.clone();
+        let wb = std::mem::replace(&mut self.wb, Workbook { book: Default::default(), current: 0, fonts: Default::default(), form: None });
+        let done = f(SheetEdit { active: self.active, corner: self.corner, quiet: true, ..SheetEdit::new(wb) });
+        let ok = done.is_some();
+        match done {
+            Some(e) => (self.wb, self.active, self.corner) = (e.wb, e.active, e.corner),
+            None => self.wb = old.clone(),
+        }
+        self.wb.book.changed();
+        if ok {
+            let w = self.wb.book.sheets.iter().map(|s| (s.rows() as usize * s.cols() as usize).min(500_000) / 4 + 100).sum();
+            self.push(Change::Book(Box::new(old)), before, 0, w);
+        }
+        ok
     }
 
     // ---------------------------------------------------------------- cells
@@ -726,7 +761,8 @@ impl SheetEdit {
         let g = self.used();
         let s = self.sheet();
         let i = self.wb.current;
-        let rows: Vec<u32> = (g.r1..=g.r2).filter(|r| s.row_visible(*r)).collect();
+        // A cut moves everything, also what a filter hides.
+        let rows: Vec<u32> = (g.r1..=g.r2).filter(|r| cut || s.row_visible(*r)).collect();
         let grid = |f: &dyn Fn(u32, u32) -> String| -> Vec<Vec<String>> { rows.iter().map(|r| (g.c1..=g.c2).map(|c| f(*r, c)).collect()).collect() };
         // Hidden rows stay behind, so the references of a formula move from its own row.
         let raw = rows
@@ -743,9 +779,18 @@ impl SheetEdit {
             })
             .collect();
         let all = rows.len() as u32 == g.r2 - g.r1 + 1;
+        let value = |r: u32, c: u32| {
+            s.raw(r, c).starts_with('=').then(|| match self.wb.book.value(i, r, c) {
+                crate::Value::Number(n) => format!("{}", n + 0.0),
+                crate::Value::Text(t) => crate::sheet::text_raw(&t).into_owned(),
+                v => v.display(),
+            })
+        };
         Clip {
             text: core_more::clip_text(&grid(&|r, c| s.shown_in(r, c, &self.wb.book.sheets))),
             raw,
+            values: rows.iter().map(|r| (g.c1..=g.c2).map(|c| value(*r, c)).collect()).collect(),
+            whole: self.range().whole_rows() || self.range().whole_cols(),
             cells: rows.iter().map(|r| (g.c1..=g.c2).map(|c| self.state(i, *r, c)).collect()).collect(),
             from: (g.r1, g.c1),
             merges: if all { s.merges.iter().filter(|m| m[0] >= g.r1 && m[2] <= g.r2 && m[1] >= g.c1 && m[3] <= g.c2).copied().collect() } else { Vec::new() },
@@ -795,8 +840,7 @@ impl SheetEdit {
         let (ph, pw) = if turn { (w, h) } else { (h, w) };
         // A larger selection that the copy fits into a whole number of times is filled with it.
         let (nh, nw) = (at.r2 - at.r1 + 1, at.c2 - at.c1 + 1);
-        let times = if clip.cut.is_none() && nh % ph == 0 && nw % pw == 0 && u64::from(nh) * u64::from(nw) < MAX_CELLS { (nh / ph, nw / pw) } else { (1, 1) };
-        let shown: Vec<Vec<String>> = core_more::clip_parse(&clip.text);
+        let times = if clip.cut.is_none() && !clip.whole && nh % ph == 0 && nw % pw == 0 && u64::from(nh) * u64::from(nw) < MAX_CELLS { (nh / ph, nw / pw) } else { (1, 1) };
         let clip = clip.clone();
         let structure = !clip.merges.is_empty() || clip.cut.is_some();
         let go = move |e: &mut SheetEdit| {
@@ -822,18 +866,14 @@ impl SheetEdit {
                             let v = &clip.raw[a as usize][b as usize];
                             k.saved = None;
                             k.raw = if how == Paste::Values {
-                                match src.raw.starts_with('=') {
-                                    // The value as it was shown when it was copied; a number keeps all of its digits.
-                                    true => src.saved_text(&shown, a, b),
-                                    false => src.raw.clone(),
-                                }
+                                clip.values[a as usize][b as usize].clone().unwrap_or_else(|| src.raw.clone())
                             } else if v.starts_with('=') && clip.cut.is_none() {
                                 refs::offset(v, i64::from(r) - i64::from(clip.from.0 + a), i64::from(c) - i64::from(clip.from.1 + b))
                             } else {
                                 src.raw.clone()
                             };
                         }
-                        if how != Paste::Values {
+                        if !matches!(how, Paste::Values | Paste::Formulas) {
                             k.fmt = src.fmt;
                             k.code = src.code.clone();
                         }
@@ -1267,10 +1307,15 @@ impl SheetEdit {
     /// Takes out rows that are the same as a row before them. Returns how many went.
     pub fn remove_duplicates(&mut self) -> usize {
         let (g, head) = self.table();
+        self.remove_same(g, head, &(g.c1..=g.c2).collect::<Vec<_>>())
+    }
+
+    /// Takes out rows of a block that have the same texts in some columns as a row before them.
+    pub fn remove_same(&mut self, g: Range, head: bool, cols: &[u32]) -> usize {
         let from = g.r1 + u32::from(head);
         let i = self.wb.current;
         let mut seen = std::collections::HashSet::new();
-        let keep: Vec<u32> = (from..=g.r2).filter(|r| seen.insert((g.c1..=g.c2).map(|c| self.wb.shown(i, *r, c).to_lowercase()).collect::<Vec<_>>())).collect();
+        let keep: Vec<u32> = (from..=g.r2).filter(|r| seen.insert(cols.iter().map(|c| self.wb.shown(i, *r, *c).to_lowercase()).collect::<Vec<_>>())).collect();
         let gone = (g.r2 - from + 1) as usize - keep.len();
         if gone > 0 {
             let mut l = Vec::new();
@@ -1376,10 +1421,3 @@ impl SheetEdit {
     }
 }
 
-impl CellState {
-    fn saved_text(&self, shown: &[Vec<String>], a: u32, b: u32) -> String {
-        let t = shown.get(a as usize).and_then(|r| r.get(b as usize)).cloned().unwrap_or_default();
-        let (raw, _) = typed(&t);
-        raw
-    }
-}

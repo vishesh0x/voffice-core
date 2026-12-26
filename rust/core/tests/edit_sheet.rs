@@ -329,3 +329,30 @@ fn a_printed_sheet_covers_every_cell_once() {
         assert_eq!(v.cell_at(&g, s, b.0 + b.2 / 2.0, b.1 + b.3 / 2.0), (r, c));
     }
 }
+
+#[test]
+fn a_cut_takes_the_hidden_rows_and_values_keep_their_digits() {
+    let mut e = edit(&[&["1", "=1/3"], &["2", "5"], &["3", "6"]]);
+    sel(&mut e, "A2", "A2");
+    e.hide(true, true);
+    sel(&mut e, "A1", "A3");
+    let c = e.copy(true);
+    sel(&mut e, "D1", "D1");
+    e.paste(&c.text, Some(&c), Paste::All);
+    assert_eq!(["D1", "D2", "D3"].map(|a| raw(&e, a)), ["1", "2", "3"]);
+    // The digits that the cell does not show stay.
+    sel(&mut e, "B1", "B1");
+    e.number_format(1, None);
+    let c = e.copy(false);
+    sel(&mut e, "F1", "F1");
+    e.paste(&c.text, Some(&c), Paste::Values);
+    assert_eq!(raw(&e, "F1"), "0.3333333333333333");
+    // A copied column is pasted once, also when its length goes into the sheet a whole number of times.
+    sel(&mut e, "B3", "B3");
+    e.enter("7", Range::cell(3, 1));
+    sel(&mut e, "B1", "B1048576");
+    let c = e.copy(false);
+    sel(&mut e, "H1", "H1048576");
+    e.paste(&c.text, Some(&c), Paste::All);
+    assert_eq!((raw(&e, "H3").as_str(), raw(&e, "H4").as_str()), ("7", ""));
+}

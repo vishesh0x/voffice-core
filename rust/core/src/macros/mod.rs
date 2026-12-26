@@ -5,6 +5,11 @@
 //! statement gives an error that the person sees. A run also has limits for time and memory, and the app can stop it.
 
 mod builtins;
+mod excel;
+mod excel_book;
+mod excel_look;
+mod excel_names;
+mod excel_range;
 mod lexer;
 mod objects;
 mod parser;
@@ -14,6 +19,9 @@ mod syntax;
 mod value;
 
 pub use source::read;
+
+use crate::edit::sheet::SheetEdit;
+use crate::file::workbook::Workbook;
 
 /// Which Basic a project is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,6 +131,8 @@ pub trait Screen: Send {
     fn ask(&mut self, text: &str, title: &str, now: &str) -> Option<String>;
     /// A line of Debug.Print.
     fn print(&mut self, _line: &str) {}
+    /// A text for the status bar; empty: the usual one again.
+    fn status(&mut self, _text: &str) {}
     /// Called about ten times in a second. False stops the macro.
     fn go_on(&mut self) -> bool {
         true
@@ -148,6 +158,8 @@ pub struct Outcome {
     pub result: Option<String>,
     /// The lines of Debug.Print.
     pub printed: Vec<String>,
+    /// The macro asked to save the document. The app does it, or asks the person.
+    pub save: bool,
 }
 
 /// The stack of the thread that runs a macro.
@@ -207,7 +219,35 @@ pub fn check(p: &Project) -> Option<Failure> {
 
 /// Runs a procedure without a document. The module can be empty: then the first one with the name counts.
 pub fn run(p: &Project, module: &str, name: &str, args: &[&str], limits: Limits, screen: Box<dyn Screen>) -> Outcome {
-    with_machine(p, limits, screen, |m| start(m, module, name, args))
+    with_machine(p, limits, screen, |m| {
+        m.start()?;
+        start(m, module, name, args)
+    })
+}
+
+/// Runs a procedure that works on a workbook. All that it changes is one step for undo. A macro that stops with an error leaves
+/// what it did until then, as in Excel.
+#[allow(clippy::too_many_arguments)]
+pub fn run_on_sheet(p: &Project, module: &str, name: &str, args: &[&str], ed: &mut SheetEdit, file: &str, limits: Limits, screen: Box<dyn Screen>) -> Outcome {
+    let mut out = Outcome::default();
+    ed.one_step(|e| {
+        let (mut back, mut save) = (None, false);
+        out = with_machine(p, limits, screen, |m| {
+            let st = excel::State::new(e, file);
+            m.host = Some(std::rc::Rc::new(excel::Excel(st.clone())));
+            let done = m.start().and_then(|()| start(m, module, name, args));
+            // The objects that end now can still work on the sheets.
+            m.finish();
+            save = st.save.get();
+            let mut ed = st.ed.borrow_mut();
+            let empty = Workbook { book: Default::default(), current: 0, fonts: Default::default(), form: None };
+            back = Some(std::mem::replace(&mut ed.0, SheetEdit::new(empty)));
+            done
+        });
+        out.save = save;
+        back
+    });
+    out
 }
 
 fn start(m: &mut run::Machine, module: &str, name: &str, args: &[&str]) -> value::Res<Option<String>> {
@@ -231,14 +271,14 @@ fn with_machine(p: &Project, limits: Limits, screen: Box<dyn Screen>, f: impl Fn
             Err(e) => return Outcome { failure: Some(e), ..Default::default() },
         };
         let mut m = run::Machine::new(units, &p.name, limits, screen);
-        let done = m.start().and_then(|()| f(&mut m));
+        let done = f(&mut m);
         let (failure, result) = match done {
             Ok(r) => (None, r),
             Err(e) if e.number == value::ENDED => (None, None),
             Err(e) => (Some(m.failure(e)), None),
         };
         m.finish();
-        Outcome { failure, result, printed: std::mem::take(&mut m.printed) }
+        Outcome { failure, result, printed: std::mem::take(&mut m.printed), save: false }
     };
     let failed = |text: &str| Outcome { failure: Some(Failure { number: 51, text: text.into(), ..Default::default() }), ..Default::default() };
     std::thread::scope(|s| match std::thread::Builder::new().name("macro".into()).stack_size(STACK).spawn_scoped(s, work) {
