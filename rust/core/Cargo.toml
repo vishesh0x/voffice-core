@@ -18,6 +18,8 @@ lopdf = { version = "0.48", default-features = false }
 rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"] }
 sha2 = { version = "0.11", default-features = false, features = ["oid"] }
 sha1 = { version = "0.11", default-features = false, features = ["oid"] }
+# Office 97 files with a password (old_crypto.rs). The version that lopdf already uses.
+md-5 = { version = "0.11", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 # Password-protected Office files (office_crypto.rs): AES-CBC. The same versions that lopdf already uses for PDF encryption.

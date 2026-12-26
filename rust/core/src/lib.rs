@@ -33,6 +33,7 @@ pub mod office_logic;
 pub mod office_more;
 pub mod office_crypto;
 pub mod odf_crypto;
+pub mod old_crypto;
 pub mod platform_logic;
 pub mod number_format;
 pub mod numfmt;

@@ -8,8 +8,9 @@
 //!
 //! [`decrypt`] gives back the zip package, which the normal readers then open. [`encrypt`] does the reverse for a save:
 //! it protects a package with a password as Office 2010 and later do (SHA-512, AES-256, 100,000 hashes, with the data
-//! integrity check). The "Standard Encryption" of Office 2007 (AES in ECB mode) opens too. The RC4 encryption of the
-//! binary formats (.doc, .xls, .ppt) and Extensible Encryption are not supported: they get a message that says so.
+//! integrity check). The "Standard Encryption" of Office 2007 (AES in ECB mode) opens too. The binary
+//! formats (.doc, .xls, .ppt) are in [`crate::old_crypto`]. Extensible Encryption is not supported: it gets a message that
+//! says so.
 
 use crate::legacy::Cfb;
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};

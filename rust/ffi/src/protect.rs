@@ -18,7 +18,7 @@ pub enum FileProtection {
 impl From<Protection> for FileProtection {
     fn from(p: Protection) -> Self {
         match p {
-            Protection::Office => FileProtection::Office,
+            Protection::Office | Protection::OldOffice => FileProtection::Office,
             Protection::OpenDocument => FileProtection::OpenDocument,
             Protection::OpenDocumentWhole => FileProtection::OpenDocumentWhole,
         }
@@ -48,6 +48,7 @@ pub fn file_protection(data: Vec<u8>) -> Option<FileProtection> {
 #[uniffi::export]
 pub fn file_unprotect(data: Vec<u8>, password: String) -> Result<Vec<u8>, CoreError> {
     match Protection::of(&data) {
+        Some(kind) if password.is_empty() => kind.open_free(&data).ok_or(()).or_else(|()| kind.open(&data, "")).map_err(CoreError::new),
         Some(kind) => kind.open(&data, &password).map_err(CoreError::new),
         None => Ok(data),
     }

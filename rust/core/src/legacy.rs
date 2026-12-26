@@ -88,6 +88,8 @@ pub struct Cfb {
     mini_fat: Vec<i32>,
     mini: Vec<u8>,
     ents: Vec<Ent>,
+    /// How many of `ents`, from the first, stand at the top of the file.
+    own: usize,
 }
 
 impl Cfb {
@@ -153,7 +155,7 @@ impl Cfb {
                 fat.push(i32_at(&b, off + i * 4).ok_or_else(broken)?);
             }
         }
-        let mut cfb = Cfb { b, ssz, msz, cutoff, fat, mini_fat: Vec::new(), mini: Vec::new(), ents: Vec::new() };
+        let mut cfb = Cfb { b, ssz, msz, cutoff, fat, mini_fat: Vec::new(), mini: Vec::new(), ents: Vec::new(), own: 0 };
         let dir = cfb.chain(dir_start);
         let mut next: Vec<[i32; 3]> = Vec::new();
         for o in 0..dir.len() / 128 {
@@ -180,6 +182,7 @@ impl Cfb {
                 if own[k] { first.push(e) } else { rest.push(e) }
                 k += 1;
             }
+            cfb.own = first.len();
             first.append(&mut rest);
             cfb.ents = first;
         }
@@ -209,6 +212,11 @@ impl Cfb {
             s = self.fat[s as usize];
         }
         out
+    }
+
+    /// Whether the document itself has a stream called `name`, not only a document in it.
+    pub fn has_own(&self, name: &str) -> bool {
+        self.ents[..self.own].iter().any(|e| e.kind == 2 && e.name.eq_ignore_ascii_case(name))
     }
 
     /// The stream called `name` and true when all its bytes are in the file (false when the file is cut short).
@@ -295,6 +303,53 @@ impl Cfb {
             let end = clx_end(&t, fc_clx as usize)?;
             if end - fc_clx as usize == lcb_clx as usize { Some(t) } else { None }
         })
+    }
+
+    /// The sectors of a chain, as places in the file.
+    fn places(&self, start: i32) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut seen = vec![false; self.fat.len()];
+        let mut s = start;
+        while s >= 0 && (s as usize) < self.fat.len() && !seen[s as usize] {
+            seen[s as usize] = true;
+            out.push((s as usize + 1) * self.ssz);
+            s = self.fat[s as usize];
+        }
+        out
+    }
+
+    /// Writes new bytes over a stream, which keeps its length.
+    pub(crate) fn put(&mut self, name: &str, data: &[u8]) {
+        let Some(e) = self.ents.iter().find(|e| e.kind == 2 && e.name.eq_ignore_ascii_case(name)) else { return };
+        let small = e.size < self.cutoff;
+        let places = if small {
+            // A small stream is in parts of the stream of the root.
+            let root = self.ents.iter().find(|e| e.kind == 5).map_or(Vec::new(), |r| self.places(r.start));
+            let mut out = Vec::new();
+            let mut seen = vec![false; self.mini_fat.len()];
+            let mut s = e.start;
+            while s >= 0 && (s as usize) < self.mini_fat.len() && !seen[s as usize] {
+                seen[s as usize] = true;
+                let at = s as usize * self.msz;
+                let Some(p) = root.get(at / self.ssz) else { break };
+                out.push(p + at % self.ssz);
+                s = self.mini_fat[s as usize];
+            }
+            out
+        } else {
+            self.places(e.start)
+        };
+        for (at, part) in places.into_iter().zip(data.chunks(if small { self.msz } else { self.ssz })) {
+            if let Some(b) = self.b.get_mut(at..) {
+                let n = part.len().min(b.len());
+                b[..n].copy_from_slice(&part[..n]);
+            }
+        }
+    }
+
+    /// The whole file.
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.b
     }
 
     /// The stream called `name` (without case), or `None` when the file has no such stream.

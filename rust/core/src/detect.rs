@@ -63,6 +63,11 @@ fn zip_kind(data: &[u8]) -> Option<&'static str> {
 /// The legacy kind of an OLE2 file, probed in the same order as Formats.oleKind.
 fn ole_kind(data: &[u8]) -> Option<&'static str> {
     let cfb = Cfb::new(data.to_vec()).ok()?;
+    let kinds = ["WordDocument", "PowerPoint Document", "Workbook", "Book"];
+    // An old Word document in an Excel workbook has its streams in the same file: the file is what stands at the top.
+    if let Some(k) = kinds.iter().find(|n| cfb.has_own(n)) {
+        return ole_package_kind(&[k.to_string()]);
+    }
     let mut names: Vec<String> = Vec::new();
     if cfb.open("WordDocument").is_some() {
         names.push("WordDocument".into());

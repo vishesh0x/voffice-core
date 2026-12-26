@@ -582,6 +582,7 @@ dependencies = [
  "encoding_rs",
  "getrandom",
  "lopdf",
+ "md-5",
  "miniz_oxide",
  "p256",
  "quick-xml",

@@ -175,7 +175,11 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     }
     let mut used = None;
     let mut wholesome = false;
-    let bytes = if let Some(kind) = Protection::of(&bytes) {
+    let kind = Protection::of(&bytes);
+    let free = kind.filter(|_| password.is_none_or(str::is_empty)).and_then(|k| k.open_free(&bytes));
+    let bytes = if let Some(b) = free {
+        b
+    } else if let Some(kind) = kind {
         let p = password.filter(|p| !p.is_empty()).ok_or(Problem::PasswordNeeded)?;
         used = Some(p.to_string());
         wholesome = kind == Protection::OpenDocumentWhole;
