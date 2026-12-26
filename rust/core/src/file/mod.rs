@@ -194,7 +194,7 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
     let own = office_logic::format_ext(name);
     let own = matches!((own.as_str(), format.as_str()), ("docm", "docx") | ("xlsm", "xlsx") | ("pptm", "pptx")).then_some(own);
     let mut origin = Origin {
-        as_copy: own.is_none() && office_logic::format_ext(name) != "tsv" && office_logic::format_opens_as_copy(name, &format) && !matches!(family, Family::Pdf | Family::Picture),
+        as_copy: office_logic::format_opens_as_copy(name, &format) && !matches!(family, Family::Pdf | Family::Picture),
         format,
         wholesome,
         ..Default::default()
@@ -274,8 +274,7 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
         out = Prepared { bytes: r.bytes, plain: None, losses: r.losses };
     }
     if ext == "rtf" && origin.format == "rtf" {
-        out.bytes = crate::doc::rtf::keep_info(&origin.original, out.bytes);
-        out.losses = crate::doc::rtf::lost(&origin.original, &out.bytes).into_iter().map(|(id, before, after)| save_loss::Loss { id, before, after }).collect();
+        (out.bytes, out.losses) = rtf_save(&origin.original, out.bytes);
     } else if !same {
         out.losses = save_loss::losses_in_format(&origin.format, &origin.original, name, &out.bytes);
         if let (Content::Sheet(w), "csv") = (&*content, ext.as_str()) {
@@ -296,6 +295,13 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
         out.plain = Some(std::mem::replace(&mut out.bytes, locked));
     }
     Ok(out)
+}
+
+/// A save over an RTF file: the bytes with the title and author of the file, and what is not in them any more.
+pub fn rtf_save(original: &[u8], saved: Vec<u8>) -> (Vec<u8>, Vec<save_loss::Loss>) {
+    let bytes = crate::doc::rtf::keep_info(original, saved);
+    let losses = crate::doc::rtf::lost(original, &bytes).into_iter().map(|(id, before, after)| save_loss::Loss { id, before, after }).collect();
+    (bytes, losses)
 }
 
 /// The Office formats that can have a password.

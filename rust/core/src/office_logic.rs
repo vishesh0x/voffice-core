@@ -134,6 +134,10 @@ pub fn format_variant(ext: &str) -> Option<&'static str> {
 
 pub fn format_opens_as_copy(name: &str, format: &str) -> bool {
     let ext = format_ext(name);
+    // A file with macros keeps its own format, so a save goes back into it with the macros. A table with tabs stays one too.
+    if matches!((ext.as_str(), format), ("docm", "docx") | ("xlsm", "xlsx") | ("pptm", "pptx") | ("tsv", "csv")) {
+        return false;
+    }
     // An EPUB opens as a copy: Save asks for a new name, so the book itself is never written over with a plainer one.
     matches!(format, "doc" | "xls" | "ppt" | "epub")
         || format_variant(&ext).is_some()
@@ -758,7 +762,8 @@ mod tests {
         assert_eq!(format_ext("noext"), "");
         assert_eq!(format_variant("docm"), Some("docx"));
         assert_eq!(format_variant("wps"), Some("doc"));
-        assert!(format_opens_as_copy("a.docm", "docx"));
+        assert!(!format_opens_as_copy("a.docm", "docx"), "a save goes back into a file with macros");
+        assert!(format_opens_as_copy("a.dotm", "docx") && format_opens_as_copy("a.docm", "doc"));
         assert!(format_opens_as_copy("a.doc", "doc"));
         assert!(!format_opens_as_copy("a.md", "txt"));
         assert!(!format_opens_as_copy("a.docx", "docx"));

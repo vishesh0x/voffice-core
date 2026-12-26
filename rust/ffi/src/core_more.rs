@@ -343,7 +343,8 @@ pub struct TextParaRec {
 fn para_of(p: &TextParaRec) -> cm::TextPara {
     cm::TextPara {
         style: p.style,
-        runs: runs_of(&p.runs),
+        // Hidden text does not go into a file that cannot hide it.
+        runs: p.runs.iter().filter(|r| !r.hidden).map(run_of).collect(),
         level: p.level,
         joined: p.joined,
         has_image: p.has_image,

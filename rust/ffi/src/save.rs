@@ -25,12 +25,27 @@ pub struct SaveCheck {
 /// unchanged with no losses, so the check never stops a save.
 #[uniffi::export]
 pub fn save_check(file_name: String, original: Vec<u8>, saved: Vec<u8>) -> SaveCheck {
+    if documents_core::office_logic::format_ext(&file_name) == "rtf" && original.starts_with(b"{\\rtf") {
+        let (bytes, losses) = documents_core::file::rtf_save(&original, saved);
+        return SaveCheck { bytes, losses: losses.into_iter().map(loss).collect(), kept: vec!["document_properties".into()] };
+    }
     let r = s::report(&file_name, &original, saved);
     SaveCheck {
         bytes: r.bytes,
-        losses: r.losses.into_iter().map(|l| SaveLoss { id: l.id.to_string(), before: l.before, after: l.after }).collect(),
+        losses: r.losses.into_iter().map(loss).collect(),
         kept: r.kept.into_iter().map(str::to_string).collect(),
     }
+}
+
+fn loss(l: s::Loss) -> SaveLoss {
+    SaveLoss { id: l.id.to_string(), before: l.before, after: l.after }
+}
+
+/// What a file loses when it becomes a file of another format: `from` and `to` are file names. Only what a person put into the
+/// file counts, not how a format stores it.
+#[uniffi::export]
+pub fn losses_in_format(from: String, original: Vec<u8>, to: String, saved: Vec<u8>) -> Vec<SaveLoss> {
+    s::losses_in_format(&from, &original, &to, &saved).into_iter().map(loss).collect()
 }
 
 /// The package that the readers open, for a file of an older or a binary kind: OpenOffice 1 (.sxw, .sxc, .sxi) as
