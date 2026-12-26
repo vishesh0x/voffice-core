@@ -2409,14 +2409,20 @@ mod tests {
             rec(&[("First Name", "Ravi"), ("City", "Delhi"), ("Order", "B-2")]),
         ];
         let out = merge_doc(&m, &recs);
-        assert_eq!(out.paras.len(), 6);
+        // The header has a field, so each copy is a section, and a section cannot end in a table.
+        assert_eq!(out.paras.len(), 7);
+        assert!(out.paras[3].section_break);
         assert_eq!(out.paras[0].text(), "Dear Asha,");
         assert!(out.paras[0].runs.iter().find(|r| r.text == "Asha").unwrap().b);
         assert_eq!(out.paras[1].text(), "Your order A-1 ships to Pune. «Unknown» stays.");
-        assert_eq!(out.paras[5].table.as_ref().unwrap().rows[0][1], "B-2");
-        assert!(out.paras[3].page_break);
-        assert_eq!(out.paras[3].text(), "Dear Ravi,");
-        assert_eq!(out.header, "For «First Name»");
+        assert_eq!(out.paras[6].table.as_ref().unwrap().rows[0][1], "B-2");
+        assert_eq!(out.paras[4].text(), "Dear Ravi,");
+        assert_eq!((out.header.as_str(), out.sections[0].header.as_str()), ("For Asha", "For Ravi"));
+        m.header = "Letter".into();
+        let same = merge_doc(&m, &recs);
+        assert_eq!(same.paras.len(), 6);
+        assert!(same.paras[3].page_break && same.sections.is_empty() && same.header == "Letter");
+        m.header = "For «First Name»".into();
         assert_eq!(merge_doc(&m, &recs[..1]).header, "For Asha");
         assert_eq!(m.paras[0].text(), "Dear «First Name»,");
         // Footnotes renumber per copy.
