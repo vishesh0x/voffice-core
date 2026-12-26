@@ -379,16 +379,16 @@ impl Item {
                 if id != st.active() {
                     return fail("The sheet of these cells is not the active sheet");
                 }
-                let mut ed = st.ed.borrow_mut();
-                let keep = n == "activate" && ed.0.range().has(g.r1, g.c1) && g.one() && !ed.0.range().one();
+                let now = st.selection();
+                let keep = n == "activate" && g.one() && now.areas.iter().any(|x| x.has(g.r1, g.c1) && !x.one());
                 if !keep {
-                    ed.0.select((g.r1, g.c1), (g.r2, g.c2));
+                    st.select(c);
                 }
                 nothing
             }
             "goto" => {
                 self.open_sheet(id)?;
-                st.ed.borrow_mut().0.select((g.r1, g.c1), (g.r2, g.c2));
+                st.select(c);
                 nothing
             }
             "filldown" | "fillup" | "fillright" | "fillleft" => {

@@ -40,6 +40,8 @@ pub(super) struct State {
     pub split: Cell<(u32, u32)>,
     /// The cells that came in or went away, in order: ranges that a macro holds move with them.
     pub moves: RefCell<Vec<Move>>,
+    /// The selection when it has several blocks. The sheet itself keeps the first one.
+    pub picked: RefCell<Option<Cells>>,
     /// Whether the macros have procedures for events of cells and sheets.
     pub listens: Cell<Option<bool>>,
 }
@@ -268,6 +270,7 @@ impl State {
             colors: RefCell::new(crate::xls_look::PALETTE[8..].to_vec()),
             split: Cell::default(),
             moves: RefCell::default(),
+            picked: RefCell::default(),
             listens: Cell::default(),
         })
     }
@@ -487,7 +490,15 @@ impl State {
 
     pub fn selection(&self) -> Cells {
         let g = self.ed.borrow().0.range();
-        Cells::one(self.active(), g)
+        let id = self.active();
+        let all = self.picked.borrow().clone().filter(|c| c.sheet == id && c.first() == g);
+        all.unwrap_or_else(|| Cells::one(id, g))
+    }
+
+    pub fn select(&self, c: &Cells) {
+        let g = c.first();
+        self.ed.borrow_mut().0.select((g.r1, g.c1), (g.r2, g.c2));
+        *self.picked.borrow_mut() = (c.areas.len() > 1).then(|| c.clone());
     }
 
     /// Calculates a formula at a cell.
