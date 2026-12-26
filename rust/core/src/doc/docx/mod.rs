@@ -125,7 +125,7 @@ fn round(v: f32) -> i32 {
 }
 
 /// An equation as plain text.
-pub(in crate::doc) fn math_text(n: &crate::xml::Node) -> String {
+pub(crate) fn math_text(n: &crate::xml::Node) -> String {
     read::omml_text(n)
 }
 

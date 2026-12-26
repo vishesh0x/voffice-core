@@ -354,3 +354,33 @@ fn a_paragraph_stands_on_the_side_that_was_asked_for() {
     while e.undo() {}
     assert_eq!((e.is_right_to_left(), e.side()), (false, 0));
 }
+
+#[test]
+fn an_equation_is_one_thing_for_the_caret() {
+    let mut e = doc(&["Area  here", ""]);
+    e.select(at(0, 5), at(0, 5));
+    e.insert_equation("\\frac{a}{b}+x^2");
+    let text = e.doc.paras[0].text();
+    let end = text.len() - " here".len();
+    assert_eq!(e.head, at(0, end));
+    // Left and Right go over it, a click inside goes to an edge, and Backspace takes all of it.
+    assert_eq!(e.step(at(0, end), false, false), at(0, 5));
+    assert_eq!(e.step(at(0, 5), true, true), at(0, end));
+    e.select(at(0, 6), at(0, 6));
+    assert_eq!(e.head, at(0, 5));
+    let (a, b, src) = e.equation().unwrap();
+    assert_eq!((a, b), (at(0, 5), at(0, end)));
+    // The same equation after a change by its source, and after a save.
+    e.select(a, b);
+    e.insert_equation(&src);
+    assert_eq!(e.doc.paras[0].text(), text);
+    let back = documents_core::doc::docx::read(&documents_core::doc::docx::write(&e.doc), false, true).unwrap();
+    assert_eq!(back.paras[0].runs.iter().filter_map(|r| r.math.clone()).collect::<Vec<_>>(), e.doc.paras[0].runs.iter().filter_map(|r| r.math.clone()).collect::<Vec<_>>());
+    e.select(at(0, end), at(0, end));
+    e.erase(false, false);
+    assert_eq!(e.doc.paras[0].text(), "Area  here");
+    // Alone in a paragraph it is an equation of its own.
+    e.select(at(1, 0), at(1, 0));
+    e.insert_equation("x=1");
+    assert!(e.doc.paras[1].runs[0].math.as_ref().unwrap().xml.starts_with("<m:oMathPara"));
+}

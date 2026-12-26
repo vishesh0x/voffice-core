@@ -91,6 +91,25 @@ fn format_at(l: &[Run], at: usize) -> Run {
     l.last().map(|r| Run { text: String::new(), ..r.clone() }).unwrap_or_default()
 }
 
+/// Whether the run shows as an equation: nobody changed its text.
+fn is_equation(r: &Run) -> bool {
+    r.math.as_ref().is_some_and(|m| m.text == r.text) && !r.text.is_empty()
+}
+
+/// A place inside an equation goes to its end (`Some(true)`), its start (`Some(false)`) or the nearest of the two: an equation
+/// is one thing for a person, as a picture is.
+fn over_equation(p: &Para, off: usize, forward: Option<bool>) -> usize {
+    let mut at = 0;
+    for r in &p.runs {
+        let end = at + r.text.len();
+        if at < off && off < end && is_equation(r) {
+            return if forward.unwrap_or(off - at > end - off) { end } else { at };
+        }
+        at = end;
+    }
+    off
+}
+
 fn same_place(p: &Pos) -> (usize, usize, usize) {
     (p.at.para, p.at.sub, p.off)
 }
@@ -173,14 +192,14 @@ impl WordEdit {
                     let c = c.min(t.col_count().saturating_sub(1));
                     let ps = cell_paras(t, r, c);
                     let sub = p.at.sub.min(ps.len() - 1);
-                    let off = if ps[sub].is_block() { p.off.min(1) } else { text::fit(&ps[sub].text(), p.off) };
+                    let off = if ps[sub].is_block() { p.off.min(1) } else { over_equation(&ps[sub], text::fit(&ps[sub].text(), p.off), None) };
                     return Pos::new(Addr::cell(p.at.para, r, c, sub), off);
                 }
                 _ => p.at = Addr::body(p.at.para),
             }
         }
         p.at.sub = 0;
-        p.off = if body.is_block() { p.off.min(1) } else { text::fit(&body.text(), p.off) };
+        p.off = if body.is_block() { p.off.min(1) } else { over_equation(body, text::fit(&body.text(), p.off), None) };
         p
     }
 
@@ -273,14 +292,14 @@ impl WordEdit {
                 return stay(1);
             }
             let t = para.text();
-            return stay(self.before_hidden(para, p.off, if word { text::next_word(&t, p.off) } else { text::next(&t, p.off) }));
+            return stay(over_equation(para, self.before_hidden(para, p.off, if word { text::next_word(&t, p.off) } else { text::next(&t, p.off) }), Some(true)));
         }
         if !forward && p.off > 0 {
             if para.is_block() {
                 return stay(0);
             }
             let t = para.text();
-            return stay(self.before_hidden(para, p.off, if word { text::prev_word(&t, p.off) } else { text::prev(&t, p.off) }));
+            return stay(over_equation(para, self.before_hidden(para, p.off, if word { text::prev_word(&t, p.off) } else { text::prev(&t, p.off) }), Some(false)));
         }
         let to = if forward { (i + 1 < story.len()).then_some(i + 1) } else { i.checked_sub(1) };
         if let Some(k) = to {
@@ -1896,6 +1915,44 @@ impl WordEdit {
 
     pub fn any_changes(&self) -> bool {
         self.doc.has_revisions()
+    }
+
+    // ---------------------------------------------------------------- equations
+
+    /// The equation at a place, or the one that is selected: its start, its end and its source as [`crate::docs::math::parse`]
+    /// reads it.
+    pub fn equation(&self) -> Option<(Pos, Pos, String)> {
+        let (a, b) = self.range();
+        let p = self.para(&a.at).filter(|p| !p.is_block() && a.at == b.at)?;
+        let mut at = 0;
+        for r in &p.runs {
+            let end = at + r.text.len();
+            let here = if a == b { at <= a.off && a.off <= end } else { at <= a.off && b.off <= end };
+            if here && is_equation(r) {
+                let src = crate::docs::math::from_omml(&r.math.as_ref()?.xml);
+                return (!src.trim().is_empty()).then(|| (Pos::new(a.at, at), Pos::new(a.at, end), src));
+            }
+            at = end;
+        }
+        None
+    }
+
+    /// Puts an equation in place of the selection. In an empty paragraph it stands alone, in the middle of the line.
+    pub fn insert_equation(&mut self, src: &str) {
+        use crate::docs::math;
+        let node = math::parse(src);
+        let (a, b) = self.range();
+        let alone = a.at == b.at && self.para(&a.at).is_some_and(|p| !p.is_block() && a.off == 0 && b.off == Self::len_of(&p));
+        let xml = if alone { math::to_omml_para(&node) } else { math::to_omml(&node) };
+        // The same text as after a save.
+        let text = crate::xml::parse(xml.as_bytes()).map(|n| crate::doc::docx::math_text(&n)).unwrap_or_default();
+        if text.trim().is_empty() {
+            return;
+        }
+        let mut f = self.typing_format();
+        (f.rev, f.by) = self.tracked();
+        let run = Run { text: text.clone(), math: Some(std::sync::Arc::new(crate::doc::Equation { text, xml })), link: None, control: None, ..f };
+        self.insert_paras(vec![Para { runs: vec![run], ..Para::default() }], Kind::Other);
     }
 
     // ---------------------------------------------------------------- find
