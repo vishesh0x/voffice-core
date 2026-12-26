@@ -267,6 +267,7 @@ pub fn run(s: &Start, screen: Box<dyn Screen>) -> Outcome {
 pub fn run_on_sheet(s: &Start, ed: &mut SheetEdit, file: &str, screen: Box<dyn Screen>) -> Outcome {
     let p = s.project;
     let mut out = Outcome::default();
+    let mut place = None;
     ed.one_step(|e| {
         let (mut back, mut save) = (None, false);
         out = with_machine(s, screen, |m| {
@@ -279,12 +280,21 @@ pub fn run_on_sheet(s: &Start, ed: &mut SheetEdit, file: &str, screen: Box<dyn S
             save = st.save.get();
             let mut ed = st.ed.borrow_mut();
             let empty = Workbook { book: Default::default(), current: 0, fonts: Default::default(), form: None };
-            back = Some(std::mem::replace(&mut ed.0, SheetEdit::new(empty)));
+            let e = std::mem::replace(&mut ed.0, SheetEdit::new(empty));
+            if st.touched.get() {
+                back = Some(e);
+            } else {
+                place = Some((e.wb.current, e.active, e.corner));
+            }
             done
         });
         out.save = save;
         back
     });
+    // A macro that only read, or only selected, leaves nothing to undo.
+    if let Some(p) = place {
+        (ed.wb.current, ed.active, ed.corner) = p;
+    }
     out
 }
 

@@ -412,3 +412,14 @@ Sub T(): End Sub
     e.wb.use_functions(Functions::new(&p, &permit, "a.xlsm"));
     assert_eq!(shown(&e, &["A1", "B1", "C1"]), "#VALUE!|1|1");
 }
+
+#[test]
+fn a_macro_that_changes_nothing_leaves_nothing_to_undo() {
+    let e = &mut book(&[&["1", "=A1*2"]]);
+    sub(e, "Dim x: x = Range(\"B1\").Value + ActiveSheet.UsedRange.Count: ActiveSheet.Calculate: Range(\"B1\").Select");
+    assert!(!e.can_undo());
+    assert_eq!(e.active, (0, 1));
+    sub(e, "Range(\"A1\") = 2");
+    assert!(e.undo());
+    assert!(!e.can_undo());
+}

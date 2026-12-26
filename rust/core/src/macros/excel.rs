@@ -20,6 +20,8 @@ pub(super) struct State {
     pub next: Cell<u32>,
     /// A cell changed since the last look at a value.
     pub changed: Cell<bool>,
+    /// The macro changed something in the workbook.
+    pub touched: Cell<bool>,
     /// What was copied, from where, and whether it was cut.
     pub clip: RefCell<Option<(Clip, Cells, bool)>>,
     pub name: String,
@@ -266,6 +268,7 @@ impl State {
             ids: RefCell::new((0..n).collect()),
             next: Cell::new(n),
             changed: Cell::new(true),
+            touched: Cell::new(false),
             clip: RefCell::default(),
             name: name.into(),
             module: module.unwrap_or_else(|| "ThisWorkbook".into()),
@@ -303,13 +306,18 @@ impl State {
         ed.0.wb.book.sheets.get(i).map(f).ok_or(Fault { number: 9, text: error_text(9).into() })
     }
 
+    pub fn touch(&self) {
+        self.changed.set(true);
+        self.touched.set(true);
+    }
+
     /// Changes a sheet.
     pub fn change<T>(&self, id: u32, f: impl FnOnce(&mut Sheet) -> T) -> Res<T> {
         let i = self.index(id)?;
         if self.reads.get() {
             return fail("A function in a cell cannot change the sheet");
         }
-        self.changed.set(true);
+        self.touch();
         let mut ed = self.ed.borrow_mut();
         ed.0.wb.book.sheets.get_mut(i).map(f).ok_or(Fault { number: 9, text: error_text(9).into() })
     }
@@ -318,7 +326,7 @@ impl State {
     pub fn on<T>(&self, id: u32, g: Range, f: impl FnOnce(&mut SheetEdit) -> T) -> Res<T> {
         let i = self.index(id)?;
         self.fresh();
-        self.changed.set(true);
+        self.touch();
         let mut ed = self.ed.borrow_mut();
         let ed = &mut ed.0;
         let old = (ed.wb.current, ed.active, ed.corner);

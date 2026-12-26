@@ -254,7 +254,7 @@ impl Item {
         let id = self.st.next.get();
         self.st.next.set(id + 1);
         self.st.ids.borrow_mut().insert(at, id);
-        self.st.changed.set(true);
+        self.st.touch();
         id
     }
 
@@ -362,7 +362,7 @@ impl Item {
                     let mut ids = st.ids.borrow_mut();
                     ids.remove(i);
                     ids.insert(to, id);
-                    st.changed.set(true);
+                    st.touch();
                 }
                 Ok(Value::Empty)
             }
@@ -458,7 +458,7 @@ impl Item {
         }
         st.ed.borrow_mut().0.wb.delete_sheet(i);
         st.ids.borrow_mut().remove(i);
-        st.changed.set(true);
+        st.touch();
         Ok(Value::Bool(true))
     }
 
@@ -468,7 +468,7 @@ impl Item {
             "name" => {
                 let i = st.index(id)?;
                 let t = v.to_text()?;
-                st.changed.set(true);
+                st.touch();
                 if !st.ed.borrow_mut().0.wb.rename_sheet(i, &t) {
                     return fail(format!("A sheet cannot have the name \"{}\"", &*t));
                 }
@@ -512,7 +512,7 @@ impl Item {
         if let Some(id) = of {
             return self.st.change(id, |s| put(&mut s.own_names));
         }
-        self.st.changed.set(true);
+        self.st.touch();
         let mut ed = self.st.ed.borrow_mut();
         let mut l = ed.0.wb.book.names().to_vec();
         put(&mut l);

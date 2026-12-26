@@ -554,7 +554,7 @@ impl Item {
                 }
                 st.guard(&x)?;
                 let i = st.index(id)?;
-                st.changed.set(true);
+                st.touch();
                 let mut ed = st.ed.borrow_mut();
                 let x = x.first();
                 let found = crate::sheet_whatif::goal_seek(&mut ed.0.wb.book, i, (g.r1, g.c1), goal, (x.r1, x.c1));
