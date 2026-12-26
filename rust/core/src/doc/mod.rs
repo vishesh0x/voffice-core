@@ -9,6 +9,7 @@ pub mod docx;
 pub mod endnotes;
 pub mod geo;
 pub mod hf;
+pub mod keep;
 pub mod kt;
 pub mod odt;
 pub mod threads;

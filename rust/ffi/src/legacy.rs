@@ -2,7 +2,7 @@
 //! and `PptRead` delegate here. Documents and sheets reuse the records / engines the other codecs return; a .ppt
 //! deck is the plain shape records below (the fields the legacy reader fills), copied into the app's deck model.
 
-use crate::doc::{doc_out, DocData};
+use crate::doc::{doc_out_kept, DocData};
 use crate::{CoreError, SheetEngine};
 use documents_core::legacy;
 use std::sync::{Arc, Mutex};
@@ -33,7 +33,7 @@ impl LegacyCfb {
 /// Reads a Word 97-2003 document (.doc / .wps).
 #[uniffi::export]
 pub fn read_legacy_doc(data: Vec<u8>) -> Result<DocData, CoreError> {
-    legacy::read_doc(&data).map(doc_out).map_err(err)
+    legacy::read_doc(&data).map(doc_out_kept).map_err(err)
 }
 
 /// Reads an Excel 97-2003 workbook (.xls) into one engine per sheet.

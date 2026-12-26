@@ -46,6 +46,10 @@ pub struct DocImage {
     pub crop_b: f32,
     pub rotation: i32,
     pub wrap: i32,
+    /// The app made the picture smaller, or changed its type, to show it. A save of a document with `kept` writes the picture of
+    /// the file, with the crop and the size of this record.
+    #[uniffi(default = false)]
+    pub smaller: bool,
 }
 
 /// A paragraph inside a table cell (a cell holds no nested tables).
@@ -143,6 +147,9 @@ pub struct DocPara {
     /// The end of the paragraph is hidden text too: with only hidden text it takes no place.
     #[uniffi(default = false)]
     pub hidden: bool,
+    /// The paragraph of `DocData::kept` that this one is, counted from 1 (0: a new one). It stays with the paragraph.
+    #[uniffi(default = 0)]
+    pub kept: u32,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -243,6 +250,39 @@ pub struct DocData {
     pub even_odd: bool,
     pub even_header: String,
     pub even_footer: String,
+    /// The document as the file has it. Give it back with a save: what these records cannot say goes back into the file.
+    #[uniffi(default = None)]
+    pub kept: Option<std::sync::Arc<DocKept>>,
+    /// Paragraphs of the file, counted from 0, that the app left out because it cannot show them.
+    #[uniffi(default = [])]
+    pub left_out: Vec<u32>,
+}
+
+/// A document as its file has it, with all that the records above cannot say (fields, content controls, tab stops, nested
+/// tables, charts, shapes, headers with pictures). The app holds it and gives it back with a save.
+#[derive(uniffi::Object)]
+pub struct DocKept {
+    doc: d::Doc,
+}
+
+impl std::fmt::Debug for DocKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DocKept({} paragraphs)", self.doc.paras.len())
+    }
+}
+
+impl PartialEq for DocKept {
+    fn eq(&self, o: &DocKept) -> bool {
+        std::ptr::eq(self, o)
+    }
+}
+
+#[uniffi::export]
+impl DocKept {
+    /// How many paragraphs the file has.
+    pub fn para_count(&self) -> u32 {
+        self.doc.paras.len() as u32
+    }
 }
 
 /// A font that a document carries inside it.
@@ -284,7 +324,7 @@ fn run_in(r: DocRun) -> d::Run {
 }
 
 fn image_out(i: d::Image) -> DocImage {
-    DocImage { bytes: i.bytes, ext: i.ext, w: i.w, h: i.h, frac: i.frac, crop_l: i.crop_l, crop_t: i.crop_t, crop_r: i.crop_r, crop_b: i.crop_b, rotation: i.rotation, wrap: i.wrap }
+    DocImage { bytes: i.bytes, ext: i.ext, w: i.w, h: i.h, frac: i.frac, crop_l: i.crop_l, crop_t: i.crop_t, crop_r: i.crop_r, crop_b: i.crop_b, rotation: i.rotation, wrap: i.wrap, smaller: false }
 }
 
 fn image_in(i: DocImage) -> d::Image {
@@ -401,6 +441,7 @@ fn para_out(p: d::Para) -> DocPara {
         keep_lines: p.keep_lines,
         widow: p.widow,
         hidden: p.hidden,
+        kept: 0,
     }
 }
 
@@ -503,6 +544,8 @@ pub(crate) fn doc_out(m: d::Doc) -> DocData {
         even_odd: m.even_odd,
         even_header: m.even_header,
         even_footer: m.even_footer,
+        kept: None,
+        left_out: Vec::new(),
     }
 }
 
@@ -543,6 +586,71 @@ pub(crate) fn doc_in(m: DocData) -> d::Doc {
     doc
 }
 
+/// As `doc_out`, with the document itself for a later save.
+pub(crate) fn doc_out_kept(m: d::Doc) -> DocData {
+    let mut data = doc_out(m.clone());
+    for (i, p) in data.paras.iter_mut().enumerate() {
+        p.kept = i as u32 + 1;
+    }
+    data.kept = Some(std::sync::Arc::new(DocKept { doc: m }));
+    data
+}
+
+/// The document of the app for a save in a format of word processors, with what its file says besides.
+pub(crate) fn doc_whole(m: DocData) -> d::Doc {
+    let Some(kept) = m.kept.clone() else { return doc_in(m) };
+    let old = &kept.doc;
+    let from: Vec<u32> = m.paras.iter().map(|p| p.kept).collect();
+    let left_out = m.left_out.clone();
+    let small = |i: &Option<DocImage>| i.as_ref().is_some_and(|i| i.smaller);
+    // Where the app has a smaller picture: the paragraph, and in a table the cell and the paragraph in it.
+    let mut pics: Vec<(usize, bool, Option<((u32, u32), usize)>)> = Vec::new();
+    for (i, p) in m.paras.iter().enumerate().filter(|(_, p)| p.kept > 0) {
+        if small(&p.image) {
+            pics.push((i, false, None));
+        }
+        if small(&p.mark) {
+            pics.push((i, true, None));
+        }
+        for c in p.table.iter().flat_map(|t| &t.rich) {
+            pics.extend(c.paras.iter().enumerate().filter(|(_, q)| small(&q.image)).map(|(k, _)| (i, false, Some(((c.row, c.col), k)))));
+        }
+    }
+    let arts = (small(&m.header_art.pic), small(&m.footer_art.pic));
+    let mut new = doc_in(m);
+    fn whole(of: &mut Option<d::Image>, file: Option<&d::Image>) {
+        if let (Some(n), Some(o)) = (of, file) {
+            (n.bytes, n.ext, n.w, n.h) = (o.bytes.clone(), o.ext.clone(), o.w, o.h);
+        }
+    }
+    for (i, mark, cell) in pics {
+        let (Some(n), Some(o)) = (new.paras.get_mut(i), old.paras.get(from[i] as usize - 1)) else { continue };
+        match cell {
+            None if mark => whole(&mut n.mark, o.mark.as_ref()),
+            None => whole(&mut n.image, o.image.as_ref()),
+            Some((at, k)) => {
+                fn find(t: Option<&d::Table>, at: (u32, u32)) -> Option<&Vec<d::Para>> {
+                    t?.rich.iter().find(|c| c.0 == at).map(|c| &c.1)
+                }
+                let mut plain = o.table.clone();
+                plain.iter_mut().for_each(|t| t.flatten_cells());
+                let file = find(plain.as_ref(), at).and_then(|ps| ps.get(k)).and_then(|p| p.image.as_ref());
+                if let Some(q) = n.table.as_mut().and_then(|t| t.rich.iter_mut().find(|c| c.0 == at)).and_then(|c| c.1.get_mut(k)) {
+                    whole(&mut q.image, file);
+                }
+            }
+        }
+    }
+    if arts.0 {
+        whole(&mut new.header_art.pic, old.header_art.pic.as_ref());
+    }
+    if arts.1 {
+        whole(&mut new.footer_art.pic, old.footer_art.pic.as_ref());
+    }
+    let seen = d::keep::Seen { para: &|p| para_in(para_out(p.clone())), look: &|l| look_in(look_out(l.clone())) };
+    d::keep::put_back(old, new, &from, &left_out, &seen)
+}
+
 fn err(e: d::DocError) -> CoreError {
     CoreError::new(e.0)
 }
@@ -552,42 +660,58 @@ fn err(e: d::DocError) -> CoreError {
 pub fn read_rtf(data: Vec<u8>) -> Result<DocData, CoreError> {
     let mut doc = d::rtf::read(&data).map_err(err)?;
     doc.settle_changes(true);
-    Ok(doc_out(doc))
+    Ok(doc_out_kept(doc))
+}
+
+/// Reads an RTF file with its recorded changes marked in the runs; those in tables are accepted.
+#[uniffi::export]
+pub fn read_rtf_changes(data: Vec<u8>) -> Result<DocData, CoreError> {
+    d::rtf::read(&data).map(|d| doc_out_kept(settle_tables(d, true))).map_err(err)
+}
+
+/// The app shows no recorded changes in tables.
+fn settle_tables(mut doc: d::Doc, accept: bool) -> d::Doc {
+    for p in doc.paras.iter_mut().filter(|p| p.table.is_some()) {
+        *p = d::changes::settle(vec![std::mem::take(p)], accept).0.remove(0);
+    }
+    doc
 }
 
 /// Writes an RTF file.
 #[uniffi::export]
 pub fn write_rtf(doc: DocData) -> Vec<u8> {
-    d::rtf::write(&doc_in(doc))
+    d::rtf::write(&doc_whole(doc).without_objects(true))
 }
 
 /// Reads a .docx/.docm/.dotx file. `reject_changes`: drop tracked insertions; `keep_changes`: keep revisions in runs.
 #[uniffi::export]
 pub fn read_docx(data: Vec<u8>, reject_changes: bool, keep_changes: bool) -> Result<DocData, CoreError> {
-    let mut doc = d::docx::read(&data, reject_changes, keep_changes).map_err(err)?;
-    // The callers show no changes inside tables.
-    for p in doc.paras.iter_mut().filter(|p| p.table.is_some()) {
-        *p = d::changes::settle(vec![std::mem::take(p)], !reject_changes).0.remove(0);
-    }
-    Ok(doc_out(doc))
+    let doc = d::docx::read(&data, reject_changes, keep_changes).map_err(err)?;
+    Ok(doc_out_kept(settle_tables(doc, !reject_changes)))
 }
 
 /// Writes a .docx file.
 #[uniffi::export]
 pub fn write_docx(doc: DocData) -> Vec<u8> {
-    d::docx::write(&doc_in(doc))
+    d::docx::write(&doc_whole(doc))
 }
 
 /// Reads an .odt/.fodt file (flat XML or zip package).
 #[uniffi::export]
 pub fn read_odt(data: Vec<u8>, reject_changes: bool) -> Result<DocData, CoreError> {
-    d::odt::read(&data, reject_changes).map(doc_out).map_err(err)
+    d::odt::read(&data, reject_changes).map(doc_out_kept).map_err(err)
+}
+
+/// Reads an .odt/.fodt file with its recorded changes marked in the runs; those in tables are accepted.
+#[uniffi::export]
+pub fn read_odt_changes(data: Vec<u8>) -> Result<DocData, CoreError> {
+    d::odt::read_kept(&data).map(|d| doc_out_kept(settle_tables(d, true))).map_err(err)
 }
 
 /// Writes an .odt file.
 #[uniffi::export]
 pub fn write_odt(doc: DocData) -> Vec<u8> {
-    d::odt::write(&doc_in(doc))
+    d::odt::write(&doc_whole(doc))
 }
 
 // ---------------------------------------------------------------- pagination (`documents_core::doc::paging`)
