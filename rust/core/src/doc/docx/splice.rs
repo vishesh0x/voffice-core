@@ -826,14 +826,17 @@ pub(crate) fn keep(original: &[u8], saved: &[u8], old: &Entries, new: &Entries) 
     // What the writer makes of the file when nobody changes it.
     let still = again(&a.doc, old).filter(|d| d.paras.len() == a.doc.paras.len());
     let partner = pairs(still.as_ref().map_or(&a.doc.paras, |d| &d.paras), &b.doc.paras);
-    let whole = still.is_some_and(|d| d.looks == b.doc.looks);
-    [whole.then_some(Styles::Whole), Some(Styles::Missing), None].into_iter().enumerate().filter(|(i, s)| *i > 0 || s.is_some()).find_map(|(_, how)| {
+    let whole = still.as_ref().is_some_and(|d| d.looks == b.doc.looks);
+    let heads = still.is_some_and(|d| heads_same(&d, &b.doc));
+    let best = [whole.then_some(Styles::Whole), Some(Styles::Missing), None].into_iter().enumerate().filter(|(i, s)| *i > 0 || s.is_some()).find_map(|(_, how)| {
         let mut file = new.clone();
         if let Some(h) = how {
             put_styles(old, &mut file, h)?;
         }
         put(&a, &b, &partner, old, file, how)
-    })
+    });
+    let with_heads = heads.then(|| put_heads(best.as_deref().unwrap_or(saved), &a.doc, old)).flatten();
+    with_heads.or(best)
 }
 
 /// One try to make the better package. `file`: the new parts, with its styles.
@@ -932,6 +935,144 @@ fn put(a: &Side, b: &Side, partner: &[Option<usize>], old: &Entries, mut file: E
 
 fn read_whole(package: &[u8]) -> Option<Doc> {
     read::read_with(package, false, true, true, &mut Vec::new()).ok()
+}
+
+/// The place of a header or footer in a file: the number of its section, its tag and its type.
+type Place<'a> = (usize, &'a str, &'a str);
+
+/// The headers and footers that the sections of a document name, each with its link, and where each section starts.
+fn heads_of(x: &str) -> (Vec<(Place<'_>, &str)>, Vec<usize>) {
+    let (mut out, mut starts) = (Vec::new(), Vec::new());
+    let mut old = 0;
+    for t in tags(x) {
+        match t.name {
+            // The settings of the section before a recorded change.
+            "w:sectPrChange" if !t.empty => old = if t.closes { 0 } else { 1 },
+            "w:sectPr" if old == 0 && !t.closes => starts.push(if t.empty { usize::MAX } else { t.end }),
+            "w:headerReference" | "w:footerReference" if old == 0 && !t.closes => {
+                let of = |k: &str| t.attrs.iter().find(|a| a.0 == k).map(|a| &x[a.1.clone()]);
+                if let (Some(id), Some(n)) = (of("r:id"), starts.len().checked_sub(1)) {
+                    out.push(((n, t.name, of("w:type").unwrap_or("default")), id));
+                }
+            }
+            _ => {}
+        }
+    }
+    (out, starts)
+}
+
+fn heads_same(a: &Doc, b: &Doc) -> bool {
+    a.header == b.header
+        && a.footer == b.footer
+        && a.first_page == b.first_page
+        && a.first_header == b.first_header
+        && a.first_footer == b.first_footer
+        && a.even_odd == b.even_odd
+        && a.even_header == b.even_header
+        && a.even_footer == b.even_footer
+        && a.watermark == b.watermark
+        && a.header_art == b.header_art
+        && a.footer_art == b.footer_art
+        && a.sections == b.sections
+        && a.hf_bodies == b.hf_bodies
+}
+
+/// The package with the headers and footers of the first file, when nobody changed one.
+fn put_heads(package: &[u8], first: &Doc, old: &Entries) -> Option<Vec<u8>> {
+    let mut file = zip_read(package).ok()?;
+    let styles = styles_of(&file).0;
+    let (was, now) = (text(get(old, MAIN)?).into_owned(), text(get(&file, MAIN)?).into_owned());
+    let ((a, starts_a), (b, starts_b)) = (heads_of(&was), heads_of(&now));
+    if a.is_empty() || starts_a.len() != starts_b.len() || starts_b.contains(&usize::MAX) || !now.contains(&format!("xmlns:r=\"{}\"", crate::save_loss::REL_NS)) {
+        return None;
+    }
+    let (rels_a, mut rels_b) = (rels_of(old), rels_of(&file));
+    let mut add: Vec<(usize, String)> = Vec::new();
+    // The part of the new file that each part of the old one became.
+    let mut made: HashMap<String, String> = HashMap::new();
+    let mut n = 0;
+    for (place, id) in &a {
+        let (kind, target, false) = rels_a.get(*id)? else { return None };
+        let part = crate::xlsx::resolve_path("word", target);
+        let link = match b.iter().find(|h| h.0 == *place) {
+            Some(h) => h.1.to_string(),
+            None => match made.get(&part) {
+                Some(l) => l.clone(),
+                None => {
+                    n += 1;
+                    let own = format!("own{n}{}", part.rsplit('/').next()?);
+                    let l = crate::save_loss::add_rel(&mut file, RELS, kind, &own);
+                    rels_b.insert(l.clone(), (kind.clone(), own.clone(), false));
+                    set(&mut file, &format!("word/{own}"), Vec::new());
+                    let type_of = if place.1 == "w:headerReference" { "header" } else { "footer" };
+                    crate::save_loss::add_override(&mut file, &format!("word/{own}"), &format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{type_of}+xml"));
+                    l
+                }
+            },
+        };
+        if !b.iter().any(|h| h.0 == *place) {
+            add.push((starts_b[place.0], format!("<{} w:type=\"{}\" r:id=\"{link}\"/>", place.1, place.2)));
+        }
+        let to = crate::xlsx::resolve_path("word", &rels_b.get(&link)?.1);
+        if made.insert(part.clone(), link).is_some() {
+            continue;
+        }
+        let x = text(get(old, &part)?).into_owned();
+        let refs = Refs::of(&x);
+        // Lists have other numbers in the new file.
+        if refs.numbers.iter().any(|r| !matches!(r.0, Kind::Bookmark) && &x[r.2.clone()] != "0") || !refs.styles.iter().all(|s| styles.contains(*s)) {
+            return None;
+        }
+        // What the part links to comes with it, under a name that the new file does not have.
+        let side = |p: &str| p.rsplit_once('/').map_or(format!("_rels/{p}.rels"), |(d, f)| format!("{d}/_rels/{f}.rels"));
+        file.retain(|e| !e.0.eq_ignore_ascii_case(&side(&to)));
+        if let Some(l) = get(old, &side(&part)).map(|b| text(b).into_owned()) {
+            let mut out = String::new();
+            let mut at = 0;
+            for t in tags(&l).filter(|t| t.name == "Relationship") {
+                let of = |k: &str| t.attrs.iter().find(|a| a.0 == k).map(|a| a.1.clone());
+                if of("TargetMode").is_some_and(|m| &l[m] == "External") {
+                    continue;
+                }
+                let v = of("Target")?;
+                let dir = part.rsplit_once('/').map_or("", |p| p.0);
+                let from = crate::xlsx::resolve_path(dir, &l[v.clone()]);
+                let bytes = get(old, &from)?;
+                let name = match get(&file, &from) {
+                    Some(b) if b == bytes => from.clone(),
+                    Some(_) => {
+                        let (d, f) = from.rsplit_once('/')?;
+                        let own = format!("{d}/own{n}{}{f}", part.rsplit('/').next()?.trim_end_matches(".xml"));
+                        // A part with links of its own keeps its name.
+                        if get(old, &side(&from)).is_some() || get(&file, &own).is_some_and(|b| b != bytes) {
+                            return None;
+                        }
+                        set(&mut file, &own, bytes.clone());
+                        own
+                    }
+                    None => copy_part(old, &mut file, &from, "").then(|| from.clone())?,
+                };
+                out += &l[at..v.start];
+                out += &format!("/{name}");
+                at = v.end;
+            }
+            out += &l[at..];
+            set(&mut file, &side(&to), out.into_bytes());
+        }
+        set(&mut file, &to, x.into_bytes());
+    }
+    add.sort_by_key(|a| a.0);
+    let (mut out, mut at) = (String::with_capacity(now.len()), 0);
+    for (p, t) in add {
+        out += &now[at..p];
+        out += &t;
+        at = p;
+    }
+    out += &now[at..];
+    set(&mut file, MAIN, out.into_bytes());
+    let bytes = crate::doc::odt::write_package(&file);
+    let (was, now) = (read_whole(package)?, read_whole(&bytes)?);
+    (!now.damaged && now.paras == was.paras && same(&now, &was) && now.looks == was.looks && heads_same(&now, first)).then_some(bytes)
 }
 
 /// A document after a save over the file `old`.
