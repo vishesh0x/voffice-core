@@ -88,7 +88,10 @@ impl Item {
                 st.changed.set(true);
                 Value::Empty
             }
-            "volatile" => Value::Empty,
+            "volatile" => {
+                st.volatile.set(a.at(0, "volatile").is_none_or(|v| v.to_bool().unwrap_or(true)));
+                Value::Empty
+            }
             "wait" => Value::Bool(true),
             "version" => Value::text("16.0"),
             "build" | "calculationstate" => Value::Long(0),
@@ -104,7 +107,10 @@ impl Item {
             "calculation" => self.kept(n).unwrap_or(Value::Long(-4105)),
             "referencestyle" => self.kept(n).unwrap_or(Value::Long(1)),
             "statusbar" | "cutcopymode" => self.kept(n).unwrap_or(Value::Bool(false)),
-            "caller" => return fail("No cell started this macro"),
+            "caller" => match st.caller.get() {
+                Some((s, r, c)) => self.cells(Cells::one(s, Range::cell(r, c))),
+                None => return fail("No cell started this macro"),
+            },
             "activechart" => Value::Nothing,
             "convertformula" => {
                 let f = text_at(m, a, 0, "formula")?.unwrap_or_default();

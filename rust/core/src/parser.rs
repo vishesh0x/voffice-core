@@ -1418,6 +1418,13 @@ impl<'a> Parser<'a> {
             unions.extend(union.map(|u| (k, u)));
         }
         self.place.take();
+        // A function of the macros in the file. Those of the engine come first.
+        if !crate::funcs::known(name) {
+            let own = self.sheet.functions.as_ref().or_else(|| self.book?.iter().find_map(|s| s.functions.as_ref()));
+            if let Some(v) = own.and_then(|f| f.call(name, &args, &refs, (self.sheet, self.row, self.col), self.book)) {
+                return v;
+            }
+        }
         let cx = crate::funcs::Ctx { p: self, refs: &refs, unions: &unions };
         crate::funcs::call(name, &args, &cx)
     }

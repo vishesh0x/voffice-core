@@ -14,6 +14,7 @@ mod excel_range;
 mod lexer;
 mod objects;
 mod parser;
+pub mod cells;
 pub mod policy;
 mod run;
 mod source;

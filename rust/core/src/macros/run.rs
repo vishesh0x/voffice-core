@@ -379,6 +379,13 @@ impl Machine {
         Ok(out)
     }
 
+    /// A new call from outside: its time starts now.
+    pub fn again(&mut self) {
+        self.start = Instant::now();
+        self.waited = Default::default();
+        self.printed.clear();
+    }
+
     fn number(&mut self, f: &mut Frame, e: &Expr) -> Res<i32> {
         self.value(f, e)?.to_i32()
     }

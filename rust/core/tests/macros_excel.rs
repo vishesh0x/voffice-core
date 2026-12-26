@@ -2,6 +2,7 @@
 
 use documents_core::edit::sheet::SheetEdit;
 use documents_core::file::workbook::Workbook;
+use documents_core::macros::cells::Functions;
 use documents_core::macros::policy::Policy;
 use documents_core::macros::{run_on_sheet, Start, Answer, Language, Limits, Message, Module, ModuleKind, Outcome, Project, Screen};
 use documents_core::Sheet;
@@ -349,4 +350,65 @@ Debug.Print Err.Number
 "#,
     );
     assert_eq!(said.replace('\n', "|"), "FalseTrueFalseTrueTrueFalse|FalseTrue|TrueFalse|B7 A2:B9 6|B4 A2:B6 6|4 A1:A4 c|424");
+}
+
+/// The values of cells, as they show.
+fn shown(e: &SheetEdit, l: &[&str]) -> String {
+    l.iter().map(|a| documents_core::parse_ref(a).map(|(r, c)| e.wb.shown(0, r, c)).unwrap()).collect::<Vec<_>>().join("|")
+}
+
+#[test]
+fn formulas_use_functions_of_the_macros() {
+    let text = r#"
+Public calls As Long
+Function Tax(amount As Double, Optional rate As Double = 0.2) As Double
+    Tax = amount * rate
+End Function
+Function Joined(cells As Range, Optional sep = "-")
+    Dim c As Range
+    For Each c In cells
+        If Not IsEmpty(c) Then Joined = Joined & IIf(Joined = "", "", sep) & c.Value
+    Next
+End Function
+Function Where()
+    Where = Application.Caller.Address(0, 0) & Application.Caller.Offset(0, -1).Value
+End Function
+Function Twice(v)
+    Dim a, i, j
+    a = v.Value
+    For i = 1 To UBound(a, 1): For j = 1 To UBound(a, 2): a(i, j) = a(i, j) * 2: Next: Next
+    Twice = a
+End Function
+Function Bad(): Range("A1").Value = 99: Bad = 1: End Function
+Function Missing(): Missing = CVErr(xlErrNA): End Function
+Function Count2(): Application.Volatile: calls = calls + 1: Count2 = calls: End Function
+Function Turns(): Do: Loop: End Function
+Sub T(): End Sub
+"#;
+    let p = Project { language: Language::Vba, modules: vec![Module { name: "Module1".into(), kind: ModuleKind::Code, text: text.into(), ..Default::default() }], ..Default::default() };
+    let mut e = book(&[
+        &["100", "=Tax(A1)", "=TAX(A1;0.5)+1", "=tax(A1+A2)"],
+        &["50", "=Joined(A1:A4)", "=Joined(A1:A4,\"/\")", "=SUM(Twice(A1:A2))"],
+        &["", "=IFERROR(Missing(),\"none\")", "=Where()", "=Bad()"],
+        &["x", "=Tax(\"a\")", "=Unknown(1)", "=Tax(Tax(A1))"],
+    ]);
+    // Off: the formulas do not know the names.
+    assert_eq!(shown(&e, &["B1", "B2"]), "#NAME?|#NAME?");
+    let permit = Policy::default().allow(&p, false);
+    assert!(Functions::new(&Project::default(), &permit, "a").is_none());
+    e.wb.use_functions(Functions::new(&p, &permit, "a.xlsm"));
+    assert_eq!(shown(&e, &["B1", "C1", "D1", "B2", "C2", "D2"]), "20|51|30|100-50-x|100/50/x|300");
+    assert_eq!(shown(&e, &["B3", "C3", "D3", "B4", "C4", "D4"]), "none|C3none|#VALUE!|#VALUE!|#NAME?|4");
+    assert_eq!(raw(&e, "A1"), "100");
+    // They follow a change.
+    e.select((0, 0), (0, 0));
+    e.enter("200", documents_core::edit::sheet::Range::cell(0, 0));
+    assert_eq!(shown(&e, &["B1", "B2", "D2", "D4"]), "40|200-50-x|500|8");
+    e.wb.use_functions(None);
+    assert_eq!(shown(&e, &["B1"]), "#NAME?");
+
+    // One function that does not end stops, and the others go on.
+    let mut e = book(&[&["=Turns()", "=Tax(5)", "=Count2()"]]);
+    e.wb.use_functions(Functions::new(&p, &permit, "a.xlsm"));
+    assert_eq!(shown(&e, &["A1", "B1", "C1"]), "#VALUE!|1|1");
 }

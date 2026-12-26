@@ -377,6 +377,8 @@ pub struct Sheet {
     pub names: std::sync::Arc<Vec<(String, String)>>,
     /// The other workbooks that formulas read, with the values that the file has of them; the same list on every sheet.
     pub linked: std::sync::Arc<crate::sheet_linked::Linked>,
+    /// The functions of the macros that formulas can use, after the person allowed them; the same on every sheet.
+    pub(crate) functions: Option<std::sync::Arc<crate::macros::cells::Functions>>,
     /// How the workbook calculates; the same on every sheet.
     pub rules: crate::sheet_calc::Shared,
     /// The names that only this sheet has; here they come before workbook names, and other sheets write "Sheet1!Name".
@@ -711,6 +713,9 @@ impl Sheet {
     }
 
     fn changed(&mut self) {
+        if let Some(f) = &self.functions {
+            f.changed();
+        }
         self.memo.get_mut().clear();
         *self.areas.get_mut() = Default::default();
         self.arrays.get_mut().clear();
@@ -920,7 +925,42 @@ impl Sheet {
         self.warm.set(k.warm);
     }
 
+    /// The cells and their looks for the engine of the macros, without pictures and charts.
+    pub(crate) fn for_functions(&self) -> Sheet {
+        Sheet {
+            name: self.name.clone(),
+            cells: self.cells.clone(),
+            fmts: self.fmts.clone(),
+            usual_look: self.usual_look,
+            usual_col: self.usual_col,
+            usual_row: self.usual_row,
+            libre: self.libre,
+            col_widths: self.col_widths.clone(),
+            filter: self.filter.clone(),
+            merges: self.merges.clone(),
+            hidden: self.hidden,
+            code_name: self.code_name.clone(),
+            hidden_rows: self.hidden_rows.clone(),
+            hidden_cols: self.hidden_cols.clone(),
+            row_heights: self.row_heights.clone(),
+            comments: self.comments.clone(),
+            extras: self.extras.clone(),
+            num_fmt_text: self.num_fmt_text.clone(),
+            bands: self.bands.clone(),
+            saved_values: self.saved_values.clone(),
+            fixed: self.fixed.clone(),
+            names: self.names.clone(),
+            linked: self.linked.clone(),
+            rules: self.rules.clone(),
+            own_names: self.own_names.clone(),
+            ..Sheet::default()
+        }
+    }
+
     pub(crate) fn forget(&self) {
+        if let Some(f) = &self.functions {
+            f.changed();
+        }
         self.memo.borrow_mut().clear();
         *self.areas.borrow_mut() = Default::default();
         self.arrays.borrow_mut().clear();

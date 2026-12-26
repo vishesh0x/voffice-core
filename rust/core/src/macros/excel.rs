@@ -42,6 +42,11 @@ pub(super) struct State {
     pub moves: RefCell<Vec<Move>>,
     /// The selection when it has several blocks. The sheet itself keeps the first one.
     pub picked: RefCell<Option<Cells>>,
+    /// A function of a cell works: the values of the cells that it got, and that it cannot change cells.
+    pub given: RefCell<std::collections::HashMap<(u32, u32, u32), crate::Value>>,
+    pub reads: Cell<bool>,
+    pub caller: Cell<Option<(u32, u32, u32)>>,
+    pub volatile: Cell<bool>,
     /// Whether the macros have procedures for events of cells and sheets.
     pub listens: Cell<Option<bool>>,
 }
@@ -194,7 +199,7 @@ impl Item {
 /// The program that the macros see.
 pub(super) struct Excel(pub Rc<State>);
 
-fn thing(st: &Rc<State>, what: What) -> Value {
+pub(super) fn thing(st: &Rc<State>, what: What) -> Value {
     Value::Object(Obj::Thing(Rc::new(Item::new(st, what))))
 }
 
@@ -271,6 +276,10 @@ impl State {
             split: Cell::default(),
             moves: RefCell::default(),
             picked: RefCell::default(),
+            given: RefCell::default(),
+            reads: Cell::new(false),
+            caller: Cell::new(None),
+            volatile: Cell::new(false),
             listens: Cell::default(),
         })
     }
@@ -294,6 +303,9 @@ impl State {
     /// Changes a sheet.
     pub fn change<T>(&self, id: u32, f: impl FnOnce(&mut Sheet) -> T) -> Res<T> {
         let i = self.index(id)?;
+        if self.reads.get() {
+            return fail("A function in a cell cannot change the sheet");
+        }
         self.changed.set(true);
         let mut ed = self.ed.borrow_mut();
         ed.0.wb.book.sheets.get_mut(i).map(f).ok_or(Fault { number: 9, text: error_text(9).into() })
@@ -322,6 +334,9 @@ impl State {
     }
 
     pub fn raw_value(&self, id: u32, r: u32, c: u32) -> Res<crate::Value> {
+        if let Some(v) = self.given.borrow().get(&(id, r, c)) {
+            return Ok(v.clone());
+        }
         let i = self.index(id)?;
         // A cell with a plain value does not change when other cells do.
         let plain = self.sheet(id, |s| {
