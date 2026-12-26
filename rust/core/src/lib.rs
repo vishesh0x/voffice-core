@@ -28,6 +28,7 @@ pub mod docs;
 pub mod imaging;
 pub mod legacy;
 pub mod logic;
+pub mod macros;
 pub mod metafile;
 pub mod office_logic;
 pub mod office_more;

@@ -1,0 +1,245 @@
+//! Macros of office files: the text of the modules, and an engine that can run it.
+//!
+//! Nothing in a file starts a macro. The app shows the macros that a file has, asks the person for this file, and then names the
+//! procedure to run. The engine has no way to the disk, the network, other programs or the settings of the system: such a
+//! statement gives an error that the person sees. A run also has limits for time and memory, and the app can stop it.
+
+mod builtins;
+mod lexer;
+mod objects;
+mod parser;
+mod run;
+mod source;
+mod syntax;
+mod value;
+
+pub use source::read;
+
+/// Which Basic a project is written in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Language {
+    /// Visual Basic for Applications of Microsoft Office.
+    #[default]
+    Vba,
+    /// The Basic of LibreOffice and OpenOffice.
+    Basic,
+}
+
+/// What a module belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModuleKind {
+    #[default]
+    Code,
+    Class,
+    /// The code of a sheet, of the workbook or of the document.
+    Document,
+    /// The code of a dialog.
+    Form,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Module {
+    pub name: String,
+    /// The library that holds it; empty in a VBA project.
+    pub library: String,
+    pub kind: ModuleKind,
+    pub text: String,
+}
+
+/// The macros of a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Project {
+    pub language: Language,
+    pub name: String,
+    pub modules: Vec<Module>,
+    /// Scripts in other languages (Python, JavaScript, BeanShell), by their names in the file. They never run.
+    pub others: Vec<String>,
+    /// A password keeps the text from being seen in other programs.
+    pub locked: bool,
+    /// Some text could not be read.
+    pub damaged: bool,
+}
+
+/// What stops a macro that does not end by itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The seconds that it may work. The time that a message waits for its answer does not count.
+    pub seconds: u32,
+    /// The bytes that its texts and arrays may hold.
+    pub memory: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { seconds: 300, memory: 256 * 1024 * 1024 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Buttons {
+    Ok,
+    OkCancel,
+    AbortRetryIgnore,
+    YesNoCancel,
+    YesNo,
+    RetryCancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Ok,
+    Cancel,
+    Abort,
+    Retry,
+    Ignore,
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    None,
+    Stop,
+    Question,
+    Warning,
+    Info,
+}
+
+/// A message that a macro shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub text: String,
+    pub title: String,
+    pub buttons: Buttons,
+    pub sign: Sign,
+    /// The button that Enter presses, from 0.
+    pub first: u8,
+}
+
+/// What the app does for a macro that runs. The macro runs on a thread of its own, so an app hands the calls to its window.
+pub trait Screen: Send {
+    fn message(&mut self, m: &Message) -> Answer;
+    /// Asks for a text. None: the person said Cancel.
+    fn ask(&mut self, text: &str, title: &str, now: &str) -> Option<String>;
+    /// A line of Debug.Print.
+    fn print(&mut self, _line: &str) {}
+    /// Called about ten times in a second. False stops the macro.
+    fn go_on(&mut self) -> bool {
+        true
+    }
+}
+
+/// Why a macro stopped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Failure {
+    /// The error number of Visual Basic; below 0: a limit, or the person stopped it.
+    pub number: i32,
+    pub text: String,
+    pub module: String,
+    pub procedure: String,
+    pub line: u32,
+}
+
+/// What a macro left.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outcome {
+    pub failure: Option<Failure>,
+    /// What a function gave, as a text.
+    pub result: Option<String>,
+    /// The lines of Debug.Print.
+    pub printed: Vec<String>,
+}
+
+/// The stack of the thread that runs a macro.
+pub(crate) const STACK: usize = 128 * 1024 * 1024;
+
+/// A procedure that a person can start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Macro {
+    pub library: String,
+    pub module: String,
+    pub name: String,
+}
+
+/// Reads the text of all modules. An error names the module and the line.
+fn units(p: &Project) -> Result<Vec<syntax::Unit>, Failure> {
+    p.modules
+        .iter()
+        .map(|m| {
+            let class = m.kind != ModuleKind::Code;
+            parser::parse(&m.name, &m.text, &parser::Options { vba: p.language == Language::Vba, class }).map_err(|(line, text)| Failure { module: m.name.clone(), line, text, number: 1, ..Default::default() })
+        })
+        .collect()
+}
+
+/// The macros of a project: procedures without values, in modules of code and of the document. A module with a fault in its
+/// text gives none.
+pub fn list(p: &Project) -> Vec<Macro> {
+    let mut out = Vec::new();
+    for m in p.modules.iter().filter(|m| matches!(m.kind, ModuleKind::Code | ModuleKind::Document)) {
+        let o = parser::Options { vba: p.language == Language::Vba, class: m.kind != ModuleKind::Code };
+        let Ok(u) = parser::parse(&m.name, &m.text, &o) else { continue };
+        for q in u.procs.iter().filter(|q| q.kind == syntax::ProcKind::Sub && q.public && q.params.iter().all(|p| p.optional || p.rest)) {
+            let name = written(&m.text, &q.name);
+            out.push(Macro { library: m.library.clone(), module: m.name.clone(), name });
+        }
+    }
+    out
+}
+
+/// A name with the letter case of the text.
+fn written(text: &str, low: &str) -> String {
+    let words = |l: &str| l.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string).collect::<Vec<_>>();
+    text.lines()
+        .filter(|l| l.to_ascii_lowercase().contains("sub "))
+        .flat_map(words)
+        .find(|w| w.to_lowercase() == low)
+        .unwrap_or_else(|| low.to_string())
+}
+
+/// Checks the text of a project. None: all modules can be read.
+pub fn check(p: &Project) -> Option<Failure> {
+    units(p).err()
+}
+
+/// Runs a procedure without a document. The module can be empty: then the first one with the name counts.
+pub fn run(p: &Project, module: &str, name: &str, args: &[&str], limits: Limits, screen: Box<dyn Screen>) -> Outcome {
+    with_machine(p, limits, screen, |m| start(m, module, name, args))
+}
+
+fn start(m: &mut run::Machine, module: &str, name: &str, args: &[&str]) -> value::Res<Option<String>> {
+    use syntax::{low, ProcKind};
+    let name = low(name);
+    let found = (0..m.units.len()).filter(|u| module.is_empty() || m.units[*u].name.eq_ignore_ascii_case(module)).find_map(|u| m.find(u, &name, &[ProcKind::Sub, ProcKind::Function]).map(|p| (u, p)));
+    let Some((u, p)) = found else { return value::fault_with(35, format!("There is no macro with the name \"{name}\"")) };
+    let args = args.iter().map(|a| value::Value::text(*a)).collect();
+    let v = m.call_in(u, p, args)?;
+    Ok(match v {
+        value::Value::Empty => None,
+        v => m.plain(v).ok().and_then(|v| v.to_text().ok()).map(|t| t.to_string()),
+    })
+}
+
+/// Makes the machine on a thread with a large stack and lets `f` work with it.
+fn with_machine(p: &Project, limits: Limits, screen: Box<dyn Screen>, f: impl FnOnce(&mut run::Machine) -> value::Res<Option<String>> + Send) -> Outcome {
+    let work = move || {
+        let units = match units(p) {
+            Ok(u) => u,
+            Err(e) => return Outcome { failure: Some(e), ..Default::default() },
+        };
+        let mut m = run::Machine::new(units, &p.name, limits, screen);
+        let done = m.start().and_then(|()| f(&mut m));
+        let (failure, result) = match done {
+            Ok(r) => (None, r),
+            Err(e) if e.number == value::ENDED => (None, None),
+            Err(e) => (Some(m.failure(e)), None),
+        };
+        m.finish();
+        Outcome { failure, result, printed: std::mem::take(&mut m.printed) }
+    };
+    let failed = |text: &str| Outcome { failure: Some(Failure { number: 51, text: text.into(), ..Default::default() }), ..Default::default() };
+    std::thread::scope(|s| match std::thread::Builder::new().name("macro".into()).stack_size(STACK).spawn_scoped(s, work) {
+        Ok(h) => h.join().unwrap_or_else(|_| failed("The macro engine has a fault")),
+        Err(_) => failed("The macro cannot start"),
+    })
+}

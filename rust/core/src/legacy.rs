@@ -73,6 +73,8 @@ fn kt_blank(s: &str) -> bool {
 
 struct Ent {
     name: String,
+    /// The folders that hold it and its name ("Macros/VBA/dir").
+    path: String,
     kind: i8,
     start: i32,
     size: i32,
@@ -163,11 +165,22 @@ impl Cfb {
             let nl = u16_at(&dir, e + 0x40).unwrap_or(0).clamp(0, 64) as usize;
             let name = utf16le(&dir[e..e + nl.saturating_sub(2)]);
             let di = |x: usize| i32_at(&dir, e + x).unwrap_or(0);
-            cfb.ents.push(Ent { name, kind: dir[e + 0x42] as i8, start: di(0x74), size: di(0x78) });
+            cfb.ents.push(Ent { name, path: String::new(), kind: dir[e + 0x42] as i8, start: di(0x74), size: di(0x78) });
             next.push([di(0x44), di(0x48), di(0x4C)]);
         }
         // The streams of the document itself come first: a document in it has streams with the same names.
         if let Some(root) = cfb.ents.iter().position(|e| e.kind == 5) {
+            let mut seen = vec![false; next.len()];
+            let mut todo = vec![(next[root][2], String::new())];
+            while let Some((k, folder)) = todo.pop() {
+                let Some(k) = usize::try_from(k).ok().filter(|k| seen.get(*k) == Some(&false)) else { continue };
+                seen[k] = true;
+                cfb.ents[k].path = format!("{folder}{}", cfb.ents[k].name);
+                if folder.len() < 2_000 {
+                    todo.push((next[k][2], format!("{}/", cfb.ents[k].path)));
+                }
+                todo.extend([(next[k][0], folder.clone()), (next[k][1], folder)]);
+            }
             let mut own = vec![false; next.len()];
             let mut todo = vec![next[root][2]];
             while let Some(k) = todo.pop().and_then(|k| usize::try_from(k).ok()) {
@@ -354,7 +367,20 @@ impl Cfb {
 
     /// The stream called `name` (without case), or `None` when the file has no such stream.
     pub fn open(&self, name: &str) -> Option<Vec<u8>> {
-        let e = self.ents.iter().find(|e| e.kind == 2 && e.name.to_lowercase() == name.to_lowercase())?;
+        self.stream(self.ents.iter().find(|e| e.kind == 2 && e.name.to_lowercase() == name.to_lowercase())?)
+    }
+
+    /// The names of all streams with their folders ("Macros/VBA/dir").
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.ents.iter().filter(|e| e.kind == 2).map(|e| e.path.as_str())
+    }
+
+    /// A stream by its name with its folders.
+    pub fn open_path(&self, path: &str) -> Option<Vec<u8>> {
+        self.stream(self.ents.iter().find(|e| e.kind == 2 && e.path.eq_ignore_ascii_case(path))?)
+    }
+
+    fn stream(&self, e: &Ent) -> Option<Vec<u8>> {
         if e.size < 0 {
             return None;
         }
