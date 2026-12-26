@@ -453,7 +453,7 @@ fn split(a: &Axis, from: u32, to: u32, room: f64, titles: Option<(u32, u32)>, br
 }
 
 /// What is on a sheet, as ranges of cells that show something.
-fn marks(book: &Book, i: usize, g: &Grid, measure: Measure) -> Vec<[u32; 4]> {
+fn marks(book: &Book, i: usize, g: &Grid, measure: Measure) -> (Vec<[u32; 4]>, Option<(u32, u32)>) {
     let s = &book.sheets[i];
     let mut out: Vec<[u32; 4]> = Vec::new();
     let mut end = (0, 0);
@@ -487,13 +487,16 @@ fn marks(book: &Book, i: usize, g: &Grid, measure: Measure) -> Vec<[u32; 4]> {
     let looks: Vec<(u32, u32)> = s.fmt_entries().into_iter().filter(|(_, _, f)| f.fill >> 24 != 0 || f.border.iter().any(|b| b.style != 0)).map(|e| (e.0, e.1)).collect();
     let far = looks.iter().fold(end, |e, p| (e.0.max(p.0 + 1), e.1.max(p.1 + 1)));
     let last = (if far.0 > end.0 + 84 { end.0 } else { far.0 }, if far.1 > end.1 + 30 { end.1 } else { far.1 });
-    out.extend(looks.iter().filter(|p| p.0 < last.0 && p.1 < last.1).map(|p| [p.0, p.1, p.0, p.1]));
+    let looks: Vec<&(u32, u32)> = looks.iter().filter(|p| p.0 < last.0 && p.1 < last.1).collect();
+    let colours = looks.iter().map(|p| **p).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
+    out.extend(looks.iter().filter(|p| !s.libre || s.fmt_of(p.0, p.1).border.iter().any(|b| b.style != 0)).map(|p| [p.0, p.1, p.0, p.1]));
     out.extend(s.merges.iter().filter(|m| !s.raw(m[0], m[1]).is_empty()));
     out.extend(s.sparklines.iter().map(|p| [p.r, p.c, p.r, p.c]));
     for b in s.pictures.iter().map(|p| picture_box(g, p)).chain((0..s.chart_count()).map(|k| chart_box(g, s, k))).chain(s.objects.iter().filter(|o| o.shows()).map(|o| crate::sheet_grid::place_box(g, &o.place))) {
         out.push([g.rows.at(b.1), g.cols.at(b.0), g.rows.at(b.1 + b.3 - 0.5), g.cols.at(b.0 + b.2 - 0.5)]);
     }
-    out
+    let end = out.iter().map(|m| (m[2], m[3])).chain(colours).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
+    (out, end)
 }
 
 /// Which pages have something on them.
@@ -521,8 +524,8 @@ pub fn paper(book: &Book, sheets: &[usize], measure: Measure) -> Paper {
             continue;
         }
         let g = Grid::of(s, &mut *measure);
-        let marks = marks(book, i, &g, &mut *measure);
-        let Some(end) = marks.iter().map(|m| (m[2], m[3])).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))) else { continue };
+        let (marks, end) = marks(book, i, &g, &mut *measure);
+        let Some(end) = end else { continue };
         let mut setup = PageSetup::of(s);
         let areas: Vec<[u32; 4]> = if setup.areas.is_empty() { vec![[0, 0, end.0, end.1]] } else { setup.areas.iter().map(|a| [a[0], a[1], if a[2] == ROWS - 1 { end.0.max(a[0]) } else { a[2] }, if a[3] == COLS - 1 { end.1.max(a[1]) } else { a[3] }]).collect() };
         let room = |p: &PageSetup, k: f64| {
@@ -572,9 +575,11 @@ pub fn paper(book: &Book, sheets: &[usize], measure: Measure) -> Paper {
     }
     if out.parts.is_empty() {
         let i = sheets.first().copied().unwrap_or(0).min(book.sheets.len().saturating_sub(1));
-        let (grid, setup) = book.sheets.get(i).map_or_else(|| (Grid::plain(&Sheet::new()), PageSetup::default()), |s| (Grid::plain(s), PageSetup::of(s)));
+        let (grid, mut setup) = book.sheets.get(i).map_or_else(|| (Grid::plain(&Sheet::new()), PageSetup::default()), |s| (Grid::plain(s), PageSetup::of(s)));
+        // Nothing is on it, no header and no footer.
+        (setup.head, setup.foot) = Default::default();
         out.sheets.push(PaperSheet { sheet: i, grid, setup, scale: 1.0 });
-        out.parts.push(PagePart { sheet: 0, r1: 0, r2: 0, c1: 0, c2: 0, rows: None, cols: None, number: 1, first: true });
+        out.parts.push(PagePart { sheet: 0, r1: ROWS - 1, r2: ROWS - 1, c1: COLS - 1, c2: COLS - 1, rows: None, cols: None, number: 1, first: true });
     }
     out
 }

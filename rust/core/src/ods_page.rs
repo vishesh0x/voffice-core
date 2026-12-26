@@ -91,7 +91,8 @@ impl<'a> Pages<'a> {
             if a.attr("style:print-orientation") == Some("landscape") && p.size.0 < p.size.1 {
                 p.size = (p.size.1, p.size.0);
             }
-            let all = length(a.attr("fo:margin")).unwrap_or(0.0);
+            // A layout without margins has those of LibreOffice: 2 cm.
+            let all = length(a.attr("fo:margin")).unwrap_or(56.7);
             p.margins = ["fo:margin-left", "fo:margin-right", "fo:margin-top", "fo:margin-bottom"].map(|k| length(a.attr(k)).unwrap_or(all));
             let printed: Vec<&str> = a.attr("style:print").unwrap_or("").split_whitespace().collect();
             p.lines = printed.contains(&"grid");

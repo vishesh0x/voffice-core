@@ -101,6 +101,8 @@ struct NumStyle {
 #[derive(Default)]
 struct StyleMaps {
     cells: HashMap<String, StyleDef>,
+    /// The conditions of cell styles, each with the style that it gives and the cell that it is written for.
+    cond: HashMap<String, Vec<(String, String, Option<String>)>>,
     numbers: HashMap<String, NumStyle>,
     /// The family of each font name of the file.
     faces: HashMap<String, String>,
@@ -292,6 +294,10 @@ fn collect_styles(root: &Node, maps: &mut StyleMaps) {
                 // Conditional formats name their style by its display name ("ConditionalStyle_1" for "ConditionalStyle_5f_1").
                 if let Some(dn) = st.attr("style:display-name").filter(|dn| *dn != name) {
                     maps.cells.insert(dn.to_string(), d.clone());
+                }
+                let cond: Vec<_> = st.kids("style:map").filter_map(|m| Some((m.attr("style:condition")?.to_string(), m.attr("style:apply-style-name")?.to_string(), m.attr("style:base-cell-address").map(str::to_string)))).collect();
+                if !cond.is_empty() {
+                    maps.cond.insert(name.to_string(), cond);
                 }
                 maps.cells.insert(name.to_string(), d);
             }
@@ -565,6 +571,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     for t in tables.iter().copied() {
         let mut sh = Sheet::named(t.attr("table:name").unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
         sh.names = names.clone();
+        sh.libre = true;
         sh.usual_look = maps.usual.2;
         let char_pt = (crate::sheet_grid::digit_px(&sh) * 0.75) as f32;
         sh.own_names = read_names(&name_nodes(t, true));
@@ -582,6 +589,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         // The formats that columns give to their cells: (first column, column after the last, format, custom number format).
         // LibreOffice writes no style on a cell that has the style of its column.
         let mut col_fmts: Vec<(usize, usize, CellFmt, Option<String>)> = Vec::new();
+        let mut col_maps: Vec<(usize, usize, &str)> = Vec::new();
         for (tc, depth, group_hidden) in col_nodes {
             let n = tc.attr("table:number-columns-repeated").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
             let hidden = group_hidden || matches!(tc.attr("table:visibility"), Some("collapse" | "hidden"));
@@ -604,7 +612,11 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             }
             if let Some(name) = tc.attr("table:default-cell-style-name") {
                 let (fmt, custom) = resolve_fmt(name, &maps);
+                if maps.cond.contains_key(name) {
+                    col_maps.push((col as usize, col.saturating_add(n) as usize, name));
+                }
                 if !fmt.is_plain() {
+                    sh.bands.add(false, col, col.saturating_add(n).min(16_384) - 1, fmt, custom.clone());
                     col_fmts.push((col as usize, col.saturating_add(n) as usize, fmt, custom));
                 }
             }
@@ -620,6 +632,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         let mut arrays: Vec<[u32; 4]> = Vec::new();
         // Cells that carry a validation, as (name, row, last row, column, last column).
         let mut vspans: Vec<(String, u32, u32, u32, u32)> = Vec::new();
+        // The same for cells whose style has conditions.
+        let mut cspans: Vec<(String, u32, u32, u32, u32)> = Vec::new();
         for (row, depth, group_hidden) in row_nodes {
             let rep = attr_count(row, "table:number-rows-repeated");
             // Row state: visibility (collapse = hidden by hand or group, filter = filtered out),
@@ -705,6 +719,18 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     }
                 }
                 let last = c.saturating_add(crep).min(16_384);
+                if !maps.cond.is_empty() && r < 1_048_576 && cspans.len() < 20_000 {
+                    let r2 = (r.saturating_add(rep) - 1).min(1_048_575) as u32;
+                    let mut span = |name: &str, a: usize, b: usize| {
+                        if a < b && maps.cond.contains_key(name) {
+                            cspans.push((name.to_string(), r as u32, r2, a as u32, b as u32 - 1));
+                        }
+                    };
+                    match cell.attr("table:style-name").or(row.attr("table:default-cell-style-name")) {
+                        Some(name) => span(name, c, last),
+                        None => col_maps.iter().for_each(|k| span(k.2, c.max(k.0), last.min(k.1))),
+                    }
+                }
                 if !text.is_empty() {
                     // An equal run is never cut short: the rest of the data would be lost at the next save.
                     let filled = last.saturating_sub(c).saturating_mul(rep.min(1_048_576usize.saturating_sub(r)));
@@ -743,7 +769,8 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     }
                     // A styled empty run of more than a screen is a column- or row-wide format, which the engine cannot
                     // represent. From a column, an empty cell takes only what shows there.
-                    let empty = !fmt.is_plain() && crep <= MAX_COL_REPEAT && rep <= MAX_ROW_REPEAT && (!shared || fmt.fill != 0 || fmt.border != CellFmt::default().border);
+                    let over = own.is_some() && fmt.is_plain() && col_fmts.iter().any(|k| k.0 < to && k.1 > from);
+                    let empty = (!fmt.is_plain() || over) && crep <= MAX_COL_REPEAT && rep <= MAX_ROW_REPEAT && (!shared || fmt.border != CellFmt::default().border);
                     if !text.is_empty() || empty {
                         for cc in from..to {
                             cells.push((cc, text.clone(), fmt, custom.clone(), saved.clone()));
@@ -767,9 +794,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     if let Some(saved) = saved.clone().filter(|_| v.starts_with('=')) {
                         sh.saved_values.insert(((r + k) as u32, *cc as u32), saved);
                     }
-                    if !f.is_plain() {
-                        sh.set_fmt((r + k) as u32, *cc as u32, *f);
-                    }
+                    sh.put_fmt((r + k) as u32, *cc as u32, *f);
                     if let Some(text) = custom {
                         sh.num_fmt_text.insert(((r + k) as u32, *cc as u32), text.clone());
                     }
@@ -790,6 +815,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
             r = r.saturating_add(rep);
         }
         read_cond(t, &maps, &mut sh);
+        if sh.cond.is_empty() {
+            mapped_cond(cspans, &maps, &mut sh);
+        }
         for (name, rect) in validation_rects(vspans) {
             if let Some(v) = vdefs.get(&name) {
                 sh.validations.push(crate::sheet::Validation { r1: rect[0], c1: rect[1], r2: rect[2], c2: rect[3], ..v.clone() });
@@ -805,7 +833,10 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         }
         sheets.push(sh);
     }
-    crate::ods_objects::read(bytes, &content, styles.as_ref(), &tables, &mut sheets, &mut |obj| part(&format!("{obj}/content.xml")).and_then(|c| chart_spec(&c)));
+    crate::ods_objects::read(bytes, &content, styles.as_ref(), &tables, &mut sheets, &mut |obj, sheet, place| {
+        let doc = part(&format!("{obj}/content.xml"))?;
+        crate::odf_plot::read(&doc).and_then(|p| crate::charts::of_plot(p, sheet, place)).or_else(|| chart_spec(&doc).map(Ok))
+    });
     let linked = std::sync::Arc::new(crate::sheet_linked::Linked::from_odf(&mut sheets));
     let rules = std::sync::Arc::new(crate::sheet_calc::CalcRules::of_odf(content.all("table:calculation-settings").first().copied()));
     sheets.iter_mut().for_each(|s| (s.linked, s.rules) = (linked.clone(), rules.clone()));
@@ -924,14 +955,15 @@ fn odf_operand(v: &str) -> String {
     } else if v.parse::<f64>().is_ok() {
         v.to_string()
     } else {
-        format!("={v}")
+        from_odf_formula(&format!("of:={v}"))
     }
 }
 
 /// The reverse of `odf_operand`.
 fn odf_operand_out(v: &str) -> String {
-    if let Some(e) = v.strip_prefix('=') {
-        e.to_string()
+    if v.starts_with('=') {
+        let f = to_odf_formula(v);
+        f.strip_prefix("of:=").map_or(f.clone(), str::to_string)
     } else if v.trim().parse::<f64>().is_ok() {
         v.trim().to_string()
     } else {
@@ -943,7 +975,34 @@ fn odf_operand_out(v: &str) -> String {
 /// data bars, colour scales, icon sets and top/bottom/average conditions.
 fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
     for cf in t.all("calcext:conditional-format") {
-        let Some(target) = cf.attr("calcext:target-range-address") else { continue };
+        read_format(cf, maps, sh);
+    }
+}
+
+/// The conditions that the styles of cells hold (`style:map`), as other programs write them. `cells`: the cells of each such style.
+fn mapped_cond(cells: Vec<(String, u32, u32, u32, u32)>, maps: &StyleMaps, sh: &mut Sheet) {
+    for (name, [r1, c1, r2, c2]) in validation_rects(cells) {
+        let at = |r, c| format!("S.{}", ref_name(r, c));
+        let mut f = Node::new("calcext:conditional-format", &[("calcext:target-range-address", &format!("{}:{}", at(r1, c1), at(r2, c2)))]);
+        for (condition, style, base) in maps.cond.get(&name).into_iter().flatten() {
+            let v = condition.trim();
+            let v = v.split_once(':').filter(|(p, _)| p.chars().all(|c| c.is_ascii_alphanumeric())).map_or(v, |(_, v)| v);
+            let v = match v.strip_prefix("cell-content()").or(v.strip_prefix("cell-content-is-")) {
+                Some(v) => v.trim().to_string(),
+                None => match v.strip_prefix("is-true-formula(") {
+                    Some(v) => format!("formula-is({v}"),
+                    None => continue,
+                },
+            };
+            f.add(Node::new("calcext:condition", &[("calcext:apply-style-name", style), ("calcext:value", &v), ("calcext:base-cell-address", base.as_deref().unwrap_or(&at(r1, c1)))]));
+        }
+        read_format(&f, maps, sh);
+    }
+}
+
+fn read_format(cf: &Node, maps: &StyleMaps, sh: &mut Sheet) {
+    {
+        let Some(target) = cf.attr("calcext:target-range-address") else { return };
         let ranges: Vec<[u32; 4]> = target
             .split_whitespace()
             .filter_map(|part| {
@@ -952,9 +1011,12 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                 Some([a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)])
             })
             .collect();
-        let push = |base: crate::sheet::CondRule, sh: &mut Sheet| {
+        // The formulas are written for one cell; each range has them for its first cell.
+        let push = |base: crate::sheet::CondRule, from: Option<(u32, u32)>, sh: &mut Sheet| {
             for r in &ranges {
-                sh.cond.push(crate::sheet::CondRule { r1: r[0], c1: r[1], r2: r[2], c2: r[3], ..base.clone() });
+                let (down, right) = from.map_or((0, 0), |f| (i64::from(r[0]) - i64::from(f.0), i64::from(r[1]) - i64::from(f.1)));
+                let moved = |v: &str| if v.starts_with('=') && (down, right) != (0, 0) { crate::refs::offset(v, down, right) } else { v.to_string() };
+                sh.cond.push(crate::sheet::CondRule { r1: r[0], c1: r[1], r2: r[2], c2: r[3], v1: moved(&base.v1), v2: moved(&base.v2), ..base.clone() });
             }
         };
         for child in &cf.children {
@@ -974,6 +1036,7 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                             fill: child.attr("calcext:positive-color").and_then(hex_color).unwrap_or(0),
                             ..Default::default()
                         },
+                        None,
                         sh,
                     );
                 }
@@ -991,7 +1054,7 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                     } else {
                         base.color3 = colors[1];
                     }
-                    push(base, sh);
+                    push(base, None, sh);
                 }
                 "calcext:icon-set" => {
                     let name = child.attr("calcext:icon-set-type").unwrap_or("3Arrows");
@@ -1012,13 +1075,14 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                             v1: if is_default { String::new() } else { rest.join(",") },
                             ..Default::default()
                         },
+                        None,
                         sh,
                     );
                 }
                 "calcext:date-is" => {
                     let Some(p) = child.attr("calcext:date").and_then(|d| PERIODS.iter().find(|p| p.0 == d)) else { continue };
                     let f = child.attr("calcext:style").map(|n| resolve_fmt(n, maps).0).unwrap_or_default();
-                    push(crate::sheet::CondRule { kind: 6, op: 7, v1: p.1.into(), fill: f.fill, color: f.color, bold: f.bold, ..Default::default() }, sh);
+                    push(crate::sheet::CondRule { kind: 6, op: 7, v1: p.1.into(), fill: f.fill, color: f.color, bold: f.bold, ..Default::default() }, None, sh);
                 }
                 "calcext:condition" => {
                     let Some(v) = child.attr("calcext:value") else { continue };
@@ -1080,7 +1144,7 @@ fn read_cond(t: &Node, maps: &StyleMaps, sh: &mut Sheet) {
                     base.fill = f.fill;
                     base.color = f.color;
                     base.bold = f.bold;
-                    push(base, sh);
+                    push(base, child.attr("calcext:base-cell-address").and_then(odf_cell), sh);
                 }
                 _ => {}
             }
@@ -1774,6 +1838,8 @@ fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey
     let custom = if fmt.num == 16 { s.num_text(r, c).cloned() } else { None };
     let style = match style_of.get(&(fmt, custom)) {
         Some(i) => format!(" table:style-name=\"ce{i}\""),
+        // Without a look of its own, where the column has one.
+        None if s.bands.covers(r, c) => " table:style-name=\"Default\"".to_string(),
         None => String::new(),
     };
     let note = match s.comments.get(&(r, c)) {
@@ -1952,6 +2018,11 @@ fn table_xml(
     for c in setup.cols.iter().map(|c| c.1.min(16_383)).chain(setup.col_breaks.iter().copied()) {
         last_col = Some(last_col.map_or(c, |l: u32| l.max(c)));
     }
+    // The looks of whole columns, with the number of their style.
+    let bands: Vec<(u32, u32, usize)> = s.bands.list(false).filter_map(|(a, b, f, t)| Some((a, b, *style_of.get(&(f, t.cloned().filter(|_| f.num == 16)))?))).collect();
+    let band = |c: u32| bands.iter().find(|b| b.0 <= c && c <= b.1).copied();
+    // A look to the last column takes one element for the rest of them.
+    last_col = last_col.max(bands.iter().map(|b| if b.1 >= 16_383 { b.0 } else { b.1 }).max());
     if let Some(last) = last_col {
         let mut segs: Vec<Seg> = Vec::new();
         for c in 0..=last {
@@ -1960,7 +2031,13 @@ fn table_xml(
             let new_page = setup.col_breaks.binary_search(&c).is_ok();
             let style = if new_page { Some(col_break_style(s.col_width(c))) } else { s.col_width(c).map(col_style) };
             let head = head(setup.cols, c, &s.col_outline);
-            let key = format!("{level}|{hidden}|{head}|{}", style.clone().unwrap_or_default());
+            let look = band(c).map(|b| b.2);
+            let rest = band(c).filter(|b| c == last && b.1 > last).map_or(0, |b| b.1 - last);
+            let column_xml = |style: Option<&str>, hidden: bool, n: u32| {
+                let x = column_xml(style, hidden, n + rest);
+                look.map_or(x.clone(), |i| x.replacen("<table:table-column", &format!("<table:table-column table:default-cell-style-name=\"ce{i}\""), 1))
+            };
+            let key = format!("{level}|{hidden}|{head}|{look:?}|{}", style.clone().unwrap_or_default());
             if let Some(prev) = segs.last_mut().filter(|p: &&mut Seg| p.empty_key.as_deref() == Some(key.as_str())) {
                 prev.count += 1;
                 prev.xml = column_xml(style.as_deref(), hidden, prev.count);
@@ -2004,7 +2081,7 @@ fn table_xml(
             .chain(drawn.cells.keys().filter(|k| k.0 == r).map(|k| k.1))
             .max();
         let row_cols: &[u32] = used.get(&r).map(|v| v.as_slice()).unwrap_or(&[]);
-        let last = row_cols.iter().rev().copied().find(|&c| arrays.contains_key(&(r, c)) || c < max_c && (!s.raw(r, c).is_empty() || !s.fmt_of(r, c).is_plain())).max(merged_end);
+        let last = row_cols.iter().rev().copied().find(|&c| arrays.contains_key(&(r, c)) || c < max_c && (!s.raw(r, c).is_empty() || !s.fmt_of(r, c).is_plain() || s.bands.covers(r, c))).max(merged_end);
         let level = s.row_outline.get(&r).copied().unwrap_or(0);
         let manual_hidden = s.hidden_rows.contains(&r);
         // Visibility: collapse for a manually hidden row, filter for one the filter hides.
@@ -2047,7 +2124,7 @@ fn table_xml(
             let anchor = s.merges.iter().find(|m| (m[0], m[1]) == (r, c));
             let hidden = covered(r, c);
             let val = val_at(r, c);
-            if s.raw(r, c).is_empty() && !arrays.contains_key(&(r, c)) && s.fmt_of(r, c).is_plain() && anchor.is_none() && !hidden && val.is_none() && !s.comments.contains_key(&(r, c)) && !drawn.cells.contains_key(&(r, c)) {
+            if s.raw(r, c).is_empty() && !arrays.contains_key(&(r, c)) && s.fmt_of(r, c).is_plain() && !s.bands.covers(r, c) && anchor.is_none() && !hidden && val.is_none() && !s.comments.contains_key(&(r, c)) && !drawn.cells.contains_key(&(r, c)) {
                 continue;
             }
             row += &repeated("table-cell", c - next);
@@ -2161,6 +2238,12 @@ pub(crate) fn odf_sheet_name(name: &str) -> String {
     }
 }
 
+/// A chart that the app made, for a save.
+pub(crate) fn new_chart(name: &str, ch: &ChartSpec) -> crate::ods_objects::NewChart {
+    let sn = odf_sheet_name(name);
+    crate::ods_objects::NewChart { place: ch.place, ranges: format!("{sn}.{}:{sn}.{}", ref_name(ch.r1, ch.c1), ref_name(ch.r2, ch.c2)), document: chart_object(name, ch) }
+}
+
 /// The chart sub-document of a [ChartSpec] on sheet [name]: ranges only (the office suite reads the numbers from the sheet).
 fn chart_object(name: &str, ch: &ChartSpec) -> String {
     let sn = odf_sheet_name(name);
@@ -2199,13 +2282,11 @@ fn sum(n: u32, f: impl Fn(u32) -> i64) -> i64 {
 }
 
 /// The frames of a sheet's charts (objects [first] onwards), side by side to the right of the data, as table:shapes.
-fn chart_frames(sheet: &Sheet, charts: &[ChartSpec], first: usize, data_cols: u32) -> String {
-    let name = &sheet.name;
+fn chart_frames(sheet: &Sheet, charts: &[crate::ods_objects::NewChart], first: usize, data_cols: u32) -> String {
     let x0 = (data_cols as f32 + 1.0) * 2.258;
     let mut s = String::new();
     for (k, ch) in charts.iter().enumerate() {
-        let sn = odf_sheet_name(name);
-        let ranges = format!("{sn}.{}:{sn}.{}", ref_name(ch.r1, ch.c1), ref_name(ch.r2, ch.c2));
+        let ranges = &ch.ranges;
         let cm = |emu: i64| emu as f32 / 360_000.0;
         let (x, y, w, h) = ch.place.map_or((x0, 0.5 + k as f32 * 8.0, 13.0, 7.5), |p| {
             (cm(sum(p.col, |c| crate::xlsx::col_emu(sheet, c)) + p.dx), cm(sum(p.row, |r| crate::xlsx::row_emu(sheet, r)) + p.dy), cm(p.cx), cm(p.cy))
@@ -2300,6 +2381,12 @@ fn write_fitted(wb: &Workbook) -> Result<Vec<u8>, String> {
             let custom = if f.num == 16 { s.num_text(r, c).cloned() } else { None };
             if !fmts.contains(&(f, custom.clone())) {
                 fmts.push((f, custom));
+            }
+        }
+        for (_, _, f, t) in s.bands.list(false) {
+            let key = (f, t.cloned().filter(|_| f.num == 16));
+            if !fmts.contains(&key) {
+                fmts.push(key);
             }
         }
     }
@@ -2417,7 +2504,7 @@ fn write_fitted(wb: &Workbook) -> Result<Vec<u8>, String> {
         cond_base += s.cond.iter().filter(|c| cond_styled(c)).count();
         val_base += s.validations.len();
         for ch in &drawn.charts {
-            objects.push(chart_object(&s.name, ch));
+            objects.push(ch.document.clone());
         }
     }
     let linked = wb.sheets.first().map(|s| s.linked.odf()).unwrap_or_default();

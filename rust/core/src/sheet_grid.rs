@@ -127,6 +127,10 @@ pub struct Grid {
     pub rows: Axis,
 }
 
+/// The least height of a row of LibreOffice (256 twips), and the room over and under its letters, in pixels.
+const LIBRE_ROW: f64 = 12.8 * 4.0 / 3.0;
+const LIBRE_ROOM: f64 = 0.35 * 4.0 / 3.0;
+
 impl Grid {
     /// The grid without the growth of rows that wrap their text: enough to know what is hidden and what comes next.
     pub fn plain(s: &Sheet) -> Grid {
@@ -139,25 +143,45 @@ impl Grid {
         let mut cw: HashMap<u32, f64> = s.col_width_entries().into_iter().map(|(c, w)| (c, f64::from(w.clamp(0.0, 255.0)) * digit)).collect();
         s.hidden_cols.iter().for_each(|c| _ = cw.insert(*c, 0.0));
         let cols = Axis::new(f64::from(s.usual_col.unwrap_or(USUAL_COL)) * digit, COLS, cw);
-        let row_h = s.usual_row.map_or(ROW_H, |h| f64::from(h) * 4.0 / 3.0);
+        let mut row_h = s.usual_row.map_or(ROW_H, |h| f64::from(h) * 4.0 / 3.0);
+        // The height of a line in each look of the letters, for rows that LibreOffice fits.
+        let mut tall: HashMap<(u32, u16, bool, bool, u32), f64> = HashMap::new();
+        // `t`: the text; the fonts of its letters can be taller.
+        let mut line = |f: &CellFmt, t: &str, measure: &mut dyn FnMut(&str, &CellFmt, Option<f64>) -> (f64, f64)| {
+            let far = t.chars().find(|c| *c as u32 >= 0x590 && c.is_alphanumeric());
+            *tall.entry((f.look, f.size, f.bold, f.italic, far.map_or(0, |c| c as u32 >> 8))).or_insert_with(|| {
+                let sample: String = "Xg".chars().chain(far).collect();
+                measure(&sample, f, None).1 + LIBRE_ROOM
+            })
+        };
+        if s.libre {
+            row_h = line(&s.drawn(CellFmt::default()), "", measure).max(LIBRE_ROW);
+        }
         let mut rh: HashMap<u32, f64> = s.row_heights.iter().map(|(r, h)| (*r, f64::from(*h) * 4.0 / 3.0)).collect();
         // Rows without a height of their own grow with their text, as in Excel.
         let mut need: HashMap<u32, f64> = HashMap::new();
         for (r, c, f) in s.fmt_entries() {
-            if rh.contains_key(&r) || (!f.wrap && f.size <= usual.max(22) + 2) || need.len() > 5000 {
+            if rh.contains_key(&r) || (!f.wrap && !s.libre && f.size <= usual.max(22) + 2) || need.len() > if s.libre { 100_000 } else { 5000 } {
                 continue;
             }
             let f = s.drawn(f);
-            let mut h = font_px(&f) * 1.36;
+            let mut h = if s.libre { line(&f, &s.raw(r, c), measure) } else { font_px(&f) * 1.36 };
             // Excel leaves merged cells out when it fits a row.
             if f.wrap && !s.merges.iter().any(|m| (m[0]..=m[2]).contains(&r) && (m[1]..=m[3]).contains(&c)) {
                 let t = s.raw(r, c);
                 if t.len() > 3 && t.len() < 20_000 && !t.starts_with('=') {
-                    h = h.max(measure(&t, &f, Some((cols.size(c) - 8.0).max(8.0))).1 + 4.0);
+                    h = h.max(measure(&t, &f, Some((cols.size(c) - 8.0).max(8.0))).1 + if s.libre { LIBRE_ROOM } else { 4.0 });
                 }
             }
             let e = need.entry(r).or_insert(0.0);
             *e = e.max(h);
+        }
+        if s.libre {
+            for ((r, c), t) in s.filled().filter(|(k, t)| !t.is_ascii() && !rh.contains_key(&k.0)) {
+                let h = line(&s.drawn(s.fmt_of(r, c)), t, measure);
+                let e = need.entry(r).or_insert(0.0);
+                *e = e.max(h);
+            }
         }
         rh.extend(need.into_iter().filter(|(_, h)| *h > row_h).map(|(r, h)| (r, h.min(546.0))));
         s.hidden_rows.iter().for_each(|r| _ = rh.insert(*r, 0.0));
@@ -316,7 +340,11 @@ impl CondLooks {
     /// The format of a cell with its conditional formats applied. The first rule that gives a part of the look wins.
     pub fn look(&mut self, book: &Book, i: usize, r: u32, c: u32, v: &Value, shown: &str) -> CellLook {
         let Some(s) = book.sheets.get(i) else { return CellLook { fmt: CellFmt::default(), fill: 0, bar: None, icon: None, alone: false, strike: false } };
-        let fmt = s.fmt_of(r, c);
+        let mut fmt = s.fmt_of(r, c);
+        // LibreOffice gives the look of a link itself, whatever the cell says.
+        if s.libre && s.extras.get(&(r, c)).is_some_and(|e| e.link.is_some()) {
+            (fmt.color, fmt.underline) = (0xFF00_0080, true);
+        }
         let mut out = CellLook { fill: fmt.fill, fmt, bar: None, icon: None, alone: false, strike: fmt.look != 0 && crate::cell_look::look(fmt.look).is_some_and(|l| l.strike()) };
         let num = if let Value::Number(n) = v { Some(*n).filter(|n| n.is_finite()) } else { None };
         let all = &book.sheets;

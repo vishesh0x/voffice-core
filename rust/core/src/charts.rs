@@ -380,6 +380,20 @@ pub(crate) fn read(bytes: &[u8], doc: &Node, sheet: &str, theme: &[u32], place: 
     }
 }
 
+/// A chart of another kind of file, by its look and its cells. It gets a chart part, for a save as .xlsx.
+pub(crate) fn of_plot(plot: Plot, sheet: &str, place: Place) -> Option<Result<ChartSpec, KeptChart>> {
+    let xml = crate::plot_xml::write(&plot)?;
+    let doc = xml::parse(xml.as_bytes()).ok()?;
+    let plot = Some(Arc::new(plot));
+    Some(match read(xml.as_bytes(), &doc, sheet, &[], place, &|_| None)? {
+        Ok(mut s) => {
+            s.part = s.part.map(|p| Arc::new(ChartPart { plot, ..(*p).clone() }));
+            Ok(s)
+        }
+        Err(k) => Err(KeptChart { plot, ..k }),
+    })
+}
+
 impl Sheet {
     /// How many charts float over the sheet: first those of `charts`, then those of `kept_charts`.
     pub fn chart_count(&self) -> usize {
@@ -411,6 +425,11 @@ impl ChartSpec {
     /// The part of the file, when the chart is still the one of the part.
     pub(crate) fn own_part(&self) -> Option<&ChartPart> {
         self.part.as_deref().filter(|p| p.key == self.key())
+    }
+
+    /// The look that the file gave, while the chart is still the one of the file.
+    pub(crate) fn own_plot(&self) -> Option<&Plot> {
+        self.own_part()?.plot.as_deref()
     }
 
     /// Another title. The part of the file keeps the rest of the chart.

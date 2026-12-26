@@ -284,6 +284,9 @@ pub struct Sheet {
     /// The width (characters) and the height (points) of columns and rows without a size of their own, when the file gives them.
     pub usual_col: Option<f32>,
     pub usual_row: Option<f32>,
+    /// The rules of LibreOffice hold: a row without a height is as high as its letters need, and a page that has only colours
+    /// does not print.
+    pub libre: bool,
     /// How the sheet is printed, as the file says it.
     pub print: PrintSetup,
     /// Excel Tables, pivot tables and comment threads of the file.

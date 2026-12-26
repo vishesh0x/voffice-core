@@ -403,3 +403,23 @@ fn huge_digit_counts_are_capped() {
 fn bare(l: &[documents_core::ChartSpec]) -> Vec<documents_core::ChartSpec> {
     l.iter().map(|c| documents_core::ChartSpec { place: None, colors: Vec::new(), part: None, ..c.clone() }).collect()
 }
+
+#[test]
+fn conditions_in_the_styles_of_cells_give_colours() {
+    let content = format!(r##"{OPEN}<office:automatic-styles><style:style style:name="hot" style:family="table-cell"><style:table-cell-properties fo:background-color="#ff0000"/></style:style><style:style style:name="cold" style:family="table-cell"><style:text-properties fo:color="#0000ff"/></style:style>
+<style:style style:name="c1" style:family="table-cell"><style:map style:condition="cell-content-is-between(3,7)" style:apply-style-name="hot"/><style:map style:condition="of:is-true-formula([.B1]&gt;10)" style:apply-style-name="cold" style:base-cell-address="S.A1"/></style:style></office:automatic-styles><office:body><office:spreadsheet><table:table table:name="S">
+<table:table-row><table:table-cell table:style-name="c1" office:value-type="float" office:value="5"/></table:table-row><table:table-row><table:table-cell table:style-name="c1" office:value-type="float" office:value="9"/><table:table-cell/><table:table-cell table:style-name="c1"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"##);
+    let wb = ods::read(&build_content(&content)).unwrap();
+    let check = |wb: &Workbook| {
+        let l = &wb.sheets[0].cond;
+        let of = |r: u32, c: u32| l.iter().filter(|x| (x.r1..=x.r2).contains(&r) && (x.c1..=x.c2).contains(&c)).collect::<Vec<_>>();
+        let (a, b) = (of(0, 0), of(1, 2));
+        assert_eq!((a.len(), of(1, 0).len(), b.len(), of(1, 1).len()), (2, 2, 2, 0));
+        assert_eq!((a[0].op, a[0].v1.as_str(), a[0].v2.as_str(), a[0].fill), (6, "3", "7", 0xFFFF_0000));
+        assert_eq!((a[1].kind, a[1].v1.as_str(), a[1].color), (5, "=B1>10", 0xFF00_00FF));
+        // The formula is the one of the first cell, moved to this one.
+        assert_eq!(b[1].v1, "=D2>10");
+    };
+    check(&wb);
+    check(&ods::read(&ods::write(&wb).unwrap()).unwrap());
+}

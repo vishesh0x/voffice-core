@@ -1,6 +1,7 @@
 //! What lies over the cells of an .ods sheet stays at a save.
 
-use documents_core::{ods, SheetPic};
+use documents_core::plot::{Ink, Kind};
+use documents_core::{ods, xlsx, SheetPic};
 use std::io::{Cursor, Read, Write};
 
 const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:form=\"urn:oasis:names:tc:opendocument:xmlns:form:1.0\" xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\"";
@@ -8,6 +9,10 @@ const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0];
 
 fn book() -> Vec<u8> {
+    book_with("<chart:chart chart:class=\"chart:bar\" chart:style-name=\"own-look\"><chart:plot-area><chart:series chart:values-cell-range-address=\"Data.A1:Data.A1\"/></chart:plot-area></chart:chart>")
+}
+
+fn book_with(chart: &str) -> Vec<u8> {
     let content = format!("<office:document-content {NS}><office:automatic-styles>\
 <style:style style:name=\"gr1\" style:family=\"graphic\"><style:graphic-properties draw:fill=\"gradient\" draw:fill-gradient-name=\"Sun\"/></style:style>\
 <style:style style:name=\"unused\" style:family=\"graphic\"/></office:automatic-styles><office:body><office:spreadsheet>\
@@ -19,7 +24,7 @@ fn book() -> Vec<u8> {
 <table:table-row><table:table-cell><draw:frame svg:x=\"1cm\" svg:y=\"1cm\" svg:width=\"8cm\" svg:height=\"5cm\"><draw:object xlink:href=\"./Object 1\"/></draw:frame></table:table-cell></table:table-row>\
 </table:table></office:spreadsheet></office:body></office:document-content>");
     let styles = format!("<office:document-styles {NS}><office:styles><draw:gradient draw:name=\"Sun\" draw:style=\"radial\" draw:start-color=\"#ff0000\" draw:end-color=\"#ffff00\"/></office:styles></office:document-styles>");
-    let chart = format!("<office:document-content {NS}><office:body><office:chart><chart:chart chart:class=\"chart:bar\" chart:style-name=\"own-look\"><chart:plot-area><chart:series chart:values-cell-range-address=\"Data.A1:Data.A1\"/></chart:plot-area></chart:chart></office:chart></office:body></office:document-content>");
+    let chart = format!("<office:document-content {NS}><office:automatic-styles><style:style style:name=\"s1\" style:family=\"chart\"><style:graphic-properties svg:stroke-color=\"#ff0000\" svg:stroke-width=\"2pt\"/></style:style></office:automatic-styles><office:body><office:chart>{chart}</office:chart></office:body></office:document-content>");
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default();
     for (n, b) in [("mimetype", b"application/vnd.oasis.opendocument.spreadsheet".as_slice()), ("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("Object 1/content.xml", chart.as_bytes()), ("Object 1/Pictures/a.png", PNG), ("Pictures/logo.png", PNG)] {
@@ -78,4 +83,31 @@ fn a_new_picture_and_a_changed_chart_are_written() {
     let p = &again.sheets[0].pictures[1];
     assert_eq!((p.row, p.col, p.cx, p.cy), (4, 2, 914_400, 457_200));
     assert_eq!(again.sheets[0].charts[0].kind, 1);
+}
+
+#[test]
+fn charts_of_all_kinds_show_the_cells_and_stay() {
+    // Its cells are on this sheet, but its kind has no ChartSpec.
+    let chart = "<chart:chart svg:width=\"8cm\" svg:height=\"5cm\" chart:class=\"chart:scatter\"><chart:plot-area><chart:axis chart:dimension=\"x\" chart:name=\"primary-x\"/><chart:axis chart:dimension=\"y\" chart:name=\"primary-y\"/><chart:series chart:style-name=\"s1\" chart:values-cell-range-address=\"Data.A1:Data.A1\"><chart:domain table:cell-range-address=\"Data.A1:Data.A1\"/></chart:series></chart:plot-area></chart:chart>";
+    let mut wb = ods::read(&book_with(chart)).unwrap();
+    let check = |wb: &xlsx::Workbook, row: u32| {
+        let s = &wb.sheets[0];
+        assert_eq!((s.charts.len(), s.kept_charts.len()), (0, 1));
+        assert_eq!(s.kept_charts[0].place.row, row);
+        let p = s.kept_charts[0].plot(&wb.sheets, 0).unwrap();
+        let x = &p.groups[0].series[0];
+        assert_eq!((p.groups[0].kind, x.vals.numbers(), x.xs.numbers()), (Kind::Scatter, vec![1.0], vec![1.0]));
+        assert!(matches!(&x.line, Ink::Own(l) if l.color == 0xFFFF_0000 && l.width == 2.0));
+    };
+    let row = wb.sheets[0].kept_charts[0].place.row;
+    check(&wb, row);
+    let same = ods::write(&wb).unwrap();
+    assert!(part(&same, "Object k1/content.xml").contains("svg:width=\"8cm\""));
+    check(&ods::read(&same).unwrap(), row);
+    check(&xlsx::read(&xlsx::write(&wb).unwrap()).unwrap(), row);
+    // The cells move: the document of the file is out of date.
+    wb.sheets[0].insert_row(0);
+    let moved = ods::write(&wb).unwrap();
+    assert!(part(&moved, "Object 1/content.xml").contains("Data.A2"));
+    check(&ods::read(&moved).unwrap(), row + 1);
 }

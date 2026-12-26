@@ -15,6 +15,8 @@ struct Book<'a> {
     styles: HashMap<&'a str, &'a Node>,
     formats: HashMap<String, &'a Node>,
     rows: Vec<Vec<(String, Option<String>)>>,
+    /// The first cell in `rows` for the cells of a sheet.
+    from: HashMap<String, (usize, usize)>,
 }
 
 fn words(n: &Node) -> String {
@@ -43,8 +45,39 @@ fn cell(t: &str) -> Option<(usize, usize)> {
     (col > 0 && row > 0 && col < 20_000).then(|| (row - 1, col - 1))
 }
 
+/// The ranges of a list, which has spaces between them; the name of a sheet can have spaces in its quotes.
+fn ranges(t: &str) -> Vec<&str> {
+    let mut quoted = false;
+    t.split(|c: char| {
+        quoted ^= c == '\'';
+        c == ' ' && !quoted
+    })
+    .filter(|p| !p.is_empty())
+    .collect()
+}
+
+/// The text or the number of a cell.
+fn value(t: &str, v: &Option<String>, number: bool) -> Option<String> {
+    let v = if number { v.clone().or_else(|| t.trim().parse::<f64>().ok().map(|_| t.trim().to_string())) } else { Some(t.to_string()) };
+    v.filter(|v| v != "NaN")
+}
+
 /// "Sheet1.$B$2:.$B$5" as "Sheet1!$B$2:$B$5".
 fn reference(t: &str) -> Option<String> {
+    let parts = ranges(t);
+    if parts.len() > 1 {
+        // Ranges that follow each other in one row or column are one range; there is no reference to other lists.
+        let ends = |p: &str| p.split_once(':').map_or_else(|| Some((cell(p)?, cell(p)?)), |(a, b)| Some((cell(a)?, cell(b)?)));
+        for w in parts.windows(2) {
+            let (a, b) = (ends(w[0])?.1, ends(w[1])?.0);
+            if (b.0, b.1) != (a.0 + 1, a.1) && (b.0, b.1) != (a.0, a.1 + 1) {
+                return None;
+            }
+        }
+        let (first, last) = (parts[0], parts[parts.len() - 1]);
+        return reference(&format!("{}:{}", first.split_once(':').map_or(first, |f| f.0), last.split_once(':').map_or(last, |l| l.1)));
+    }
+    let t = parts.first()?.trim_start_matches('$');
     // The dot after the name of the sheet; the name can stand in quotes.
     let cut = if t.starts_with('\'') { t[1..].find("'.").map(|i| i + 2) } else { t.find('.') }?;
     let (name, rest) = (t[..cut].trim_start_matches('$'), &t[cut + 1..]);
@@ -105,7 +138,7 @@ impl<'a> Book<'a> {
             italic: matches!(t("fo:font-style"), Some("italic" | "oblique")),
             color: hex(t("fo:color")),
             font: t("fo:font-family").or_else(|| t("style:font-name")).map(|f| f.split(',').next().unwrap_or(f).trim().trim_matches(|c| c == '\'' || c == '"').to_string()).filter(|f| !f.is_empty()),
-            turn: num(self.chart(n, "style:rotation-angle")).filter(|v| *v != 0.0).map(|v| -v as f32),
+            turn: num(self.chart(n, "style:rotation-angle")).filter(|v| *v != 0.0).map(|v| if v > 180.0 { 360.0 - v } else { -v } as f32),
         }
     }
 
@@ -122,16 +155,26 @@ impl<'a> Book<'a> {
         let Some(address) = address.filter(|a| !a.trim().is_empty()) else { return Cells::default() };
         let local = address.contains("local-table");
         let mut values = Vec::new();
-        for part in address.split(' ').filter(|p| !p.is_empty()) {
+        // The table of the chart says for its cells which ones of the sheet they come from.
+        if let Some(&(row, col)) = self.from.get(address.trim()).filter(|_| !local) {
+            let count: usize = ranges(address).iter().filter_map(|p| {
+                let (a, b) = p.split_once(':').unwrap_or((p, p));
+                let (a, b) = (cell(a)?, cell(b)?);
+                Some((a.0.abs_diff(b.0) + 1).saturating_mul(a.1.abs_diff(b.1) + 1))
+            }).sum();
+            let across = row + count > self.rows.len();
+            values.extend((0..count.min(MAX_CELLS)).map_while(|k| self.rows.get(if across { row } else { row + k })?.get(if across { col + k } else { col })).map(|(t, v)| value(t, v, number)));
+        }
+        for part in ranges(address).into_iter().filter(|_| local) {
             let (a, b) = part.split_once(':').unwrap_or((part, part));
             let (Some(a), Some(b)) = (cell(a), cell(b)) else { continue };
             for r in a.0.min(b.0)..=a.0.max(b.0) {
                 for c in a.1.min(b.1)..=a.1.max(b.1) {
-                    if values.len() >= MAX_CELLS || (r >= self.rows.len() && local) {
+                    if values.len() >= MAX_CELLS || r >= self.rows.len() {
                         break;
                     }
-                    let v = self.rows.get(r).filter(|_| local).and_then(|r| r.get(c));
-                    values.push(v.and_then(|(t, v)| if number { v.clone().or_else(|| t.trim().parse::<f64>().ok().map(|_| t.trim().to_string())) } else { Some(t.clone()) }).filter(|v| v != "NaN"));
+                    let v = self.rows.get(r).and_then(|r| r.get(c));
+                    values.push(v.and_then(|(t, v)| value(t, v, number)));
                 }
             }
         }
@@ -239,11 +282,15 @@ pub(crate) fn read(root: &Node) -> Option<Plot> {
             .filter_map(|s| Some((s.attr("style:name")?.to_string(), s)))
             .collect(),
         rows: Vec::new(),
+        from: HashMap::new(),
     };
     for r in chart.children.iter().filter(|c| c.name == "table:table").flat_map(|t| t.all("table:table-row")).take(MAX_CELLS) {
         let mut row = Vec::new();
         for c in r.children.iter().filter(|c| c.name == "table:table-cell" || c.name == "table:covered-table-cell") {
             let n = c.attr("table:number-columns-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+            if let Some(d) = c.child("draw:g").and_then(|g| g.child("svg:desc")).map(|d| d.text.trim()).filter(|d| !d.is_empty()) {
+                book.from.entry(d.to_string()).or_insert((book.rows.len(), row.len()));
+            }
             for _ in 0..n {
                 row.push((words(c), c.attr("office:value").map(str::to_string)));
             }
@@ -274,7 +321,7 @@ pub(crate) fn read(root: &Node) -> Option<Plot> {
         back: book.fill(chart),
         frame: book.stroke(chart),
         area_back: area.child("chart:wall").map_or(Ink::Usual, |w| book.fill(w)),
-        letters: Letters { size: 10.0, ..book.letters(chart) },
+        letters: Some(book.letters(chart)).map(|l| Letters { size: if l.size > 0.0 { l.size } else { 10.0 }, ..l }).unwrap_or_default(),
         accents: COLORS.to_vec(),
         place,
         ..Plot::default()
@@ -333,7 +380,10 @@ pub(crate) fn read(root: &Node) -> Option<Plot> {
             _ => None,
         };
         let series = Series {
-            name: book.cells(s.attr("chart:label-cell-address"), false),
+            name: match s.attr("loext:label-string") {
+                Some(t) if s.attr("chart:label-cell-address").is_none() => Cells { values: vec![Some(t.to_string())], ..Cells::default() },
+                _ => book.cells(s.attr("chart:label-cell-address"), false),
+            },
             cats: cats.clone(),
             vals: ys,
             xs,

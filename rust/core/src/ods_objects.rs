@@ -2,6 +2,7 @@
 //! charts. The apps show it. A save puts each one back as it was in the file, at the place that it has now, with the styles,
 //! pictures and documents that it needs.
 
+use crate::charts::KeptChart;
 use crate::sheet::{ChartSpec, Place, Sheet, SheetPic};
 use crate::sheet_objects::{end, SheetObject};
 use crate::slides::model::Entries;
@@ -51,6 +52,8 @@ pub(crate) struct Raw {
 pub struct Kept {
     /// The charts of the file, and how each one was read.
     charts: Vec<(ChartSpec, Raw)>,
+    /// The charts that the sheet only keeps, in the same way.
+    others: Vec<(KeptChart, Raw)>,
     forms: Option<Raw>,
 }
 
@@ -108,7 +111,7 @@ fn turned(n: &Node) -> bool {
 }
 
 fn bounds(n: &Node, depth: usize) -> Option<Bounds> {
-    if n.name == "draw:g" {
+    if n.name == "draw:g" || n.name == "draw:a" {
         return n.children.iter().filter(|_| depth < 40).fold(None, |b, c| Bounds::join(b, bounds(c, depth + 1)));
     }
     let of = |k: &str| emu(n.attr(k));
@@ -138,6 +141,12 @@ fn bounds(n: &Node, depth: usize) -> Option<Bounds> {
     let least = |f: fn(&(f64, f64)) -> f64| p.iter().map(f).fold(f64::MAX, f64::min) as i64;
     let most = |f: fn(&(f64, f64)) -> f64| p.iter().map(f).fold(f64::MIN, f64::max) as i64;
     Some(Bounds(least(|p| p.0), least(|p| p.1), most(|p| p.0), most(|p| p.1)))
+}
+
+/// The box of a shape or a group in points: left, top, width, height.
+pub(crate) fn box_of(n: &Node) -> Option<[f32; 4]> {
+    let b = bounds(n, 0)?;
+    Some([b.0, b.1, b.2 - b.0, b.3 - b.1].map(|v| (v as f64 / EMU_PT) as f32))
 }
 
 fn is_object(n: &Node) -> bool {
@@ -278,6 +287,7 @@ struct Found {
 
 enum Kind {
     Chart(Box<ChartSpec>),
+    Kept(Box<KeptChart>),
     Picture(Vec<u8>, String),
     Other(String, Vec<crate::slides::model::SShape>, (usize, usize)),
     Forms,
@@ -332,7 +342,7 @@ fn picture_of(n: &Node, m: &Maker) -> Option<(Vec<u8>, String)> {
 }
 
 /// Reads the objects of the sheets. `chart`: gives the chart that a document in the package holds.
-pub(crate) fn read(bytes: &[u8], content: &Node, styles: Option<&Node>, tables: &[&Node], sheets: &mut [Sheet], chart: &mut dyn FnMut(&str) -> Option<ChartSpec>) {
+pub(crate) fn read(bytes: &[u8], content: &Node, styles: Option<&Node>, tables: &[&Node], sheets: &mut [Sheet], chart: &mut dyn FnMut(&str, &str, Place) -> Option<Result<ChartSpec, KeptChart>>) {
     let held: Vec<_> = tables.iter().map(|t| holders(t)).collect();
     if held.iter().all(|h| h.is_empty()) && tables.iter().all(|t| t.child("office:forms").is_none_or(|f| f.children.is_empty())) {
         return;
@@ -350,16 +360,24 @@ pub(crate) fn read(bytes: &[u8], content: &Node, styles: Option<&Node>, tables: 
             let at = cell.map_or((0, 0), |c| corner(sh, c));
             let (col, dx, row, dy) = crate::xlsx::walk_to(sh, (at.0 + b.0).max(0), (at.1 + b.1).max(0));
             let place = Place { row, col, dx, dy, cx: b.2 - b.0, cy: b.3 - b.1 };
-            let kind = if let Some(mut c) = n.child("draw:object").filter(|_| !turned(n)).and_then(|o| o.attr("xlink:href")).and_then(|h| chart(h.trim_start_matches("./").trim_end_matches('/'))) {
-                c.place = (place.cx > 0 && place.cy > 0).then_some(place);
-                over.1 += 1;
-                Kind::Chart(Box::new(c))
+            let shows = n.attr_local("display") != Some("none") && !turned(n);
+            let kind = if let Some(c) = n.child("draw:object").filter(|_| shows).and_then(|o| o.attr("xlink:href")).and_then(|h| chart(h.trim_start_matches("./").trim_end_matches('/'), &sh.name, place)) {
+                match c {
+                    Ok(mut c) => {
+                        c.place = (place.cx > 0 && place.cy > 0).then_some(place);
+                        over.1 += 1;
+                        Kind::Chart(Box::new(c))
+                    }
+                    Err(k) => Kind::Kept(Box::new(k)),
+                }
             } else if let Some((data, ext)) = picture_of(n, &m) {
                 over.0 += 1;
                 Kind::Picture(data, ext)
             } else {
                 let words = |k: &str| n.child(k).map(|t| t.text.trim().to_string()).filter(|t| !t.is_empty());
                 let name = words("svg:desc").or(words("svg:title")).or(n.attr("draw:name").map(str::to_string)).unwrap_or_default();
+                // An object that is hidden keeps its place in the file and does not show.
+                let name = if n.attr_local("display") == Some("none") { String::new() } else { name };
                 Kind::Other(name, Vec::new(), over)
             };
             found.push(Found { sheet, xml: m.element(n), cell, from: (b.0, b.1), place, kind });
@@ -396,6 +414,10 @@ pub(crate) fn read(bytes: &[u8], content: &Node, styles: Option<&Node>, tables: 
             Kind::Chart(c) => {
                 kept[f.sheet].charts.push((ChartSpec { place: None, ..(*c).clone() }, raw));
                 sh.charts.push(*c);
+            }
+            Kind::Kept(c) => {
+                kept[f.sheet].others.push(((*c).clone(), raw));
+                sh.kept_charts.push(*c);
             }
             Kind::Picture(data, ext) => {
                 let file = Some(Arc::new(crate::sheet_objects::PictureFile::of_odf(raw)));
@@ -597,7 +619,23 @@ pub(crate) struct Drawn {
     pub shapes: String,
     pub cells: HashMap<(u32, u32), String>,
     /// The charts that need a new document.
-    pub charts: Vec<ChartSpec>,
+    pub charts: Vec<NewChart>,
+}
+
+/// A chart that has no document in the file, or one that is out of date.
+pub(crate) struct NewChart {
+    pub place: Option<Place>,
+    /// The cells that it uses, as the attribute of its frame has them.
+    pub ranges: String,
+    pub document: String,
+}
+
+impl NewChart {
+    fn of(plot: &crate::plot::Plot, place: Option<Place>) -> Option<NewChart> {
+        let size = place.filter(|p| p.cx > 0 && p.cy > 0).map_or((368.5, 212.6), |p| ((p.cx as f64 / EMU_PT) as f32, (p.cy as f64 / EMU_PT) as f32));
+        let (document, ranges) = crate::odf_plot_xml::write(plot, size)?;
+        Some(NewChart { place, ranges, document })
+    }
 }
 
 pub(crate) fn write(s: &Sheet, out: &mut Out) -> Drawn {
@@ -648,7 +686,7 @@ pub(crate) fn write(s: &Sheet, out: &mut Out) -> Drawn {
                 let e = out.place(s, &s.odf.charts[k].1, &p);
                 put(d, e);
             }
-            _ => d.charts.push(c.clone()),
+            _ => d.charts.push(c.own_plot().and_then(|p| NewChart::of(p, c.place)).unwrap_or_else(|| crate::ods::new_chart(&s.name, c))),
         }
     };
     // The order of the file is the order in which they cover each other.
@@ -668,5 +706,23 @@ pub(crate) fn write(s: &Sheet, out: &mut Out) -> Drawn {
     }
     pictures.for_each(|p| picture(&mut d, out, p));
     charts.for_each(|c| chart(&mut d, out, c));
+    for k in &s.kept_charts {
+        let own = |same: &dyn Fn(&KeptChart) -> bool| s.odf.others.iter().find(|(was, raw)| raw.sheet == s.name && same(was));
+        // A chart whose cells moved gets a new document, and else the one of the file.
+        let raw = match own(&|was| KeptChart { place: k.place, ..was.clone() } == *k) {
+            Some(r) => Some(r),
+            None => match k.plot.as_deref().and_then(|p| NewChart::of(p, Some(k.place))) {
+                Some(c) => {
+                    d.charts.push(c);
+                    None
+                }
+                None => own(&|was| Arc::ptr_eq(&was.links, &k.links)),
+            },
+        };
+        if let Some((_, raw)) = raw {
+            let e = out.place(s, raw, &k.place);
+            put(&mut d, e);
+        }
+    }
     d
 }

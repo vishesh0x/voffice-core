@@ -262,7 +262,7 @@ impl Reader<'_> {
     fn one(&self, c: &Node) -> Option<u32> {
         let v = (self.color)(c)? & 0x00FF_FFFF;
         let alpha = num(c, "alpha").map_or(255.0, |a| a / 100_000.0 * 255.0);
-        Some((alpha.clamp(0.0, 255.0) as u32) << 24 | v)
+        Some((alpha.clamp(0.0, 255.0).round() as u32) << 24 | v)
     }
 
     fn fill(&self, n: Option<&Node>) -> Ink<u32> {
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(p.groups.iter().map(|g| (g.kind, g.second, g.stack)).collect::<Vec<_>>(), [(Kind::Column, false, 1), (Kind::Line, true, 0)]);
         assert_eq!((p.val.max, p.legend.as_ref().unwrap().side.as_str()), (Some(1.0), "t"));
         let s = &p.groups[0].series[0];
-        assert_eq!((s.name.texts(), s.cats.texts(), s.fill.clone()), (vec!["Sales".to_string()], vec!["a".into(), "b".into()], Ink::Own(0x7FFF_0000)));
+        assert_eq!((s.name.texts(), s.cats.texts(), s.fill.clone()), (vec!["Sales".to_string()], vec!["a".into(), "b".into()], Ink::Own(0x80FF_0000)));
         assert!(s.vals.numbers()[0].is_nan() && s.vals.numbers()[1] == 0.5);
         assert_eq!(s.vals.texts()[1], "50%");
     }
