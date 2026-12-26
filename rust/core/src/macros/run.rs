@@ -20,6 +20,8 @@ pub(super) enum Obj {
     Map(Rc<RefCell<Dictionary>>),
     Err,
     Debug,
+    /// A module, which LibreOffice also takes as an object.
+    Unit(u32),
     /// An object of the document.
     Thing(Rc<dyn Thing>),
 }
@@ -56,6 +58,7 @@ impl Obj {
             Obj::Map(_) => "Dictionary".into(),
             Obj::Err => "ErrObject".into(),
             Obj::Debug => "Debug".into(),
+            Obj::Unit(_) => "Object".into(),
             Obj::Thing(t) => t.type_name(),
         }
     }
@@ -66,6 +69,7 @@ impl Obj {
             (Obj::List(a), Obj::List(b)) => Rc::ptr_eq(a, b),
             (Obj::Map(a), Obj::Map(b)) => Rc::ptr_eq(a, b),
             (Obj::Err, Obj::Err) | (Obj::Debug, Obj::Debug) => true,
+            (Obj::Unit(a), Obj::Unit(b)) => a == b,
             (Obj::Thing(a), Obj::Thing(b)) => a.identity() == b.identity(),
             _ => false,
         }
@@ -181,6 +185,8 @@ pub(super) struct Machine {
     maps: Vec<Weak<RefCell<Dictionary>>>,
     /// Texts compare without their letter case.
     pub text_compare: bool,
+    /// The first index of the lists that Array makes.
+    pub array_base: i32,
 }
 
 #[inline(never)]
@@ -216,6 +222,7 @@ impl Machine {
             lists: Vec::new(),
             maps: Vec::new(),
             text_compare: false,
+            array_base: 0,
         }
     }
 
@@ -272,8 +279,6 @@ impl Machine {
             kind: ProcKind::Sub,
             public: false,
             params: Vec::new(),
-            returns: Type::Variant,
-            returns_array: false,
             steps: Vec::new(),
             lines: Vec::new(),
             names: RefCell::default(),
@@ -355,13 +360,16 @@ impl Machine {
 
     fn bounds(&mut self, f: &mut Frame, v: &Var) -> Res<Vec<(i32, i32)>> {
         let base = self.units[f.unit].base;
+        let more = !value::vba() && !self.units[f.unit].compatible && base == 1;
         let mut out = Vec::new();
         for (a, b) in v.dims.iter().flatten() {
             let a = match a {
                 Some(a) => self.number(f, a)?,
                 None => base,
             };
-            out.push((a, self.number(f, b)?));
+            let b = self.number(f, b)?;
+            // "Dim a(2)" with Option Base 1 has three items in LibreOffice.
+            out.push((a, if more && a == 1 { b.saturating_add(1) } else { b }));
         }
         Ok(out)
     }
@@ -447,7 +455,7 @@ impl Machine {
                 let v = if let Some(e) = &p.default {
                     self.value(&mut f, e)?.to_type(&p.ty)?
                 } else if p.optional || !self.units[unit].vba {
-                    if p.ty == Type::Variant { Value::Missing } else { self.first_of(unit, &p.ty) }
+                    if p.ty == Type::Variant || !self.units[unit].vba && !self.units[unit].compatible { Value::Missing } else { self.first_of(unit, &p.ty) }
                 } else {
                     return fault(449);
                 };
@@ -469,7 +477,8 @@ impl Machine {
                 backs.push((i, g));
             }
         }
-        if args.len() > proc.params.len() && !proc.params.last().is_some_and(|p| p.rest) && args[proc.params.len()..].iter().any(|a| a.name.is_none()) {
+        // LibreOffice takes no notice of values that nobody wants.
+        if value::vba() && args.len() > proc.params.len() && !proc.params.last().is_some_and(|p| p.rest) && args[proc.params.len()..].iter().any(|a| a.name.is_none()) {
             return fault(450);
         }
         for (i, v) in proc.vars.iter().enumerate().skip(proc.params.len()) {
@@ -482,8 +491,9 @@ impl Machine {
             f.locals.push(slot);
         }
         let old = std::mem::replace(&mut self.text_compare, self.units[unit].text_compare);
+        let base = std::mem::replace(&mut self.array_base, self.units[unit].base);
         let done = self.go(&mut f);
-        self.text_compare = old;
+        (self.text_compare, self.array_base) = (old, base);
         done?;
         for (i, g) in backs {
             let v = f.locals[i].borrow().clone();
@@ -563,7 +573,7 @@ impl Machine {
                     if self.err.number != e.number || self.err.text != e.text {
                         self.err.source = self.project.to_string();
                     }
-                    (self.err.number, self.err.text, self.err.line) = (e.number, e.text, line.1);
+                    (self.err.number, self.err.text, self.err.line) = (e.number, e.text, if value::vba() { line.1 } else { line.0 });
                     match f.handler {
                         Handler::At(to) => {
                             f.failed = Some(at);
@@ -702,8 +712,8 @@ impl Machine {
                 }
             }
             Step::ReDim(keep, vars) => {
-                for v in vars {
-                    self.redim(f, *keep, v)?;
+                for (to, v) in vars {
+                    self.redim(f, *keep, to, v)?;
                 }
             }
             Step::Erase(l) => {
@@ -736,6 +746,17 @@ impl Machine {
                     return fault(5);
                 }
                 let new: Vec<char> = self.value(f, e)?.to_text()?.chars().collect();
+                if !value::vba() {
+                    // LibreOffice takes out as many letters as the length says, also when the new text is shorter.
+                    let from = start as usize - 1;
+                    let n = match len {
+                        Some(l) => usize::try_from(self.number(f, l)?).unwrap_or(0).min(old.len() - from),
+                        None => old.len() - from,
+                    };
+                    let out: String = old[..from].iter().chain(new.iter().take(n)).chain(&old[from + n..]).collect();
+                    self.assign(f, to, Value::text(out), false)?;
+                    return Ok(true);
+                }
                 let mut n = new.len().min(old.len() + 1 - start as usize);
                 if let Some(l) = len {
                     n = n.min(usize::try_from(self.number(f, l)?).or_else(|_| fault(5))?);
@@ -805,7 +826,7 @@ impl Machine {
                 return fault(n);
             }
             Step::Event(name, args) => self.event(f, name, args)?,
-            Step::Print(_, l, goes_on) => {
+            Step::Print(l, goes_on) => {
                 let mut s = std::mem::take(&mut self.line);
                 for e in l {
                     let v = self.value(f, e)?;
@@ -836,40 +857,42 @@ impl Machine {
         }
     }
 
-    fn redim(&mut self, f: &mut Frame, keep: bool, v: &Var) -> Res<()> {
+    fn redim(&mut self, f: &mut Frame, keep: bool, to: &Expr, v: &Var) -> Res<()> {
         let dims = self.bounds(f, v)?;
-        let w = self.where_is(f, &v.name)?;
-        let slot = match w {
-            Where::Local(_) | Where::Global(..) => self.slot(f, w)?,
+        let now = match self.eval(f, to)? {
+            Value::Array(a) => Some(a),
+            Value::Empty => None,
             _ => return fault(13),
         };
-        let ty = match &*slot.borrow() {
-            Value::Array(a) => a.borrow().ty.clone(),
-            _ => v.ty.clone(),
-        };
+        let ty = now.as_ref().map_or(v.ty.clone(), |a| a.borrow().ty.clone());
         let unit = f.unit;
-        if keep {
-            if let Value::Array(a) = &*slot.borrow() {
+        let mut a = match &now {
+            Some(a) if keep => {
+                let mut b = a.borrow().copy();
                 // Only the last bound can change, but the first ones may be given again.
-                let mut b = a.borrow_mut();
                 let n = b.dims.len();
                 if n > 0 && value::vba() && (n != dims.len() || b.dims[..n - 1] != dims[..n - 1] || b.dims[n - 1].0 != dims[n - 1].0) {
                     return fault(9);
                 }
                 b.resize(dims, || self.first_of(unit, &ty))?;
-                b.fixed = false;
-                drop(b);
-                return self.memory();
+                b
             }
+            _ => Array::new(ty.clone(), dims, || self.first_of(unit, &ty))?,
+        };
+        a.fixed = false;
+        match to {
+            Expr::Name(n, at) => {
+                let w = self.found(f, n, at)?;
+                let s = self.slot(f, w)?;
+                *s.borrow_mut() = Value::array(a);
+            }
+            // The list of a field or an object stays the same one.
+            _ => match now {
+                Some(now) => *now.borrow_mut() = a,
+                None => return self.assign(f, to, Value::array(a), false),
+            },
         }
-        let a = Array::new(ty.clone(), dims, || self.first_of(unit, &ty))?;
-        // The same array stays, because the caller can hold it too.
-        let old = if let Value::Array(old) = &*slot.borrow() { Some(old.clone()) } else { None };
-        match old {
-            Some(old) => *old.borrow_mut() = a,
-            None => *slot.borrow_mut() = Value::array(a),
-        }
-        self.memory()
+        Ok(())
     }
 
     fn next_of(&mut self, f: &mut Frame, var: &Expr, place: u32) -> Res<bool> {
@@ -1042,6 +1065,7 @@ impl Machine {
             "dictionary" | "scripting.dictionary" => self.dictionary(),
             _ => match self.units.iter().position(|u| u.class && *low(&u.name) == *name) {
                 Some(u) => Obj::Class(self.instance(u)?),
+                None if self.record(0, name).is_some() => return Ok(self.first_of(0, &Type::Named(name.into()))),
                 None => return fault_with(429, format!("Macros in Voffice cannot make an object of the kind \"{name}\"")),
             },
         }))
@@ -1299,7 +1323,7 @@ impl Machine {
                 if let Some(v) = self.host.clone().and_then(|h| h.module(&name)) {
                     return Ok(v);
                 }
-                if self.units[u].class { Ok(Value::Object(Obj::Class(self.one(u)?))) } else { fault(424) }
+                if self.units[u].class { Ok(Value::Object(Obj::Class(self.one(u)?))) } else { Ok(Value::Object(Obj::Unit(u as u32))) }
             }
             Where::Me => {
                 let name = self.units[f.unit].name.clone();
@@ -1461,6 +1485,20 @@ impl Machine {
             }
             Value::Object(Obj::List(l)) => Collection::get(l, self, n, a),
             Value::Object(Obj::Map(l)) => Dictionary::get(l, self, n, a),
+            Value::Object(Obj::Unit(u)) => {
+                let u = *u as usize;
+                if let Some(p) = self.find(u, n, &[ProcKind::Sub, ProcKind::Function, ProcKind::Get]) {
+                    let l = a.items.iter().map(|v| Passed { value: v.clone(), ..Default::default() }).collect();
+                    return self.run(u, p, None, l);
+                }
+                match self.units[u].vars.iter().position(|v| &*v.name == n) {
+                    Some(k) => {
+                        let v = self.globals[u][k].borrow().clone();
+                        self.item(&v, a)
+                    }
+                    None => fault(438),
+                }
+            }
             Value::Object(Obj::Err) => self.err_get(n, a),
             Value::Object(Obj::Debug) => match n {
                 "assert" => Ok(Value::Empty),
@@ -1761,6 +1799,10 @@ impl Machine {
                 if matches!(x, Value::Object(_)) && !set {
                     return self.set_member(&x, "", &Args::default(), v, false);
                 }
+            }
+            // LibreOffice lets a value for a function outside it go nowhere.
+            if !value::vba() {
+                return Ok(());
             }
             return fault_with(451, "The property cannot take a value");
         };

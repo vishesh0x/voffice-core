@@ -124,7 +124,7 @@ pub(super) enum Step {
     Mid(Expr, Expr, Option<Expr>, Expr),
     Do(Expr),
     Dim(Vec<Var>),
-    ReDim(bool, Vec<Var>),
+    ReDim(bool, Vec<(Expr, Var)>),
     Erase(Vec<Expr>),
     Jump(usize),
     Unless(Expr, usize),
@@ -150,8 +150,8 @@ pub(super) enum Step {
     End,
     Raise(Expr),
     Event(Rc<str>, Vec<Arg>),
-    /// Debug.Print (true) or Print.
-    Print(bool, Vec<Expr>, bool),
+    /// The values, and whether the next Print goes on in the same line.
+    Print(Vec<Expr>, bool),
     /// A statement for files, by its name.
     Files(&'static str),
 }
@@ -183,8 +183,6 @@ pub(super) struct Proc {
     pub kind: ProcKind,
     pub public: bool,
     pub params: Vec<Param>,
-    pub returns: Type,
-    pub returns_array: bool,
     pub steps: Vec<Step>,
     /// The line of each step in its module, and the last line number that the text gives before it.
     pub lines: Vec<(u32, u32)>,
@@ -209,6 +207,8 @@ pub(super) struct Unit {
     pub class: bool,
     pub explicit: bool,
     pub text_compare: bool,
+    /// "Option Compatible" of LibreOffice.
+    pub compatible: bool,
     pub base: i32,
     /// The rules of Visual Basic, not those of LibreOffice.
     pub vba: bool,
@@ -221,6 +221,8 @@ pub(super) struct Unit {
     /// The member that counts when only the object is named, and the one that For Each uses.
     pub default: Option<Rc<str>>,
     pub predeclared: bool,
+    /// Procedures that a key starts with Ctrl (a capital letter: with Shift too).
+    pub keys: Vec<(Rc<str>, char)>,
 }
 
 /// Names count without their letter case.

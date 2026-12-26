@@ -274,6 +274,8 @@ impl Parser {
                 self.unit.text_compare = self.is("text");
             } else if self.word("vbasupport") {
                 self.unit.vba = matches!(self.next(), Token::Whole(1, _));
+            } else if self.word("compatible") {
+                self.unit.compatible = true;
             } else if self.word("classmodule") {
                 self.unit.class = true;
             }
@@ -329,8 +331,19 @@ impl Parser {
     fn attribute(&mut self) -> Res<()> {
         self.i += 1;
         let first = self.name()?.0;
-        let what = if self.sign(".") { Some(self.name()?.0) } else { None };
+        let mut what = None;
+        while self.sign(".") {
+            what = Some(self.name()?.0);
+        }
         self.need("=")?;
+        if let (Some("vb_invoke_func"), Token::Text(t)) = (what.as_deref().map(low).as_deref(), self.peek()) {
+            // "u\n14": the macro starts with Ctrl+U.
+            if let Some(k) = t.chars().next().filter(|k| k.is_alphabetic()) {
+                self.unit.keys.push((low(&first), k));
+            }
+            self.skip();
+            return Ok(());
+        }
         let id = match (self.sign("-"), self.next()) {
             (minus, Token::Whole(n, _)) => Some(if minus { -n } else { n }),
             (_, Token::Word(w, _)) => Some(i64::from(w.eq_ignore_ascii_case("true"))),
@@ -421,7 +434,7 @@ impl Parser {
     /// The number of an expression that is made of numbers and other members of an Enum.
     fn whole(&self, e: &Expr) -> Option<i64> {
         Some(match e {
-            Expr::Const(v) => v.whole()?,
+            Expr::Const(v) => v.to_i64().ok()?,
             Expr::Name(n, _) => self.unit.enums.iter().rev().find(|x| x.0 == *n)?.1,
             Expr::Neg(a) => -self.whole(a)?,
             Expr::Not(a) => !self.whole(a)?,
@@ -478,7 +491,10 @@ impl Parser {
                         Expr::Name(n, _) => self.unit.vars.iter().chain(&self.vars).find(|v| v.name == *n)?.constant.as_ref().and_then(|c| self.whole(c)),
                         _ => None,
                     });
-                    Type::Fixed(k.and_then(|k| u32::try_from(k).ok()).unwrap_or(1).min(65_535))
+                    match k.and_then(|k| u32::try_from(k).ok()).unwrap_or(1).min(65_535) {
+                        0 => Type::Text,
+                        k => Type::Fixed(k),
+                    }
                 } else {
                     Type::Text
                 }
@@ -589,6 +605,7 @@ impl Parser {
                     p.array = true;
                 }
                 if self.word("as") {
+                    let _ = self.word("new");
                     p.ty = self.type_name()?;
                 }
                 if self.sign("=") {
@@ -649,8 +666,6 @@ impl Parser {
             kind,
             public,
             params,
-            returns,
-            returns_array,
             steps: std::mem::take(&mut self.steps),
             lines: std::mem::take(&mut self.lines),
             names: RefCell::new(std::mem::take(&mut self.names)),
@@ -757,6 +772,9 @@ impl Parser {
                 let u = self.push(Step::Unless(e, 0));
                 if let Some(Block::If(skip, _)) = self.blocks.last_mut() {
                     *skip = Some(u);
+                }
+                if !self.at_end() {
+                    return self.one();
                 }
             }
             "else" => {
@@ -945,7 +963,12 @@ impl Parser {
                 self.need(",")?;
                 let start = self.expr()?;
                 let len = if self.sign(",") { Some(self.expr()?) } else { None };
-                if self.sign(")") && self.sign("=") {
+                // LibreOffice also takes the new text as the fourth value.
+                if self.sign(",") {
+                    let v = self.expr()?;
+                    self.need(")")?;
+                    self.push(Step::Mid(to, start, len, v));
+                } else if self.sign(")") && self.sign("=") {
                     let v = self.expr()?;
                     self.push(Step::Mid(to, start, len, v));
                 } else {
@@ -978,12 +1001,12 @@ impl Parser {
                     self.skip();
                     self.push(Step::Files("Print"));
                 } else {
-                    return self.print(false);
+                    return self.print();
                 }
             }
             "debug" if matches!(self.ahead(1), Token::Sign(".")) && self.is_at(2, "print") => {
                 self.i += 3;
-                return self.print(true);
+                return self.print();
             }
             "open" if !matches!(self.ahead(1), Token::Sign("(" | ".")) && self.t[self.i..].iter().take_while(|t| !matches!(t, Token::End | Token::Colon)).any(|t| matches!(t, Token::Word(w, _) if w.eq_ignore_ascii_case("for"))) => return self.files("Open"),
             "close" if !matches!(self.ahead(1), Token::Sign("(" | ".")) => return self.files("Close"),
@@ -1011,7 +1034,7 @@ impl Parser {
         self.attribute()
     }
 
-    fn print(&mut self, debug: bool) -> Res<()> {
+    fn print(&mut self) -> Res<()> {
         let mut l = Vec::new();
         let mut goes_on = false;
         while !self.at_end() && !self.is("else") {
@@ -1025,7 +1048,7 @@ impl Parser {
                 goes_on = false;
             }
         }
-        self.push(Step::Print(debug, l, goes_on));
+        self.push(Step::Print(l, goes_on));
         Ok(())
     }
 
@@ -1230,16 +1253,33 @@ impl Parser {
     }
 
     fn redim(&mut self, keep: bool) -> Res<()> {
-        let vars = self.variables(false)?;
-        for v in &vars {
+        let mut out = Vec::new();
+        loop {
+            let mut target = match self.peek() {
+                Token::Sign(".") => Expr::With(self.withs.last().copied().ok_or("A name is missing")?),
+                _ => Expr::Name(low(&self.name()?.0), Cell::new(Where::Unknown)),
+            };
+            while self.sign(".") {
+                target = Expr::Member(Box::new(target), low(&self.name()?.0));
+            }
+            self.need("(")?;
+            let dims = Some(self.bounds()?);
+            let ty = if self.word("as") { self.type_name()? } else { Type::Variant };
+            let mut v = Var { name: "".into(), ty, dims, new: false, constant: None, fixed: false, events: false };
             // ReDim can also make a variable.
-            if !self.names.contains_key(&v.name) && !self.unit.vars.iter().any(|g| g.name == v.name) && !matches!(self.peek(), Token::Sign(".")) {
-                self.names.insert(v.name.clone(), self.vars.len() as u32);
-                self.vars.push(Var { dims: Some(Vec::new()), ..v.clone() });
+            if let Expr::Name(n, _) = &target {
+                v.name = n.clone();
+                if !self.names.contains_key(n) && !self.unit.vars.iter().any(|g| g.name == *n) {
+                    self.names.insert(n.clone(), self.vars.len() as u32);
+                    self.vars.push(Var { dims: Some(Vec::new()), ..v.clone() });
+                }
+            }
+            out.push((target, v));
+            if !self.sign(",") {
+                self.push(Step::ReDim(keep, out));
+                return Ok(());
             }
         }
-        self.push(Step::ReDim(keep, vars));
-        Ok(())
     }
 
     /// A value for a variable, or a call.
@@ -1426,7 +1466,11 @@ impl Parser {
             }),
             Token::Text(t) => Expr::Const(Value::text(t)),
             Token::Date(t) => Expr::Const(Value::Date(super::value::date_of_literal(&t).ok_or_else(|| format!("#{t}# is no date"))?)),
-            Token::Square(t) => Expr::Square(t),
+            Token::Square(t) => {
+                // A name with other signs in it; [A1] is a cell.
+                let n = low(&t);
+                if !self.unit.vba || self.names.contains_key(&n) || self.unit.vars.iter().any(|v| v.name == n) { Expr::Name(n, Cell::new(Where::Unknown)) } else { Expr::Square(t) }
+            }
             Token::Sign("(") => {
                 let e = self.expr()?;
                 self.need(")")?;
@@ -1436,6 +1480,7 @@ impl Parser {
                 self.i -= 1;
                 Expr::With(self.withs.last().copied().unwrap_or(0))
             }
+            Token::Word(w, '$') if w.eq_ignore_ascii_case("date") || w.eq_ignore_ascii_case("time") => Expr::Name(format!("{}$", low(&w)).into(), Cell::new(Where::Unknown)),
             Token::Word(w, _) => match &*low(&w) {
                 "true" => Expr::Const(Value::Bool(true)),
                 "false" => Expr::Const(Value::Bool(false)),

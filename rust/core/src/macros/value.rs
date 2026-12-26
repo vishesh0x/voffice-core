@@ -328,8 +328,9 @@ impl Value {
                 None => return fault(13),
             },
             Value::Null => return fault(94),
-            Value::Missing => return fault(448),
+            Value::Missing => return fault(449),
             Value::Nothing => return fault(91),
+            Value::Error(n) if !vba() => f64::from(*n),
             _ => return fault(13),
         })
     }
@@ -364,7 +365,7 @@ impl Value {
             Value::Currency(n) => currency_text(*n).into(),
             Value::Date(n) => date_text(*n).into(),
             Value::Null => return fault(94),
-            Value::Missing => return fault(448),
+            Value::Missing => return fault(449),
             Value::Nothing => return fault(91),
             Value::Error(n) => {
                 if vba() {
@@ -387,7 +388,7 @@ impl Value {
             },
             v => v.to_f64()?,
         };
-        if (-657_434.0..2_958_466.0).contains(&d) { Ok(d) } else { fault(6) }
+        if is_day(d) { Ok(d) } else { fault(6) }
     }
 
     /// The value as a variable of this type takes it.
@@ -440,7 +441,7 @@ impl Value {
             Value::Empty => "Empty",
             Value::Null => "Null",
             Value::Missing => "Error",
-            Value::Nothing => "Nothing",
+            Value::Nothing => if vba() { "Nothing" } else { "Object" },
             Value::Bool(_) => "Boolean",
             Value::Byte(_) => "Byte",
             Value::Int(_) => "Integer",
@@ -454,6 +455,7 @@ impl Value {
             Value::Error(_) => "Error",
             Value::Array(a) => return format!("{}()", type_word(&a.borrow().ty)),
             Value::Object(o) => return o.type_name(),
+            Value::Fields(_) if !vba() => "Object",
             Value::Fields(f) => return f.borrow().kind.name.to_string(),
         }
         .into()
@@ -706,6 +708,16 @@ pub(super) fn number_of(s: &str) -> Option<f64> {
     }
     let t = t.trim_start_matches(['$', '\u{20b9}', '\u{20ac}', '\u{a3}', '\u{a5}']).trim_start();
     let t = if let Some(x) = t.strip_prefix("-$").or(t.strip_prefix("-\u{20b9}")) { format!("-{x}") } else { t.to_string() };
+    // Visual Basic allows spaces after the sign.
+    let t = match t.strip_prefix(['+', '-']) {
+        Some(x) if vba() && x.starts_with(' ') => format!("{}{}", &t[..1], x.trim_start()),
+        _ => t,
+    };
+    // The sign can also stand at the end.
+    let t = match t.strip_suffix('-') {
+        Some(x) if !x.starts_with(['-', '+']) => format!("-{}", x.trim_end()),
+        _ => t,
+    };
     let ok = !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b',' | b'+' | b'-' | b'e' | b'E' | b'd' | b'D')) && t.bytes().any(|c| c.is_ascii_digit());
     if !ok || t.starts_with(',') {
         return None;
@@ -738,6 +750,7 @@ fn rank(v: &Value) -> Option<u8> {
         Value::Double(_) | Value::Text(_) => 6,
         Value::Currency(_) => 7,
         Value::Date(_) => 8,
+        Value::Error(_) if !vba() => 3,
         _ => return None,
     })
 }
@@ -746,9 +759,14 @@ fn finite(v: f64) -> Res<Value> {
     if v.is_finite() { Ok(Value::Double(v)) } else { fault(6) }
 }
 
+/// Whether a number can be a date: the years 100 to 9999, and in LibreOffice -32768 to 32767.
+fn is_day(v: f64) -> bool {
+    if vba() { (-657_434.0..2_958_466.0).contains(&v) } else { v.abs() < 12_000_000.0 }
+}
+
 /// A date when the number can be one.
 fn as_date(v: f64) -> Res<Value> {
-    if (-657_434.0..2_958_466.0).contains(&v) { Ok(Value::Date(v)) } else { fault(6) }
+    if is_day(v) { Ok(Value::Date(v)) } else { fault(6) }
 }
 
 pub(super) fn arithmetic(op: Op2, a: &Value, b: &Value) -> Res<Value> {
@@ -780,7 +798,8 @@ pub(super) fn arithmetic(op: Op2, a: &Value, b: &Value) -> Res<Value> {
         return joined(x, y);
     }
     let (Some(ra), Some(rb)) = (rank(a), rank(b)) else {
-        return if matches!(a, Value::Nothing) || matches!(b, Value::Nothing) { fault(91) } else { fault(13) };
+        let is = |k: fn(&Value) -> bool| k(a) || k(b);
+        return fault(if is(|v| matches!(v, Value::Missing)) { 449 } else if is(|v| matches!(v, Value::Nothing)) { 91 } else { 13 });
     };
     match op {
         Pow => {

@@ -497,6 +497,6 @@ fn faults_in_the_text_name_their_line() {
     assert_eq!(bad("Sub A()\n  If x Then\nEnd Sub").1, "The end of a block is missing (If, For, Do, Select or With)");
     assert_eq!(bad("Sub A()\n  x = (1 + 2\nEnd Sub"), (2, "\")\" is missing".into()));
     assert_eq!(bad("Sub A()\n  GoTo there\nEnd Sub").1, "The label \"there\" of line 2 is not there");
-    let l = macros::list(&project(Language::Vba, vec![module("M", ModuleKind::Code, "Sub DoIt()\nEnd Sub\nPrivate Sub No()\nEnd Sub\nSub Takes(a)\nEnd Sub\nFunction F()\nEnd Function")]));
-    assert_eq!(l, [Macro { library: String::new(), module: "M".into(), name: "DoIt".into() }]);
+    let l = macros::list(&project(Language::Vba, vec![module("M", ModuleKind::Code, "Sub DoIt()\nAttribute DoIt.VB_ProcData.VB_Invoke_Func = \"K\\n14\"\nEnd Sub\nPrivate Sub No()\nEnd Sub\nSub Takes(a)\nEnd Sub\nFunction F()\nEnd Function")]));
+    assert_eq!(l, [Macro { library: String::new(), module: "M".into(), name: "DoIt".into(), key: Some('K') }]);
 }

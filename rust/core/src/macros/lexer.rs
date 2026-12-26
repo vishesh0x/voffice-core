@@ -48,7 +48,7 @@ pub(super) fn lex(text: &str) -> Result<Lexed, (u32, String)> {
             }
             '\r' | ' ' | '\t' | '\u{a0}' | '\u{feff}' | '\0' | '\u{3000}' => (i, space) = (i + 1, true),
             // A line that goes on.
-            '_' if space && c[i + 1..].iter().find(|c| !matches!(c, ' ' | '\t' | '\r')).is_none_or(|c| *c == '\n') => {
+            '_' if (space || i > 0 && !word(c[i - 1])) && c[i + 1..].iter().find(|c| !matches!(c, ' ' | '\t' | '\r')).is_none_or(|c| *c == '\n') => {
                 i += 1 + c[i + 1..].iter().position(|c| *c == '\n').map_or(c.len() - i - 1, |n| n + 1);
                 line += 1;
             }
@@ -126,7 +126,9 @@ pub(super) fn lex(text: &str) -> Result<Lexed, (u32, String)> {
                     }
                 }
                 let sign = match c.get(i) {
-                    Some(s @ ('%' | '!' | '#' | '@' | '^')) => *s,
+                    Some(s @ ('%' | '!' | '#' | '@')) => *s,
+                    // "2^31" is a power, not a number of the kind LongLong.
+                    Some('^') if !c[i + 1..].iter().find(|c| **c != ' ').is_some_and(|n| word(*n) || matches!(n, '(' | '-' | '+' | '.' | '&')) => '^',
                     Some('&') if !c.get(i + 1).is_some_and(|n| word(*n) || *n == '"') => '&',
                     _ => ' ',
                 };
@@ -149,7 +151,9 @@ pub(super) fn lex(text: &str) -> Result<Lexed, (u32, String)> {
                 }
                 let w: String = c[start..i].iter().collect();
                 let first = matches!(out.tokens.last(), None | Some(Token::End | Token::Colon)) || matches!(out.tokens.last(), Some(Token::Word(w, _)) if w.eq_ignore_ascii_case("then") || w.eq_ignore_ascii_case("else"));
-                if w.eq_ignore_ascii_case("rem") && first {
+                // LibreOffice also takes a comment after a statement on the same line.
+                let after = space && matches!(c.get(i), None | Some(' ' | '\t' | '\r' | '\n')) && !matches!(c[i..].iter().find(|c| **c != ' '), Some('=' | ','));
+                if w.eq_ignore_ascii_case("rem") && (first || after) {
                     i = rest_of_line(&c, i, &mut line);
                     continue;
                 }

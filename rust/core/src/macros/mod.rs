@@ -159,6 +159,8 @@ pub struct Macro {
     pub library: String,
     pub module: String,
     pub name: String,
+    /// The key that starts it with Ctrl; a capital letter: with Shift too.
+    pub key: Option<char>,
 }
 
 /// Reads the text of all modules. An error names the module and the line.
@@ -181,7 +183,8 @@ pub fn list(p: &Project) -> Vec<Macro> {
         let Ok(u) = parser::parse(&m.name, &m.text, &o) else { continue };
         for q in u.procs.iter().filter(|q| q.kind == syntax::ProcKind::Sub && q.public && q.params.iter().all(|p| p.optional || p.rest)) {
             let name = written(&m.text, &q.name);
-            out.push(Macro { library: m.library.clone(), module: m.name.clone(), name });
+            let key = u.keys.iter().find(|k| k.0 == q.name).map(|k| k.1);
+            out.push(Macro { library: m.library.clone(), module: m.name.clone(), name, key });
         }
     }
     out

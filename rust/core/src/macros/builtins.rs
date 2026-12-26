@@ -8,14 +8,14 @@ use super::{Answer, Buttons, Message, Sign};
 /// All names, in alphabetical order.
 const NAMES: &[&str] = &[
     "abs", "array", "asc", "ascw", "atn", "beep", "cbool", "cbyte", "ccur", "cdate", "cdbl", "cdec", "chdir", "chdrive", "choose", "chr", "chrw", "cint", "clng", "clnglng", "clngptr", "cos", "createobject",
-    "createunostruct", "csng", "cstr", "curdir", "cvar", "cvdate", "cverr", "date", "dateadd", "datediff", "datepart", "dateserial", "datevalue", "day", "ddb", "debug", "dir", "doevents", "environ",
+    "createunostruct", "csng", "cstr", "curdir", "cvar", "cvdate", "cverr", "date", "dateadd", "datediff", "datepart", "date$", "time$", "dateserial", "datevalue", "day", "ddb", "debug", "dir", "doevents", "environ",
     "eof", "eqv", "erl", "err", "error", "exp", "fileattr", "filecopy", "filedatetime", "fileexists", "filelen", "filter", "fix", "format", "formatcurrency", "formatdatetime", "formatnumber",
     "formatpercent", "freefile", "fv", "getattr", "getobject", "getsystemticks", "hasunointerfaces", "hex", "hour", "iif", "input", "inputbox", "instr", "instrrev", "int", "ipmt", "irr", "isarray", "isdate", "isempty",
     "iserror", "ismissing", "isnull", "isnumeric", "isobject", "isunostruct", "join", "kill", "lbound", "lcase", "left", "len", "lenb", "loc", "lof", "log", "ltrim", "mid", "minute", "mirr", "mkdir",
     "month", "monthname", "msgbox", "now", "nper", "npv", "oct", "partition", "pmt", "ppmt", "pv", "qbcolor", "randomize", "rate", "red", "green", "blue", "replace", "rgb", "right", "rmdir",
     "rnd", "round", "rtrim", "second", "seek", "sendkeys", "setattr", "sgn", "shell", "sin", "sln", "space", "split", "sqr", "str", "strcomp", "strconv", "string", "strreverse", "switch", "syd",
     "tab", "tan", "time", "timer", "timeserial", "timevalue", "trim", "typename", "ubound", "ucase", "val", "vartype", "wait", "weekday", "weekdayname", "year", "erlline", "spc", "pi", "cdatetoiso", "cdatefromiso",
-    "equalunoobjects", "objptr", "strptr", "varptr", "imestatus", "appactivate", "savesetting", "getsetting", "deletesetting", "getallsettings", "instrb", "midb", "leftb", "rightb", "ascb", "chrb",
+    "equalunoobjects", "objptr", "strptr", "varptr", "imestatus", "appactivate", "savesetting", "getsetting", "deletesetting", "getallsettings", "instrb", "midb", "callbyname", "frac", "getguitype", "getguiversion", "getsolarversion", "getpathseparator", "getsystemtype", "twipsperpixelx", "twipsperpixely", "compatibilitymode", "dimarray", "typelen", "converttourl", "convertfromurl", "leftb", "rightb", "ascb", "chrb",
 ];
 
 const CONSTANTS: &[(&str, i32)] = &[
@@ -36,6 +36,8 @@ const CONSTANTS: &[(&str, i32)] = &[
     ("vbnormal", 0), ("vbreadonly", 1), ("vbhidden", 2), ("vbsystem", 4), ("vbvolume", 8), ("vbdirectory", 16), ("vbarchive", 32),
     ("vbhide", 0), ("vbnormalfocus", 1), ("vbminimizedfocus", 2), ("vbmaximizedfocus", 3), ("vbnormalnofocus", 4), ("vbminimizednofocus", 6),
     ("vbobjecterror", -2147221504), ("vbmodal", 1), ("vbmodeless", 0), ("vbmethod", 1), ("vbget", 2), ("vblet", 4), ("vbset", 8),
+    ("v_empty", 0), ("v_null", 1), ("v_integer", 2), ("v_long", 3), ("v_single", 4), ("v_double", 5), ("v_currency", 6), ("v_date", 7), ("v_string", 8), ("v_object", 9), ("v_error", 10),
+    ("v_boolean", 11), ("v_variant", 12), ("v_byte", 17),
     ("binarycompare", 0), ("textcompare", 1),
     // LibreOffice names the buttons without "vb".
     ("mb_ok", 0), ("mb_okcancel", 1), ("mb_abortretryignore", 2), ("mb_yesnocancel", 3), ("mb_yesno", 4), ("mb_retrycancel", 5), ("mb_iconstop", 16), ("mb_iconquestion", 32),
@@ -77,7 +79,7 @@ fn double(v: f64) -> Res<Value> {
 
 pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
     // Most functions want the values that objects stand for.
-    if !matches!(n, "array" | "typename" | "isobject" | "vartype" | "isempty" | "iif" | "choose" | "switch" | "isarray" | "lbound" | "ubound" | "cvar" | "isnull" | "ismissing" | "equalunoobjects" | "hasunointerfaces" | "isunostruct") {
+    if !matches!(n, "array" | "typename" | "isobject" | "vartype" | "isempty" | "iif" | "choose" | "switch" | "isarray" | "lbound" | "ubound" | "cvar" | "isnull" | "ismissing" | "callbyname" | "typelen" | "equalunoobjects" | "hasunointerfaces" | "isunostruct") {
         for v in a.items.iter_mut().chain(a.names.iter_mut().map(|n| &mut n.1)) {
             if let Value::Object(_) = v {
                 *v = m.plain(v.clone())?;
@@ -97,7 +99,8 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
                 -1 => m.text_compare,
                 n => n != 0,
             },
-            None => m.text_compare,
+            // In LibreOffice the letter case does not count when a macro searches.
+            None => m.text_compare || !vba() && matches!(n, "instr" | "instrrev" | "replace"),
         })
     };
     let whole = |v: i64| Ok(Value::Long(i32::try_from(v).or_else(|_| fault(6))?));
@@ -155,14 +158,15 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
         "isnull" => {
             let v = first()?;
             let v = if let Value::Object(Obj::Thing(_)) = v { m.plain(v.clone())? } else { v.clone() };
-            Ok(Value::Bool(matches!(v, Value::Null)))
+            Ok(Value::Bool(matches!(v, Value::Null) || !vba() && matches!(v, Value::Nothing | Value::Missing)))
         }
         "isnumeric" => Ok(Value::Bool(match first()? {
             Value::Text(t) => number_of(t).is_some(),
+            Value::Bool(_) => vba(),
             Value::Date(_) | Value::Null | Value::Nothing | Value::Object(_) | Value::Array(_) | Value::Error(_) | Value::Missing | Value::Fields(_) => false,
             _ => true,
         })),
-        "isobject" => Ok(Value::Bool(first()?.is_object())),
+        "isobject" => Ok(Value::Bool(first()?.is_object() || !vba() && matches!(a.items[0], Value::Fields(_)))),
         // ------------------------------------------------ numbers
         "abs" => match first()? {
             Value::Int(i16::MIN) | Value::Long(i32::MIN) => fault(6),
@@ -277,6 +281,7 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
             Value::Bool(_) | Value::Int(_) if vba() => Ok(Value::Long(2)),
             v => whole(text(v)?.len() as i64),
         },
+        "lenb" if !vba() => whole(text(first()?)?.len() as i64),
         "lenb" => whole(text(first()?)?.chars().map(char::len_utf16).sum::<usize>() as i64 * 2),
         "left" | "leftb" => {
             if let Value::Null = a.need(0, "string")? {
@@ -301,6 +306,9 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
             let t = text(a.need(0, "string")?)?;
             let start = a.need(1, "start")?.to_i32()?;
             let len = int(2, "length", i32::MAX)?;
+            if len < 0 && !vba() {
+                return Ok(Value::text(""));
+            }
             if start < 1 || len < 0 {
                 return bad();
             }
@@ -318,7 +326,8 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
         "ltrim" => Ok(Value::text(text(first()?)?.trim_start_matches(' '))),
         "rtrim" => Ok(Value::text(text(first()?)?.trim_end_matches(' '))),
         "space" | "spc" | "tab" => {
-            let k = usize::try_from(first()?.to_i32()?).or_else(|_| bad())?;
+            let k = first()?.to_i32()?;
+            let k = usize::try_from(if vba() { k } else { k.max(0) }).or_else(|_| bad())?;
             room(k)?;
             Ok(Value::text(" ".repeat(k)))
         }
@@ -333,6 +342,7 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
         }
         "strreverse" => Ok(Value::text(text(first()?)?.chars().rev().collect::<String>())),
         "asc" | "ascw" | "ascb" => match text(first()?)?.encode_utf16().next() {
+            Some(c) if n == "asc" && !vba() => Ok(Value::Long(i32::from(c))),
             Some(c) if n == "asc" && c > 255 => {
                 let t = char::from_u32(u32::from(c)).unwrap_or('?').to_string();
                 let (b, _, _) = encoding_rs::WINDOWS_1252.encode(&t);
@@ -343,7 +353,10 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
         },
         "chr" | "chrb" => {
             let c = first()?.to_i32()?;
-            if vba() && !(0..=255).contains(&c) {
+            if !vba() {
+                return if (-32768..=65535).contains(&c) { Ok(Value::text(char::from_u32(c as u32 & 0xFFFF).unwrap_or('\u{fffd}').to_string())) } else { fault(6) };
+            }
+            if !(0..=255).contains(&c) {
                 return bad();
             }
             Ok(Value::text(char_of(c)?.to_string()))
@@ -361,7 +374,8 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
                 return Ok(v.clone());
             }
             let t = text(&if let Value::Text(_) = v { Value::Double(v.to_f64()?) } else { v.clone() })?;
-            let t = t.strip_prefix("0.").map_or_else(|| t.strip_prefix("-0.").map_or(t.to_string(), |x| format!("-.{x}")), |x| format!(".{x}"));
+            let short = if vba() { &*t } else { "" };
+            let t = short.strip_prefix("0.").map_or_else(|| short.strip_prefix("-0.").map_or(t.to_string(), |x| format!("-.{x}")), |x| format!(".{x}"));
             Ok(Value::text(if t.starts_with('-') || matches!(v, Value::Bool(_) | Value::Date(_)) { t } else { format!(" {t}") }))
         }
         "instr" | "instrb" => {
@@ -531,9 +545,9 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
             let places = usize::try_from(int(1, "numdigitsafterdecimal", -1)?).unwrap_or(2).min(99);
             let lead = int(2, "includeleadingdigit", -2)? != 0;
             let brackets = int(3, "useparensfornegativenumbers", -2)? == -1;
-            let groups = int(4, "groupdigits", -2)? != 0;
+            let groups = if n == "formatpercent" { int(4, "groupdigits", 0)? == -1 } else { int(4, "groupdigits", -2)? != 0 };
             let mut s = crate::numfmt::fixed((if n == "formatpercent" { x * 100.0 } else { x }).abs(), places);
-            if groups && n != "formatpercent" {
+            if groups {
                 s = grouped(&s);
             }
             if !lead {
@@ -542,11 +556,9 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
             if n == "formatcurrency" {
                 s.insert(0, '$');
             }
-            if n == "formatpercent" {
-                s.push('%');
-            }
             let minus = x < 0.0 && s.chars().any(|c| ('1'..='9').contains(&c));
-            Ok(Value::text(if !minus { s } else if brackets { format!("({s})") } else { format!("-{s}") }))
+            let s = if !minus { s } else if brackets { format!("({s})") } else { format!("-{s}") };
+            Ok(Value::text(if n == "formatpercent" { s + "%" } else { s }))
         }
         "formatdatetime" => {
             let v = Value::Date(first()?.to_date()?);
@@ -558,6 +570,14 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
         "now" => Ok(Value::Date((now() * 86_400.0).floor() / 86_400.0)),
         "date" => Ok(Value::Date(now().floor())),
         "time" => Ok(Value::Date((now().fract() * 86_400.0).floor() / 86_400.0)),
+        "date$" => {
+            let p = parts(now());
+            Ok(Value::text(format!("{:02}-{:02}-{:04}", p.1, p.2, p.0)))
+        }
+        "time$" => {
+            let p = parts(now());
+            Ok(Value::text(format!("{:02}:{:02}:{:02}", p.3, p.4, p.5)))
+        }
         "timer" => Ok(Value::Single((now().fract() * 86_400.0) as f32)),
         "getsystemticks" => whole((now().fract() * 86_400_000.0) as i64),
         "year" | "month" | "day" | "hour" | "minute" | "second" => {
@@ -686,16 +706,19 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
         }
         "cdatetoiso" => {
             let p = parts(first()?.to_date()?);
-            Ok(Value::text(format!("{:04}{:02}{:02}", p.0, p.1, p.2)))
+            Ok(Value::text(format!("{}{:04}{:02}{:02}", if p.0 < 0 { "-" } else { "" }, p.0.abs(), p.1, p.2)))
         }
         "cdatefromiso" => {
             let t = text(first()?)?;
+            let (sign, t) = t.strip_prefix('-').map_or((1, &*t), |x| (-1, x));
             let d: String = t.chars().filter(char::is_ascii_digit).collect();
+            let k = d.len().checked_sub(4).filter(|k| (1..=5).contains(k) && d.len() + 2 >= t.len()).map_or_else(bad, Ok)?;
             let part = |r: std::ops::Range<usize>| d.get(r).and_then(|s| s.parse::<i64>().ok()).map_or_else(bad, Ok);
-            Ok(Value::Date(day_of(part(0..4)?, part(4..6)?, part(6..8)?)))
+            let y = part(0..k)? + if k == 2 { 1900 } else { 0 };
+            Ok(Value::Date(day_of(sign * y, part(k..k + 2)?, part(k + 2..k + 4)?)))
         }
         // ------------------------------------------------ lists and choices
-        "array" => Ok(Value::array(Array::list(Type::Variant, 0, a.items.iter().map(Value::copied).collect()))),
+        "array" => Ok(Value::array(Array::list(Type::Variant, m.array_base, a.items.iter().map(Value::copied).collect()))),
         "lbound" | "ubound" => {
             let Value::Array(l) = a.need(0, "arrayname")? else { return fault(13) };
             let k = int(1, "dimension", 1)?;
@@ -752,6 +775,64 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
         "createobject" => {
             let n = text(first()?)?.to_lowercase();
             m.new_object(&n)
+        }
+        "callbyname" => {
+            let o = a.need(0, "object")?.clone();
+            let name = text(a.need(1, "procname")?)?.to_lowercase();
+            let how = a.need(2, "calltype")?.to_i32()?;
+            let rest = Args::of(a.items.get(3..).unwrap_or(&[]).to_vec());
+            if how & 12 == 0 {
+                return m.member(&o, &name, &rest);
+            }
+            let mut rest = rest.items;
+            let v = rest.pop().ok_or(Fault { number: 449, text: error_text(449).into() })?;
+            m.set_member(&o, &name, &Args::of(rest), v, how & 8 != 0)?;
+            Ok(Value::Empty)
+        }
+        "frac" => {
+            let x = first()?.to_f64()?;
+            Ok(Value::Double(x - x.trunc()))
+        }
+        "getguitype" | "getguiversion" | "getsystemtype" => Ok(Value::Int(4)),
+        "getsolarversion" => Ok(Value::Long(70600)),
+        "getpathseparator" => Ok(Value::text("/")),
+        "twipsperpixelx" | "twipsperpixely" => Ok(Value::Int(15)),
+        "compatibilitymode" => Ok(Value::Bool(a.at(0, "").map_or(Ok(vba()), Value::to_bool)?)),
+        "dimarray" => {
+            let dims = a.items.iter().map(|v| Ok((0, v.to_i32()?))).collect::<Res<Vec<_>>>()?;
+            Ok(Value::array(Array::new(Type::Variant, dims, || Value::Empty)?))
+        }
+        "typelen" => Ok(Value::Int(match first()? {
+            Value::Bool(_) | Value::Byte(_) => 1,
+            Value::Int(_) | Value::Error(_) => 2,
+            Value::Long(_) | Value::Single(_) => 4,
+            Value::Double(_) | Value::Currency(_) | Value::Date(_) | Value::LongLong(_) => 8,
+            Value::Text(t) => t.chars().count().min(32_767) as i16,
+            _ => 0,
+        })),
+        "converttourl" => {
+            let t = text(first()?)?;
+            if t.contains("://") || !t.starts_with('/') && t.get(1..2) != Some(":") {
+                return Ok(Value::Text(t));
+            }
+            let mut out = String::from(if t.starts_with('/') { "file://" } else { "file:///" });
+            for b in t.replace('\\', "/").bytes() {
+                if b.is_ascii_alphanumeric() || b"/:-_.!~*'()@&=+$,".contains(&b) { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
+            }
+            Ok(Value::text(out))
+        }
+        "convertfromurl" => {
+            let t = text(first()?)?;
+            let Some(x) = t.strip_prefix("file://") else { return Ok(Value::Text(t)) };
+            let x = if x.as_bytes().get(2) == Some(&b':') { &x[1..] } else { x };
+            let b = x.as_bytes();
+            let (mut out, mut i) = (Vec::new(), 0);
+            while i < b.len() {
+                let hex = (b[i] == b'%').then(|| x.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+                out.push(hex.unwrap_or(b[i]));
+                i += if hex.is_some() { 3 } else { 1 };
+            }
+            Ok(Value::text(String::from_utf8_lossy(&out).into_owned()))
         }
         "beep" | "doevents" | "imestatus" | "wait" => Ok(Value::Int(0)),
         // ------------------------------------------------ messages
@@ -996,8 +1077,27 @@ pub(super) fn format(v: &Value, code: &str) -> Res<String> {
         "n" => Ok(parts(x).4.to_string()),
         "nn" => Ok(format!("{:02}", parts(x).4)),
         _ if code.contains('@') || code.starts_with(['<', '>']) => Ok(text_format(&*v.to_text()?, code)),
-        _ => custom(&minutes(code)),
+        _ => custom(&minutes(&exponent(code))),
     }
+}
+
+/// "E#" and "E0" show the exponent with a sign only when it is negative, as "E-0" does in a cell.
+fn exponent(code: &str) -> String {
+    let c: Vec<char> = code.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        out.push(c[i]);
+        if matches!(c[i], 'E' | 'e') && i > 0 && matches!(c[i - 1], '#' | '0' | '.' | '?') && matches!(c.get(i + 1), Some('#' | '0')) {
+            out.push('-');
+            while let Some('#' | '0') = c.get(i + 1) {
+                out.push('0');
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// "n" stands for minutes in Visual Basic, and "m" after an hour is a minute too.
