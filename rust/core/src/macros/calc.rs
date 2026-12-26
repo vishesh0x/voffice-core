@@ -23,7 +23,7 @@ const NAMES: [&str; 13] = [
 ];
 
 /// A point is 1/72 inch, and LibreOffice measures in 1/100 mm.
-const MM: f64 = 2540.0 / 72.0;
+pub(super) const MM: f64 = 2540.0 / 72.0;
 
 struct Calc(Rc<State>);
 
@@ -86,32 +86,32 @@ struct Uno {
     kind: Kind,
 }
 
-fn unknown<T>(kind: &str, n: &str) -> Res<T> {
+pub(super) fn unknown<T>(kind: &str, n: &str) -> Res<T> {
     fault_with(423, format!("Voffice does not know \"{kind}.{n}\""))
 }
 
-fn long(n: impl Into<i64>) -> Value {
+pub(super) fn long(n: impl Into<i64>) -> Value {
     let n = n.into();
     i32::try_from(n).map_or(Value::LongLong(n), Value::Long)
 }
 
 /// A list that starts at 0.
-fn list(l: Vec<Value>) -> Value {
+pub(super) fn list(l: Vec<Value>) -> Value {
     Value::array(Array::list(Type::Variant, 0, l))
 }
 
-fn field_of(v: &Value, n: &str) -> Option<Value> {
+pub(super) fn field_of(v: &Value, n: &str) -> Option<Value> {
     let Value::Fields(f) = v else { return None };
     let f = f.borrow();
     f.kind.fields.iter().position(|x| &*x.name == n).and_then(|i| f.values.get(i).cloned())
 }
 
-fn number_of(v: &Value, n: &str) -> Res<i64> {
+pub(super) fn number_of(v: &Value, n: &str) -> Res<i64> {
     field_of(v, n).map_or_else(|| fault(13), |v| Ok(v.to_f64()? as i64))
 }
 
 /// A structure with some of its fields filled.
-fn made(m: &Machine, name: &str, l: &[(&str, Value)]) -> Value {
+pub(super) fn made(m: &Machine, name: &str, l: &[(&str, Value)]) -> Value {
     let v = m.structure(name).unwrap_or(Value::Nothing);
     if let Value::Fields(f) = &v {
         let f: &mut Fields = &mut f.borrow_mut();
@@ -124,19 +124,19 @@ fn made(m: &Machine, name: &str, l: &[(&str, Value)]) -> Value {
     v
 }
 
-fn at(m: &mut Machine, a: &Args, i: usize) -> Res<Value> {
+pub(super) fn at(m: &mut Machine, a: &Args, i: usize) -> Res<Value> {
     m.plain(a.need(i, "")?.clone())
 }
 
-fn whole(m: &mut Machine, a: &Args, i: usize) -> Res<i32> {
+pub(super) fn whole(m: &mut Machine, a: &Args, i: usize) -> Res<i32> {
     at(m, a, i)?.to_i32()
 }
 
-fn words(m: &mut Machine, a: &Args, i: usize) -> Res<String> {
+pub(super) fn words(m: &mut Machine, a: &Args, i: usize) -> Res<String> {
     Ok(at(m, a, i)?.to_text()?.to_string())
 }
 
-fn yes(m: &mut Machine, a: &Args, i: usize) -> Res<bool> {
+pub(super) fn yes(m: &mut Machine, a: &Args, i: usize) -> Res<bool> {
     if a.items.len() > i { at(m, a, i)?.to_bool() } else { Ok(false) }
 }
 
@@ -145,16 +145,16 @@ fn line(n: i32, end: u32) -> Res<u32> {
     u32::try_from(n).ok().filter(|n| *n < end).ok_or_else(outside)
 }
 
-fn outside() -> Fault {
+pub(super) fn outside() -> Fault {
     Fault { number: 9, text: "The number is outside the sheet or the list".into() }
 }
 
 /// LibreOffice counts from 0. The colour of a macro is red * 65536 + green * 256 + blue; -1 is no colour.
-fn color(argb: u32) -> Value {
+pub(super) fn color(argb: u32) -> Value {
     if argb == 0 { Value::Long(-1) } else { Value::Long((argb & 0xFF_FFFF) as i32) }
 }
 
-fn argb(v: &Value) -> Res<u32> {
+pub(super) fn argb(v: &Value) -> Res<u32> {
     let n = v.to_i32()?;
     Ok(if n < 0 { 0 } else { 0xFF00_0000 | n as u32 & 0xFF_FFFF })
 }
@@ -1267,20 +1267,6 @@ impl Uno {
         })
     }
 
-    fn message(&self, m: &mut Machine, q: &Message) -> i32 {
-        let start = std::time::Instant::now();
-        let a = m.screen.message(q);
-        m.waited += start.elapsed();
-        match a {
-            Answer::Ok => 1,
-            Answer::Yes => 2,
-            Answer::No => 3,
-            Answer::Retry => 4,
-            Answer::Ignore => 5,
-            _ => 0,
-        }
-    }
-
     // ------------------------------------------------------------ names and formats
 
     fn names(&self, m: &mut Machine, n: &str, a: &Args) -> Res<Value> {
@@ -1894,6 +1880,43 @@ impl Uno {
     }
 }
 
+/// Shows a message box, and gives the number of the answer.
+pub(super) fn ask(m: &mut Machine, q: &Message) -> i32 {
+    let start = std::time::Instant::now();
+    let a = m.screen.message(q);
+    m.waited += start.elapsed();
+    match a {
+        Answer::Ok => 1,
+        Answer::Yes => 2,
+        Answer::No => 3,
+        Answer::Retry => 4,
+        Answer::Ignore => 5,
+        _ => 0,
+    }
+}
+
+/// The box that `createMessageBox` describes.
+pub(super) fn box_of(m: &mut Machine, a: &Args) -> Res<Message> {
+    let (kind, k) = (whole(m, a, 1)?, whole(m, a, 2)?);
+    let (title, text) = (words(m, a, 3)?, words(m, a, 4)?);
+    let buttons = match k & 0xFF {
+        2 => Buttons::OkCancel,
+        3 => Buttons::YesNo,
+        4 => Buttons::YesNoCancel,
+        5 => Buttons::RetryCancel,
+        6 => Buttons::AbortRetryIgnore,
+        _ => Buttons::Ok,
+    };
+    let sign = match kind {
+        1 => Sign::Info,
+        2 => Sign::Warning,
+        3 => Sign::Stop,
+        4 => Sign::Question,
+        _ => Sign::None,
+    };
+    Ok(Message { text, title, buttons, sign, first: 0 })
+}
+
 fn side_of(n: &str) -> usize {
     match n.as_bytes().first() {
         Some(b'l') => 0,
@@ -1925,7 +1948,7 @@ fn excel_name(t: &str) -> String {
 }
 
 /// "getValue" without values is "Value".
-fn property<'a>(n: &'a str, a: &Args) -> &'a str {
+pub(super) fn property<'a>(n: &'a str, a: &Args) -> &'a str {
     match n.strip_prefix("get") {
         Some(p) if a.is_empty() && !p.is_empty() => p,
         _ => n,
@@ -2118,29 +2141,12 @@ impl Thing for Uno {
             },
             Kind::Toolkit => match n {
                 "createmessagebox" => {
-                    let (kind, k) = (whole(m, a, 1)?, whole(m, a, 2)?);
-                    let (title, text) = (words(m, a, 3)?, words(m, a, 4)?);
-                    let buttons = match k & 0xFF {
-                        2 => Buttons::OkCancel,
-                        3 => Buttons::YesNo,
-                        4 => Buttons::YesNoCancel,
-                        5 => Buttons::RetryCancel,
-                        6 => Buttons::AbortRetryIgnore,
-                        _ => Buttons::Ok,
-                    };
-                    let sign = match kind {
-                        1 => Sign::Info,
-                        2 => Sign::Warning,
-                        3 => Sign::Stop,
-                        4 => Sign::Question,
-                        _ => Sign::None,
-                    };
-                    Ok(self.give(Kind::Box(Rc::new(Message { text, title, buttons, sign, first: 0 }))))
+                    Ok(self.give(Kind::Box(Rc::new(box_of(m, a)?))))
                 }
                 _ => Ok(self.give(Kind::Quiet("Toolkit"))),
             },
             Kind::Box(q) => match n {
-                "execute" => Ok(Value::Long(self.message(m, q))),
+                "execute" => Ok(Value::Long(ask(m, q))),
                 "messagetext" => Ok(Value::text(&*q.text)),
                 "captiontext" => Ok(Value::text(&*q.title)),
                 _ => Ok(Value::Empty),

@@ -198,6 +198,8 @@ pub(super) struct State {
     /// The format of the next letters at a place, when the macro set it there.
     typing: RefCell<Option<(u32, Run)>>,
     pub clip: RefCell<Vec<Para>>,
+    /// Where bookmarks without a text are.
+    pub points: RefCell<Vec<(String, Rc<Held>)>>,
     /// The searches in headers, notes and comments.
     pub finders: RefCell<Vec<(super::word::Side, Rc<RefCell<super::word_find::Finder>>)>>,
     /// The content controls that the macro has seen. Their number in this list is what an object keeps.
@@ -230,6 +232,7 @@ impl State {
             left: Cell::new(false),
             typing: RefCell::default(),
             clip: RefCell::default(),
+            points: RefCell::default(),
             finders: RefCell::default(),
             controls: RefCell::default(),
             settings: RefCell::default(),

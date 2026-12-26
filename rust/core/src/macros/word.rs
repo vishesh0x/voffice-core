@@ -318,6 +318,9 @@ impl State {
             return Some(Span { s: a.0.s, e: b.0.e });
         }
         let i = self.ed.borrow().doc.bookmarks.iter().find(|b| b.name.eq_ignore_ascii_case(name))?.para?;
+        if let Some(p) = self.points.borrow().iter().rev().find(|p| p.0.eq_ignore_ascii_case(name)) {
+            return Some(self.span(&p.1));
+        }
         self.with(|m| m.units.get(m.units.partition_point(|u| u.addr.para < i)).map(|u| Span::at(u.at)))
     }
 
@@ -1036,7 +1039,7 @@ impl Item {
         } as i32))
     }
 
-    fn styles(&self) -> Vec<What> {
+    pub fn styles(&self) -> Vec<What> {
         let ed = self.st.ed.borrow();
         let mut l: Vec<What> = STYLES.iter().map(|x| What::Style(x.2, (x.2 == PStyle::Body && !x.3.is_empty()).then(|| x.3.to_string()))).collect();
         l.extend(ed.doc.looks.by_id.iter().filter(|(id, _)| !STYLES.iter().any(|x| key(x.0) == key(id))).map(|(id, _)| What::Style(PStyle::Body, Some(id.clone()))));
@@ -1302,13 +1305,21 @@ impl Item {
         if clean.is_empty() || clean != name {
             return fault_with(5828, format!("\"{name}\" is no name for a bookmark"));
         }
+        self.mark(clean, g)
+    }
+
+    /// Puts a bookmark over a part of the text. One with the same name goes.
+    pub fn mark(&self, clean: String, g: Span) -> Res<Value> {
+        let name = clean.as_str();
         self.drop_bookmark(name);
         let st = &self.st;
         let g = st.inside(g);
         let at = st.with(|m| m.unit(g.s).addr.para);
         let kept = clean.clone();
         st.ed.borrow_mut().set_rest(Kind::Other, |d| d.bookmarks.push(crate::doc::Bookmark { name: kept, para: Some(at) }));
-        if !g.empty() {
+        if g.empty() {
+            st.points.borrow_mut().push((clean.clone(), st.held(g)));
+        } else {
             st.letters(&st.held(g), &|r, _| {
                 let mut l = r.marks.as_deref().cloned().unwrap_or_default();
                 l.push(clean.clone());
@@ -1320,6 +1331,7 @@ impl Item {
 
     fn drop_bookmark(&self, name: &str) {
         let st = &self.st;
+        st.points.borrow_mut().retain(|p| !p.0.eq_ignore_ascii_case(name));
         let all = Span { s: 0, e: st.total() };
         if !st.stretches(all, |r| r.marks.as_ref()?.iter().any(|m| m.eq_ignore_ascii_case(name)).then_some(())).is_empty() {
             st.letters(&st.held(all), &|r, _| {
@@ -1356,7 +1368,7 @@ impl Item {
             "" | "text" => Value::text(c.text),
             "author" => Value::text(c.author),
             "initial" => Value::text(c.author.split_whitespace().filter_map(|w| w.chars().next()).collect::<String>()),
-            "date" => date_of(&c.date.replace('T', " ").trim_end_matches('Z').to_string()).map_or(Value::text(c.date), Value::Date),
+            "date" => date_of(c.date.replace('T', " ").trim_end_matches('Z')).map_or(Value::text(c.date), Value::Date),
             "index" => Value::Long(i as i32 + 1),
             "done" => Value::Bool(c.done),
             "scope" | "reference" => {
@@ -1499,7 +1511,7 @@ impl Item {
             "type" => Value::Long(rev),
             "range" | "" => self.over(g),
             "author" => Value::text(by.map_or_else(|| st.ed.borrow().doc.rev_author.clone(), |b| b.author.clone())),
-            "date" => by.and_then(|b| date_of(&b.date.replace('T', " ").trim_end_matches('Z').to_string())).map_or(Value::Empty, Value::Date),
+            "date" => by.and_then(|b| date_of(b.date.replace('T', " ").trim_end_matches('Z'))).map_or(Value::Empty, Value::Date),
             "accept" | "reject" => {
                 let (x, y) = st.sides(g);
                 let before = st.total();

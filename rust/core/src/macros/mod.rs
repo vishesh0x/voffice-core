@@ -29,6 +29,10 @@ mod word_names;
 mod word_range;
 mod word_table;
 mod word_text;
+mod writer;
+mod writer_command;
+mod writer_table;
+mod writer_text;
 mod value;
 
 pub use source::read;
@@ -290,7 +294,7 @@ pub fn run_on_text(s: &Start, ed: &mut WordEdit, file: &str, screen: Box<dyn Scr
         let (mut back, mut save) = (None, false);
         out = with_machine(s, screen, |m| {
             let st = word_text::State::new(e, file);
-            m.host = Some(std::rc::Rc::new(word::Word(st.clone())));
+            m.host = Some(if s.project.language == Language::Vba { std::rc::Rc::new(word::Word(st.clone())) } else { writer::host(&st) });
             let done = m.start().and_then(|()| start(m, s.module, s.name, s.args));
             m.finish();
             st.end();

@@ -11,7 +11,9 @@ pub(super) const ROOT: &str = "com.sun.star.";
 
 /// The structures: their fields, each with a letter for its kind. i: a whole number, d: a number, t: a text, b: yes or no,
 /// v: any value, another structure in brackets.
-const RECORDS: [(&str, &str); 31] = [
+const RECORDS: [(&str, &str); 33] = [
+    ("tableborderdistances", "i topdistance,b istopdistancevalid,i bottomdistance,b isbottomdistancevalid,i leftdistance,b isleftdistancevalid,i rightdistance,b isrightdistancevalid"),
+    ("tablecolumnseparator", "i position,b isvisible"),
     ("propertyvalue", "t name,i handle,v value,i state"),
     ("namedvalue", "t name,v value"),
     ("stringpair", "t first,t second"),
@@ -52,7 +54,14 @@ const RECORDS: [(&str, &str); 31] = [
 ];
 
 /// The constants, by the last word of their group.
-const CONSTANTS: [(&str, &str); 45] = [
+const CONSTANTS: [(&str, &str); 52] = [
+    ("horiorientation", "none=0 right=1 center=2 left=3 inside=4 outside=5 full=6 left_and_width=7"),
+    ("vertorientation", "none=0 top=1 center=2 bottom=3 char_top=4 char_center=5 char_bottom=6 line_top=7 line_center=8 line_bottom=9"),
+    ("filenamedisplayformat", "full=0 path=1 name=2 name_and_ext=3"),
+    ("numberingtype", "chars_upper_letter=0 chars_lower_letter=1 roman_upper=2 roman_lower=3 arabic=4 number_none=5 char_special=6 page_descriptor=7 bitmap=8"),
+    ("pagenumbertype", "prev=0 current=1 next=2"),
+    ("pagestylelayout", "all=0 left=1 right=2 mirrored=3"),
+    ("wraptextmode", "none=0 throught=1 parallel=2 dynamic=3 left=4 right=5"),
     ("cellflags", "value=1 datetime=2 string=4 annotation=8 formula=16 hardattr=32 styles=64 objects=128 editattr=256 formatted=512"),
     ("cellcontenttype", "empty=0 value=1 text=2 formula=3"),
     ("cellhorijustify", "standard=0 left=1 center=2 right=3 block=4 repeat=5"),

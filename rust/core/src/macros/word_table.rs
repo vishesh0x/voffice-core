@@ -20,12 +20,12 @@ impl State {
         self.with(|m| m.units.get(m.index(g.s)).filter(|u| u.addr.cell.is_some()).map(|u| u.addr.para)).map_or_else(|| fault_with(5825, "The table is not there any more"), Ok)
     }
 
-    fn read<T>(&self, para: usize, f: impl FnOnce(&Table) -> T) -> Res<T> {
+    pub fn read<T>(&self, para: usize, f: impl FnOnce(&Table) -> T) -> Res<T> {
         let ed = self.ed.borrow();
         ed.doc.paras.get(para).and_then(|p| p.table.as_ref()).map(f).map_or_else(missing, Ok)
     }
 
-    fn table_span(&self, para: usize) -> Span {
+    pub fn table_span(&self, para: usize) -> Span {
         self.with(|m| {
             let a = m.units.partition_point(|u| u.addr.para < para);
             let b = m.units.partition_point(|u| u.addr.para <= para);
@@ -34,7 +34,7 @@ impl State {
     }
 
     /// A row with its end. The place where it would be when there is none.
-    fn row_span(&self, para: usize, r: usize) -> Span {
+    pub fn row_span(&self, para: usize, r: usize) -> Span {
         self.with(|m| {
             let a = m.units.partition_point(|u| u.addr.para < para || u.addr.para == para && u.addr.cell.is_some_and(|c| c.0 < r));
             let b = m.units.partition_point(|u| u.addr.para < para || u.addr.para == para && u.addr.cell.is_some_and(|c| c.0 <= r));
@@ -43,7 +43,7 @@ impl State {
     }
 
     /// The cell at a place of the grid, with its end.
-    fn cell_span(&self, para: usize, r: usize, c: usize) -> Option<Span> {
+    pub fn cell_span(&self, para: usize, r: usize, c: usize) -> Option<Span> {
         self.with(|m| {
             let of = |a: &Addr| (a.para, a.cell);
             let a = m.units.partition_point(|u| of(&u.addr) < (para, Some((r, c))));
@@ -53,12 +53,12 @@ impl State {
     }
 
     /// The cells of a row that show, as columns of the grid.
-    fn cells_of_row(&self, para: usize, r: usize) -> Res<Vec<usize>> {
+    pub fn cells_of_row(&self, para: usize, r: usize) -> Res<Vec<usize>> {
         self.read(para, |t| (0..t.rows.get(r).map_or(0, Vec::len)).filter(|c| owner(t, r, *c) == (r, *c)).collect())
     }
 
     /// Changes a table with the editor, whose selection goes from one cell to another one.
-    fn on_cells(&self, para: usize, from: (usize, usize), to: (usize, usize), at: u32, f: impl FnOnce(&mut WordEdit)) {
+    pub fn on_cells(&self, para: usize, from: (usize, usize), to: (usize, usize), at: u32, f: impl FnOnce(&mut WordEdit)) {
         self.table(para, at, |ed| {
             let old = (ed.anchor, ed.head);
             let p = |c: (usize, usize)| Pos::new(Addr::cell(para, c.0, c.1, 0), 0);
@@ -69,7 +69,7 @@ impl State {
         });
     }
 
-    fn change_table(&self, para: usize, f: impl FnOnce(&mut Table)) {
+    pub fn change_table(&self, para: usize, f: impl FnOnce(&mut Table)) {
         self.ed.borrow_mut().change_para(para, Kind::Other, |p| {
             if let Some(t) = &mut p.table {
                 f(t);
@@ -380,7 +380,7 @@ impl Item {
         })
     }
 
-    fn merge(&self, t: usize, a: (usize, usize), b: (usize, usize)) {
+    pub fn merge(&self, t: usize, a: (usize, usize), b: (usize, usize)) {
         let st = &self.st;
         let at = st.cell_span(t, a.0, a.1).unwrap_or_default().s;
         st.on_cells(t, a, b, at, WordEdit::merge_cells);
@@ -453,7 +453,7 @@ impl Item {
     }
 
     /// The widths of the columns in points.
-    fn widths(&self, t: usize) -> Res<Vec<f32>> {
+    pub fn widths(&self, t: usize) -> Res<Vec<f32>> {
         let page = self.st.page(Some(self.st.ed.borrow().section_of(t))).text_width();
         self.st.read(t, |t| {
             let all = t.place.as_ref().map(|p| p.width).filter(|w| *w > 0.0).unwrap_or(page);
@@ -906,7 +906,7 @@ impl Item {
                     }
                 });
             }
-            Side::Note(e, i) => ed.set_note(e, i, &t),
+            Side::Note(e, i) => ed.set_note(e, i + 1, &t),
             Side::Comment(i) => ed.set_rest(Kind::Other, |d| {
                 if let Some(c) = d.comments.get_mut(i) {
                     c.text = t;
