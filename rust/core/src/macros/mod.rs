@@ -17,6 +17,7 @@ mod parser;
 mod calc;
 pub mod cells;
 pub mod policy;
+pub mod remote;
 mod run;
 mod source;
 mod syntax;

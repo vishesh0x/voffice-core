@@ -538,6 +538,14 @@ impl WordEdit {
         out
     }
 
+    /// A second editor with the same document and selection, without the steps of this one. It can work on another thread, and
+    /// `one_step(|_| Some(twin))` takes over what it did.
+    pub fn twin(&self) -> WordEdit {
+        let mut e = WordEdit::new(self.doc.clone());
+        (e.anchor, e.head, e.track, e.author, e.show_hidden) = (self.anchor, self.head, self.track, self.author.clone(), self.show_hidden);
+        e
+    }
+
     /// Lets `f` work with the document, and makes one step of all that it changes. None: the work is lost, and the document is as
     /// it was.
     pub fn one_step(&mut self, f: impl FnOnce(WordEdit) -> Option<WordEdit>) -> bool {

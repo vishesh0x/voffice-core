@@ -125,6 +125,12 @@ impl SheetEdit {
         SheetEdit { wb, active: (0, 0), corner: (0, 0), undo: Vec::new(), redo: Vec::new(), rev: 0, count: 0, quiet: false }
     }
 
+    /// A second editor with the same workbook and selection, without the steps of this one. It can work on another thread, and
+    /// `one_step(|_| Some(twin))` takes over what it did.
+    pub fn twin(&self) -> SheetEdit {
+        SheetEdit { active: self.active, corner: self.corner, ..SheetEdit::new(self.wb.clone()) }
+    }
+
     pub fn sheet(&self) -> &Sheet {
         self.wb.sheet()
     }
@@ -457,7 +463,7 @@ impl SheetEdit {
 
     /// Lets `f` work on the workbook, as one step for undo. `f` gets an editor of its own and gives it back; None: something
     /// failed, and the workbook stays as it was.
-    pub(crate) fn one_step(&mut self, f: impl FnOnce(SheetEdit) -> Option<SheetEdit>) -> bool {
+    pub fn one_step(&mut self, f: impl FnOnce(SheetEdit) -> Option<SheetEdit>) -> bool {
         let before = self.place();
         let old = self.wb.clone();
         let wb = std::mem::replace(&mut self.wb, Workbook { book: Default::default(), current: 0, fonts: Default::default(), form: None });
