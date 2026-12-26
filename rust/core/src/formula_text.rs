@@ -807,7 +807,8 @@ pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool) -> (String, bool
                 };
                 several |= function.is_some_and(|w| {
                     let up = w.to_uppercase();
-                    in_list(MANY_VALUES, &up) || in_list(ALWAYS_SPILL, &up)
+                    // A function of the macros can give a list too.
+                    in_list(MANY_VALUES, &up) || in_list(ALWAYS_SPILL, &up) || !crate::funcs::known(&up)
                 });
                 let array = open.last().is_some_and(|o| o.array || o.function.is_some_and(|w| argument(w, o.arg) == b'A'))
                     || function.is_some_and(|w| argument(w, 0) == b'A');

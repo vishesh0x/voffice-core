@@ -4,7 +4,7 @@
 
 pub(crate) mod base;
 mod help;
-mod date;
+pub(crate) mod date;
 mod extra;
 mod fin;
 mod info;
@@ -15,7 +15,7 @@ mod stat;
 pub(crate) mod text;
 mod libre;
 pub(crate) mod search;
-mod text_regex;
+pub(crate) mod text_regex;
 
 pub(crate) use date::ymd;
 

@@ -13,12 +13,12 @@ use std::sync::Arc;
 /// What a search looks for.
 #[derive(Clone, Debug)]
 pub(super) struct Search {
-    what: String,
-    place: i32,
-    whole: bool,
-    by_cols: bool,
-    back: bool,
-    case: bool,
+    pub what: String,
+    pub place: i32,
+    pub whole: bool,
+    pub by_cols: bool,
+    pub back: bool,
+    pub case: bool,
 }
 
 /// The sort order that `Worksheet.Sort` collects before it works.
@@ -960,7 +960,7 @@ impl Item {
         Ok(())
     }
 
-    fn auto_fill(&self, c: &Cells, to: &Cells, kind: i32) -> Res<()> {
+    pub fn auto_fill(&self, c: &Cells, to: &Cells, kind: i32) -> Res<()> {
         let st = &self.st;
         st.guard(to)?;
         let (g, t) = (c.first(), to.first());
@@ -1264,12 +1264,7 @@ impl Item {
                 st.sheet(c.sheet, |s| hits.extend((g.r1..=g.r2).flat_map(|r| (g.c1..=g.c2).map(move |k| (r, k))).filter(|(r, k)| s.raw(*r, *k).is_empty())))?;
             }
         }
-        let cells: Vec<(u32, u32)> = if s.place == -4144 { st.sheet(c.sheet, |s| s.comments.keys().copied().collect())? } else { st.sheet(c.sheet, |s| s.filled().map(|x| x.0).collect())? };
-        for (r, k) in cells.into_iter().filter(|(r, k)| c.areas.iter().any(|g| g.has(*r, *k))) {
-            if matches(&self.text_for(c.sheet, r, k, s.place)?, &s.what, s.whole, s.case) {
-                hits.push((r, k));
-            }
-        }
+        hits.extend(self.hits(&c, s)?.into_iter().filter(|_| !s.what.is_empty()));
         let order = |p: &(u32, u32)| if s.by_cols { (p.1, p.0) } else { *p };
         hits.sort_by_key(order);
         // The search starts after the first cell, which comes last.
@@ -1279,7 +1274,20 @@ impl Item {
         Ok(hit.map_or(Value::Nothing, |h| self.cells(Cells::one(c.sheet, Range::cell(h.0, h.1)))))
     }
 
-    fn replace(&self, m: &mut Machine, c: &Cells, what: &str, with: &str, whole: bool, case: bool) -> Res<Value> {
+    /// The cells that a search finds, in no order.
+    pub fn hits(&self, c: &Cells, s: &Search) -> Res<Vec<(u32, u32)>> {
+        let st = &self.st;
+        let cells: Vec<(u32, u32)> = if s.place == -4144 { st.sheet(c.sheet, |s| s.comments.keys().copied().collect())? } else { st.sheet(c.sheet, |s| s.filled().map(|x| x.0).collect())? };
+        let mut out = Vec::new();
+        for (r, k) in cells.into_iter().filter(|(r, k)| c.areas.iter().any(|g| g.has(*r, *k))) {
+            if matches(&self.text_for(c.sheet, r, k, s.place)?, &s.what, s.whole, s.case) {
+                out.push((r, k));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn replace(&self, m: &mut Machine, c: &Cells, what: &str, with: &str, whole: bool, case: bool) -> Res<Value> {
         let st = &self.st;
         let c = if c.areas.len() == 1 && c.first().one() { Cells::all(c.sheet) } else { c.clone() };
         let mut cells: Vec<(u32, u32)> = st.sheet(c.sheet, |s| s.filled().map(|x| x.0).collect())?;

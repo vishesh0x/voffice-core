@@ -470,11 +470,14 @@ impl Parser {
 
     fn type_name(&mut self) -> Res<Type> {
         let mut n = self.name()?.0;
+        let uno = n.eq_ignore_ascii_case("com");
         while self.sign(".") {
-            n = self.name()?.0;
+            let part = self.name()?.0;
+            // The structures of LibreOffice keep their whole name.
+            n = if uno { format!("{n}.{part}").into() } else { part };
         }
         Ok(match &*low(&n) {
-            "variant" | "any" => Type::Variant,
+            "variant" | "any" | "array" => Type::Variant,
             "boolean" => Type::Bool,
             "byte" => Type::Byte,
             "integer" => Type::Int,

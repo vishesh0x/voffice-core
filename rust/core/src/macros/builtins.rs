@@ -157,7 +157,7 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
         })),
         "isnull" => {
             let v = first()?;
-            let v = if let Value::Object(Obj::Thing(_)) = v { m.plain(v.clone())? } else { v.clone() };
+            let v = if let (true, Value::Object(Obj::Thing(_))) = (vba(), v) { m.plain(v.clone())? } else { v.clone() };
             Ok(Value::Bool(matches!(v, Value::Null) || !vba() && matches!(v, Value::Nothing | Value::Missing)))
         }
         "isnumeric" => Ok(Value::Bool(match first()? {

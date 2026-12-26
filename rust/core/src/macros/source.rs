@@ -157,6 +157,7 @@ fn vba(file: &Cfb) -> Option<Project> {
 
 fn basic(parts: &Entries) -> Option<Project> {
     let mut project = Project { language: Language::Basic, name: "Standard".into(), ..Default::default() };
+    // A library with a password has its modules packed in another part, or as encrypted XML.
     for (path, b) in parts.iter().filter(|(p, _)| p.starts_with("Basic/") && p.ends_with(".xml")) {
         let Some(root) = parse_lenient(b).ok().filter(|r| r.name.ends_with("module")) else { continue };
         let library = path.split('/').nth(1).unwrap_or("Standard").to_string();
@@ -171,8 +172,7 @@ fn basic(parts: &Entries) -> Option<Project> {
     }
     // Macros in other languages can only be named.
     project.others = parts.iter().filter(|(p, _)| p.starts_with("Scripts/") && [".py", ".js", ".bsh"].iter().any(|e| p.ends_with(e))).map(|p| p.0.clone()).collect();
-    // A library with a password has its modules packed in another part.
-    project.locked = parts.iter().any(|(p, _)| p.starts_with("Basic/") && p.ends_with(".pba"));
+    project.locked = parts.iter().any(|(p, _)| p.starts_with("Basic/") && p.ends_with(".pba") || p.ends_with(".bin"));
     (!project.modules.is_empty() || !project.others.is_empty() || project.locked).then_some(project)
 }
 

@@ -14,11 +14,13 @@ mod excel_range;
 mod lexer;
 mod objects;
 mod parser;
+mod calc;
 pub mod cells;
 pub mod policy;
 mod run;
 mod source;
 mod syntax;
+mod uno;
 mod value;
 
 pub use source::read;
@@ -256,7 +258,7 @@ pub fn run_on_sheet(s: &Start, ed: &mut SheetEdit, file: &str, screen: Box<dyn S
         out = with_machine(s, screen, |m| {
             let documents: Vec<String> = p.modules.iter().filter(|m| m.kind == ModuleKind::Document).map(|m| m.name.clone()).collect();
             let st = excel::State::new(e, file, &documents);
-            m.host = Some(std::rc::Rc::new(excel::Excel(st.clone())));
+            m.host = Some(calc::host(p.language, &st));
             let done = m.start().and_then(|()| start(m, s.module, s.name, s.args));
             // The objects that end now can still work on the sheets.
             m.finish();
@@ -285,6 +287,13 @@ fn start(m: &mut run::Machine, module: &str, name: &str, args: &[&str]) -> value
     })
 }
 
+/// The names of the libraries, in small letters.
+fn libraries(p: &Project) -> Vec<std::rc::Rc<str>> {
+    let mut l: Vec<std::rc::Rc<str>> = p.modules.iter().filter(|m| !m.library.is_empty()).map(|m| syntax::low(&m.library)).collect();
+    l.dedup();
+    l
+}
+
 /// Makes the machine on a thread with a large stack and lets `f` work with it.
 fn with_machine(s: &Start, screen: Box<dyn Screen>, f: impl FnOnce(&mut run::Machine) -> value::Res<Option<String>> + Send) -> Outcome {
     let (p, limits) = (s.project, s.limits);
@@ -297,6 +306,7 @@ fn with_machine(s: &Start, screen: Box<dyn Screen>, f: impl FnOnce(&mut run::Mac
             Err(e) => return Outcome { failure: Some(e), ..Default::default() },
         };
         let mut m = run::Machine::new(units, &p.name, limits, screen);
+        m.libraries = libraries(p);
         let done = f(&mut m);
         let (failure, result) = match done {
             Ok(r) => (None, r),

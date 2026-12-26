@@ -46,6 +46,10 @@ pub(super) trait Thing: std::fmt::Debug {
 /// The program that the macros see: its names that need no object before them.
 pub(super) trait Host {
     fn knows(&self, name: &str) -> bool;
+    /// A name that counts before the functions of the language.
+    fn first(&self, _name: &str) -> bool {
+        false
+    }
     fn get(&self, m: &mut Machine, name: &str, a: &Args) -> Res<Value>;
     fn set(&self, m: &mut Machine, name: &str, a: &Args, v: Value) -> Res<()>;
     /// The object of a module that belongs to a sheet or to the document.
@@ -171,6 +175,8 @@ pub(super) struct Machine {
     /// The one object of each class that has one from the start.
     ready: Vec<Option<Rc<Instance>>>,
     pub project: Rc<str>,
+    /// The libraries that hold the modules of LibreOffice Basic.
+    pub libraries: Vec<Rc<str>>,
     pub err: ErrState,
     pub screen: Box<dyn Screen>,
     pub host: Option<Rc<dyn Host>>,
@@ -187,6 +193,8 @@ pub(super) struct Machine {
     failure: Option<Failure>,
     living: Vec<Weak<Instance>>,
     lists: Vec<Weak<RefCell<Collection>>>,
+    /// The structures of LibreOffice that the macro used.
+    structures: RefCell<Vec<Rc<Record>>>,
     maps: Vec<Weak<RefCell<Dictionary>>>,
     /// Texts compare without their letter case.
     pub text_compare: bool,
@@ -210,6 +218,7 @@ impl Machine {
             globals: Vec::new(),
             units: units.into_iter().map(Rc::new).collect(),
             project: low(project),
+            libraries: Vec::new(),
             err: ErrState::default(),
             screen,
             host: None,
@@ -225,6 +234,7 @@ impl Machine {
             failure: None,
             living: Vec::new(),
             lists: Vec::new(),
+            structures: RefCell::default(),
             maps: Vec::new(),
             text_compare: false,
             array_base: 0,
@@ -305,7 +315,23 @@ impl Machine {
 
     fn record(&self, unit: usize, name: &str) -> Option<Rc<Record>> {
         let of = |u: &Rc<Unit>| u.records.iter().find(|r| &*r.name == name).cloned();
+        if let Some(n) = name.strip_prefix(super::uno::ROOT) {
+            let mut l = self.structures.borrow_mut();
+            if let Some(r) = l.iter().find(|r| &*r.name == n.rsplit('.').next().unwrap_or(n)) {
+                return Some(r.clone());
+            }
+            let r = Rc::new(super::uno::record(n)?);
+            l.push(r.clone());
+            return Some(r);
+        }
         self.units.get(unit).and_then(of).or_else(|| self.units.iter().find_map(of))
+    }
+
+    /// An empty structure of LibreOffice, by its name with or without the start.
+    pub fn structure(&self, name: &str) -> Option<Value> {
+        let name: Rc<str> = format!("{}{}", super::uno::ROOT, name.strip_prefix(super::uno::ROOT).unwrap_or(name)).into();
+        self.record(0, &name)?;
+        Some(self.first_of(0, &Type::Named(name)))
     }
 
     fn first_of(&self, unit: usize, ty: &Type) -> Value {
@@ -987,6 +1013,9 @@ impl Machine {
         if let Some(u) = self.units.iter().position(|u| *low(&u.name) == **n) {
             return Ok(Where::Unit(u as u32));
         }
+        if self.host.as_ref().is_some_and(|h| h.first(n)) {
+            return Ok(Where::Host);
+        }
         if builtins::known(n) {
             return Ok(Where::Builtin);
         }
@@ -1373,6 +1402,7 @@ impl Machine {
     fn only_place(&self, n: &str) -> bool {
         matches!(n, "vba" | "strings" | "math" | "conversion" | "interaction" | "information" | "datetime" | "constants" | "excel" | "word" | "office" | "scripting")
             || *n == *self.project
+            || self.libraries.iter().any(|l| **l == *n)
             || ["xl", "wd", "mso", "vb"].iter().any(|p| n.starts_with(p))
             || self.units.iter().any(|u| u.enum_names.iter().any(|e| **e == *n))
     }

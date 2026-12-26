@@ -42,6 +42,8 @@ pub(super) struct State {
     pub moves: RefCell<Vec<Move>>,
     /// The selection when it has several blocks. The sheet itself keeps the first one.
     pub picked: RefCell<Option<Cells>>,
+    /// The number formats that LibreOffice's macros made, by their number.
+    pub codes: RefCell<Vec<String>>,
     /// A function of a cell works: the values of the cells that it got, and that it cannot change cells.
     pub given: RefCell<std::collections::HashMap<(u32, u32, u32), crate::Value>>,
     pub reads: Cell<bool>,
@@ -276,6 +278,7 @@ impl State {
             split: Cell::default(),
             moves: RefCell::default(),
             picked: RefCell::default(),
+            codes: RefCell::default(),
             given: RefCell::default(),
             reads: Cell::new(false),
             caller: Cell::new(None),
@@ -358,11 +361,7 @@ impl State {
                     return Ok(Value::Empty);
                 }
                 if !plain {
-                    let kind = self.sheet(id, |s| match s.fmt_of(r, c).num {
-                        0 => 0,
-                        16 => s.num_text(r, c).map_or(0, |t| kind_of(t)),
-                        k => numfmt::code_text(k).map_or(0, kind_of),
-                    })?;
+                    let kind = self.sheet(id, |s| kind_at(s, r, c))?;
                     if kind == 1 {
                         // Excel counts a day that never was: 1 is 1 January 1900.
                         return Ok(Value::Date(if (1.0..60.0).contains(&n) { n + 1.0 } else { n }));
@@ -423,6 +422,15 @@ impl State {
             }
         };
         self.put_raw(id, r, c, &raw, look)
+    }
+
+    /// The text that a cell shows.
+    pub fn shown(&self, id: u32, r: u32, c: u32) -> Res<String> {
+        self.fresh();
+        let i = self.index(id)?;
+        let ed = self.ed.borrow();
+        let all = &ed.0.wb.book.sheets;
+        Ok(all[i].shown_in(r, c, all))
     }
 
     pub fn name_text(&self, name: &str) -> Option<String> {
@@ -575,6 +583,14 @@ pub(super) fn tidy(mut l: Vec<Range>) -> Vec<Range> {
         l.remove(k);
     }
     l
+}
+
+pub(super) fn kind_at(s: &Sheet, r: u32, c: u32) -> u8 {
+    match s.fmt_of(r, c).num {
+        0 => 0,
+        16 => s.num_text(r, c).map_or(0, |t| kind_of(t)),
+        k => numfmt::code_text(k).map_or(0, kind_of),
+    }
 }
 
 /// 1: a date or a time, 2: money.

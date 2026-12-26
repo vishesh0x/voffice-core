@@ -797,6 +797,10 @@ pub(super) fn arithmetic(op: Op2, a: &Value, b: &Value) -> Res<Value> {
     if let (Add, Value::Text(x), Value::Text(y)) = (op, a, b) {
         return joined(x, y);
     }
+    // In LibreOffice Basic "Test" + 6 is a text.
+    if let (Add, Value::Text(x), false, false) = (op, a, vba(), matches!(b, Value::Empty | Value::Missing | Value::Nothing | Value::Object(_) | Value::Array(_) | Value::Fields(_) | Value::Error(_))) {
+        return joined(x, &b.to_text()?);
+    }
     let (Some(ra), Some(rb)) = (rank(a), rank(b)) else {
         let is = |k: fn(&Value) -> bool| k(a) || k(b);
         return fault(if is(|v| matches!(v, Value::Missing)) { 449 } else if is(|v| matches!(v, Value::Nothing)) { 91 } else { 13 });

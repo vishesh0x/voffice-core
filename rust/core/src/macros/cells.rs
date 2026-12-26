@@ -216,6 +216,7 @@ fn work(p: &Project, file: &str, asked: &Receiver<Ask>, tell: &Sender<Told>) {
     let Ok(units) = units(p) else { return };
     let limits = Limits { seconds: SECONDS, ..Default::default() };
     let mut m = Machine::new(units, &p.name, limits, Box::new(Quiet));
+    m.libraries = super::libraries(p);
     let documents: Vec<String> = p.modules.iter().filter(|m| m.kind == ModuleKind::Document).map(|m| m.name.clone()).collect();
     let mut state: Option<Rc<State>> = None;
     let mut started = false;
@@ -224,7 +225,7 @@ fn work(p: &Project, file: &str, asked: &Receiver<Ask>, tell: &Sender<Told>) {
             Ask::Sheets(l) => {
                 let st = State::new(SheetEdit::new(Workbook::from_sheets(l)), file, &documents);
                 st.reads.set(true);
-                m.host = Some(Rc::new(excel::Excel(st.clone())));
+                m.host = Some(super::calc::host(p.language, &st));
                 state = Some(st);
             }
             Ask::Call(c) => {
@@ -260,6 +261,8 @@ fn one(m: &mut Machine, st: &Rc<State>, language: Language, c: Call) -> Res<Val>
     let mut args = Vec::new();
     for a in c.args {
         args.push(match a {
+            // F(1;;3): nothing between the signs.
+            Given::Value(Val::Blank) => Value::Missing,
             Given::Value(v) => given(v)?,
             Given::Cells(id, g, v) => {
                 match &v {
