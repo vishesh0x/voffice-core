@@ -1466,8 +1466,11 @@ pub fn merge_doc(doc: &Doc, records: &[Vec<(String, String)>]) -> Doc {
         };
         let first = out.paras.len();
         out.paras.extend(doc.paras.iter().map(|s| merge_para(s, rec, &marks)));
-        if i > 0 && !own {
-            out.paras[first].page_break = true;
+        // Also where a section ends before it: an app that shows no sections starts each letter on a new page by this mark.
+        if i > 0 {
+            if let Some(p) = out.paras.get_mut(first) {
+                p.page_break = true;
+            }
         }
         if own && i + 1 < records.len() {
             let page = Some(std::sync::Arc::new(doc.looks.page.clone()));
@@ -2417,6 +2420,7 @@ mod tests {
         assert_eq!(out.paras[1].text(), "Your order A-1 ships to Pune. «Unknown» stays.");
         assert_eq!(out.paras[6].table.as_ref().unwrap().rows[0][1], "B-2");
         assert_eq!(out.paras[4].text(), "Dear Ravi,");
+        assert!(out.paras[4].page_break && !out.paras[0].page_break);
         assert_eq!((out.header.as_str(), out.sections[0].header.as_str()), ("For Asha", "For Ravi"));
         m.header = "Letter".into();
         let same = merge_doc(&m, &recs);

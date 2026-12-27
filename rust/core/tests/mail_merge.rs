@@ -34,6 +34,9 @@ fn a_field_in_the_header_gives_each_copy_a_header_of_its_own() {
     assert_eq!(out.header, "To Ada");
     assert_eq!(out.sections.iter().map(|s| s.header.as_str()).collect::<Vec<_>>(), ["To Bo", "To Cy"]);
     assert_eq!(out.paras.iter().filter(|p| p.section_break).count(), 2);
+    // Each letter starts on a new page, also in an app that shows no sections.
+    let starts: Vec<String> = out.paras.iter().filter(|p| p.page_break).map(|p| p.text()).collect();
+    assert_eq!(starts, ["Dear Bo,", "Dear Cy,"]);
     // The same after a save as a Word file.
     let back = documents_core::doc::docx::read(&documents_core::doc::docx::write(&out), false, true).unwrap();
     assert_eq!((back.header.as_str(), back.sections.len()), ("To Ada", 2));
