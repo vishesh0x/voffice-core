@@ -320,6 +320,16 @@ fn moving_totals_find_and_pivot() {
 }
 
 #[test]
+fn a_summary_starts_with_a_column_of_numbers() {
+    let mut e = edit(&[&["City", "Sum", "Day", "Note"], &["Indore", "5", "46000", "a"], &["Pune", "7", "46001", ""]]);
+    e.select((1, 2), (2, 2));
+    e.format(0, |f| f.num = 5);
+    e.select((0, 0), (0, 0));
+    assert_eq!(e.numbers_column(), 1);
+    assert_eq!(edit(&[&["A", "B"], &["x", "y"]]).numbers_column(), 1);
+}
+
+#[test]
 fn whole_columns_stay_quick_and_bounded() {
     let mut e = edit(&[&["1"], &["2"]]);
     e.select((0, 0), (1_048_575, 0));

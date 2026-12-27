@@ -1285,6 +1285,22 @@ impl SheetEdit {
         });
     }
 
+    /// The column of the block that a summary most likely adds up, counted from its left side: the last one that has numbers
+    /// and no dates, else the last one.
+    pub fn numbers_column(&self) -> usize {
+        let (g, _) = self.table();
+        let (s, i) = (self.sheet(), self.wb.current);
+        let date = |r: u32, c: u32| {
+            let code = s.num_fmt_text.get(&(r, c)).cloned().or_else(|| crate::numfmt::code_text(s.fmt_of(r, c).num).map(Into::into));
+            code.is_some_and(|c: String| crate::numfmt::is_date_format(&c))
+        };
+        let fits = |c: u32| {
+            let l: Vec<_> = (g.r1 + 1..=g.r2.min(g.r1 + 30)).filter(|r| !s.raw(*r, c).is_empty()).collect();
+            !l.is_empty() && l.iter().all(|r| matches!(self.wb.book.value(i, *r, c), crate::Value::Number(_)) && !date(*r, c))
+        };
+        (g.c1..=g.c2).rev().find(|c| fits(*c)).unwrap_or(g.c2).saturating_sub(g.c1) as usize
+    }
+
     /// A sum (or another total) of each value of a column, on a new sheet.
     pub fn pivot(&mut self, row: usize, col: Option<usize>, value: usize, agg: Agg) -> bool {
         let (g, _) = self.table();
