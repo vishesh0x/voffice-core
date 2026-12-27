@@ -18,8 +18,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The names that need no object before them.
-const NAMES: [&str; 13] = [
-    "thiscomponent", "stardesktop", "createunoservice", "createunostruct", "createunovalue", "createunolistener", "basiclibraries", "dialoglibraries", "globalscope", "com", "thisdatabasedocument", "getprocessservicemanager", "isunostruct",
+const NAMES: [&str; 14] = [
+    "thiscomponent", "stardesktop", "createunoservice", "createunostruct", "createunovalue", "createunolistener", "createunodialog", "basiclibraries", "dialoglibraries", "globalscope", "com", "thisdatabasedocument", "getprocessservicemanager", "isunostruct",
 ];
 
 /// A point is 1/72 inch, and LibreOffice measures in 1/100 mm.
@@ -175,10 +175,12 @@ impl Host for Calc {
     }
 
     fn get(&self, m: &mut Machine, n: &str, a: &Args) -> Res<Value> {
+        if let Some(v) = super::uno_dialog::name(m, n, a)? {
+            return Ok(v);
+        }
         Ok(match n {
             "thiscomponent" | "thisdatabasedocument" => self.give(Kind::Doc),
             "stardesktop" => self.give(Kind::Desktop),
-            "basiclibraries" | "dialoglibraries" | "globalscope" => self.give(Kind::Libraries),
             "getprocessservicemanager" => self.give(Kind::Quiet("ServiceManager")),
             "com" => Path::start(),
             "createunostruct" => {
@@ -190,9 +192,11 @@ impl Host for Calc {
             "isunostruct" => Value::Bool(matches!(a.items.first(), Some(Value::Fields(_)))),
             "createunoservice" => {
                 let name = words(m, a, 0)?;
+                if let Some(v) = super::uno_dialog::service(m, &name) {
+                    return Ok(v);
+                }
                 return Uno { st: self.0.clone(), kind: Kind::Doc }.service(&name);
             }
-            "createunolistener" => return fault_with(429, "Macros in Voffice cannot listen to events of LibreOffice"),
             _ => return Excel(self.0.clone()).get(m, n, a),
         })
     }

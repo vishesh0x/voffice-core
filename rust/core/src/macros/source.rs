@@ -3,7 +3,7 @@
 //! Office files hold a "VBA project": an OLE file whose modules are packed texts (published as [MS-OVBA]). OpenDocument files
 //! hold each module as an XML part.
 
-use super::{Language, Module, ModuleKind, Project};
+use super::{dialog, Language, Module, ModuleKind, Project};
 use crate::legacy::Cfb;
 use crate::slides::model::Entries;
 use crate::xml::parse_lenient;
@@ -152,6 +152,8 @@ fn vba(file: &Cfb) -> Option<Project> {
             project.modules.iter_mut().filter(|m| m.name.eq_ignore_ascii_case(name)).for_each(|m| m.kind = kind);
         }
     }
+    let forms: Vec<String> = project.modules.iter().filter(|m| m.kind == ModuleKind::Form).map(|m| m.name.clone()).collect();
+    project.dialogs = forms.iter().filter_map(|n| dialog::of_vba(file, &above, n, |b| decoded(b, page))).collect();
     (!project.modules.is_empty()).then_some(project)
 }
 
@@ -169,6 +171,11 @@ fn basic(parts: &Entries) -> Option<Project> {
             _ => ModuleKind::Code,
         };
         project.modules.push(Module { name, library, kind, text: root.text.replace("\r\n", "\n") });
+    }
+    for (path, b) in parts.iter().filter(|(p, _)| p.starts_with("Dialogs/") && p.ends_with(".xml")) {
+        if let Some(d) = parse_lenient(b).ok().and_then(|r| dialog::of_xml(&r, path.split('/').nth(1).unwrap_or("Standard"))) {
+            project.dialogs.push(d);
+        }
     }
     // Macros in other languages can only be named.
     project.others = parts.iter().filter(|(p, _)| p.starts_with("Scripts/") && [".py", ".js", ".bsh"].iter().any(|e| p.ends_with(e))).map(|p| p.0.clone()).collect();

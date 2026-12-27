@@ -200,6 +200,13 @@ pub(super) struct Machine {
     pub random: u32,
     failure: Option<Failure>,
     living: Vec<Weak<Instance>>,
+    /// The dialog of each module that is the code of one.
+    pub dialogs: Vec<Option<Rc<super::dialog::Dialog>>>,
+    pub last_form: u32,
+    /// The dialogs in the libraries of LibreOffice.
+    pub library_dialogs: Vec<super::dialog::Dialog>,
+    /// The dialogs that show, the newest last.
+    pub open_forms: Vec<Rc<dyn super::forms::Hears>>,
     lists: Vec<Weak<RefCell<Collection>>>,
     /// The structures of LibreOffice that the macro used.
     structures: RefCell<Vec<Rc<Record>>>,
@@ -241,6 +248,10 @@ impl Machine {
             random: 0x50000,
             failure: None,
             living: Vec::new(),
+            dialogs: Vec::new(),
+            last_form: 0,
+            library_dialogs: Vec::new(),
+            open_forms: Vec::new(),
             lists: Vec::new(),
             structures: RefCell::default(),
             maps: Vec::new(),
@@ -444,13 +455,39 @@ impl Machine {
         if !self.screen.go_on() {
             return fault_with(STOPPED, "The macro was stopped");
         }
+        if !self.open_forms.is_empty() {
+            let l: Vec<_> = self.open_forms.iter().map(|h| h.form()).collect();
+            l.iter().for_each(|f| f.tell(self));
+        }
         if self.worked().as_secs() >= u64::from(self.limits.seconds) {
             return fault_with(STOPPED, "The macro took too long");
         }
         Ok(())
     }
 
+    /// The error of a macro that the person stopped.
+    pub fn stopped<T>(&self) -> Res<T> {
+        fault_with(STOPPED, "The macro was stopped")
+    }
+
     // -------------------------------------------------------- procedures
+
+    /// Calls a procedure for an event, when the module has it. The values come back as the procedure left them.
+    pub fn of_instance(&mut self, unit: usize, me: Option<Rc<Instance>>, name: &str, args: &[Value]) -> Res<Option<Vec<Value>>> {
+        let Some(p) = self.find(unit, name, &[ProcKind::Sub, ProcKind::Function]) else { return Ok(None) };
+        let n = self.units[unit].procs[p].params.len();
+        let slots: Vec<Slot> = args.iter().take(n).map(|v| Rc::new(RefCell::new(v.clone()))).collect();
+        let passed = slots.iter().map(|s| Passed { value: s.borrow().clone(), slot: Some(s.clone()), ..Default::default() }).collect();
+        self.run(unit, p, me, passed)?;
+        Ok(Some(slots.iter().map(|s| s.borrow().clone()).collect()))
+    }
+
+    /// The name of a form means a new object after the form unloaded.
+    pub fn forget_ready(&mut self, i: &Rc<Instance>) {
+        if self.ready[i.unit].as_ref().is_some_and(|r| Rc::ptr_eq(r, i)) {
+            self.ready[i.unit] = None;
+        }
+    }
 
     pub fn find(&self, unit: usize, name: &str, kinds: &[ProcKind]) -> Option<usize> {
         self.units[unit].procs.iter().position(|p| &*p.name == name && kinds.contains(&p.kind))
@@ -1009,6 +1046,9 @@ impl Machine {
         if &**n == "me" {
             return Ok(Where::Me);
         }
+        if self.dialogs.get(f.unit).and_then(|d| d.as_ref()).is_some_and(|d| super::forms::knows(d, n)) {
+            return Ok(Where::Own);
+        }
         if self.units[f.unit].class && self.host.as_ref().is_some_and(|h| h.own(&self.units[f.unit].name, n)) {
             return Ok(Where::Own);
         }
@@ -1047,6 +1087,9 @@ impl Machine {
 
     /// The object of the module that runs.
     fn eval_own(&mut self, f: &Frame) -> Res<Value> {
+        if let Some(i) = f.me.as_ref().filter(|i| i.form.borrow().is_some()) {
+            return Ok(Value::Object(Obj::Class(i.clone())));
+        }
         let name = self.units[f.unit].name.clone();
         self.host.as_ref().and_then(|h| h.module(&name)).map_or_else(|| fault(91), Ok)
     }
@@ -1115,7 +1158,11 @@ impl Machine {
             self.living.retain(|w| w.strong_count() > 0);
         }
         self.first_values(u, &slots, Some(i.clone()))?;
-        if let Some(p) = self.find(u, "class_initialize", &[ProcKind::Sub]) {
+        let dialog = self.dialogs.get(u).cloned().flatten();
+        if let Some(d) = &dialog {
+            super::forms::attach(self, &i, d)?;
+        }
+        if let Some(p) = self.find(u, if dialog.is_some() { "userform_initialize" } else { "class_initialize" }, &[ProcKind::Sub]) {
             self.run(u, p, Some(i.clone()), Vec::new())?;
         }
         Ok(i)
@@ -1568,7 +1615,10 @@ impl Machine {
                         let v = i.slots.get(k).map(|s| s.borrow().clone()).unwrap_or_default();
                         self.item(&v, a)
                     }
-                    None => fault(438),
+                    None => {
+                        let form = i.form.borrow().clone();
+                        form.map_or_else(|| fault(438), |f| super::forms::get(self, i, &f, &name, a))
+                    }
                 }
             }
             Value::Object(Obj::List(l)) => Collection::get(l, self, n, a),
@@ -1846,12 +1896,7 @@ impl Machine {
         let Some(var) = var else { return fault(51) };
         let v = self.kept(&var, v, set)?;
         if var.events {
-            if let Value::Object(Obj::Class(i)) = &*s.borrow() {
-                i.no_longer(&var.name, f.unit);
-            }
-            if let Value::Object(Obj::Class(i)) = &v {
-                i.listen(f.me.clone(), f.unit, var.name.clone());
-            }
+            listen(&s.borrow(), &v, f.me.as_ref(), f.unit, &var.name);
         }
         // The old value can be the last holder of an object whose end runs a procedure, so it goes when the place is free again.
         let old = std::mem::replace(&mut *s.borrow_mut(), v);
@@ -1922,12 +1967,17 @@ impl Machine {
                     }
                     let unit = self.units[i.unit].clone();
                     let v = self.kept(&unit.vars[k], v, set)?;
+                    if unit.vars[k].events {
+                        listen(&i.slots[k].borrow(), &v, Some(i), i.unit, &name);
+                    }
                     let old = std::mem::replace(&mut *i.slots[k].borrow_mut(), v);
                     drop(old);
                     return Ok(());
                 }
                 if self.find(i.unit, &name, &[ProcKind::Let, ProcKind::Set, ProcKind::Get]).is_none() {
-                    return fault(438);
+                    let form = i.form.borrow().clone();
+                    let Some(f) = form else { return fault(438) };
+                    return super::forms::set(self, i, &f, &name, a, v);
                 }
                 self.property(i.unit, Some(i.clone()), &name, a.clone(), v, set)
             }
@@ -1959,6 +2009,20 @@ impl Machine {
             Value::Nothing => fault(91),
             _ => fault(424),
         }
+    }
+}
+
+/// A variable "WithEvents" gets another object: it hears that one from now on.
+fn listen(old: &Value, new: &Value, me: Option<&Rc<Instance>>, unit: usize, name: &Rc<str>) {
+    match old {
+        Value::Object(Obj::Class(i)) => i.no_longer(name, unit),
+        Value::Object(Obj::Thing(t)) => super::forms::listen(t, false, None, unit, name),
+        _ => {}
+    }
+    match new {
+        Value::Object(Obj::Class(i)) => i.listen(me.cloned(), unit, name.clone()),
+        Value::Object(Obj::Thing(t)) => super::forms::listen(t, true, me.cloned(), unit, name),
+        _ => {}
     }
 }
 

@@ -11,7 +11,7 @@ const NAMES: &[&str] = &[
     "createunostruct", "csng", "cstr", "curdir", "cvar", "cvdate", "cverr", "date", "dateadd", "datediff", "datepart", "date$", "time$", "dateserial", "datevalue", "day", "ddb", "debug", "dir", "doevents", "environ",
     "eof", "eqv", "erl", "err", "error", "exp", "fileattr", "filecopy", "filedatetime", "fileexists", "filelen", "filter", "fix", "format", "formatcurrency", "formatdatetime", "formatnumber",
     "formatpercent", "freefile", "fv", "getattr", "getobject", "getsystemticks", "hasunointerfaces", "hex", "hour", "iif", "input", "inputbox", "instr", "instrrev", "int", "ipmt", "irr", "isarray", "isdate", "isempty",
-    "iserror", "ismissing", "isnull", "isnumeric", "isobject", "isunostruct", "join", "kill", "lbound", "lcase", "left", "len", "lenb", "loc", "lof", "log", "ltrim", "mid", "minute", "mirr", "mkdir",
+    "iserror", "ismissing", "isnull", "isnumeric", "isobject", "isunostruct", "join", "kill", "lbound", "lcase", "left", "len", "load", "unload", "lenb", "loc", "lof", "log", "ltrim", "mid", "minute", "mirr", "mkdir",
     "month", "monthname", "msgbox", "now", "nper", "npv", "oct", "partition", "pmt", "ppmt", "pv", "qbcolor", "randomize", "rate", "red", "green", "blue", "replace", "rgb", "right", "rmdir",
     "rnd", "round", "rtrim", "second", "seek", "sendkeys", "setattr", "sgn", "shell", "sin", "sln", "space", "split", "sqr", "str", "strcomp", "strconv", "string", "strreverse", "switch", "syd",
     "tab", "tan", "time", "timer", "timeserial", "timevalue", "trim", "typename", "ubound", "ucase", "val", "vartype", "wait", "weekday", "weekdayname", "year", "erlline", "spc", "pi", "cdatetoiso", "cdatefromiso",
@@ -79,7 +79,7 @@ fn double(v: f64) -> Res<Value> {
 
 pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
     // Most functions want the values that objects stand for.
-    if !matches!(n, "array" | "typename" | "isobject" | "vartype" | "isempty" | "iif" | "choose" | "switch" | "isarray" | "lbound" | "ubound" | "cvar" | "isnull" | "ismissing" | "callbyname" | "typelen" | "equalunoobjects" | "hasunointerfaces" | "isunostruct") {
+    if !matches!(n, "array" | "typename" | "isobject" | "vartype" | "isempty" | "iif" | "choose" | "switch" | "isarray" | "lbound" | "ubound" | "cvar" | "isnull" | "ismissing" | "callbyname" | "typelen" | "equalunoobjects" | "hasunointerfaces" | "isunostruct" | "load" | "unload") {
         for v in a.items.iter_mut().chain(a.names.iter_mut().map(|n| &mut n.1)) {
             if let Value::Object(_) = v {
                 *v = m.plain(v.clone())?;
@@ -834,7 +834,10 @@ pub(super) fn call(m: &mut Machine, n: &str, mut a: Args) -> Res<Value> {
             }
             Ok(Value::text(String::from_utf8_lossy(&out).into_owned()))
         }
-        "beep" | "doevents" | "imestatus" | "wait" => Ok(Value::Int(0)),
+        "doevents" => super::forms::events(m).map(|()| Value::Int(0)),
+        "load" | "unload" => super::forms::load(m, n, a),
+        "wait" => super::uno_dialog::wait(m, a.items.first().map_or(Ok(0), Value::to_i64)?).map(|()| Value::Empty),
+        "beep" | "imestatus" => Ok(Value::Int(0)),
         // ------------------------------------------------ messages
         "msgbox" => {
             let words = text(a.need(0, "prompt")?)?.replace("\r\n", "\n").replace('\r', "\n");

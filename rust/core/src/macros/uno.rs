@@ -54,7 +54,7 @@ const RECORDS: [(&str, &str); 33] = [
 ];
 
 /// The constants, by the last word of their group.
-const CONSTANTS: [(&str, &str); 52] = [
+const CONSTANTS: [(&str, &str); 56] = [
     ("horiorientation", "none=0 right=1 center=2 left=3 inside=4 outside=5 full=6 left_and_width=7"),
     ("vertorientation", "none=0 top=1 center=2 bottom=3 char_top=4 char_center=5 char_bottom=6 line_top=7 line_center=8 line_bottom=9"),
     ("filenamedisplayformat", "full=0 path=1 name=2 name_and_ext=3"),
@@ -93,6 +93,10 @@ const CONSTANTS: [(&str, &str); 52] = [
     ("fontstrikeout", "none=0 single=1 double=2 dontknow=3 bold=4 slash=5 x=6"),
     ("messageboxbuttons", "buttons_ok=1 buttons_ok_cancel=2 buttons_yes_no=3 buttons_yes_no_cancel=4 buttons_retry_cancel=5 buttons_abort_ignore_retry=6 default_button_ok=65536 default_button_cancel=131072 default_button_yes=196608 default_button_no=262144"),
     ("messageboxresults", "cancel=0 ok=1 yes=2 no=3 retry=4 ignore=5"),
+    ("pushbuttontype", "standard=0 ok=1 cancel=2 help=3"),
+    ("possize", "x=1 y=2 width=4 height=8 pos=3 size=12 possize=15"),
+    ("scrollbarorientation", "horizontal=0 vertical=1"),
+    ("textalign", "left=0 center=1 right=2"),
     ("messageboxtype", "messagebox=0 infobox=1 warningbox=2 errorbox=3 querybox=4"),
     ("numberformat", "all=0 defined=1 date=2 time=4 datetime=6 currency=8 number=16 scientific=32 fraction=64 percent=128 text=256 logical=1024 undefined=2048"),
     ("propertystate", "direct_value=0 default_value=1 ambiguous_value=2"),

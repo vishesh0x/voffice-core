@@ -6,6 +6,7 @@
 
 mod builtins;
 mod excel;
+mod forms;
 mod excel_book;
 mod excel_look;
 mod excel_names;
@@ -16,12 +17,14 @@ mod objects;
 mod parser;
 mod calc;
 pub mod cells;
+pub mod dialog;
 pub mod policy;
 pub mod remote;
 mod run;
 mod source;
 mod syntax;
 mod uno;
+mod uno_dialog;
 mod word;
 mod word_find;
 mod word_form;
@@ -79,6 +82,7 @@ pub struct Project {
     pub language: Language,
     pub name: String,
     pub modules: Vec<Module>,
+    pub dialogs: Vec<dialog::Dialog>,
     /// Scripts in other languages (Python, JavaScript, BeanShell), by their names in the file. They never run.
     pub others: Vec<String>,
     /// A password keeps the text from being seen in other programs.
@@ -152,6 +156,16 @@ pub trait Screen: Send {
     fn print(&mut self, _line: &str) {}
     /// A text for the status bar; empty: the usual one again.
     fn status(&mut self, _text: &str) {}
+    /// Shows a dialog of the macro. False: this app has no dialogs for macros.
+    fn dialog_open(&mut self, _id: u32, _d: &dialog::Dialog) -> bool {
+        false
+    }
+    fn dialog_change(&mut self, _id: u32, _c: &dialog::Change) {}
+    fn dialog_close(&mut self, _id: u32) {}
+    /// The next thing that the person did in a dialog. `wait`: until there is one; None then means that the macro must stop.
+    fn dialog_event(&mut self, _wait: bool) -> Option<dialog::Event> {
+        None
+    }
     /// Called about ten times in a second. False stops the macro.
     fn go_on(&mut self) -> bool {
         true
@@ -325,7 +339,11 @@ fn start(m: &mut run::Machine, module: &str, name: &str, args: &[&str]) -> value
     let found = (0..m.units.len()).filter(|u| module.is_empty() || m.units[*u].name.eq_ignore_ascii_case(module)).find_map(|u| m.find(u, &name, &[ProcKind::Sub, ProcKind::Function]).map(|p| (u, p)));
     let Some((u, p)) = found else { return value::fault_with(35, format!("There is no macro with the name \"{name}\"")) };
     let args = args.iter().map(|a| value::Value::text(*a)).collect();
-    let v = m.call_in(u, p, args)?;
+    let done = m.call_in(u, p, args).and_then(|v| forms::rest(m).map(|()| v));
+    while let Some(id) = m.open_forms.last().map(|h| h.form().id) {
+        forms::shut(m, id);
+    }
+    let v = done?;
     Ok(match v {
         value::Value::Empty => None,
         v => m.plain(v).ok().and_then(|v| v.to_text().ok()).map(|t| t.to_string()),
@@ -352,6 +370,9 @@ fn with_machine(s: &Start, screen: Box<dyn Screen>, f: impl FnOnce(&mut run::Mac
         };
         let mut m = run::Machine::new(units, &p.name, limits, screen);
         m.libraries = libraries(p);
+        m.library_dialogs = p.dialogs.iter().filter(|d| !d.library.is_empty()).cloned().collect();
+        let form = |x: &Module| p.dialogs.iter().find(|d| x.kind == ModuleKind::Form && d.library.is_empty() && d.name.eq_ignore_ascii_case(&x.name)).cloned().map(std::rc::Rc::new);
+        m.dialogs = p.modules.iter().map(form).collect();
         let done = f(&mut m);
         let (failure, result) = match done {
             Ok(r) => (None, r),

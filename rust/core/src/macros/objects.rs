@@ -37,11 +37,13 @@ pub(super) struct Instance {
     listeners: RefCell<Vec<Listener>>,
     /// Its class has Class_Terminate, which did not run yet.
     ends: Cell<bool>,
+    /// The dialog of an object of a form module.
+    pub form: RefCell<Option<Rc<super::forms::Form>>>,
 }
 
 impl Instance {
     pub fn new(unit: usize, name: Rc<str>, slots: Vec<Slot>, ends: bool) -> Instance {
-        Instance { unit, name, slots, listeners: RefCell::default(), ends: Cell::new(ends) }
+        Instance { unit, name, slots, listeners: RefCell::default(), ends: Cell::new(ends), form: RefCell::default() }
     }
 
     pub fn listen(&self, owner: Option<Rc<Instance>>, unit: usize, var: Rc<str>) {
@@ -63,6 +65,9 @@ impl Instance {
     /// Empties its variables, without its procedure for the end.
     pub fn clear(&self) {
         self.ends.set(false);
+        if let Some(f) = self.form.borrow_mut().take() {
+            f.kept.borrow_mut().clear();
+        }
         self.slots.iter().for_each(|s| drop(s.try_borrow_mut().map(|mut v| std::mem::take(&mut *v))));
     }
 }

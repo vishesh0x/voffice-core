@@ -1,5 +1,6 @@
 //! For an app with a window: a macro works on another thread, and the window hears what it says and gives the answers.
 
+use super::dialog::{Change, Dialog, Event};
 use super::{Answer, Buttons, Message, Outcome, Screen, Start};
 use crate::edit::sheet::SheetEdit;
 use crate::edit::word::WordEdit;
@@ -19,6 +20,10 @@ pub enum Talk {
     Status(String),
     /// A line of Debug.Print.
     Print(String),
+    /// A dialog of the macro opens. What the person does in it goes to [`Remote::event`].
+    Open(u32, Box<Dialog>),
+    Change(u32, Box<Change>),
+    Close(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +36,7 @@ pub enum Reply {
 /// The window's end. When it goes away, the macro stops.
 pub struct Remote {
     to: Sender<Reply>,
+    events: Sender<Event>,
     stop: Arc<AtomicBool>,
 }
 
@@ -38,6 +44,11 @@ impl Remote {
     pub fn answer(&self, r: Reply) {
         // A macro that ended meanwhile needs no answer.
         let _ = self.to.send(r);
+    }
+
+    /// The person did something in a dialog of the macro.
+    pub fn event(&self, e: Event) {
+        let _ = self.events.send(e);
     }
 
     /// The person stops the macro. An open question counts as Cancel.
@@ -55,6 +66,7 @@ impl Drop for Remote {
 struct Far<F> {
     say: F,
     from: Receiver<Reply>,
+    events: Receiver<Event>,
     stop: Arc<AtomicBool>,
 }
 
@@ -110,6 +122,30 @@ impl<F: Fn(Talk) + Send> Screen for Far<F> {
         (self.say)(Talk::Status(text.into()));
     }
 
+    fn dialog_open(&mut self, id: u32, d: &Dialog) -> bool {
+        (self.say)(Talk::Open(id, Box::new(d.clone())));
+        true
+    }
+
+    fn dialog_change(&mut self, id: u32, c: &Change) {
+        (self.say)(Talk::Change(id, Box::new(c.clone())));
+    }
+
+    fn dialog_close(&mut self, id: u32) {
+        (self.say)(Talk::Close(id));
+    }
+
+    fn dialog_event(&mut self, wait: bool) -> Option<Event> {
+        while wait && self.goes_on() {
+            match self.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(e) => return Some(e),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        if wait { None } else { self.events.try_recv().ok() }
+    }
+
     fn go_on(&mut self) -> bool {
         self.goes_on()
     }
@@ -119,8 +155,9 @@ impl<F: Fn(Talk) + Send> Screen for Far<F> {
 /// over to the window.
 pub fn remote(say: impl Fn(Talk) + Send + 'static) -> (Remote, Box<dyn Screen>) {
     let (to, from) = channel();
+    let (tell, events) = channel();
     let stop = Arc::new(AtomicBool::new(false));
-    (Remote { to, stop: stop.clone() }, Box::new(Far { say, from, stop }))
+    (Remote { to, events: tell, stop: stop.clone() }, Box::new(Far { say, from, events, stop }))
 }
 
 /// What a macro works on: a copy of what the window shows. The window takes it back when the macro is done.

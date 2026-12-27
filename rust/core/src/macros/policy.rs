@@ -116,6 +116,18 @@ fn mark(p: &Project) -> String {
         put(&format!("{:?}", m.kind));
         put(&m.text);
     }
+    // What a button of a dialog starts is a part of the program.
+    for d in &p.dialogs {
+        put(&d.library);
+        put(&d.name);
+        for (name, e) in d.controls.iter().map(|c| (&c.name, &c.events)).chain([(&d.name, &d.events)]).filter(|c| !c.1.is_empty()) {
+            put(name);
+            e.iter().for_each(|(k, v)| {
+                put(k);
+                put(v);
+            });
+        }
+    }
     h.finalize().iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s

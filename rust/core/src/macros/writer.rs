@@ -17,8 +17,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The names that need no object before them.
-const NAMES: [&str; 13] = [
-    "thiscomponent", "stardesktop", "createunoservice", "createunostruct", "createunovalue", "createunolistener", "basiclibraries", "dialoglibraries", "globalscope", "com", "thisdatabasedocument", "getprocessservicemanager", "isunostruct",
+const NAMES: [&str; 14] = [
+    "thiscomponent", "stardesktop", "createunoservice", "createunostruct", "createunovalue", "createunolistener", "createunodialog", "basiclibraries", "dialoglibraries", "globalscope", "com", "thisdatabasedocument", "getprocessservicemanager", "isunostruct",
 ];
 
 /// What stands in the document under a name or a number.
@@ -118,10 +118,12 @@ impl Host for Writer {
 
     fn get(&self, m: &mut Machine, n: &str, a: &Args) -> Res<Value> {
         let u = &self.0;
+        if let Some(v) = super::uno_dialog::name(m, n, a)? {
+            return Ok(v);
+        }
         Ok(match n {
             "thiscomponent" | "thisdatabasedocument" => u.give(Kind::Doc),
             "stardesktop" => u.give(Kind::Desktop),
-            "basiclibraries" | "dialoglibraries" | "globalscope" => u.give(Kind::Libraries),
             "getprocessservicemanager" => u.give(Kind::Quiet("ServiceManager")),
             "com" => Path::start(),
             "createunostruct" => {
@@ -130,8 +132,10 @@ impl Host for Writer {
             }
             "createunovalue" => at(m, a, 1)?,
             "isunostruct" => Value::Bool(matches!(a.items.first(), Some(Value::Fields(_)))),
-            "createunoservice" => return u.service(&words(m, a, 0)?),
-            "createunolistener" => return fault_with(429, "Macros in Voffice cannot listen to events of LibreOffice"),
+            "createunoservice" => {
+                let name = words(m, a, 0)?;
+                return super::uno_dialog::service(m, &name).map_or_else(|| u.service(&name), Ok);
+            }
             _ => return fault(423),
         })
     }
