@@ -604,6 +604,8 @@ struct OdtLooks {
     faces: HashMap<String, String>,
     by_name: HashMap<String, Node>,
     order: Vec<String>,
+    /// The styles with a name of their own; the others are automatic.
+    named: HashSet<String>,
     base: Look,
     /// Tables start at the right unless they say something else.
     page_rtl: bool,
@@ -643,7 +645,8 @@ impl OdtLooks {
                 }
             }
         }
-        let mut looks = OdtLooks { faces, by_name, order, base: Look::default(), page: PageSetup::default(), page_rtl: false, masters: HashMap::new(), tab: 0.0, relative_tabs, cache: Default::default() };
+        let named = roots.iter().flat_map(|r| if r.name == "office:styles" { vec![*r] } else { r.all("office:styles") }).flat_map(|s| s.all("style:style")).filter_map(|s| s.attr("style:name")).map(str::to_string).collect();
+        let mut looks = OdtLooks { faces, by_name, order, named, base: Look::default(), page: PageSetup::default(), page_rtl: false, masters: HashMap::new(), tab: 0.0, relative_tabs, cache: Default::default() };
         let default_style = roots.iter().find_map(|r| r.all("style:default-style").into_iter().find(|s| s.attr("style:family") == Some("paragraph")));
         looks.base = looks.apply(Look { font: "Liberation Serif".into(), size_pt: 12.0, after: 0.0, line: 1.0, ..Look::default() }, default_style);
         looks.tab = pt(default_style.and_then(|s| s.child("style:paragraph-properties")).and_then(|p| p.attr("style:tab-stop-distance"))).filter(|v| *v > 1.0).unwrap_or(0.0);
@@ -824,6 +827,10 @@ impl OdtLooks {
         }
         let mut l = self.base.clone();
         for st in chain {
+            if let Some(n) = st.attr("style:name").filter(|n| self.named.contains(*n)) {
+                // Not 0 for any name.
+                l.kin = n.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) | 1;
+            }
             l = self.apply(l, Some(st));
         }
         if let Some(g) = &mut l.geo {
@@ -2498,6 +2505,8 @@ struct Writer {
     /// Which of keep with next, keep together and widow control some style of the document turns on: a style that has
     /// one of those off then writes it off, so it does not take it from its parent.
     keeps_used: [bool; 3],
+    /// Numbered paragraphs have a named style of their own (else they share that of the bulleted ones).
+    numbers_apart: bool,
     /// The regions of recorded changes, and the insertion that is open.
     regions: Vec<String>,
     inserting: Option<(String, RevBy)>,
@@ -2612,7 +2621,7 @@ impl Writer {
                 if p.style_id.as_deref() == Some(CAPTION_ID) {
                     CAPTION_ID.to_string()
                 } else {
-                    std_name(p.style).to_string()
+                    self.std_name(p.style).to_string()
                 }
             });
         let master = para_index.and_then(|i| self.section_start.get(&i)).map(|s| format!("VofficeSection{}", s + 1)).unwrap_or_default();
@@ -2965,6 +2974,21 @@ fn look_keeps(l: &Look, used: [bool; 3]) -> [Option<bool>; 3] {
     [say(l.keep_next, used[0]), say(l.keep_lines, used[1]), say(l.widow, used[2])]
 }
 
+impl Writer {
+    fn std_name(&self, s: PStyle) -> &'static str {
+        if self.numbers_apart && s == PStyle::Number { "List_20_Number" } else { std_name(s) }
+    }
+}
+
+/// Whether the file shows a space between a bulleted and a numbered list that two paragraphs of one style would not have.
+fn numbers_apart(m: &Doc) -> bool {
+    m.paras.windows(2).any(|w| {
+        let list = |p: &Para| matches!(p.style, PStyle::Bullet | PStyle::Number);
+        let (a, b) = (m.looks.of(&w[0]), m.looks.of(&w[1]));
+        list(&w[0]) && list(&w[1]) && w[0].style != w[1].style && (a.contextual || b.contextual) && !crate::edit::place::one_style(&w[0], &a, &w[1], &m.looks)
+    })
+}
+
 fn std_name(s: PStyle) -> &'static str {
     match s {
         PStyle::Body => "Standard",
@@ -2996,6 +3020,7 @@ fn display_name(name: &str) -> &str {
         "Preformatted_20_Text" => "Preformatted Text",
         "Quotations" => "Quotations",
         "List_20_Paragraph" => "List Paragraph",
+        "List_20_Number" => "List Number",
         other => other,
     }
 }
@@ -3069,7 +3094,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let pages = m.section_pages();
-    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), now: crate::doc::docx::now_iso(), ..Writer::default() };
+    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), numbers_apart: numbers_apart(&m), now: crate::doc::docx::now_iso(), ..Writer::default() };
     for l in lk.by_style.iter().map(|(_, l)| l).chain(lk.by_id.iter().map(|(_, l)| l)) {
         w.keeps_used = [w.keeps_used[0] || l.keep_next, w.keeps_used[1] || l.keep_lines, w.keeps_used[2] || l.widow];
     }
@@ -3115,7 +3140,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     ];
     let mut seen_names: Vec<&str> = Vec::new();
     for st in std_order {
-        let name = std_name(st);
+        let name = w.std_name(st);
         if seen_names.contains(&name) {
             continue;
         }
@@ -3336,7 +3361,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     };
     let body_of = |footer: bool, kind: u8, section: usize, text: &str| super::geo::hf_body(&m.hf_bodies, footer, kind, section, text);
     // The headers and footers are written by a writer of their own, because their styles go into the other part.
-    let mut hw = Writer { depth: -1, prefix: "M", page: pages[0].clone(), used: w.used, keeps_used: w.keeps_used, custom_name: w.custom_name.clone(), ..Writer::default() };
+    let mut hw = Writer { depth: -1, prefix: "M", page: pages[0].clone(), used: w.used, keeps_used: w.keeps_used, numbers_apart: w.numbers_apart, custom_name: w.custom_name.clone(), ..Writer::default() };
     // The first-page and left-page (even pages) parts have to follow their plain one, so a blank header is still written when
     // only the first or the even pages have one.
     let mut hf_part = |footer: bool, section: usize| -> String {

@@ -387,3 +387,28 @@ fn an_equation_is_one_thing_for_the_caret() {
     e.insert_equation("x=1");
     assert!(e.doc.paras[1].runs[0].math.as_ref().unwrap().xml.starts_with("<m:oMathPara"));
 }
+
+/// A bulleted list and a numbered one of two styles keep the space between them in a saved .odt file, and the lines of one
+/// list stay together also when one of them has a look of its own.
+#[test]
+fn the_space_between_two_lists_stays_in_an_odt_save() {
+    use documents_core::edit::place::spaces;
+    let read = |b: &[u8]| documents_core::doc::odt::read(b, false).unwrap();
+    let gaps = |d: &documents_core::doc::Doc| -> Vec<(i32, i32)> {
+        let from = d.paras.iter().position(|p| p.text() == "First bullet").unwrap();
+        (from..from + 4)
+            .map(|i| {
+                let (a, b) = spaces(&d.paras, i, &d.looks.of(&d.paras[i]), &d.looks);
+                (a.round() as i32, b.round() as i32)
+            })
+            .collect()
+    };
+    let d = read(include_bytes!("fixtures/corpus/report.odt"));
+    let want = vec![(0, 0), (0, 10), (0, 0), (0, 10)];
+    assert_eq!(gaps(&d), want);
+    let mut once = read(&documents_core::doc::odt::write(&d));
+    assert_eq!(gaps(&once), want);
+    let i = once.paras.iter().position(|p| p.text() == "Second bullet").unwrap();
+    once.paras[i].align = 1;
+    assert_eq!(gaps(&read(&documents_core::doc::odt::write(&once))), want);
+}
