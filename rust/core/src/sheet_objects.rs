@@ -4,6 +4,7 @@
 
 use crate::doc::docx::objects::Source;
 use crate::doc::object::{Link, Part, Target};
+use crate::macros::press::Press;
 use crate::sheet::{Place, Sheet};
 use crate::slides::model::SShape;
 use crate::xml::{self, esc, Node};
@@ -25,6 +26,8 @@ pub struct SheetObject {
     pub over: (usize, usize),
     /// It shows on the screen and not on paper.
     pub screen_only: bool,
+    /// The macro that a press on it starts, after a yes for the file.
+    pub press: Option<Press>,
     file: Arc<Filed>,
 }
 
@@ -35,7 +38,7 @@ impl SheetObject {
     }
 
     pub(crate) fn of_odf(place: Place, name: String, shapes: Vec<SShape>, over: (usize, usize), raw: crate::ods_objects::Raw) -> SheetObject {
-        SheetObject { place, name, shapes: Arc::new(shapes), over, screen_only: false, file: Arc::new(Filed { odf: Some(raw), ..Default::default() }) }
+        SheetObject { place, name, shapes: Arc::new(shapes), over, screen_only: false, press: None, file: Arc::new(Filed { odf: Some(raw), ..Default::default() }) }
     }
 
     pub(crate) fn odf(&self) -> Option<&crate::ods_objects::Raw> {
@@ -117,11 +120,17 @@ pub struct PictureFile {
     anchor: Anchor,
     was: (Place, Corner),
     odf: Option<crate::ods_objects::Raw>,
+    press: Option<Press>,
 }
 
 impl PictureFile {
-    pub(crate) fn of_odf(raw: crate::ods_objects::Raw) -> PictureFile {
-        PictureFile { piece: Piece::default(), anchor: Anchor::default(), was: Default::default(), odf: Some(raw) }
+    pub(crate) fn of_odf(raw: crate::ods_objects::Raw, press: Option<Press>) -> PictureFile {
+        PictureFile { piece: Piece::default(), anchor: Anchor::default(), was: Default::default(), odf: Some(raw), press }
+    }
+
+    /// The macro that a press on the picture starts, after a yes for the file.
+    pub fn press(&self) -> Option<&Press> {
+        self.press.as_ref()
     }
 
     pub(crate) fn odf(&self) -> Option<&crate::ods_objects::Raw> {
@@ -296,11 +305,31 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
     let off = |v: Option<&str>| v.is_some_and(|v| matches!(v.trim(), "0" | "false" | "False" | "f"));
     // The controls that do not print.
     let mut unprinted: Vec<u32> = sheet.all_local("control").iter().filter(|c| c.all_local("controlPr").iter().any(|p| off(p.attr("print")))).filter_map(|c| c.attr("shapeId")?.trim().parse().ok()).collect();
+    // The macros of the controls. An ActiveX control has its procedures in the module of the sheet.
+    let mut presses: HashMap<u32, Press> = HashMap::new();
+    let mut active: HashMap<u32, crate::sheet_controls::Control> = HashMap::new();
+    for c in sheet.all_local("control") {
+        let Some(id) = c.attr("shapeId").and_then(|v| v.trim().parse().ok()) else { continue };
+        let named = c.all_local("controlPr").iter().find_map(|p| Press::named(p.attr("macro")?));
+        let of_x = c.attr("r:id").and_then(|r| src.link(r)).filter(|l| l.kind.ends_with("/control"));
+        if let Some(p) = named.or_else(|| c.attr("name").filter(|_| of_x.is_some()).map(|n| Press::Control(n.to_string()))) {
+            presses.entry(id).or_insert(p);
+        }
+        if let Some(Link { to: Target::Part(p), .. }) = of_x {
+            if let Some(mut look) = crate::macros::dialog::of_active_x(&p).and_then(|c| crate::sheet_controls::of_active(&c)) {
+                if let Some(r) = c.all_local("controlPr").iter().find_map(|p| p.attr("listFillRange")) {
+                    look.list(r, 0, sh);
+                }
+                active.insert(id, look);
+            }
+        }
+    }
     // The shapes of the older drawing part, by their numbers.
-    let mut old: Vec<(u32, Piece, Option<Place>, String)> = Vec::new();
-    if let Some(p) = part(find(sheet, "legacyDrawing")) {
-        if let Some(vml) = z.get(&p).and_then(|b| xml::parse_lenient(b).ok()) {
-            let vs = Source::of(z, &p, &vml);
+    let older = part(find(sheet, "legacyDrawing")).unwrap_or_default();
+    let mut old: Vec<Old> = Vec::new();
+    {
+        if let Some(vml) = z.get(&older).and_then(|b| xml::parse_lenient(b).ok()) {
+            let vs = Source::of(z, &older, &vml);
             for n in vml.children.iter().filter(|n| !matches!(local(n), "shapelayout")) {
                 let Some(shape) = piece(&vs, &[n]) else { continue };
                 if local(n) == "shapetype" {
@@ -325,12 +354,17 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
                     unprinted.push(id);
                 }
                 let text: Vec<String> = n.all_local("textbox").iter().map(|t| words(t)).collect();
-                old.push((id, shape, place, text.join(" ").trim().to_string()));
+                let text = text.join(" ").trim().to_string();
+                let hidden = n.attr("style").is_some_and(|s| s.split(';').any(|p| p.split_once(':').is_some_and(|(k, v)| k.trim() == "visibility" && v.trim() == "hidden")));
+                let control = data.filter(|_| !hidden).and_then(|d| crate::sheet_controls::of_vml(d, &text, sh)).map(|c| crate::sheet_controls::Control { body: old_words(n, data), ..c }).or_else(|| active.remove(&id).filter(|_| !hidden));
+                let picture = n.all_local("imagedata").first().filter(|_| !hidden).and_then(|i| i.attr("o:relid").or(i.attr("r:id"))).map(str::to_string);
+                let press = data.and_then(|d| find(d, "FmlaMacro")).and_then(|m| Press::named(&m.text));
+                old.push(Old { id, shape, place, text, control, picture, press });
             }
         }
     }
     sh.around = Arc::new(around);
-    let mut old_of = |id: u32| old.iter().position(|o| o.0 == id && id > 0).map(|k| old.remove(k));
+    let mut old_of = |id: u32| old.iter().position(|o| o.id == id && id > 0).map(|k| old.remove(k));
 
     let drawing = part(find(sheet, "drawing")).and_then(|p| Some((xml::parse(z.get(&p)?).ok()?, p)));
     if let Some((root, path)) = &drawing {
@@ -367,17 +401,28 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
             let Some(place) = crate::xlsx::anchor_place(anchor, xfrm.as_ref(), sh) else { continue };
             let Some(drawn) = piece(&ds, &content) else { continue };
             let id = content.iter().flat_map(|c| c.all_local("compatExt")).find_map(|c| c.attr("spid")?.strip_prefix("_x0000_s")?.parse::<u32>().ok());
+            // LibreOffice gives the number of the control to the shape itself, and no size.
+            let id = id.or_else(|| content[0].all_local("cNvPr").first()?.attr("id")?.parse().ok().filter(|id| needs.is_some() && controls.iter().any(|c| c.0 == *id)));
+            let place = if place.cx > 1 && place.cy > 1 { place } else { id.and_then(|id| controls.iter().find(|c| c.0 == id)?.3).unwrap_or(place) };
             let control = id.and_then(|id| controls.iter().position(|c| c.0 == id)).map(|k| controls.remove(k));
             let props = content[0].all_local("cNvPr");
             let named = |k: &str| props.first().and_then(|p| p.attr(k)).filter(|v| !v.is_empty());
-            // A hidden object stays in the file and does not show.
-            let hidden = matches!(named("hidden"), Some("1" | "true"));
+            // A hidden object stays in the file and does not show. A control is always hidden here: the older part has its look.
+            let was = id.and_then(&mut old_of);
+            let look = was.as_ref().filter(|o| o.control.is_some() || o.picture.is_some());
+            let hidden = matches!(named("hidden"), Some("1" | "true")) && look.is_none();
+            let own = || content[0].all_local("txBody").first().map(|b| { let mut s = String::new(); b.to_xml(&mut s); s });
             let mut o = SheetObject {
                 place,
                 name: named("descr").or(named("name")).filter(|_| !hidden).unwrap_or("").to_string(),
-                shapes: if hidden { Arc::default() } else { Arc::new(shapes(z, path, &content, place)) },
+                shapes: match look {
+                    _ if hidden => Arc::default(),
+                    Some(l) => Arc::new(l.look(z, &older, place, own())),
+                    None => Arc::new(shapes(z, path, &content, place)),
+                },
                 over: (pictures, charts),
                 screen_only: id.is_some_and(|id| unprinted.contains(&id)) || off(find(anchor, "clientData").and_then(|c| c.attr("fPrintsWithSheet"))),
+                press: content.iter().find_map(|c| pressed(c)).or_else(|| presses.get(&id?).cloned()).or_else(|| was.as_ref()?.press.clone()),
                 file: Arc::default(),
             };
             let mut f = Filed {
@@ -389,7 +434,7 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
             if let Some((_, embedded, p, _)) = control {
                 (f.control, f.embedded) = (Some(p), embedded);
             }
-            if let Some((_, shape, _, text)) = id.and_then(&mut old_of) {
+            if let Some(Old { shape, text, .. }) = was {
                 if o.shapes.iter().all(|s| s.lines.iter().all(|l| l.text.trim().is_empty())) && !text.is_empty() && !hidden {
                     o.name = text;
                 }
@@ -402,17 +447,67 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
     }
     // Controls that only the older drawing part shows.
     let left = std::mem::take(&mut controls);
+    let mut alone = |place: Place, was: Option<Old>, id: u32, file: Filed| {
+        let shapes = was.as_ref().map(|o| o.look(z, &older, place, None)).unwrap_or_default();
+        let press = presses.get(&id).cloned().or_else(|| was.as_ref()?.press.clone());
+        let name = was.as_ref().map(|o| o.text.clone()).unwrap_or_default();
+        let file = Filed { old: was.map(|o| o.shape), id, was: Some((place, end(sh, &place))), ..file };
+        sh.objects.push(SheetObject { place, name, shapes: Arc::new(shapes), over: (usize::MAX, usize::MAX), screen_only: unprinted.contains(&id), press, file: Arc::new(file) });
+    };
     for (id, embedded, p, place) in left {
-        let (shape, at, text) = old_of(id).map_or((None, None, String::new()), |o| (Some(o.1), o.2, o.3));
-        let Some(place) = place.or(at) else { continue };
-        let file = Filed { control: Some(p), embedded, old: shape, id, was: Some((place, end(sh, &place))), ..Default::default() };
-        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), over: (usize::MAX, usize::MAX), screen_only: unprinted.contains(&id), file: Arc::new(file) });
+        let was = old_of(id);
+        let Some(place) = place.or_else(|| was.as_ref()?.place) else { continue };
+        alone(place, was, id, Filed { control: Some(p), embedded, ..Default::default() });
     }
-    for (id, shape, place, text) in old {
-        let place = place.unwrap_or_default();
-        let file = Filed { old: Some(shape), id, was: Some((place, end(sh, &place))), ..Default::default() };
-        sh.objects.push(SheetObject { place, name: text, shapes: Arc::default(), over: (usize::MAX, usize::MAX), screen_only: unprinted.contains(&id), file: Arc::new(file) });
+    for o in old {
+        alone(o.place.unwrap_or_default(), Some(o.clone()), o.id, Filed::default());
     }
+}
+
+/// A shape of the older drawing part.
+#[derive(Clone)]
+struct Old {
+    id: u32,
+    shape: Piece,
+    place: Option<Place>,
+    text: String,
+    /// What it is, when it is a control that shows.
+    control: Option<crate::sheet_controls::Control>,
+    /// The picture that the file has of an ActiveX control: its name in the relationships.
+    picture: Option<String>,
+    press: Option<Press>,
+}
+
+impl Old {
+    /// `path`: the older drawing part. `body`: the words with their fonts, from the newer part.
+    fn look(&self, z: &HashMap<String, Vec<u8>>, path: &str, place: Place, body: Option<String>) -> Vec<SShape> {
+        let xml = match (&self.control, &self.picture) {
+            (Some(c), _) => return control(&crate::sheet_controls::Control { body: body.or_else(|| c.body.clone()), ..c.clone() }, place),
+            (None, Some(id)) => format!("<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"2\" name=\"\"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>", esc(id)),
+            _ => return Vec::new(),
+        };
+        xml::parse(xml.as_bytes()).map(|n| shapes(z, path, &[&n], place)).unwrap_or_default()
+    }
+}
+
+/// The shapes of a control.
+pub(crate) fn control(c: &crate::sheet_controls::Control, place: Place) -> Vec<SShape> {
+    xml::parse(c.xml(&place).as_bytes()).map(|n| shapes(&HashMap::new(), "", &[&n], place)).unwrap_or_default()
+}
+
+/// The words of a control in the older drawing part, which are HTML, with their font.
+fn old_words(n: &Node, data: Option<&Node>) -> Option<String> {
+    let boxed = *n.all_local("textbox").first()?;
+    let font = boxed.all_local("font").first().copied();
+    let text = words(boxed);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let align = match data.and_then(|d| find(d, "TextHAlign")).map(|t| t.text.trim()) { Some("Center") => "ctr", Some("Right") => "r", _ => "l" };
+    // Twentieths of a point.
+    let size = font.and_then(|f| f.attr("size")?.parse::<f64>().ok()).map_or(10.0, |s| (s / 20.0).clamp(1.0, 400.0));
+    let color = font.and_then(|f| f.attr("color")?.strip_prefix('#')).filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or("000000");
+    Some(crate::sheet_controls::body_in(&text, align, "ctr", size, color, font.and_then(|f| f.attr("face"))))
 }
 
 /// Gives the picture that the reader of pictures made of this anchor what the file says about it. `next`: the first picture
@@ -426,9 +521,14 @@ fn keep_picture(src: &Source, anchor: &Node, pic: &Node, sh: &mut Sheet, next: &
     let rest = &mut sh.pictures[from..];
     let Some(k) = rest.iter().position(|p| (p.row, p.col, p.dx, p.dy, p.cx, p.cy) == (place.row, place.col, place.dx, place.dy, place.cx, place.cy)) else { return };
     if let Some(piece) = taker.piece(&[pic]).filter(|p| p.xml.contains("\"{pic}\"")) {
-        rest[k].file = Some(Arc::new(PictureFile { piece, anchor: Anchor::of(src, anchor), was, odf: None }));
+        rest[k].file = Some(Arc::new(PictureFile { piece, anchor: Anchor::of(src, anchor), was, odf: None, press: pressed(pic) }));
     }
     *next += k + 1;
+}
+
+/// The macro in the `macro` attribute of an element of a drawing, or of the first part of a group that has one.
+fn pressed(n: &Node) -> Option<Press> {
+    n.attr("macro").and_then(Press::named).or_else(|| n.children.iter().filter(|c| matches!(local(c), "sp" | "pic" | "cxnSp" | "grpSp" | "graphicFrame")).find_map(pressed))
 }
 
 /// The words of an old text box, whose content is HTML.

@@ -10,7 +10,7 @@ use crate::xml::{self, esc, Node};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-type Area = [u32; 4];
+pub(crate) type Area = [u32; 4];
 
 const HDR: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -125,7 +125,7 @@ fn rels(get: Get, of: &str) -> Vec<(String, String, String, bool)> {
         .collect()
 }
 
-fn area_of(s: &str) -> Option<Area> {
+pub(crate) fn area_of(s: &str) -> Option<Area> {
     let s = s.replace('$', "");
     let (a, b) = s.split_once(':').unwrap_or((&s, &s));
     let (a, b) = (parse_ref(a)?, parse_ref(b)?);

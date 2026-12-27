@@ -599,6 +599,50 @@ fn pages(_file: &Cfb, _x: &str, me: usize, out: &mut Vec<Control>) {
 }
 
 /// The dialog of a form module. `folder` is where the project keeps it.
+/// An ActiveX control of an Office Open XML file: its part with the class, and the data that this part names. Only the controls
+/// that come with Office can be read.
+pub(crate) fn of_active_x(part: &crate::doc::object::Part) -> Option<Control> {
+    use crate::doc::object::Target;
+    let x = crate::xml::parse(&part.bytes).ok()?;
+    let get = |n: &Node, k: &str| n.attrs.iter().find(|a| a.0.rsplit(':').next() == Some(k)).map(|a| a.1.clone());
+    let class = match get(&x, "classid")?.trim_matches(['{', '}']).to_ascii_uppercase().as_str() {
+        "D7053240-CE69-11CD-A777-00DD01143C57" => 17,
+        "978C9E23-D4B0-11CE-BF2D-00AA003F40D0" => 21,
+        "8BD21D10-EC42-11CE-9E0D-00AA006002F3" => 23,
+        "8BD21D20-EC42-11CE-9E0D-00AA006002F3" => 24,
+        "8BD21D30-EC42-11CE-9E0D-00AA006002F3" => 25,
+        "8BD21D40-EC42-11CE-9E0D-00AA006002F3" => 26,
+        "8BD21D50-EC42-11CE-9E0D-00AA006002F3" => 27,
+        "8BD21D60-EC42-11CE-9E0D-00AA006002F3" => 28,
+        "79176FB0-B7F2-11CE-97EF-00AA006D2776" => 16,
+        "DFD181E0-5E2F-11CE-A449-00AA004A803D" => 47,
+        _ => return None,
+    };
+    let mut c = Control::new("", Kind::Label);
+    // The data start with the class once more.
+    let data = get(&x, "id").and_then(|id| part.links.iter().find(|l| l.0 == id)).and_then(|l| if let Target::Part(p) = &l.1.to { Some(p) } else { None });
+    if let Some(d) = data {
+        // A file of the compound kind has them in one of its streams.
+        let inner = d.bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]).then(|| Cfb::new(d.bytes.clone()).ok()?.open("contents")).flatten();
+        match &inner {
+            Some(b) => control(b, 0, class, &mut c)?,
+            None => control(&d.bytes, 16, class, &mut c)?,
+        }
+        return Some(c);
+    }
+    c.kind = match class { 17 | 28 => Kind::Button, 21 => Kind::Label, 23 => Kind::Text, 24 => Kind::List, 25 => Kind::Combo, 26 => Kind::Check, 27 => Kind::Radio, 16 => Kind::Spin, _ => Kind::Scroll };
+    for p in x.children.iter().filter(|n| local(n) == "ocxPr") {
+        let v = get(p, "value").unwrap_or_default();
+        match get(p, "name").unwrap_or_default().as_str() {
+            "Caption" => c.text = v,
+            "Value" if matches!(class, 26..=28) => c.on = Some(!matches!(v.as_str(), "" | "0")),
+            "Value" => c.value = v,
+            _ => {}
+        }
+    }
+    Some(c)
+}
+
 pub(super) fn of_vba(file: &Cfb, folder: &str, name: &str, text: impl Fn(&[u8]) -> String) -> Option<Dialog> {
     let folder = format!("{folder}{name}/");
     let mut d = Dialog { name: name.into(), title: name.into(), ..Default::default() };

@@ -19,6 +19,7 @@ mod calc;
 pub mod cells;
 pub mod dialog;
 pub mod policy;
+pub mod press;
 pub mod remote;
 mod run;
 mod source;

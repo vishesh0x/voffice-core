@@ -1597,7 +1597,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
         sheets[sheet].extras.entry((r, c)).or_default().rich = Some(k);
     }
     more.put(&mut sheets, &bound_of, &links, &read);
-    drawings.put(&mut sheets, &read);
+    drawings.put(&mut sheets, &read, &links, &|| crate::macros::read(bytes));
     let chart_lies = std::mem::take(&mut pages.lies);
     pages.put(&mut sheets, &bound_of);
     for (i, c) in chart_sheets {
