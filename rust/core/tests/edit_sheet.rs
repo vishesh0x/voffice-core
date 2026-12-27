@@ -142,6 +142,37 @@ fn filling_makes_series_and_moves_formulas() {
 }
 
 #[test]
+fn the_corner_fills_down_and_to_the_side_in_one_step() {
+    let mut e = edit(&[&["1", "2"], &["2", "4"]]);
+    let start = all(&e);
+    sel(&mut e, "A1", "B2");
+    e.format(0, |f| f.bold = true);
+    e.fill_to((3, 3));
+    assert_eq!((raw(&e, "A4"), raw(&e, "B4"), raw(&e, "D1"), raw(&e, "D4")), ("4".into(), "8".into(), "4".into(), "16".into()));
+    assert_eq!(e.range(), Range { r1: 0, c1: 0, r2: 3, c2: 3 });
+    assert!(e.sheet().fmt_of(3, 3).bold);
+    assert!(e.undo());
+    assert_eq!(e.range(), Range { r1: 0, c1: 0, r2: 1, c2: 1 });
+    assert!(e.undo());
+    assert_eq!(all(&e), start);
+    // A formula moves by both, and one word goes everywhere.
+    let mut e = edit(&[&["1", ""], &["", "=A1+$A1"]]);
+    sel(&mut e, "B2", "B2");
+    e.fill_to((3, 3));
+    assert_eq!((raw(&e, "D4").as_str(), raw(&e, "B4").as_str(), raw(&e, "D2").as_str()), ("=C3+$A3", "=A3+$A3", "=C1+$A1"));
+    // Up and to the left.
+    let mut e = edit(&[&["", "", ""], &["", "", ""], &["", "", "x"]]);
+    sel(&mut e, "C3", "C3");
+    e.fill_to((0, 0));
+    assert_eq!((raw(&e, "A1").as_str(), raw(&e, "C1").as_str(), raw(&e, "A3").as_str()), ("x", "x", "x"));
+    assert_eq!(e.range(), Range { r1: 0, c1: 0, r2: 2, c2: 2 });
+    // Down and to the left.
+    e.undo();
+    e.fill_to((3, 1));
+    assert_eq!((raw(&e, "B4").as_str(), raw(&e, "B2").as_str()), ("x", ""));
+}
+
+#[test]
 fn copy_and_paste_keep_formulas_values_and_formats() {
     let mut e = edit(&[&["10", "=A1/4"], &["20", "=A2/4"]]);
     sel(&mut e, "B1", "B2");

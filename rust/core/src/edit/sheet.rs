@@ -3,7 +3,7 @@
 use crate::core_more::{self, CellWrite};
 use crate::sheet_analysis::{self, Agg, PivotSpec};
 use crate::{numfmt, refs, AutoFilter, Border, CellFmt, ChartSpec, CondRule, Place, Sheet, SheetPic, Validation};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use crate::sheet_grid::{self, Grid, Measure, COLS, ROWS};
 use crate::file::workbook::Workbook;
 use crate::typed::entry;
@@ -700,23 +700,45 @@ impl SheetEdit {
         self.cells(l, 0);
     }
 
-    /// Drags the corner of the selection to `to`: the first cells are the start of a series.
+    /// Drags the corner of the selection to `to`: the first cells are the start of a series. When `to` is both below (or
+    /// above) and beside the selection, each column goes on first and then each row of the new block, in one step.
     pub fn fill_to(&mut self, to: (u32, u32)) {
         let g = self.used();
-        let (down, right) = (to.0.saturating_sub(g.r2), to.1.saturating_sub(g.c2));
-        let (up, left) = (g.r1.saturating_sub(to.0), g.c1.saturating_sub(to.1));
-        let most = down.max(right).max(up).max(left);
+        let up = to.0 < g.r1;
+        let left = to.1 < g.c1;
+        let rows = if up { g.r1 - to.0 } else { to.0.saturating_sub(g.r2) };
+        let cols = if left { g.c1 - to.1 } else { to.1.saturating_sub(g.c2) };
+        if rows == 0 && cols == 0 {
+            return;
+        }
+        let mut made = HashMap::new();
+        self.fill_lines(g, true, up, rows, &mut made);
+        let tall = Range { r1: if up { to.0 } else { g.r1 }, r2: g.r2.max(to.0), ..g };
+        self.fill_lines(tall, false, left, cols, &mut made);
+        let mut l: Vec<(u32, u32, CellState)> = made.into_iter().map(|((r, c), k)| (r, c, k)).collect();
+        l.sort_by_key(|x| (x.0, x.1));
+        let before = self.place();
+        let done = self.cells(l, 0);
+        self.active = (tall.r1, if left { to.1 } else { g.c1 });
+        self.corner = (tall.r2, g.c2.max(to.1));
+        let after = self.place();
+        if let (Some(s), true) = (self.undo.last_mut(), done) {
+            s.before = before;
+            s.after = after;
+        }
+    }
+
+    /// The `most` cells after (or, with `back`, before) each column of a block, or each row of it. `made` holds the cells
+    /// that are filled already, and gets the new ones.
+    fn fill_lines(&self, g: Range, rows: bool, back: bool, most: u32, made: &mut HashMap<(u32, u32), CellState>) {
         if most == 0 {
             return;
         }
         let i = self.wb.current;
-        let rows = down.max(up) == most;
-        let back = most == if rows { up } else { left } && if rows { up > down } else { left > right };
         let seeds = if rows { g.r2 - g.r1 + 1 } else { g.c2 - g.c1 + 1 };
-        let mut l = Vec::new();
         for line in if rows { g.c1..=g.c2 } else { g.r1..=g.r2 } {
             let cell = |k: u32| -> (u32, u32) { if rows { (g.r1 + k, line) } else { (line, g.c1 + k) } };
-            let mut src: Vec<CellState> = (0..seeds).map(cell).map(|(r, c)| self.state(i, r, c)).collect();
+            let mut src: Vec<CellState> = (0..seeds).map(cell).map(|at| made.get(&at).cloned().unwrap_or_else(|| self.state(i, at.0, at.1))).collect();
             if back {
                 src.reverse();
             }
@@ -727,14 +749,14 @@ impl SheetEdit {
             // A single date that is dragged up or left counts back.
             let day = raws[0].parse::<f64>().ok().filter(|_| back && seeds == 1 && src[0].fmt.num == 5);
             let given = day.map_or_else(|| raws.clone(), |d| vec![raws[0].clone(), numfmt::fmt(d - 1.0)]);
-            let made = if copy { Vec::new() } else { core_more::fill_series_exact(&given, (seeds + most) as i32) };
+            let series = if copy { Vec::new() } else { core_more::fill_series_exact(&given, (seeds + most) as i32) };
             for n in 0..most {
                 let from = (n % seeds) as usize;
                 let mut k = src[from].clone();
                 k.saved = None;
                 k.note = None;
                 let d = i64::from(n + seeds) - from as i64;
-                let (r, c) = if back {
+                let at = if back {
                     if rows { (g.r1 - 1 - n, line) } else { (line, g.c1 - 1 - n) }
                 } else if rows {
                     (g.r2 + 1 + n, line)
@@ -744,20 +766,11 @@ impl SheetEdit {
                 if k.raw.starts_with('=') {
                     let d = if back { -d } else { d };
                     k.raw = refs::offset(&k.raw, if rows { d } else { 0 }, if rows { 0 } else { d });
-                } else if let Some(v) = made.get((seeds + n) as usize) {
+                } else if let Some(v) = series.get((seeds + n) as usize) {
                     k.raw = v.clone();
                 }
-                l.push((r, c, k));
+                made.insert(at, k);
             }
-        }
-        let before = self.place();
-        let done = self.cells(l, 0);
-        self.active = (g.r1.min(if back && rows { g.r1 - most } else { g.r1 }), if back && !rows { g.c1 - most } else { g.c1 });
-        self.corner = if back { (g.r2, g.c2) } else if rows { (g.r2 + most, g.c2) } else { (g.r2, g.c2 + most) };
-        let after = self.place();
-        if let (Some(s), true) = (self.undo.last_mut(), done) {
-            s.before = before;
-            s.after = after;
         }
     }
 
