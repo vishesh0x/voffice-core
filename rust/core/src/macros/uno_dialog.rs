@@ -29,8 +29,8 @@ struct Shell {
 
 #[derive(Clone, Debug)]
 enum What {
-    /// All libraries with dialogs.
-    Libraries,
+    /// All libraries with dialogs, or those with the text of macros, which no macro can read.
+    Libraries(bool),
     Library(String),
     /// A dialog in the file, by its place in the list.
     Plan(usize),
@@ -57,7 +57,8 @@ fn give(w: What) -> Value {
 /// The names of Basic that lead to dialogs. None: another name.
 pub(super) fn name(m: &mut Machine, n: &str, a: &Args) -> Res<Option<Value>> {
     Ok(Some(match n {
-        "dialoglibraries" | "basiclibraries" | "globalscope" => give(What::Libraries),
+        "dialoglibraries" | "globalscope" => give(What::Libraries(true)),
+        "basiclibraries" => give(What::Libraries(false)),
         "createunodialog" => {
             let v = a.need(0, "")?;
             let plan = part(v).and_then(|p| if let What::Plan(i) = p.0 { m.library_dialogs.get(i).cloned() } else { None });
@@ -760,17 +761,21 @@ impl Thing for Part {
             return Ok(Value::Empty);
         }
         match &self.0 {
-            What::Libraries => match n {
+            What::Libraries(dialogs) => match n {
                 "loadlibrary" => Ok(Value::Empty),
+                "basiclibraries" => Ok(give(What::Libraries(false))),
+                "dialoglibraries" => Ok(give(What::Libraries(true))),
+                "islibrarypasswordprotected" | "islibraryreadonly" | "islibrarylink" => Ok(Value::Bool(false)),
+                "islibrarypasswordverified" => Ok(Value::Bool(true)),
                 "insertbyname" | "removebyname" | "replacebyname" | "createlibrary" | "createlibrarylink" | "removelibrary" | "renamelibrary" | "storelibraries" | "storelibrariestostorage" | "changelibrarypassword" => {
                     fault_with(70, format!("\"BasicLibraries.{n}\" is not allowed: macros in Voffice cannot change macros"))
                 }
                 "islibraryloaded" => Ok(Value::Bool(true)),
-                "dialoglibraries" | "basiclibraries" => Ok(self.clone().0).map(give),
                 "hasbyname" => {
                     let t = words(m, a, 0)?;
                     Ok(Value::Bool(t.eq_ignore_ascii_case("standard") || m.library_dialogs.iter().any(|d| d.library.eq_ignore_ascii_case(&t)) || m.libraries.iter().any(|l| l.eq_ignore_ascii_case(&t))))
                 }
+                _ if !dialogs => fault_with(70, format!("\"BasicLibraries.{n}\" is not allowed: macros in Voffice cannot read or change macros")),
                 "getbyname" => Ok(give(What::Library(words(m, a, 0)?))),
                 "elementnames" => {
                     let mut l: Vec<String> = m.library_dialogs.iter().map(|d| d.library.clone()).collect();
