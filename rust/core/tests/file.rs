@@ -87,7 +87,9 @@ fn templates_save_and_open() {
         let mut d = documents_core::file::deck::DeckFile::template(&id).unwrap();
         assert_eq!(d.deck().slides.len(), t::template_deck(&id).0.len(), "{id}");
         let first = &d.deck().slides[0];
-        assert!(first.shapes.iter().any(|s| s.lines.iter().any(|l| !l.text.is_empty())), "{id}: the first slide has no text");
+        let words = first.shapes.iter().any(|s| s.lines.iter().any(|l| !l.text.is_empty()));
+        assert_eq!(words, id != "blank", "{id}: only a blank presentation starts with no text");
+        assert!(first.shapes.iter().filter(|s| s.key.is_some()).count() >= 2, "{id}: the title and the subtitle have a box");
         let b = prepare(&mut Content::Slides(d), &Origin::new_file("pptx"), "a.pptx").unwrap().bytes;
         assert!(open_bytes("a.pptx", b, None).is_ok(), "{id}");
     }

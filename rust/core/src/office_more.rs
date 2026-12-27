@@ -526,7 +526,8 @@ pub fn template_deck(id: &str) -> (Vec<OutlineSlide>, i32) {
             slide("Speakers", "Name — topic\nName — topic\nName — topic", ""),
             slide("Register", "Link or QR code\nLast date to register", ""),
         ], 3),
-        _ => (vec![slide("Title", "", ""), slide("Slide title", "First point\nSecond point", "")], 0),
+        // One title slide with empty boxes: example words would stay in the presentation.
+        _ => (vec![slide("", "", "")], 0),
     }
 }
 
