@@ -223,6 +223,7 @@ pub fn open_bytes(name: &str, bytes: Vec<u8>, password: Option<&str>) -> Result<
         }
         Family::Picture => Content::Picture(bytes.clone()),
     };
+    origin.damaged |= bytes.starts_with(b"PK\x03\x04") && crate::zip_salvage::is_damaged(&bytes);
     origin.as_copy |= origin.damaged;
     if let Some(own) = own {
         origin.format = own;

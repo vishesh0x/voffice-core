@@ -397,3 +397,19 @@ fn a_cut_takes_the_hidden_rows_and_values_keep_their_digits() {
     e.paste(&c.text, Some(&c), Paste::All);
     assert_eq!((raw(&e, "H3").as_str(), raw(&e, "H4").as_str()), ("7", ""));
 }
+
+/// Another program gets the copied cells as a table with their looks, not only as text with tabs.
+#[test]
+fn copied_cells_are_a_table_for_other_programs() {
+    let mut e = edit(&[&["Name", "Price"], &["Tea & milk", "12"]]);
+    sel(&mut e, "A1", "B1");
+    e.format(0, |f| f.bold = true);
+    sel(&mut e, "A1", "B2");
+    let html = e.copy(false).html().unwrap();
+    let d = documents_core::docs::bridge::to_doc(&documents_core::docs::html::from_html(&html), None);
+    let t = d.paras.iter().find_map(|p| p.table.as_ref()).unwrap();
+    assert_eq!(documents_core::core_more::table_plain(&t.rows), "Name\tPrice\nTea & milk\t12");
+    assert!(html.contains("<b>Name</b>") && html.contains("text-align:right\">12"), "{html}");
+    sel(&mut e, "A1", "A1");
+    assert!(e.copy(false).html().is_none());
+}

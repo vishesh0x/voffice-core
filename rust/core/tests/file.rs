@@ -139,3 +139,28 @@ fn a_protected_open_document_file_says_that_it_needs_a_password() {
         }
     }
 }
+
+/// A cut download opens as far as it goes. It must say so and ask for a new name, or a save would throw the rest away.
+#[test]
+fn a_cut_package_says_that_it_is_damaged() {
+    let mut files = Vec::new();
+    all(&fixtures(), &mut files);
+    let mut cut_ones = 0;
+    for p in files {
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&p).unwrap();
+        if !bytes.starts_with(b"PK\x03\x04") || bytes.len() > 400_000 {
+            continue;
+        }
+        if let Ok((_, o)) = open_bytes(&name, bytes.clone(), None) {
+            assert_eq!(o.damaged, name.starts_with("cut"), "{name}");
+        }
+        for part in [9, 7] {
+            if let Ok((_, o)) = open_bytes(&name, bytes[..bytes.len() * part / 10].to_vec(), None) {
+                assert!(o.damaged && o.as_copy, "{name}, {part} parts of 10");
+                cut_ones += 1;
+            }
+        }
+    }
+    assert!(cut_ones > 10, "{cut_ones}");
+}

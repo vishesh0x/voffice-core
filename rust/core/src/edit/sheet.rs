@@ -99,6 +99,8 @@ const MAX_CELLS: u64 = 2_000_000;
 #[derive(Clone)]
 pub struct Clip {
     pub text: String,
+    /// The text of each cell as it shows, and whether it stands at the right (a number with no alignment of its own).
+    shown: Vec<Vec<(String, bool)>>,
     raw: Vec<Vec<String>>,
     /// The values that the formulas gave, with all their digits.
     values: Vec<Vec<Option<String>>>,
@@ -109,6 +111,63 @@ pub struct Clip {
     cut: Option<(usize, Range)>,
     /// Whole rows or columns were copied: they are pasted once.
     whole: bool,
+}
+
+impl Clip {
+    /// The cells as an HTML table, for programs that paste a table and not only its text. `None` for one cell (its words go
+    /// into the line) and for a very large block.
+    pub fn html(&self) -> Option<String> {
+        let count = self.shown.iter().map(Vec::len).sum::<usize>();
+        if !(2..=50_000).contains(&count) {
+            return None;
+        }
+        let color = |argb: u32| format!("#{:06x}", argb & 0xFF_FFFF);
+        let mut out = String::from("<table border=\"1\" style=\"border-collapse:collapse\">");
+        for (r, row) in self.shown.iter().enumerate() {
+            out.push_str("<tr>");
+            for (c, (text, right)) in row.iter().enumerate() {
+                let (ar, ac) = (self.from.0 + r as u32, self.from.1 + c as u32);
+                let merge = self.merges.iter().find(|m| (m[0]..=m[2]).contains(&ar) && (m[1]..=m[3]).contains(&ac));
+                if merge.is_some_and(|m| (m[0], m[1]) != (ar, ac)) {
+                    continue;
+                }
+                out.push_str("<td");
+                if let Some(m) = merge {
+                    let (down, wide) = (m[2] - m[0] + 1, m[3] - m[1] + 1);
+                    out.push_str(&format!(" rowspan=\"{down}\" colspan=\"{wide}\""));
+                }
+                let f = self.cells.get(r).and_then(|l| l.get(c)).map(|s| s.fmt).unwrap_or_default();
+                let mut css = Vec::new();
+                match f.align {
+                    2 => css.push("text-align:center".to_string()),
+                    3 => css.push("text-align:right".to_string()),
+                    0 if *right => css.push("text-align:right".to_string()),
+                    _ => {}
+                }
+                if f.fill >> 24 != 0 {
+                    css.push(format!("background-color:{}", color(f.fill)));
+                }
+                if !css.is_empty() {
+                    out.push_str(&format!(" style=\"{}\"", css.join(";")));
+                }
+                out.push('>');
+                let mut t = crate::docs::html::esc(text).replace('\n', "<br>");
+                for (on, tag) in [(f.bold, "b"), (f.italic, "i"), (f.underline, "u")] {
+                    if on && !text.is_empty() {
+                        t = format!("<{tag}>{t}</{tag}>");
+                    }
+                }
+                if f.color >> 24 != 0 && !text.is_empty() {
+                    t = format!("<span style=\"color:{}\">{t}</span>", color(f.color));
+                }
+                out.push_str(&t);
+                out.push_str("</td>");
+            }
+            out.push_str("</tr>");
+        }
+        out.push_str("</table>");
+        Some(out)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -805,8 +864,11 @@ impl SheetEdit {
                 v => v.display(),
             })
         };
+        let shown = grid(&|r, c| s.shown_in(r, c, &self.wb.book.sheets));
+        let number = |r: u32, c: u32| matches!(self.wb.book.value(i, r, c), crate::Value::Number(_));
         Clip {
-            text: core_more::clip_text(&grid(&|r, c| s.shown_in(r, c, &self.wb.book.sheets))),
+            text: core_more::clip_text(&shown),
+            shown: rows.iter().zip(shown).map(|(r, l)| (g.c1..=g.c2).zip(l).map(|(c, t)| (t, number(*r, c))).collect()).collect(),
             raw,
             values: rows.iter().map(|r| (g.c1..=g.c2).map(|c| value(*r, c)).collect()).collect(),
             whole: self.range().whole_rows() || self.range().whole_cols(),
