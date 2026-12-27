@@ -147,6 +147,13 @@ impl Dialog {
             if !c.visible || c.name.starts_with('\u{1}') || (c.page != 0 && self.page != 0 && c.page != self.page) || left == 0 {
                 return false;
             }
+            // Of the pages of a control with tabs, one shows.
+            if let (Kind::Page, Some(p)) = (c.kind, c.parent) {
+                let before = at.map_or(0, |i| self.controls[..i].iter().filter(|x| x.kind == Kind::Page && x.parent == Some(p) && !x.name.is_empty()).count());
+                if self.controls.get(p).is_some_and(|t| t.now != before as i32) {
+                    return false;
+                }
+            }
             left -= 1;
             at = c.parent;
         }
