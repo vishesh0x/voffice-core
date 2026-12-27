@@ -260,12 +260,14 @@ pub struct Start<'a> {
     pub module: &'a str,
     pub name: &'a str,
     pub args: &'a [&'a str],
+    /// The button that starts it: its name, and its words. The macro can ask for it.
+    pub pressed: Option<(&'a str, &'a str)>,
     pub limits: Limits,
 }
 
 impl<'a> Start<'a> {
     pub fn new(project: &'a Project, permit: &'a policy::Permit, module: &'a str, name: &'a str) -> Start<'a> {
-        Start { project, permit, module, name, args: &[], limits: Limits::default() }
+        Start { project, permit, module, name, args: &[], pressed: None, limits: Limits::default() }
     }
 }
 
@@ -273,7 +275,7 @@ impl<'a> Start<'a> {
 pub fn run(s: &Start, screen: Box<dyn Screen>) -> Outcome {
     with_machine(s, screen, |m| {
         m.start()?;
-        start(m, s.module, s.name, s.args)
+        start(m, s)
     })
 }
 
@@ -288,8 +290,9 @@ pub fn run_on_sheet(s: &Start, ed: &mut SheetEdit, file: &str, screen: Box<dyn S
         out = with_machine(s, screen, |m| {
             let documents: Vec<String> = p.modules.iter().filter(|m| m.kind == ModuleKind::Document).map(|m| m.name.clone()).collect();
             let st = excel::State::new(e, file, &documents);
+            st.button.replace(s.pressed.map(|b| b.0.to_string()));
             m.host = Some(calc::host(p.language, &st));
-            let done = m.start().and_then(|()| start(m, s.module, s.name, s.args));
+            let done = m.start().and_then(|()| start(m, s));
             // The objects that end now can still work on the sheets.
             m.finish();
             save = st.save.get();
@@ -321,7 +324,7 @@ pub fn run_on_text(s: &Start, ed: &mut WordEdit, file: &str, screen: Box<dyn Scr
         out = with_machine(s, screen, |m| {
             let st = word_text::State::new(e, file);
             m.host = Some(if s.project.language == Language::Vba { std::rc::Rc::new(word::Word(st.clone())) } else { writer::host(&st) });
-            let done = m.start().and_then(|()| start(m, s.module, s.name, s.args));
+            let done = m.start().and_then(|()| start(m, s));
             m.finish();
             st.end();
             save = st.save.get();
@@ -334,12 +337,18 @@ pub fn run_on_text(s: &Start, ed: &mut WordEdit, file: &str, screen: Box<dyn Scr
     out
 }
 
-fn start(m: &mut run::Machine, module: &str, name: &str, args: &[&str]) -> value::Res<Option<String>> {
+fn start(m: &mut run::Machine, s: &Start) -> value::Res<Option<String>> {
     use syntax::{low, ProcKind};
-    let name = low(name);
+    let (module, name) = (s.module, low(s.name));
     let found = (0..m.units.len()).filter(|u| module.is_empty() || m.units[*u].name.eq_ignore_ascii_case(module)).find_map(|u| m.find(u, &name, &[ProcKind::Sub, ProcKind::Function]).map(|p| (u, p)));
     let Some((u, p)) = found else { return value::fault_with(35, format!("There is no macro with the name \"{name}\"")) };
-    let args = args.iter().map(|a| value::Value::text(*a)).collect();
+    let mut args: Vec<value::Value> = s.args.iter().map(|a| value::Value::text(*a)).collect();
+    // LibreOffice gives the event to a macro that takes a value.
+    if let Some((name, text)) = s.pressed.filter(|_| s.project.language == Language::Basic && args.is_empty()) {
+        if m.units[u].procs[p].params.first().is_some_and(|p| !p.rest) {
+            args.push(uno_dialog::pressed(m, name, text));
+        }
+    }
     let done = m.call_in(u, p, args).and_then(|v| forms::rest(m).map(|()| v));
     while let Some(id) = m.open_forms.last().map(|h| h.form().id) {
         forms::shut(m, id);

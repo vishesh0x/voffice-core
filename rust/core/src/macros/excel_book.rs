@@ -99,7 +99,10 @@ impl Item {
             "statusbar" | "cutcopymode" => self.kept(n).unwrap_or(Value::Bool(false)),
             "caller" => match st.caller.get() {
                 Some((s, r, c)) => self.cells(Cells::one(s, Range::cell(r, c))),
-                None => return fail("No cell started this macro"),
+                None => match &*st.button.borrow() {
+                    Some(b) => Value::text(&**b),
+                    None => return fail("No cell and no button started this macro"),
+                },
             },
             "activechart" => Value::Nothing,
             "convertformula" => {

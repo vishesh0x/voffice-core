@@ -54,6 +54,13 @@ fn give(w: What) -> Value {
     Value::Object(Obj::Thing(Rc::new(Part(w))))
 }
 
+/// The event of a press on a button in a document, for the macro that it starts.
+pub(super) fn pressed(m: &mut Machine, name: &str, text: &str) -> Value {
+    let button = Control { text: text.into(), ..Control::new(name, Is::Button) };
+    let s = Shell::new(m, Dialog { controls: vec![button], ..Default::default() });
+    give(What::Said(s, Some(0), 0))
+}
+
 /// The names of Basic that lead to dialogs. None: another name.
 pub(super) fn name(m: &mut Machine, n: &str, a: &Args) -> Res<Option<Value>> {
     Ok(Some(match n {

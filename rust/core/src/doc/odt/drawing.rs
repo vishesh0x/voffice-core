@@ -46,7 +46,7 @@ pub(super) fn forms(body: &Node) -> HashMap<String, Formed> {
         own.attrs.retain(|(k, _)| k != "form:id" && k != "xml:id");
         let mut xml = String::new();
         own.to_xml(&mut xml);
-        let held = crate::doc::art::FormControl { xml, form: form.to_string(), press: crate::sheet_controls::pressed(n, None) };
+        let held = crate::doc::art::FormControl { xml, form: form.to_string(), press: crate::sheet_controls::pressed(n, None), name: n.attr("form:name").unwrap_or("").to_string() };
         out.insert(id.to_string(), Formed { look: crate::sheet_controls::of_odf(n, None), held: Arc::new(held) });
     }
     let mut out = HashMap::new();

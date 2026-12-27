@@ -28,6 +28,8 @@ pub struct SheetObject {
     pub screen_only: bool,
     /// The macro that a press on it starts, after a yes for the file.
     pub press: Option<Press>,
+    /// The name that macros know it by.
+    pub own_name: String,
     file: Arc<Filed>,
 }
 
@@ -38,7 +40,7 @@ impl SheetObject {
     }
 
     pub(crate) fn of_odf(place: Place, name: String, shapes: Vec<SShape>, over: (usize, usize), raw: crate::ods_objects::Raw) -> SheetObject {
-        SheetObject { place, name, shapes: Arc::new(shapes), over, screen_only: false, press: None, file: Arc::new(Filed { odf: Some(raw), ..Default::default() }) }
+        SheetObject { place, name, shapes: Arc::new(shapes), over, screen_only: false, press: None, own_name: String::new(), file: Arc::new(Filed { odf: Some(raw), ..Default::default() }) }
     }
 
     pub(crate) fn odf(&self) -> Option<&crate::ods_objects::Raw> {
@@ -307,9 +309,11 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
     let mut unprinted: Vec<u32> = sheet.all_local("control").iter().filter(|c| c.all_local("controlPr").iter().any(|p| off(p.attr("print")))).filter_map(|c| c.attr("shapeId")?.trim().parse().ok()).collect();
     // The macros of the controls. An ActiveX control has its procedures in the module of the sheet.
     let mut presses: HashMap<u32, Press> = HashMap::new();
+    let mut names: HashMap<u32, String> = HashMap::new();
     let mut active: HashMap<u32, crate::sheet_controls::Control> = HashMap::new();
     for c in sheet.all_local("control") {
         let Some(id) = c.attr("shapeId").and_then(|v| v.trim().parse().ok()) else { continue };
+        names.extend(c.attr("name").map(|n| (id, n.to_string())));
         let named = c.all_local("controlPr").iter().find_map(|p| Press::named(p.attr("macro")?));
         let of_x = c.attr("r:id").and_then(|r| src.link(r)).filter(|l| l.kind.ends_with("/control"));
         if let Some(p) = named.or_else(|| c.attr("name").filter(|_| of_x.is_some()).map(|n| Press::Control(n.to_string()))) {
@@ -423,6 +427,7 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
                 over: (pictures, charts),
                 screen_only: id.is_some_and(|id| unprinted.contains(&id)) || off(find(anchor, "clientData").and_then(|c| c.attr("fPrintsWithSheet"))),
                 press: content.iter().find_map(|c| pressed(c)).or_else(|| presses.get(&id?).cloned()).or_else(|| was.as_ref()?.press.clone()),
+                own_name: named("name").unwrap_or("").to_string(),
                 file: Arc::default(),
             };
             let mut f = Filed {
@@ -452,7 +457,7 @@ pub(crate) fn read(z: &HashMap<String, Vec<u8>>, path: &str, sheet: &Node, sh: &
         let press = presses.get(&id).cloned().or_else(|| was.as_ref()?.press.clone());
         let name = was.as_ref().map(|o| o.text.clone()).unwrap_or_default();
         let file = Filed { old: was.map(|o| o.shape), id, was: Some((place, end(sh, &place))), ..file };
-        sh.objects.push(SheetObject { place, name, shapes: Arc::new(shapes), over: (usize::MAX, usize::MAX), screen_only: unprinted.contains(&id), press, file: Arc::new(file) });
+        sh.objects.push(SheetObject { place, name, shapes: Arc::new(shapes), over: (usize::MAX, usize::MAX), screen_only: unprinted.contains(&id), press, own_name: names.get(&id).cloned().unwrap_or_default(), file: Arc::new(file) });
     };
     for (id, embedded, p, place) in left {
         let was = old_of(id);

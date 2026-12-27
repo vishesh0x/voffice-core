@@ -253,3 +253,31 @@ fn buttons_and_macro_fields_of_word_know_their_macro() {
     check(&write(&d, "a.docx"));
     assert_eq!(in_text(&documents_core::file::word::read(&write(&d, "a.odt"), "odt").unwrap()).0, ["Go on"]);
 }
+
+#[test]
+fn a_macro_can_ask_which_button_started_it() {
+    use documents_core::edit::sheet::SheetEdit;
+    use documents_core::macros::policy::Policy;
+    use documents_core::macros::{run_on_sheet, Answer, Message, Screen, Start};
+    struct Nobody;
+    impl Screen for Nobody {
+        fn message(&mut self, m: &Message) -> Answer {
+            panic!("{}", m.text)
+        }
+        fn ask(&mut self, _: &str, _: &str, _: &str) -> Option<String> {
+            None
+        }
+    }
+    let run = |language, text: &str| {
+        let p = Project { language, modules: vec![Module { name: "Module1".into(), library: String::new(), kind: ModuleKind::Code, text: text.into() }], ..Default::default() };
+        let mut e = SheetEdit::new(Workbook::from_sheets(vec![documents_core::sheet::Sheet::named("S")]));
+        let permit = Policy::default().allow(&p, false);
+        let o = run_on_sheet(&Start { pressed: Some(("Button 7", "Go")), ..Start::new(&p, &permit, "", "Main") }, &mut e, "a.xlsm", Box::new(Nobody));
+        assert_eq!(o.failure, None);
+        o.printed.join("|")
+    };
+    assert_eq!(run(Language::Vba, "Sub Main()\nDebug.Print Application.Caller\nEnd Sub"), "Button 7");
+    assert_eq!(run(Language::Basic, "Sub Main(oEvent)\nPrint oEvent.Source.Model.Name; \" \"; oEvent.Source.Model.Label; \" \"; oEvent.ActionCommand\nEnd Sub"), "Button 7 Go Go");
+    // A macro that takes nothing gets nothing.
+    assert_eq!(run(Language::Basic, "Sub Main\nPrint 1\nEnd Sub").trim(), "1");
+}

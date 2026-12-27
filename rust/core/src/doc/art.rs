@@ -34,6 +34,8 @@ pub struct FormControl {
     /// The start tag and the properties of the form that holds it.
     pub form: String,
     pub press: Option<crate::macros::press::Press>,
+    /// The name that macros know it by.
+    pub name: String,
 }
 
 /// One shape of a drawing. Its box is a share (0 to 1) of the box of the drawing.

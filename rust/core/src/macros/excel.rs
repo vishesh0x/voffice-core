@@ -50,6 +50,8 @@ pub(super) struct State {
     pub given: RefCell<std::collections::HashMap<(u32, u32, u32), crate::Value>>,
     pub reads: Cell<bool>,
     pub caller: Cell<Option<(u32, u32, u32)>>,
+    /// The button or the shape that started the macro.
+    pub button: RefCell<Option<String>>,
     pub volatile: Cell<bool>,
     /// Whether the macros have procedures for events of cells and sheets.
     pub listens: Cell<Option<bool>>,
@@ -285,6 +287,7 @@ impl State {
             given: RefCell::default(),
             reads: Cell::new(false),
             caller: Cell::new(None),
+            button: RefCell::default(),
             volatile: Cell::new(false),
             listens: Cell::default(),
         })
