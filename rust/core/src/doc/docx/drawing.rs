@@ -302,7 +302,7 @@ impl<'a> Reader<'a> {
         if parts.is_empty() {
             return None;
         }
-        Some(Art::Shapes(Arc::new(Drawing { parts, alt })))
+        Some(Art::Shapes(Arc::new(Drawing { parts, alt, control: None })))
     }
 
     // -------------------------------------------------------------- the older form
@@ -339,9 +339,13 @@ impl<'a> Reader<'a> {
             }
             _ => None,
         };
-        let art = match picture {
-            Some(p) => Art::Picture(p),
-            None => {
+        // The picture of an ActiveX control is made of commands of Windows; its data say how it looks.
+        let data = n.child("w:control").and_then(|c| self.source.link(c.attr("r:id")?)).map(|l| l.to);
+        let control = if let Some(crate::doc::object::Target::Part(p)) = &data { crate::macros::dialog::of_active_x(p).and_then(|c| crate::sheet_controls::of_active(&c)) } else { None };
+        let art = match (control, picture) {
+            (Some(c), _) => Art::Shapes(Arc::new(crate::doc::art::of_control(&c, w, h))),
+            (_, Some(p)) => Art::Picture(p),
+            _ => {
                 let mut tree = Node::new("p:spTree", &[]);
                 tree.children = kids;
                 self.shapes(&tree, w, h, words, top.attr("alt").unwrap_or("").to_string())?

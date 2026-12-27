@@ -227,7 +227,7 @@ impl Control {
                         s += &part("ellipse", (x + d * 3 / 10, y + d * 3 / 10, d * 4 / 10, d * 4 / 10), "", Some("202020"), None, "");
                     } else {
                         let go = |n: &str, px: i64, py: i64| format!("<a:{n}><a:pt x=\"{px}\" y=\"{py}\"/></a:{n}>");
-                        let path = format!("<a:custGeom><a:avLst/><a:gdLst/><a:rect l=\"0\" t=\"0\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"10\" h=\"10\" fill=\"none\">{}{}{}</a:path></a:pathLst></a:custGeom>", go("moveTo", 2, 5), go("lnTo", 4, 8), go("lnTo", 8, 2));
+                        let path = format!("<a:custGeom><a:avLst/><a:gdLst/><a:rect l=\"0\" t=\"0\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"10000\" h=\"10000\" fill=\"none\">{}{}{}</a:path></a:pathLst></a:custGeom>", go("moveTo", 2000, 5000), go("lnTo", 4000, 8000), go("lnTo", 8000, 2000));
                         s += &part("", (x, y, d, d), &path, None, Some("202020"), "").replace("w=\"9525\"", "w=\"19050\"");
                     }
                 }
@@ -298,14 +298,14 @@ fn part(form: &str, (x, y, w, h): (i64, i64, i64, i64), path: &str, fill: Option
 fn arrow((x, y, w, h): (i64, i64, i64, i64), way: &str) -> String {
     let d = w.min(h).min(12 * PT) / 2;
     let (l, t) = (x + (w - d) / 2, y + (h - d) / 2);
-    let go = |n: &str, (px, py): (i64, i64)| format!("<a:{n}><a:pt x=\"{px}\" y=\"{py}\"/></a:{n}>");
+    let go = |n: &str, (px, py): (i64, i64)| format!("<a:{n}><a:pt x=\"{}\" y=\"{}\"/></a:{n}>", px * 1000, py * 1000);
     let p = match way {
         "up" => [(0, 7), (10, 7), (5, 2)],
         "down" => [(0, 3), (10, 3), (5, 8)],
         "left" => [(7, 0), (7, 10), (2, 5)],
         _ => [(3, 0), (3, 10), (8, 5)],
     };
-    let path = format!("<a:custGeom><a:avLst/><a:gdLst/><a:rect l=\"0\" t=\"0\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"10\" h=\"10\">{}{}{}<a:close/></a:path></a:pathLst></a:custGeom>", go("moveTo", p[0]), go("lnTo", p[1]), go("lnTo", p[2]));
+    let path = format!("<a:custGeom><a:avLst/><a:gdLst/><a:rect l=\"0\" t=\"0\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"10000\" h=\"10000\">{}{}{}<a:close/></a:path></a:pathLst></a:custGeom>", go("moveTo", p[0]), go("lnTo", p[1]), go("lnTo", p[2]));
     part("", (l, t, d, d), &path, Some("404040"), None, "")
 }
 

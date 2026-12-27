@@ -35,7 +35,8 @@ use place::{Cells, Counting, List, ListItem, LEVELS};
 const NS: &str = "xmlns:ooow=\"http://openoffice.org/2004/writer\" xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
 xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
 xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
-xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"";
+xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+xmlns:form=\"urn:oasis:names:tc:opendocument:xmlns:form:1.0\" xmlns:script=\"urn:oasis:names:tc:opendocument:xmlns:script:1.0\" xmlns:ooo=\"http://openoffice.org/2004/office\" office:version=\"1.2\"";
 const HDR: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 const CUSTOM_PREFIX: &str = "VofficeCustom:"; // DocModel.CUSTOM_PREFIX
 const CAPTION_ID: &str = "Caption"; // DocModel.CAPTION_ID
@@ -210,7 +211,7 @@ fn decls_of(body: &Node) -> String {
 fn is_shape(name: &str) -> bool {
     matches!(
         name,
-        "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:circle" | "draw:line" | "draw:custom-shape" | "draw:polygon" | "draw:polyline" | "draw:path" | "draw:regular-polygon" | "draw:connector" | "draw:caption" | "draw:measure"
+        "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:circle" | "draw:line" | "draw:custom-shape" | "draw:polygon" | "draw:polyline" | "draw:path" | "draw:regular-polygon" | "draw:connector" | "draw:caption" | "draw:measure" | "draw:control"
     )
 }
 
@@ -1112,6 +1113,7 @@ struct Reader<'a> {
     floats: Vec<super::geo::Float>,
     /// Pictures and shapes show in their place, and not as paragraphs of their own.
     drawings: Option<drawing::Drawings<'a>>,
+    forms: std::rc::Rc<HashMap<String, drawing::Formed>>,
     /// The header has a text box with text, which only the plain text shows.
     boxed: bool,
     looks: OdtLooks,
@@ -1512,6 +1514,7 @@ impl<'a> Reader<'a> {
             floats: Vec::new(),
             boxed: false,
             drawings: None,
+            forms: Default::default(),
             looks: OdtLooks::new(roots, relative_tabs),
             paras: Vec::new(),
             notes: Vec::new(),
@@ -2220,6 +2223,8 @@ fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, 
     let has = |n: Option<&Node>| objects && n.is_some_and(drawing::any);
     let entries: Vec<(String, Vec<u8>)> = if has(Some(&root)) || has(styles_root.as_ref()) { z.iter().map(|(k, v)| (k.clone(), v.clone())).collect() } else { Vec::new() };
     reader.drawings = objects.then(|| drawing::Drawings::new(&entries, &root));
+    reader.forms = std::rc::Rc::new(root.all("office:text").first().map(|b| drawing::forms(b)).unwrap_or_default());
+    let forms = reader.forms.clone();
     let style_roots: Vec<&Node> = [Some(&root), styles_root.as_ref()].into_iter().flatten().collect();
     if let Some(body) = root.all("office:text").first() {
         reader.block(body, None, true);
@@ -2406,6 +2411,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, 
     hf.in_header = true;
     let bare = Node::default();
     hf.drawings = objects.then(|| drawing::Drawings::new(&entries, &bare));
+    hf.forms = forms;
     let mut bodies = Vec::new();
     for (m, tag, footer, kind, section, text) in wanted {
         let Some(h) = m.and_then(|m| m.child(tag)).filter(|h| h.attr("style:display") != Some("false")) else { continue };
@@ -2479,6 +2485,8 @@ struct Writer {
     /// How many drawings are written, and the styles of their shapes.
     drawings: usize,
     drawn_styles: String,
+    /// The controls that are written, by the start of their form.
+    forms: Vec<(String, String)>,
     tables: Vec<(usize, Vec<f32>)>, // column count and fractions, for the automatic table styles
     table_masters: Vec<String>,
     /// The width of the text at each table.
@@ -2782,7 +2790,7 @@ impl Writer {
         let mut after_space = true;
         // The ruby text that is open: its base text goes on over the runs that have the same one.
         let mut ruby: Option<&std::sync::Arc<super::Code>> = None;
-        for r in runs.iter().filter(|r| r.object.is_none()) {
+        for r in runs.iter().filter(|r| r.object.is_none() || r.art.is_some()) {
             let own = r.code.as_ref().filter(|c| c.ruby_text().is_some());
             if own.map(std::sync::Arc::as_ptr) != ruby.map(std::sync::Arc::as_ptr) {
                 if let Some(t) = ruby.and_then(|c| c.ruby_text()) {
@@ -3462,7 +3470,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         w.text_props(Some(Script::default()), Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
     );
     let xml = format!(
-        "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}{}</office:text></office:body></office:document-content>",
+        "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}{}{}</office:text></office:body></office:document-content>",
+        shapes::forms_xml(w.forms.iter().chain(&hw.forms)),
         if w.regions.is_empty() { String::new() } else { format!("<text:tracked-changes>{}</text:tracked-changes>", w.regions.concat()) },
         m.field_decls,
         w.body

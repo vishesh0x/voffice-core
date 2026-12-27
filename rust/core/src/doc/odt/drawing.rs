@@ -11,6 +11,49 @@ use std::sync::Arc;
 /// Text boxes in text boxes that are read.
 const DEEPEST: usize = 6;
 
+/// A control in the forms of the document.
+pub(super) struct Formed {
+    look: Option<crate::sheet_controls::Control>,
+    held: Arc<crate::doc::art::FormControl>,
+}
+
+/// An element with only the names that this program declares in its files.
+fn known(n: &Node) -> Node {
+    let good = |k: &str| k.split_once(':').is_some_and(|(p, _)| matches!(p, "form" | "office" | "script" | "xlink" | "xml" | "text" | "draw" | "svg" | "table" | "style" | "fo"));
+    let mut out = Node { name: n.name.clone(), text: n.text.clone(), ..Default::default() };
+    out.attrs = n.attrs.iter().filter(|(k, _)| good(k)).cloned().collect();
+    out.children = n.children.iter().filter(|c| good(&c.name)).map(known).collect();
+    out
+}
+
+/// The controls of the document by their names.
+pub(super) fn forms(body: &Node) -> HashMap<String, Formed> {
+    fn go(n: &Node, form: &str, out: &mut HashMap<String, Formed>, depth: usize) {
+        if depth > 40 {
+            return;
+        }
+        if n.name == "form:form" || n.name == "office:forms" {
+            let mut head = known(n);
+            head.children.retain(|c| c.name == "form:properties" || c.name == "office:event-listeners");
+            let mut start = String::new();
+            if n.name == "form:form" {
+                head.to_xml(&mut start);
+            }
+            return n.children.iter().filter(|c| c.name.starts_with("form:")).for_each(|c| go(c, &start, out, depth + 1));
+        }
+        let Some(id) = n.attr("form:id").or_else(|| n.attr("xml:id")).filter(|_| n.name.starts_with("form:")) else { return };
+        let mut own = known(n);
+        own.attrs.retain(|(k, _)| k != "form:id" && k != "xml:id");
+        let mut xml = String::new();
+        own.to_xml(&mut xml);
+        let held = crate::doc::art::FormControl { xml, form: form.to_string(), press: crate::sheet_controls::pressed(n, None) };
+        out.insert(id.to_string(), Formed { look: crate::sheet_controls::of_odf(n, None), held: Arc::new(held) });
+    }
+    let mut out = HashMap::new();
+    body.kids("office:forms").for_each(|f| go(f, "", &mut out, 0));
+    out
+}
+
 /// What a [`Reader`] needs for the objects of the text.
 pub(super) struct Drawings<'a> {
     pub drawer: Drawer<'a>,
@@ -134,6 +177,11 @@ impl Reader<'_> {
                 }
             }
         }
+        if let [(e, _)] = found {
+            if let Some(d) = self.control(e, w, h) {
+                return Some(Art::Shapes(Arc::new(d)));
+            }
+        }
         let mut parts = Vec::new();
         for (e, b) in found {
             let frame = e.name == "draw:frame";
@@ -208,7 +256,18 @@ impl Reader<'_> {
             }
         }
         let alt = ["svg:desc", "svg:title"].iter().find_map(|k| n.child(k)).map(|t| t.text.trim().to_string()).unwrap_or_default();
-        (!parts.is_empty()).then(|| Art::Shapes(Arc::new(Drawing { parts, alt })))
+        (!parts.is_empty()).then(|| Art::Shapes(Arc::new(Drawing { parts, alt, control: None })))
+    }
+
+    /// A control: its look is in the forms of the document and not at its place.
+    fn control(&self, n: &Node, w: f32, h: f32) -> Option<Drawing> {
+        let own = self.forms.get(n.attr("draw:control").filter(|_| n.name == "draw:control")?)?;
+        let mut d = own.look.as_ref().map(|c| crate::doc::art::of_control(c, w, h)).unwrap_or_default();
+        if d.parts.is_empty() {
+            d.parts.push(Part { shape: SShape { w: 1.0, h: 1.0, ..Default::default() }, ..Default::default() });
+        }
+        d.control = Some(own.held.clone());
+        Some(d)
     }
 
     /// The lines around a frame: left, top, right, bottom, with their width and colour.

@@ -1,6 +1,9 @@
 //! Which macro starts when a person presses a button, a shape or a field. The files say it in several ways; all of them lead
 //! here to one procedure of the project. Nothing starts by itself: an app asks first, as for each macro.
 
+use crate::doc::art::{Art, Float};
+use crate::doc::object::Object;
+use crate::doc::Run;
 use super::{parser, syntax, Language, Macro, ModuleKind, Project};
 
 /// What a file says about the macro of an object.
@@ -36,6 +39,40 @@ impl Press {
     /// Reads the words of a file. None: the object has no macro.
     pub(crate) fn named(t: &str) -> Option<Press> {
         Some(t.trim()).filter(|t| !t.is_empty()).map(|t| Press::Named(t.to_string()))
+    }
+
+    /// The macro of a piece of text: a button or another control in the line, or a MACROBUTTON field.
+    pub fn of_run(r: &Run) -> Option<Press> {
+        if let Some(p) = r.art.as_ref().and_then(|a| Press::of_art(&a.art)) {
+            return Some(p);
+        }
+        if let Some(o) = &r.object {
+            return Press::of_object(o);
+        }
+        let instr = &r.code.as_ref()?.instr;
+        let (field, rest) = instr.trim().split_once(char::is_whitespace)?;
+        // This name stands in templates for a place where the person writes, and there is no macro.
+        let name = rest.split_whitespace().next().filter(|n| !n.eq_ignore_ascii_case("nomacro"))?;
+        field.eq_ignore_ascii_case("MACROBUTTON").then(|| Press::Named(name.to_string()))
+    }
+
+    /// The macro of an object on the page.
+    pub fn of_float(f: &Float) -> Option<Press> {
+        Press::of_art(&f.art).or_else(|| Press::of_object(f.kept.as_ref()?))
+    }
+
+    fn of_art(a: &Art) -> Option<Press> {
+        match a {
+            Art::Shapes(d) => d.control.as_ref()?.press.clone(),
+            Art::Picture(_) => None,
+        }
+    }
+
+    /// An ActiveX control of Word.
+    fn of_object(o: &Object) -> Option<Press> {
+        let (_, t) = o.xml.split_once("<w:control ")?;
+        let (_, name) = t.split('>').next()?.split_once("w:name=\"")?;
+        Some(Press::Control(name.split('"').next()?.to_string()))
     }
 
     /// The macro in the project of the file. `module`: the code name of the sheet; empty: that of a text document.

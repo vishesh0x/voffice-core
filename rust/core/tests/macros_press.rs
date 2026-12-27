@@ -176,3 +176,80 @@ fn controls_of_open_document_sheets_show_and_know_their_macro() {
     check(&w);
     check(&Workbook::read(&w.write("a.ods").unwrap(), "ods").unwrap());
 }
+
+fn write(d: &documents_core::doc::Doc, name: &str) -> Vec<u8> {
+    documents_core::file::word::write(d, name.rsplit('.').next().unwrap(), 0, name).unwrap()
+}
+
+/// The text of the shapes that stand in the lines, and the macro of each piece of text that has one.
+fn in_text(d: &documents_core::doc::Doc) -> (Vec<String>, Vec<Press>) {
+    let runs = || d.paras.iter().flat_map(|p| &p.runs);
+    (runs().filter_map(|r| r.art.as_ref()).map(|a| a.art.text()).collect(), runs().filter_map(Press::of_run).collect())
+}
+
+#[test]
+fn a_button_of_an_open_document_text_shows_and_stays() {
+    let content = format!(
+        "<office:document-content {NS}><office:body><office:text><office:forms><form:form form:name=\"Order\" form:method=\"post\"><form:properties><form:property form:property-name=\"X\" office:value-type=\"string\" office:string-value=\"1\"/></form:properties>\
+<form:button form:id=\"control1\" form:name=\"B\" form:label=\"Go &amp; see\" other:thing=\"1\">{}</form:button><form:checkbox xml:id=\"control2\" form:label=\"Agree\" form:current-state=\"checked\"/></form:form></office:forms>\
+<text:p>Press <draw:control text:anchor-type=\"as-char\" svg:width=\"3cm\" svg:height=\"1cm\" draw:control=\"control1\"/> or not.</text:p>\
+<text:p>Two<draw:control text:anchor-type=\"paragraph\" svg:x=\"2cm\" svg:y=\"1cm\" svg:width=\"3cm\" svg:height=\"1cm\" draw:control=\"control2\"/></text:p></office:text></office:body></office:document-content>",
+        event("form:performaction", "Standard.Module1.Main")
+    );
+    let b = package(&[("mimetype", b"application/vnd.oasis.opendocument.text".to_vec()), ("content.xml", content.into_bytes())]);
+    let check = |b: &[u8]| {
+        let d = documents_core::file::word::read(b, "odt").unwrap();
+        let (text, press) = in_text(&d);
+        assert_eq!(text, ["Go & see"]);
+        assert_eq!(press, [Press::Script("vnd.sun.star.script:Standard.Module1.Main?language=Basic&location=document".into())]);
+assert_eq!(d.paras[0].text(), "Press \u{FFFC} or not.");
+        let f = &d.paras[1].floats()[0];
+        assert_eq!((f.art.text().as_str(), f.w.round(), Press::of_float(f)), ("Agree", 85.0, None));
+        d
+    };
+    let d = check(&b);
+    let saved = write(&d, "a.odt");
+    check(&saved);
+    let xml = part(&saved, "content.xml");
+    // One form with its settings and both controls, and no name that the file does not declare.
+    assert_eq!((xml.matches("<form:form ").count(), xml.matches("form:property-name=\"X\"").count(), xml.matches("<draw:control ").count()), (1, 1, 2), "{xml}");
+    assert!(xml.contains("form:method=\"post\"") && !xml.contains("other:"), "{xml}");
+    // Word has no such control: its look stays.
+    let w = documents_core::file::word::read(&write(&d, "a.docx"), "docx").unwrap();
+    assert_eq!(in_text(&w).0, ["Go & see"]);
+}
+
+#[test]
+fn buttons_and_macro_fields_of_word_know_their_macro() {
+    let rels = |l: &str| format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{l}</Relationships>").into_bytes();
+    let field = |t: &str| format!("<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> MACROBUTTON {t} </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
+    let doc = format!(
+        "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"{R}\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\"><w:body>\
+<w:p><w:r><w:object w:dxaOrig=\"1440\" w:dyaOrig=\"480\"><v:shape id=\"_x0000_i1025\" style=\"width:72pt;height:24pt\"><v:imagedata r:id=\"rId2\" o:title=\"\"/></v:shape><w:control r:id=\"rId1\" w:name=\"GoButton\" w:shapeid=\"_x0000_i1025\"/></w:object></w:r></w:p>{}{}</w:body></w:document>",
+        field("Print_All Print it"),
+        field("NoMacro Write here")
+    );
+    let b = package(&[
+        ("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"bin\" ContentType=\"application/vnd.ms-office.activeX\"/><Default Extension=\"wmf\" ContentType=\"image/x-wmf\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/activeX/activeX1.xml\" ContentType=\"application/vnd.ms-office.activeX+xml\"/></Types>".into()),
+        ("_rels/.rels", rels(&format!("<Relationship Id=\"rId1\" Type=\"{R}/officeDocument\" Target=\"word/document.xml\"/>"))),
+        ("word/document.xml", doc.into_bytes()),
+        ("word/_rels/document.xml.rels", rels(&format!("<Relationship Id=\"rId1\" Type=\"{R}/control\" Target=\"activeX/activeX1.xml\"/><Relationship Id=\"rId2\" Type=\"{R}/image\" Target=\"media/image1.wmf\"/>"))),
+        ("word/activeX/activeX1.xml", format!("<ax:ocx ax:classid=\"{{D7053240-CE69-11CD-A777-00DD01143C57}}\" ax:persistence=\"persistStreamInit\" r:id=\"rId1\" xmlns:ax=\"http://schemas.microsoft.com/office/2006/activeX\" xmlns:r=\"{R}\"/>").into_bytes()),
+        ("word/activeX/_rels/activeX1.xml.rels", rels("<Relationship Id=\"rId1\" Type=\"http://schemas.microsoft.com/office/2006/relationships/activeXControlBinary\" Target=\"activeX1.bin\"/>")),
+        ("word/activeX/activeX1.bin", button_data()),
+        ("word/media/image1.wmf", vec![0xD7, 0xCD, 0xC6, 0x9A, 0, 0]),
+    ]);
+    let mut p = project();
+    p.modules[0].name = "ThisDocument".into();
+    let check = |b: &[u8]| {
+        let d = documents_core::file::word::read(b, "docx").unwrap();
+        let (text, press) = in_text(&d);
+        assert_eq!(text, ["Go on"]);
+        assert_eq!(press, [Press::Control("GoButton".into()), Press::Named("Print_All".into())]);
+        assert_eq!(press.iter().map(|m| m.find(&p, "").unwrap().start.name).collect::<Vec<_>>(), ["GoButton_Click", "Print_All"]);
+        d
+    };
+    let d = check(&b);
+    check(&write(&d, "a.docx"));
+    assert_eq!(in_text(&documents_core::file::word::read(&write(&d, "a.odt"), "odt").unwrap()).0, ["Go on"]);
+}

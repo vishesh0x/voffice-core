@@ -8,9 +8,73 @@ use crate::slides::model::{Deck, SLine, SlideM};
 /// The mark that stands for the text of a shape until it is written.
 const TEXT_MARK: char = '\u{E0FE}';
 
+/// Where a drawing stands is a matter of its outermost element and of the style of that.
+fn place_of(at: Option<&Float>) -> String {
+    match at {
+        None => " style:vertical-pos=\"top\" style:vertical-rel=\"baseline\"".to_string(),
+        Some(f) => {
+            let wrap = match f.wrap {
+                Wrap::None => "run-through",
+                Wrap::Square => "parallel",
+                Wrap::TopBottom => "none",
+            };
+            format!(
+                " style:wrap=\"{wrap}\" style:run-through=\"{}\" fo:margin-left=\"{}\" fo:margin-top=\"{}\" fo:margin-right=\"{}\" fo:margin-bottom=\"{}\"{}{}",
+                if f.behind { "background" } else { "foreground" },
+                n_pt(f.room[0]),
+                n_pt(f.room[1]),
+                n_pt(f.room[2]),
+                n_pt(f.room[3]),
+                place_xml::spot_xml(&f.x, ["from-left", "left", "center", "right"], "horizontal"),
+                place_xml::spot_xml(&f.y, ["from-top", "top", "middle", "bottom"], "vertical")
+            )
+        }
+    }
+}
+
+/// The forms with the controls that stand in the text.
+pub(super) fn forms_xml<'a>(all: impl Iterator<Item = &'a (String, String)>) -> String {
+    let mut list: Vec<(&str, String)> = Vec::new();
+    for (form, control) in all {
+        match list.iter_mut().find(|f| f.0 == form) {
+            Some(f) => f.1.push_str(control),
+            None => list.push((form, control.clone())),
+        }
+    }
+    if list.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<office:forms form:automatic-focus=\"false\" form:apply-design-mode=\"false\">");
+    for (form, controls) in list {
+        // The start is a whole element: the controls go before its end.
+        match (form.strip_suffix("</form:form>"), form.strip_suffix("/>")) {
+            (Some(f), _) => out += &format!("{f}{controls}</form:form>"),
+            (_, Some(f)) => out += &format!("{f}>{controls}</form:form>"),
+            _ => out += &format!("<form:form form:name=\"Form\">{controls}</form:form>"),
+        }
+    }
+    out + "</office:forms>"
+}
+
 impl Writer {
+    /// Where a control of a form stands. The control itself goes in the forms.
+    fn control_xml(&mut self, c: &crate::doc::art::FormControl, w: f32, h: f32, at: Option<&Float>, place: &str) -> String {
+        let id = format!("{}control{}", self.prefix, self.forms.len() + 1);
+        let end = c.xml.find([' ', '>', '/']).unwrap_or(0);
+        self.forms.push((c.form.clone(), format!("{} form:id=\"{id}\" xml:id=\"{id}\"{}", &c.xml[..end], &c.xml[end..])));
+        let style = self.g_name(format!("<style:graphic-properties{place}/>"));
+        let (anchor, spot) = match at {
+            Some(f) => ("paragraph", format!(" svg:x=\"{}\" svg:y=\"{}\"", n_pt(f.x.by), n_pt(f.y.by))),
+            None => ("as-char", String::new()),
+        };
+        format!("<draw:control text:anchor-type=\"{anchor}\" draw:style-name=\"{style}\" svg:width=\"{}\" svg:height=\"{}\"{spot} draw:control=\"{id}\"/>", n_pt(w), n_pt(h))
+    }
     /// A drawing in a line of text, or on the page with `at`.
     pub(super) fn shapes_xml(&mut self, m: &Doc, d: &Drawing, w: f32, h: f32, at: Option<&Float>) -> String {
+        let place = place_of(at);
+        if let Some(c) = &d.control {
+            return self.control_xml(c, w, h, at, &place);
+        }
         // A deck has a smallest size; the shapes keep theirs.
         let (dw, dh) = (w.max(72.0), h.max(72.0));
         let (dx, dy) = at.map_or((0.0, 0.0), |f| (f.x.by, f.y.by));
@@ -59,27 +123,6 @@ impl Writer {
             let text = std::mem::replace(&mut self.body, outer);
             body.replace_range(from..to, &text);
         }
-        // Where the drawing stands is a matter of its outermost element and of the style of that.
-        let place = match at {
-            None => " style:vertical-pos=\"top\" style:vertical-rel=\"baseline\"".to_string(),
-            Some(f) => {
-                let wrap = match f.wrap {
-                    Wrap::None => "run-through",
-                    Wrap::Square => "parallel",
-                    Wrap::TopBottom => "none",
-                };
-                format!(
-                    " style:wrap=\"{wrap}\" style:run-through=\"{}\" fo:margin-left=\"{}\" fo:margin-top=\"{}\" fo:margin-right=\"{}\" fo:margin-bottom=\"{}\"{}{}",
-                    if f.behind { "background" } else { "foreground" },
-                    n_pt(f.room[0]),
-                    n_pt(f.room[1]),
-                    n_pt(f.room[2]),
-                    n_pt(f.room[3]),
-                    place_xml::spot_xml(&f.x, ["from-left", "left", "center", "right"], "horizontal"),
-                    place_xml::spot_xml(&f.y, ["from-top", "top", "middle", "bottom"], "vertical")
-                )
-            }
-        };
         let anchor = if at.is_some() { "paragraph" } else { "as-char" };
         let one = count == 1 && styles.matches("<style:graphic-properties").count() == 1;
         let name = if one { String::new() } else { format!(" draw:style-name=\"{}\"", self.g_name(format!("<style:graphic-properties{place}/>"))) };
