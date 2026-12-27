@@ -16,6 +16,36 @@ const LONGEST: usize = 64;
 struct Language {
     code: String,
     dictionary: spellbook::Dictionary,
+    /// The scripts that its words are written in.
+    scripts: Vec<u32>,
+}
+
+/// A number for the script of a letter: Latin, Greek, Cyrillic, Devanagari and so on. Signs and digits have none.
+fn script(c: char) -> Option<u32> {
+    let u = c as u32;
+    Some(match u {
+        _ if !c.is_alphabetic() => return None,
+        0..=0x2AF | 0x1D00..=0x1DBF | 0x1E00..=0x1EFF | 0xFB00..=0xFB06 | 0xFF21..=0xFF5A => 0,
+        0x370..=0x3FF | 0x1F00..=0x1FFF => 1,
+        0x400..=0x52F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => 2,
+        0x530..=0x58F => 3,
+        0x590..=0x5FF | 0xFB1D..=0xFB4F => 4,
+        0x600..=0x77F | 0x8A0..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => 5,
+        0x10A0..=0x10FF | 0x1C90..=0x1CBF | 0x2D00..=0x2D2F => 6,
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7FF => 7,
+        0x1200..=0x139F | 0x2D80..=0x2DDF => 8,
+        // Each script of India and its neighbours has a block of 128 letters.
+        0x900..=0xFFF => 100 + (u - 0x900) / 0x80,
+        _ => 1000 + u / 0x100,
+    })
+}
+
+/// The scripts of a dictionary: those of at least one letter in fifty. English has a few words such as "µm".
+fn scripts(dic: &str) -> Vec<u32> {
+    let mut count: HashMap<u32, usize> = HashMap::new();
+    dic.chars().filter_map(script).for_each(|s| *count.entry(s).or_default() += 1);
+    let all: usize = count.values().sum();
+    count.into_iter().filter(|(_, n)| n * 50 >= all).map(|(s, _)| s).collect()
 }
 
 /// The dictionaries in use, and the words of the person.
@@ -136,9 +166,10 @@ impl Speller {
 
     /// Adds a dictionary; `code` is the language, as in `en_US`. The same language takes the place of its older one.
     pub fn add_dictionary(&mut self, code: &str, aff: &[u8], dic: &[u8]) -> Result<(), String> {
-        let dictionary = spellbook::Dictionary::new(&decoded(aff, aff), &decoded(dic, aff)).map_err(|e| format!("This dictionary cannot be read: {e}"))?;
+        let dic = decoded(dic, aff);
+        let dictionary = spellbook::Dictionary::new(&decoded(aff, aff), &dic).map_err(|e| format!("This dictionary cannot be read: {e}"))?;
         self.languages.retain(|l| l.code != code);
-        self.languages.push(Language { code: code.to_string(), dictionary });
+        self.languages.push(Language { code: code.to_string(), dictionary, scripts: scripts(&dic) });
         self.forget();
         Ok(())
     }
@@ -192,6 +223,10 @@ impl Speller {
     /// Whether a word is right in one of the languages. Without a dictionary each word is.
     pub fn right(&self, word: &str) -> bool {
         if self.languages.is_empty() || no_word(word) {
+            return true;
+        }
+        // No dictionary here can know a word in another script, such as Hindi with only English there.
+        if word.chars().filter_map(script).any(|s| !self.languages.iter().any(|l| l.scripts.contains(&s))) {
             return true;
         }
         let word = usual(word);

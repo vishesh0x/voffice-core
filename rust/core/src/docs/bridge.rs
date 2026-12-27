@@ -3,7 +3,7 @@
 //! app has open.
 //!
 //! Each paragraph of a `Doc` becomes one block (a picture paragraph an image block, a table paragraph a table block), so a
-//! block index is the paragraph index both ways. What `Doc` cannot hold (thick / words-only underlines, cell shading and
+//! block index is the paragraph index both ways. What `Doc` cannot hold (thick / words-only underlines, the lines of one cell and
 //! the like) is mapped to the nearest thing it has.
 
 use super::model::*;
@@ -178,9 +178,22 @@ fn table_in(t: &d::Table) -> Table {
         .enumerate()
         .map(|(ri, row)| TableRow {
             cells: (0..cols)
-                .map(|ci| match t.rich_at(ri, ci) {
-                    Some(ps) => Cell { paras: ps.iter().map(para_in).collect(), ..Default::default() },
-                    None => Cell::with_text(row.get(ci).map(String::as_str).unwrap_or("")),
+                .map(|ci| {
+                    let mut c = match t.rich_at(ri, ci) {
+                        Some(ps) => Cell { paras: ps.iter().map(para_in).collect(), ..Default::default() },
+                        None => Cell::with_text(row.get(ci).map(String::as_str).unwrap_or("")),
+                    };
+                    let at = (ri as u32, ci as u32);
+                    c.shading = t.shading.iter().find(|s| s.0 == at).map_or(0, |s| s.1 as u32);
+                    c.v_align = t.v_align.iter().find(|s| s.0 == at).map_or(0, |s| s.1.clamp(0, 2) as u8);
+                    for &((r, k), (rs, cs)) in &t.spans {
+                        if (r, k) == at {
+                            (c.row_span, c.col_span) = (rs.max(1), cs.max(1));
+                        } else if (r..r.saturating_add(rs)).contains(&at.0) && (k..k.saturating_add(cs)).contains(&at.1) {
+                            c.covered = true;
+                        }
+                    }
+                    c
                 })
                 .collect(),
             ..Default::default()
@@ -197,11 +210,22 @@ fn table_out(t: &Table) -> d::Table {
     let mut out = d::Table::new(rows, borders, widths);
     for (ri, r) in t.rows.iter().enumerate() {
         for (ci, c) in r.cells.iter().enumerate() {
+            let at = (ri as u32, ci as u32);
+            if c.shading != 0 {
+                out.shading.push((at, c.shading as i32));
+            }
+            if c.v_align != 0 {
+                out.v_align.push((at, i32::from(c.v_align)));
+            }
+            if !c.covered && (c.row_span > 1 || c.col_span > 1) {
+                out.spans.push((at, (c.row_span.max(1), c.col_span.max(1))));
+            }
             if !plain_cell(c) {
                 out.rich.push(((ri as u32, ci as u32), c.paras.iter().map(para_out).collect()));
             }
         }
     }
+    out.fit_spans();
     out
 }
 

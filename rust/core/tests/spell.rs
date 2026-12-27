@@ -78,3 +78,11 @@ fn the_most_usual_word_comes_first() {
         assert_eq!(s.suggest(wrong, 3).first().map(String::as_str), Some(right), "{wrong}: {:?}", s.suggest(wrong, 9));
     }
 }
+
+#[test]
+fn words_in_a_script_without_a_dictionary_are_not_marked() {
+    let mut s = speller();
+    assert_eq!(wrong(&s, "The red हिंदी पाठ, Привет and wroong"), ["and", "wroong"]);
+    s.add_dictionary("hi_IN", b"SET UTF-8\n", "2\nपाठ\nघर\n".as_bytes()).unwrap();
+    assert_eq!(wrong(&s, "The red हिंदी पाठ"), ["हिंदी"]);
+}
