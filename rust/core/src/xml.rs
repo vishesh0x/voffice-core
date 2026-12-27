@@ -157,8 +157,12 @@ pub fn odf_spaces(n: &mut Node) {
                     let Some(c) = n.children.get_mut(*i) else { continue };
                     match c.name.as_str() {
                         // These have paragraphs of their own, or are no text.
-                        "text:note" | "office:annotation" | "text:ruby-text" | "svg:title" | "svg:desc" => odf_spaces(c),
-                        name if name.starts_with("draw:") => odf_spaces(c),
+                        "office:annotation" | "text:ruby-text" | "svg:title" | "svg:desc" => odf_spaces(c),
+                        // A space after a picture or a note is not the second one after the space before it.
+                        name if name == "text:note" || name.starts_with("draw:") => {
+                            odf_spaces(c);
+                            *after_space = false;
+                        }
                         "text:s" | "text:tab" | "text:line-break" => *after_space = false,
                         _ => text(c, after_space),
                     }
