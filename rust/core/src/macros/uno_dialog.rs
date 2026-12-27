@@ -119,12 +119,12 @@ impl Shell {
             let Some(u) = (0..m.units.len()).find(|u| of(m, *u) && m.units[*u].procs.iter().any(|p| *p.name == *name)) else {
                 return fault_with(35, format!("There is no macro with the name \"{name}\""));
             };
-            m.of_instance(u, None, &name, &[said.clone()])?;
+            m.of_instance(u, None, &name, std::slice::from_ref(&said))?;
         }
         let l: Vec<String> = self.listeners.borrow().iter().filter(|l| l.0 == control && l.1.eq_ignore_ascii_case(method)).map(|l| format!("{}{}", l.2, method.to_lowercase())).collect();
         for name in l {
             if let Some(u) = (0..m.units.len()).find(|u| m.units[*u].procs.iter().any(|p| *p.name == *name)) {
-                m.of_instance(u, None, &name, &[said.clone()])?;
+                m.of_instance(u, None, &name, std::slice::from_ref(&said))?;
             }
         }
         Ok(())
