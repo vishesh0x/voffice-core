@@ -81,6 +81,7 @@ pub mod sheet_print;
 pub mod sheet_tools;
 pub mod slides;
 pub mod spreadsheetml;
+mod spreadsheetml_more;
 pub mod symbols;
 mod table_formula;
 pub mod typed;

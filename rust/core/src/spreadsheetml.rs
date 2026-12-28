@@ -4,6 +4,7 @@
 
 use crate::refs::col_name;
 use crate::sheet::{CellFmt, Sheet};
+use crate::spreadsheetml_more as more;
 use crate::xml::{self, Node};
 use std::collections::HashMap;
 
@@ -38,16 +39,16 @@ fn local(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-fn attr<'a>(n: &'a Node, key: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(n: &'a Node, key: &str) -> Option<&'a str> {
     n.attrs.iter().find(|(k, _)| local(k) == key).map(|(_, v)| v.as_str())
 }
 
-fn kids<'a>(n: &'a Node, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+pub(crate) fn kids<'a>(n: &'a Node, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
     n.children.iter().filter(move |c| local(&c.name) == name)
 }
 
 /// All the text inside a node (a Data element may hold HTML formatting: <B>, <Font>).
-fn all_text(n: &Node) -> String {
+pub(crate) fn all_text(n: &Node) -> String {
     let mut out = String::new();
     for item in &n.order {
         match item {
@@ -123,13 +124,13 @@ pub fn r1c1_to_a1(f: &str, r: u32, c: u32) -> Option<String> {
     };
     while i < chars.len() {
         let ch = chars[i];
-        if ch == '"' {
+        if ch == '"' || ch == '\'' {
             out.push(ch);
             i += 1;
             while i < chars.len() {
                 out.push(chars[i]);
                 i += 1;
-                if chars[i - 1] == '"' {
+                if chars[i - 1] == ch {
                     break;
                 }
             }
@@ -163,6 +164,35 @@ pub fn r1c1_to_a1(f: &str, r: u32, c: u32) -> Option<String> {
             }
             let _ = save;
         }
+        // R1:R2 is whole rows and C[-1] a whole column, which A1 form always writes with both ends.
+        if matches!(ch, 'R' | 'r' | 'C' | 'c') && !word_before {
+            let rows = matches!(ch, 'R' | 'r');
+            let one = |i: &mut usize| -> Option<String> {
+                let from = *i + 1;
+                let mut j = from;
+                let (n, fixed) = part(&chars, &mut j, if rows { r } else { c })?;
+                let word = chars.get(j).is_some_and(|x| x.is_alphanumeric() || matches!(x, '_' | '(' | '.' | '!'));
+                if j == from || word || n < 0 || n >= if rows { MAX_ROWS } else { MAX_COLS } as i64 {
+                    return None;
+                }
+                *i = j;
+                Some(format!("{}{}", if fixed { "$" } else { "" }, if rows { (n + 1).to_string() } else { col_name(n as u32) }))
+            };
+            let mut j = i;
+            if let Some(a) = one(&mut j) {
+                let mut b = None;
+                if chars.get(j) == Some(&':') && chars.get(j + 1).is_some_and(|x| x.eq_ignore_ascii_case(&ch)) {
+                    let mut k = j + 1;
+                    b = one(&mut k);
+                    if b.is_some() {
+                        j = k;
+                    }
+                }
+                out.push_str(&format!("{a}:{}", b.unwrap_or_else(|| a.clone())));
+                i = j;
+                continue;
+            }
+        }
         out.push(ch);
         i += 1;
     }
@@ -170,32 +200,40 @@ pub fn r1c1_to_a1(f: &str, r: u32, c: u32) -> Option<String> {
 }
 
 /// Reads an XML Spreadsheet 2003 file: sheets, cells (numbers, text, Booleans, dates, errors), formulas (R1C1 turned
-/// into A1, with the saved value kept), merges, hidden rows and columns, row heights, column widths, number formats,
-/// bold and italic.
+/// into A1, with the saved value kept), merges, hidden rows and columns, row heights, column widths, and what
+/// `spreadsheetml_more` reads.
 pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     let doc = xml::parse(bytes).map_err(|e| format!("Not an XML spreadsheet: {e}"))?;
     let wb = if local(&doc.name) == "Workbook" { &doc } else { return Err("Not an XML spreadsheet".into()) };
-    // Styles: ID -> (format, number format text).
-    let mut styles: HashMap<String, (CellFmt, Option<String>)> = HashMap::new();
-    for st in kids(wb, "Styles").flat_map(|s| kids(s, "Style")) {
-        let Some(id) = attr(st, "ID") else { continue };
-        let mut f = CellFmt::default();
-        let mut custom = None;
-        if let Some(nf) = kids(st, "NumberFormat").next() {
-            let (n, c) = num_format(attr(nf, "Format").unwrap_or(""));
-            f.num = n;
-            custom = c;
-        }
-        if let Some(font) = kids(st, "Font").next() {
-            f.bold = attr(font, "Bold") == Some("1");
-            f.italic = attr(font, "Italic") == Some("1");
-        }
-        styles.insert(id.to_string(), (f, custom));
-    }
+    let (styles, usual) = more::styles(wb);
+    let names: std::sync::Arc<Vec<_>> = std::sync::Arc::new(more::names(wb).into_iter().filter(|n| more::print_name(&n.0).is_none()).collect());
+    let book = kids(wb, "ExcelWorkbook").next();
+    let book_number = |k: &str| book.and_then(|b| kids(b, k).next()).and_then(|n| n.text.trim().parse::<usize>().ok());
+    let active = book_number("ActiveSheet").unwrap_or(0);
     let mut sheets = Vec::new();
     for ws in kids(wb, "Worksheet") {
         let mut sh = Sheet::named(attr(ws, "Name").filter(|n| !n.is_empty()).unwrap_or(&format!("Sheet{}", sheets.len() + 1)));
+        sh.usual_look = usual;
+        sh.names = names.clone();
+        for (name, to) in more::names(ws) {
+            match more::print_name(&name) {
+                None => sh.own_names.push((name, to)),
+                Some("") => {}
+                Some(name) => sh.print.names.push((name.to_string(), to)),
+            }
+        }
+        // The styles of whole columns and rows.
+        let mut col_styles: HashMap<u32, &str> = HashMap::new();
+        let looked = |id: Option<&str>| id.and_then(|id| styles.get(id)).filter(|s| !s.0.is_plain() || s.1.is_some());
+        // The usual style of the file is that of each cell without one.
+        let default = looked(Some("Default"));
         if let Some(table) = kids(ws, "Table").next() {
+            let points = |k: &str| attr(table, k).and_then(|v| v.trim().parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.0);
+            sh.usual_col = points("DefaultColumnWidth").map(|w| w / 5.25);
+            sh.usual_row = points("DefaultRowHeight").filter(|h| *h <= 409.0);
+            if let Some((f, t)) = looked(attr(table, "StyleID")).or(default) {
+                sh.bands.add(false, 0, MAX_COLS - 1, *f, t.clone());
+            }
             let mut col = 0u32;
             for cn in kids(table, "Column") {
                 col = index(cn, "Index").unwrap_or(col);
@@ -212,8 +250,31 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     if attr(cn, "Hidden") == Some("1") {
                         sh.hidden_cols.insert(cc);
                     }
+                    if let Some(id) = attr(cn, "StyleID") {
+                        col_styles.insert(cc, id);
+                    }
                 }
                 col = col.saturating_add(span + 1);
+            }
+            // The columns with a style of their own, between those that have the style of the table.
+            if !col_styles.is_empty() {
+                let rest = sh.bands.list(false).next().map(|b| (b.2, b.3.cloned()));
+                sh.bands = Default::default();
+                let mut at = 0;
+                let mut own: Vec<u32> = col_styles.keys().copied().collect();
+                own.sort_unstable();
+                for c in own {
+                    if let (Some((f, t)), true) = (&rest, c > at) {
+                        sh.bands.add(false, at, c - 1, *f, t.clone());
+                    }
+                    if let Some((f, t)) = looked(col_styles.get(&c).copied()) {
+                        sh.bands.add(false, c, c, *f, t.clone());
+                    }
+                    at = c + 1;
+                }
+                if let (Some((f, t)), true) = (&rest, at < MAX_COLS) {
+                    sh.bands.add(false, at, MAX_COLS - 1, *f, t.clone());
+                }
             }
             let mut row = 0u32;
             // The ranges of the array formulas: first row and column, last row and column.
@@ -223,12 +284,17 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 if row >= MAX_ROWS {
                     break;
                 }
+                // A row can stand for the ones below it too.
+                let span = attr(rn, "Span").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0).min(MAX_ROWS - 1 - row);
                 if attr(rn, "Hidden") == Some("1") {
-                    sh.hidden_rows.insert(row);
+                    sh.hidden_rows.extend(row..=row + span.min(100_000));
+                }
+                if let Some((f, t)) = looked(attr(rn, "StyleID")) {
+                    sh.bands.add(true, row, row + span, *f, t.clone());
                 }
                 if let Some(h) = attr(rn, "Height").and_then(|v| v.trim().parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.0) {
                     if attr(rn, "AutoFitHeight") != Some("1") {
-                        sh.row_heights.insert(row, h.min(409.0));
+                        sh.row_heights.extend((row..=row + span.min(100_000)).map(|r| (r, h.min(409.0))));
                     }
                 }
                 let mut c = 0u32;
@@ -278,13 +344,20 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                         (None, Some(crate::Value::Text(t))) => sh.set_text(row, c, t),
                         (None, None) => {}
                     }
-                    let style = attr(cell, "StyleID").or_else(|| attr(rn, "StyleID"));
+                    more::cell_extras(cell, (row, c), &mut sh);
+                    let style = attr(cell, "StyleID").or_else(|| attr(rn, "StyleID")).or_else(|| col_styles.get(&c).copied()).or(Some("Default"));
                     if let Some((mut f, custom)) = style.and_then(|s| styles.get(s)).cloned() {
+                        // The cells that a merge covers have the same lines.
+                        if (across > 0 || down > 0) && f.border.iter().any(|b| b.style != 0) && u64::from(across + 1) * u64::from(down.min(MAX_ROWS) + 1) <= 10_000 {
+                            for (r2, c2) in (row..=row + down).flat_map(|r| (c..=c + across).map(move |c| (r, c))).skip(1).filter(|p| p.0 < MAX_ROWS && p.1 < MAX_COLS) {
+                                sh.put_fmt(r2, c2, f);
+                            }
+                        }
                         // A DateTime cell with no date format still shows as a date.
                         if kind == "DateTime" && f.num == 0 {
                             f.num = 5;
                         }
-                        sh.set_fmt(row, c, f);
+                        sh.put_fmt(row, c, f);
                         if let Some(t) = custom {
                             sh.num_fmt_text.insert((row, c), t);
                         }
@@ -293,7 +366,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     }
                     c = c.saturating_add(across + 1);
                 }
-                row = row.saturating_add(1);
+                row = row.saturating_add(span + 1);
             }
         }
         // Frozen panes and hidden sheets (x:WorksheetOptions).
@@ -307,9 +380,17 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 sh.hidden = matches!(v.text.trim(), "SheetHidden" | "SheetVeryHidden");
             }
         }
+        more::settings(ws, &mut sh);
+        sh.active = sheets.len() == active;
         sh.keep_in_range();
         sheets.push(sh);
     }
+    let mut calc = Node::new("calcPr", &[]);
+    if book.is_some_and(|b| kids(b, "Iteration").next().is_some()) {
+        calc.set_attr("iterate", Some("1"));
+    }
+    let rules = std::sync::Arc::new(crate::sheet_calc::CalcRules::of_excel(Some(&calc)));
+    sheets.iter_mut().for_each(|s| s.rules = rules.clone());
     if sheets.is_empty() {
         sheets.push(Sheet::named("Sheet1"));
     }

@@ -1180,6 +1180,8 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     // Fonts, number formats and cell styles, and the cells with their style: (sheet, row, column, style, has a value).
     let mut looks = crate::xls_look::Looks::default();
     let mut styled: Vec<(usize, u32, u32, u16, bool)> = Vec::new();
+    // Whole rows (true) and columns with a look: (sheet, row, first, last, style).
+    let mut lines: Vec<(usize, bool, u32, u32, u16)> = Vec::new();
 
     // A BIFF8 string at `o` (u16 count, flags byte, then the characters); reads may run past the record, as the
     // Kotlin reader's did, but not past the stream.
@@ -1321,6 +1323,10 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let width = u16_at(&wbs, d + 4).unwrap_or(0) as f32 / 256.0;
                 let flags = u16_at(&wbs, d + 8).unwrap_or(0);
                 let sh = &mut sheets[ci];
+                if a <= b.min(16_383) {
+                    // The last column of these files is 255; a look up to there is that of all the columns behind it too.
+                    lines.push((ci, false, a, if b >= 255 { 16_383 } else { b }, u16_at(&wbs, d + 6).unwrap_or(0) as u16));
+                }
                 for c in a..=b.min(16_383) {
                     if width > 0.0 {
                         sh.set_col_width(c, Some(width.min(255.0)));
@@ -1340,6 +1346,9 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let height = u16_at(&wbs, d + 6).unwrap_or(0) & 0x7FFF;
                 let flags = u16_at(&wbs, d + 12).unwrap_or(0);
                 let sh = &mut sheets[ci];
+                if flags & 0x80 != 0 {
+                    lines.push((ci, true, r, r, (u16_at(&wbs, d + 14).unwrap_or(0) & 0x0FFF) as u16));
+                }
                 if flags & 0x20 != 0 {
                     sh.hidden_rows.insert(r);
                 }
@@ -1577,8 +1586,21 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     let read = looks;
     let (looks, usual) = read.resolve();
     sheets.iter_mut().for_each(|s| s.usual_look = usual);
+    for (sheet, row, a, b, xf) in lines {
+        if let Some((fmt, custom)) = looks.get(usize::from(xf)).filter(|l| !l.0.is_plain() || l.1.is_some()) {
+            sheets[sheet].bands.add(row, a, b, *fmt, custom.clone());
+        }
+    }
     for (sheet, r, c, xf, filled) in styled {
         let Some((fmt, custom)) = looks.get(usize::from(xf)) else { continue };
+        // In a row or column with a look, a plain cell says that it has none.
+        if sheets[sheet].bands.covers(r, c) {
+            sheets[sheet].set_fmt(r, c, *fmt);
+            if let Some(code) = custom {
+                sheets[sheet].num_fmt_text.insert((r, c), code.clone());
+            }
+            continue;
+        }
         // An empty cell keeps only a look that shows.
         if fmt.is_plain() || (!filled && fmt.fill == 0 && fmt.border == CellFmt::default().border) {
             continue;
