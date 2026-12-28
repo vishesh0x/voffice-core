@@ -742,6 +742,12 @@ impl Sheet {
         }
     }
 
+    /// Whether the word is a name of the workbook though it looks like a cell: LibreOffice had 1,024 columns for a long time, so its
+    /// files can have a name such as MIN1, which is a cell now.
+    pub(crate) fn named_like_cell(&self, word: &str) -> bool {
+        word.len() > 3 && word.as_bytes()[..3].iter().all(u8::is_ascii_alphabetic) && crate::parse_ref(word).is_some() && self.name_text(word).is_some()
+    }
+
     /// The formula text of workbook name `word` (any case), if there is one.
     pub(crate) fn name_text(&self, word: &str) -> Option<String> {
         self.own_names.iter().chain(self.names.iter()).find(|(n, _)| n.eq_ignore_ascii_case(word)).map(|(_, t)| t.clone())
@@ -854,12 +860,17 @@ impl Sheet {
         }
     }
 
-    /// True when an array formula with a fixed size covers the cell.
+    /// The cell with the formula that spilled a value into this one.
+    pub(crate) fn spill_start(&self, r: u32, c: u32) -> Option<(u32, u32)> {
+        self.spills.borrow().get(&(r, c)).copied()
+    }
+
     /// The cell with the formula of the array that was typed with Ctrl+Shift+Enter and that covers this cell.
     pub(crate) fn array_start(&self, r: u32, c: u32) -> Option<(u32, u32)> {
         self.fixed.range(..=(r, c)).rev().find(|(a, size)| r - a.0 < size.0 && c >= a.1 && c - a.1 < size.1).map(|(a, _)| *a)
     }
 
+    /// True when an array formula with a fixed size covers the cell.
     fn in_fixed(&self, r: u32, c: u32) -> bool {
         self.fixed.range(..=(r, c)).rev().any(|(a, size)| r - a.0 < size.0 && c >= a.1 && c - a.1 < size.1)
     }
@@ -876,10 +887,10 @@ impl Sheet {
     }
 
     /// How a file stores the formula `f` (with "=") of the cell (r, c).
-    pub(crate) fn stored(&self, r: u32, c: u32, f: &str, book: Option<&[Sheet]>) -> Stored {
+    pub(crate) fn stored(&self, r: u32, c: u32, f: &str, book: Option<&[Sheet]>, odf: bool) -> Stored {
         let range_name = |n: &str| self.name_text(n).is_some_and(|t| crate::formula_text::is_range(&t));
         let size = self.extent(r, c, book);
-        match (self.fixed.get(&(r, c)), crate::formula_text::store(f, &range_name)) {
+        match (self.fixed.get(&(r, c)), crate::formula_text::store(f, &range_name, odf)) {
             (Some((1.., _)), _) => Stored::Array(size.unwrap_or((1, 1))),
             (Some(_), crate::formula_text::Store::Plain(p)) => Stored::Plain(p),
             (Some(_), _) => Stored::Plain(f.to_string()),
@@ -889,10 +900,10 @@ impl Sheet {
     }
 
     /// A formula of a file that is not marked as an array formula: it gives one value (see `formula_text::plain`).
-    pub(crate) fn set_plain_formula(&mut self, r: u32, c: u32, f: &str) {
+    pub(crate) fn set_plain_formula(&mut self, r: u32, c: u32, f: &str, odf: bool) {
         let names: Vec<(String, String)> = self.own_names.iter().chain(self.names.iter()).cloned().collect();
         let range_name = |n: &str| names.iter().find(|x| x.0.eq_ignore_ascii_case(n)).is_some_and(|x| crate::formula_text::is_range(&x.1));
-        let (f, several) = crate::formula_text::plain(f, &range_name);
+        let (f, several) = crate::formula_text::plain(f, &range_name, odf);
         // A name can stand for a list or for a calculation that gives one.
         let list = names.iter().any(|(n, t)| t.contains(['{', '(']) && f.to_lowercase().contains(&n.to_lowercase()));
         self.set(r, c, &f);
@@ -1125,7 +1136,14 @@ impl Sheet {
         self.evaluating.borrow_mut().insert((r, c));
         DEPTH.with(|x| x.set(d + 1));
         let refused = crate::parser::work_refused();
-        let out = crate::stack::guarded(|| Parser::at(f, self, book, r, c).run());
+        let (out, place) = crate::stack::guarded(|| {
+            let mut p = Parser::at(f, self, book, r, c);
+            let v = p.run();
+            // A formula that takes one value: of a reference it is the cell in its row or column (=INDIRECT("Sales[Name]")).
+            let place = if self.fixed.get(&(r, c)).is_some_and(|size| size.0 == 0) && matches!(v, Ok(Val::Grid(_))) { p.area_read(0).map(|a| p.crossing(&a)) } else { None };
+            (v, place)
+        });
+        let out = place.unwrap_or(out);
         // A range or array this formula needed was past the recalculation's limit: its value is not known.
         let out = if crate::parser::work_refused() != refused { Err("#CALC!".to_string()) } else { out };
         DEPTH.with(|x| x.set(d));
@@ -1158,40 +1176,34 @@ impl Sheet {
     }
 
     /// The value of a cell whose chain of formulas is too long to follow at once: first the cell where it was cut, and from there
-    /// back to this one. A chain that comes to the same cell again is a circle.
+    /// back to this one. The cells that wait count as being calculated, so one that comes back to them finds a circle.
     fn go_on(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
         let find = |at: usize| if at == self.address() { Some(self) } else { book.and_then(|b| b.iter().find(|s| s.address() == at)) };
         let circle = || Val::Err("#CIRC!".into());
         let mut open: Vec<Place3> = vec![(self.address(), r, c)];
-        let mut seen: HashSet<Place3> = open.iter().copied().collect();
+        let mut last = circle();
         while let Some(next) = CUT.with(Cell::take) {
-            if !seen.insert(next) {
-                for (s, r, c) in open {
-                    if let Some(s) = find(s) {
-                        s.memo.borrow_mut().insert((r, c), circle());
-                    }
-                }
-                return circle();
+            if let Some((s, r, c)) = open.last().and_then(|o| Some((find(o.0)?, o.1, o.2))) {
+                s.evaluating.borrow_mut().insert((r, c));
             }
             open.push(next);
             while let Some(&(s, r, c)) = open.last() {
-                let Some(s) = find(s) else { return circle() };
-                let known = s.memo.borrow().get(&(r, c)).cloned();
-                let v = match (known, s.cells.get(&(r, c)).and_then(|t| t.strip_prefix('='))) {
-                    (Some(v), _) => v,
-                    (None, Some(f)) => s.step(f, r, c, book),
-                    (None, None) => circle(),
-                };
-                if CUT.with(Cell::get).is_some() {
-                    break;
+                if let Some(s) = find(s) {
+                    s.evaluating.borrow_mut().remove(&(r, c));
+                    let known = s.memo.borrow().get(&(r, c)).cloned();
+                    last = match (known, s.cells.get(&(r, c)).and_then(|t| t.strip_prefix('='))) {
+                        (Some(v), _) => v,
+                        (None, Some(f)) => s.step(f, r, c, book),
+                        (None, None) => circle(),
+                    };
+                    if CUT.with(Cell::get).is_some() {
+                        break;
+                    }
                 }
                 open.pop();
-                if open.is_empty() {
-                    return v;
-                }
             }
         }
-        circle()
+        last
     }
 
     /// Whether formulas of the sheet go round in a circle.

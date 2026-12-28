@@ -788,7 +788,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     let at = ((r + k) as u32, *cc as u32);
                     match arrays.iter().find(|a| (a[0], a[1]) == at) {
                         Some(a) if v.starts_with('=') => sh.set_array_formula(at.0, at.1, v, a[2] - a[0] + 1, a[3] - a[1] + 1),
-                        None if v.starts_with('=') => sh.set_plain_formula(at.0, at.1, v),
+                        None if v.starts_with('=') => sh.set_plain_formula(at.0, at.1, v, true),
                         _ => sh.set(at.0, at.1, v),
                     }
                     if let Some(saved) = saved.clone().filter(|_| v.starts_with('=')) {
@@ -1856,7 +1856,7 @@ fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey
         };
     }
     let formula = if raw.starts_with('=') {
-        let (text, size) = match s.stored(r, c, &raw, Some(book)) {
+        let (text, size) = match s.stored(r, c, &raw, Some(book), true) {
             crate::sheet::Stored::Plain(p) => (p, None),
             crate::sheet::Stored::Array(size) | crate::sheet::Stored::Spill(size) => (raw.clone(), Some(size)),
         };

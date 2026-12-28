@@ -325,7 +325,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                                 // cm: the formula spills by itself. Without it, the array has the size of the file.
                                 Some(_) if c.attr("cm").is_some() => sh.set(r, col, &text),
                                 Some([r1, c1, r2, c2]) => sh.set_array_formula(r, col, &text, r2 - r1 + 1, c2 - c1 + 1),
-                                None => sh.set_plain_formula(r, col, &text),
+                                None => sh.set_plain_formula(r, col, &text, false),
                             }
                             // The value that the saving program calculated, for formulas this engine cannot calculate.
                             let saved = match t {
@@ -1310,7 +1310,7 @@ fn worksheet_xml(
                 sb += &valued(&format!("<c r=\"{reference}\"{sa}"), f.as_deref().unwrap_or(""), &s.value_in(r, c, book));
             } else if t.starts_with('=') {
                 let whole = |size: (u32, u32)| format!("{reference}:{}", ref_name(r + size.0 - 1, c + size.1 - 1));
-                let (cm, f) = match s.stored(r, c, &t, Some(book)) {
+                let (cm, f) = match s.stored(r, c, &t, Some(book), false) {
                     crate::sheet::Stored::Plain(p) => ("", format!("<f>{}</f>", esc(&formula_text::to_xlsx(&crate::sheet_parts::in_file(s, r, c, &p))))),
                     crate::sheet::Stored::Array(size) => ("", format!("<f t=\"array\" ref=\"{}\">{}</f>", whole(size), esc(&formula_text::to_xlsx(&t)))),
                     crate::sheet::Stored::Spill(size) => (" cm=\"1\"", format!("<f t=\"array\" ref=\"{}\">{}</f>", whole(size), esc(&formula_text::to_xlsx(&t)))),
@@ -1519,7 +1519,7 @@ fn write_settled(wb: &Workbook) -> Result<Vec<u8>, String> {
         types += &ct(&format!("/xl/worksheets/sheet{i}.xml"), &format!("application/vnd.openxmlformats-officedocument.spreadsheetml.{kind}+xml"));
     }
     // Does a formula spill by itself in some sheet?
-    let spills = wb.sheets.iter().any(|s| s.formula_cells().iter().any(|&(r, c)| matches!(s.stored(r, c, &s.raw(r, c), Some(&wb.sheets)), crate::sheet::Stored::Spill(_))));
+    let spills = wb.sheets.iter().any(|s| s.formula_cells().iter().any(|&(r, c)| matches!(s.stored(r, c, &s.raw(r, c), Some(&wb.sheets), false), crate::sheet::Stored::Spill(_))));
     if spills {
         types += &ct("/xl/metadata.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml");
     }

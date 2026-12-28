@@ -404,10 +404,83 @@ pub(crate) fn from_odf(f: &str) -> String {
             t => t.put(&mut out),
         }
     }
-    out
+    if f.contains("COM.MICROSOFT.") { with_signs(out) } else { out }
+}
+
+/// The text with ANCHORARRAY and then SINGLE of a reference as "#" and "@": SINGLE(ANCHORARRAY(A1)) is @A1#.
+fn with_signs(f: String) -> String {
+    ["ANCHORARRAY", "SINGLE"].iter().fold(f, |f, name| {
+        if !f.contains(name) {
+            return f;
+        }
+        let p = pieces(&f);
+        let mut out = String::with_capacity(f.len());
+        let mut i = 0;
+        while i < p.len() {
+            let short = if p[i] == T::Word(name) { short_sign(&p, i, name) } else { None };
+            if let Some((t, used)) = short {
+                out += &t;
+                i += used;
+            } else {
+                p[i].put(&mut out);
+                i += 1;
+            }
+        }
+        out
+    })
 }
 
 // ------------------------------------------------------------------ Excel to OpenDocument
+
+/// The end of what an "@" at piece `i` stands for: the pieces behind it that are its argument when it is written as a function.
+fn at_operand(p: &[T], i: usize) -> usize {
+    let mut k = i + 1;
+    while matches!(p.get(k), Some(T::Space(_) | T::Sign('+' | '-' | '@'))) {
+        k += 1;
+    }
+    while matches!(p.get(k), Some(T::Word(_) | T::Quote(_) | T::Bracket(_) | T::Sign('!' | ':'))) {
+        k += 1;
+    }
+    if matches!(p.get(k), Some(T::Sign('(' | '{'))) {
+        let mut depth = 0;
+        while let Some(t) = p.get(k) {
+            match t {
+                T::Sign('(' | '{') => depth += 1,
+                T::Sign(')' | '}') => depth -= 1,
+                _ => {}
+            }
+            k += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    k + usize::from(p.get(k) == Some(&T::Sign('#')))
+}
+
+/// SINGLE(A1:A9) as "@A1:A9" and ANCHORARRAY(A1) as "A1#", when `p[i]` is that name before a "(" and one reference is in the brackets:
+/// the text and the pieces used.
+fn short_sign(p: &[T], i: usize, name: &str) -> Option<(String, usize)> {
+    if p.get(i + 1) != Some(&T::Sign('(')) {
+        return None;
+    }
+    let len = p[i + 2..].iter().position(|t| !matches!(t, T::Word(_) | T::Quote(_) | T::Bracket(_) | T::Sign('!' | ':' | '#')))?;
+    let inner = &p[i + 2..i + 2 + len];
+    if len == 0 || p[i + 2 + len] != T::Sign(')') {
+        return None;
+    }
+    let mut out = String::new();
+    match name {
+        "SINGLE" => out.push('@'),
+        "ANCHORARRAY" if !inner.contains(&T::Sign('#')) && !inner.contains(&T::Sign(':')) => {}
+        _ => return None,
+    }
+    inner.iter().for_each(|t| t.put(&mut out));
+    if name != "SINGLE" {
+        out.push('#');
+    }
+    Some((out, len + 3))
+}
 
 /// A sheet name as OpenDocument has it in a reference: $Name, or $'My data' when it is not a plain word.
 fn odf_sheet(name: &str) -> String {
@@ -443,8 +516,14 @@ pub(crate) fn to_odf(f: &str) -> String {
     // For each open "(": is it of a function.
     let mut open: Vec<bool> = Vec::new();
     let mut braces = 0usize;
+    // Where the bracket of each "@" that became a function closes.
+    let mut closed: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < p.len() {
+        while closed.last().is_some_and(|end| *end <= i) {
+            closed.pop();
+            out.push(')');
+        }
         // A sheet, or a run of sheets, before "!".
         let sheet = match (p[i], p.get(i + 1), p.get(i + 2), p.get(i + 3)) {
             (T::Quote(q), Some(T::Sign('!')), ..) => Some((unquote(q), 2)),
@@ -498,6 +577,10 @@ pub(crate) fn to_odf(f: &str) -> String {
                 }
             }
             T::Bracket(b) => out += &b.replace(',', ";"),
+            T::Sign('@') => {
+                out += "COM.MICROSOFT.SINGLE(";
+                closed.push(at_operand(&p, i));
+            }
             T::Sign('{') => {
                 braces += 1;
                 out.push('{');
@@ -524,6 +607,7 @@ pub(crate) fn to_odf(f: &str) -> String {
         }
         i += 1;
     }
+    closed.iter().for_each(|_| out.push(')'));
     out
 }
 
@@ -531,7 +615,7 @@ pub(crate) fn to_odf(f: &str) -> String {
 
 /// A formula of an .xlsx file as a person types it: without the marks before new functions and before the names of LET and LAMBDA.
 pub(crate) fn from_xlsx(f: &str) -> String {
-    if !f.contains("_xl") {
+    if !f.contains("_xl") && !f.contains("com.sun.star.") {
         return f.to_string();
     }
     let p = pieces(f);
@@ -547,28 +631,11 @@ pub(crate) fn from_xlsx(f: &str) -> String {
         for mark in ["_xlfn.", "_xlws.", "_xlpm.", "_xludf."] {
             name = name.strip_prefix(mark).unwrap_or(name);
         }
-        // _xlfn.ANCHORARRAY(A1) is A1#, and _xlfn.SINGLE(A1) is @A1.
-        if name != w && matches!(name, "ANCHORARRAY" | "SINGLE") && p.get(i + 1) == Some(&T::Sign('(')) {
-            let mut end = i + 2;
-            while p.get(end).is_some_and(|t| !matches!(t, T::Sign('(' | ')' | ','))) {
-                end += 1;
-            }
-            if p.get(end) == Some(&T::Sign(')')) {
-                if name == "SINGLE" {
-                    out.push('@');
-                }
-                p[i + 2..end].iter().for_each(|t| t.put(&mut out));
-                if name != "SINGLE" {
-                    out.push('#');
-                }
-                i = end + 1;
-                continue;
-            }
-        }
-        out += &if name != w && name.starts_with("ORG.") { excel_name(name, false) } else { name.to_string() };
+        out += &if name != w && name.starts_with("ORG.") || name.starts_with("com.sun.star.") { excel_name(name, false) } else { name.to_string() };
         i += 1;
     }
-    out
+    // _xlfn.ANCHORARRAY(A1) is A1#, and _xlfn.SINGLE(A1:A9) is @A1:A9.
+    with_signs(out)
 }
 
 /// The names that a LET or LAMBDA makes, each with the pieces from its call to the ")" of the call.
@@ -620,8 +687,14 @@ pub(crate) fn to_xlsx(f: &str) -> String {
     let own = own_names(&p);
     let mut out = String::with_capacity(f.len());
     let mut braces = 0usize;
+    // Where the bracket of each "@" that became a function closes.
+    let mut closed: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < p.len() {
+        while closed.last().is_some_and(|end| *end <= i) {
+            closed.pop();
+            out.push(')');
+        }
         match p[i] {
             T::Word(w) => {
                 let up = w.to_uppercase();
@@ -639,20 +712,10 @@ pub(crate) fn to_xlsx(f: &str) -> String {
                     out += w;
                 }
             }
-            // @A1: one cell of a range.
+            // @A1:A9: one cell of a range.
             T::Sign('@') => {
-                let mut end = i + 1;
-                while p.get(end).is_some_and(|t| matches!(t, T::Word(_) | T::Quote(_) | T::Sign('!' | ':') | T::Bracket(_))) {
-                    end += 1;
-                }
-                if end > i + 1 && p.get(end) != Some(&T::Sign('(')) {
-                    out += "_xlfn.SINGLE(";
-                    p[i + 1..end].iter().for_each(|t| t.put(&mut out));
-                    out.push(')');
-                    i = end;
-                    continue;
-                }
-                out.push('@');
+                out += "_xlfn.SINGLE(";
+                closed.push(at_operand(&p, i));
             }
             T::Sign('{') => {
                 braces += 1;
@@ -667,6 +730,7 @@ pub(crate) fn to_xlsx(f: &str) -> String {
         }
         i += 1;
     }
+    closed.iter().for_each(|_| out.push(')'));
     out
 }
 
@@ -681,6 +745,7 @@ const ARGUMENTS: &[(&str, &str)] = &[
     ("LOOKUP FORECAST FORECAST.LINEAR", "VAA"),
     ("MATCH RANK RANK.EQ RANK.AVG", "VRV"),
     ("INDEX", "AVVV"),
+    ("SINGLE", "A"),
     ("OFFSET", "RVVVV"),
     ("INDIRECT ADDRESS", "VVVVV"),
     ("CHOOSE NPV SUBTOTAL CELL", "V(R)"),
@@ -751,7 +816,8 @@ fn reference(p: &[T], i: usize, range_name: &dyn Fn(&str) -> bool) -> Option<(us
 /// A formula from a file that is not marked as an array formula, as Excel shows it: "@" stands before each range where the
 /// program that made the file took only the cell in the row or column of the formula (=A1:A9*2 is =@A1:A9*2). Also tells
 /// whether the formula has something else that could give more than one value; the file means only the first one.
-pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool) -> (String, bool) {
+/// `odf`: an OpenDocument file. There IF and IFERROR in SUMPRODUCT and the like calculate with whole ranges too; in Excel they do not.
+pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool, odf: bool) -> (String, bool) {
     let p = pieces(f);
     let own = own_names(&p);
     let is_op = |t: Option<&T>| matches!(t, Some(T::Sign('+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | '%')));
@@ -765,6 +831,7 @@ pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool) -> (String, bool
         array: bool,
     }
     let mut open: Vec<Open> = Vec::new();
+    let single = |f: Option<&str>| !odf && f.is_some_and(|w| ["IF", "IFERROR"].iter().any(|n| w.eq_ignore_ascii_case(n)));
     let before = |k: usize| (0..k).rev().find(|k| !matches!(p[*k], T::Space(_)));
     let behind = |k: usize| (k..p.len()).find(|k| !matches!(p[*k], T::Space(_)));
     let mut i = 0;
@@ -816,10 +883,11 @@ pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool) -> (String, bool
                 several |= function.is_some_and(|w| {
                     let up = w.to_uppercase();
                     // A function of the macros can give a list too.
-                    in_list(MANY_VALUES, &up) || in_list(ALWAYS_SPILL, &up) || !crate::funcs::known(&up)
+                    in_list(MANY_VALUES, &up) || in_list(ALWAYS_SPILL, &up) || up != "SINGLE" && !crate::funcs::known(&up)
                 });
-                let array = open.last().is_some_and(|o| o.array || o.function.is_some_and(|w| argument(w, o.arg) == b'A'))
-                    || function.is_some_and(|w| argument(w, 0) == b'A');
+                let array = !single(function)
+                    && (open.last().is_some_and(|o| o.array || o.function.is_some_and(|w| argument(w, o.arg) == b'A'))
+                        || function.is_some_and(|w| argument(w, 0) == b'A'));
                 open.push(Open { function, arg: 0, at: i, array });
             }
             T::Sign(')') => {
@@ -829,7 +897,7 @@ pub(crate) fn plain(f: &str, range_name: &dyn Fn(&str) -> bool) -> (String, bool
                 let outer = open.len().checked_sub(2).and_then(|k| open.get(k)).is_some_and(|o| o.array);
                 if let Some(o) = open.last_mut() {
                     o.arg += 1;
-                    o.array = outer || o.function.is_some_and(|w| argument(w, o.arg) == b'A');
+                    o.array = !single(o.function) && outer || o.function.is_some_and(|w| argument(w, o.arg) == b'A');
                 }
             }
             T::Sign('{') => {
@@ -858,7 +926,7 @@ pub(crate) enum Store {
 }
 
 /// The way to store a formula (with "=") that does not spill now.
-pub(crate) fn store(f: &str, range_name: &dyn Fn(&str) -> bool) -> Store {
+pub(crate) fn store(f: &str, range_name: &dyn Fn(&str) -> bool, odf: bool) -> Store {
     if !f.contains([':', '@', '[', '#', '(']) && !pieces(f).iter().any(|t| matches!(t, T::Word(w) if range_name(w))) {
         return Store::Plain(f.to_string());
     }
@@ -868,7 +936,7 @@ pub(crate) fn store(f: &str, range_name: &dyn Fn(&str) -> bool) -> Store {
     }
     let mut bare = String::with_capacity(f.len());
     p.iter().filter(|t| **t != T::Sign('@')).for_each(|t| t.put(&mut bare));
-    if plain(&bare, range_name).0 == f { Store::Plain(bare) } else { Store::Array }
+    if plain(&bare, range_name, odf).0 == f { Store::Plain(bare) } else { Store::Array }
 }
 
 /// `Sales.Rate` and `$'Q 1'.Rate` of OpenDocument, a name of one sheet, as `Sales!Rate`. `sheet`: the way to write the sheet when
@@ -940,6 +1008,19 @@ mod tests {
         assert_eq!(from_odf("oooc:=com.sun.star.sheet.addin.Analysis.getEdate([.A2];1)"), "=EDATE(A2,1)");
         assert_eq!(from_odf("msoxl:=_xlfn.CONCAT(A1,B1)"), "=CONCAT(A1,B1)");
         assert_eq!(from_odf("=SUM([.A1:.B2])"), "=SUM(A1:B2)");
+        // "@" and "#" are functions in the files; what is no plain reference stays a function here too.
+        for (ours, xlsx, odf) in [
+            ("=@A1:A9*2", "_xlfn.SINGLE(A1:A9)*2", "of:=COM.MICROSOFT.SINGLE([.A1:.A9])*2"),
+            ("=@F1#+1", "_xlfn.SINGLE(_xlfn.ANCHORARRAY(F1))+1", "of:=COM.MICROSOFT.SINGLE(COM.MICROSOFT.ANCHORARRAY([.F1]))+1"),
+            ("=SINGLE(G4:G6*1)", "_xlfn.SINGLE(G4:G6*1)", "of:=COM.MICROSOFT.SINGLE([.G4:.G6]*1)"),
+            ("=SUM(A1:A2,@Rate)", "SUM(A1:A2,_xlfn.SINGLE(Rate))", "of:=SUM([.A1:.A2];COM.MICROSOFT.SINGLE(Rate))"),
+        ] {
+            assert_eq!(to_xlsx(ours), xlsx);
+            assert_eq!(to_odf(ours), odf);
+            assert_eq!(from_odf(odf), ours);
+            assert_eq!(from_xlsx(xlsx), ours[1..]);
+        }
+        assert_eq!(to_xlsx("=@-A1:A9&@INDEX(A1:B9,0,1)&\"x\""), "_xlfn.SINGLE(-A1:A9)&_xlfn.SINGLE(INDEX(A1:B9,0,1))&\"x\"");
         assert_eq!(to_odf("=IF(TRUE,a1,XLOOKUP(1;B1;C1#))"), "of:=IF(TRUE();[.a1];COM.MICROSOFT.XLOOKUP(1;[.B1];COM.MICROSOFT.ANCHORARRAY([.C1])))");
         assert_eq!(from_odf("of:=SUM(Table1[[#All];[Net]])"), "=SUM(Table1[[#All],[Net]])");
     }
@@ -958,6 +1039,8 @@ mod tests {
             assert_eq!(from_xlsx(file), ours);
             assert_eq!(to_xlsx(ours), file);
         }
+        // Another program wrote the name that LibreOffice has inside for this function.
+        assert_eq!(from_xlsx("com.sun.star.sheet.addin.Analysis.getEomonth(C5,1)"), "EOMONTH(C5,1)");
         assert_eq!(to_xlsx("=if(a1>1;\"x;y\";{1;2})"), "if(a1>1,\"x;y\",{1;2})");
         assert_eq!(to_xlsx("=IFS"), "IFS");
     }
@@ -983,13 +1066,17 @@ mod tests {
             ("=Jan:Mar!A1+1", "=Jan:Mar!A1+1"),
             ("=LEN(A1:A1)", "=LEN(A1:A1)"),
         ] {
-            assert_eq!(plain(file, &name).0, shown);
-            assert!(matches!(store(shown, &name), Store::Plain(p) if p == file), "{shown}");
+            assert_eq!(plain(file, &name, false).0, shown);
+            assert!(matches!(store(shown, &name, false), Store::Plain(p) if p == file), "{shown}");
         }
-        assert!(plain("=INDEX(A1:A9,0)", &name).1 && !plain("=SUM(A1:A9)", &name).1);
+        // In Excel IF takes one cell, also inside a function that calculates with arrays; in OpenDocument it does not.
+        let f = "=SUMPRODUCT(IF(A1:A9>1,LEN(B1:B9),0),C1:C9*2)";
+        assert_eq!(plain(f, &name, false).0, "=SUMPRODUCT(IF(@A1:A9>1,LEN(@B1:B9),0),C1:C9*2)");
+        assert_eq!(plain(f, &name, true).0, f);
+        assert!(plain("=INDEX(A1:A9,0)", &name, false).1 && !plain("=SUM(A1:A9)", &name, false).1);
         // Typed in Voffice, these calculate with whole ranges.
         for f in ["=SUM(A1:A9*2)", "=A1:A9", "=SEQUENCE(1)", "=@SUM(A1:A9*2)"] {
-            assert!(matches!(store(f, &name), Store::Array), "{f}");
+            assert!(matches!(store(f, &name, false), Store::Array), "{f}");
         }
         assert!(is_range("Sales!$A$1:$A$9") && is_range("=A:A") && !is_range("Sales!$A$1") && !is_range("SUM(A1:A9)"));
     }
@@ -997,7 +1084,7 @@ mod tests {
     #[test]
     fn damaged_formulas_do_not_panic() {
         for f in ["", "=", "of:=", "[", "[.", "]", "'", "\"", "of:=[$'", "of:=['x'#", "of:=SUM(", "of:=)~;", "{|}", "é[.A1é]", "of:='é'!", "=LET(", "=@", "=#", "='é", "a!", "'a'!b"] {
-            let _ = (from_odf(f), to_odf(f), from_xlsx(f), to_xlsx(f), to_odf(&from_odf(f)), plain(f, &|_| true), store(f, &|_| true), is_range(f));
+            let _ = (from_odf(f), to_odf(f), from_xlsx(f), to_xlsx(f), to_odf(&from_odf(f)), plain(f, &|_| true, false), store(f, &|_| true, true), is_range(f));
         }
     }
 }

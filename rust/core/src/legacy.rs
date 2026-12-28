@@ -1529,7 +1529,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                         Some([r1, c1, r2, c2]) if (r, c) == (r1, c1) => sh.set_array_formula(r, c, &format!("={ftxt}"), r2.saturating_sub(r1) + 1, c2.saturating_sub(c1) + 1),
                         // The other cells of an array have only their value.
                         Some(_) => {}
-                        None => sh.set_plain_formula(r, c, &format!("={ftxt}")),
+                        None => sh.set_plain_formula(r, c, &format!("={ftxt}"), false),
                     }
                     if let Some(v) = result {
                         sh.saved_values.insert((r, c), v);

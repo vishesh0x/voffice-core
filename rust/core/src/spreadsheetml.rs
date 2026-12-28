@@ -263,7 +263,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                                     sh.set_array_formula(row, c, &f, b.0.saturating_sub(a.0) + 1, b.1.saturating_sub(a.1) + 1);
                                     arrays.push([row, c, b.0.max(row), b.1.max(c)]);
                                 }
-                                None => sh.set_plain_formula(row, c, &f),
+                                None => sh.set_plain_formula(row, c, &f, false),
                             }
                             if let Some(v) = value.clone() {
                                 sh.saved_values.insert((row, c), v);

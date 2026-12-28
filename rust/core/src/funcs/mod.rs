@@ -102,12 +102,13 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> R<Val> {
     if let ("ROWS" | "COLUMNS" | "COUNTBLANK", Some(a)) = (name, cx.area(0)) {
         let (rows, cols) = (f64::from(a.r2 - a.r1 + 1), f64::from(a.c2 - a.c1 + 1));
         let more = (f64::from(a.beyond.0), f64::from(a.beyond.1));
-        if more != (0.0, 0.0) {
-            return match name {
-                "ROWS" => Ok(Val::Num(rows + more.0)),
-                "COLUMNS" => Ok(Val::Num(cols + more.1)),
-                _ => Ok(Val::Num(Parser::num(&one_call(name, args, cx)?)? + more.0 * cols + more.1 * rows)),
-            };
+        match name {
+            "ROWS" | "COLUMNS" => {
+                cx.area_sheet(a)?;
+                return Ok(Val::Num(if name == "ROWS" { rows + more.0 } else { cols + more.1 }));
+            }
+            _ if more != (0.0, 0.0) => return Ok(Val::Num(Parser::num(&one_call(name, args, cx)?)? + more.0 * cols + more.1 * rows)),
+            _ => {}
         }
     }
     if elementwise(name) && args.iter().any(|a| matches!(a, Val::Grid(g) if g.rows * g.cols > 1)) {

@@ -287,6 +287,8 @@ pub(crate) struct Parser<'a> {
     last_ref: Option<(Area, usize, usize)>,
     /// The next reference gives only its cell in the row or column of the formula (after "@").
     one: bool,
+    /// References only say where they are: their cells are not calculated (see `place_only`).
+    still: bool,
     /// The value that CURRENT() gives.
     pub(crate) current: Val,
     /// The last joined references read, as (A1:A3,C1:C3), and where they end.
@@ -298,6 +300,12 @@ pub(crate) struct Parser<'a> {
 thread_local! {
     /// LAMBDA calls in progress on this thread: a function that calls itself without end stops here.
     static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Functions that look only at the place of their first argument, or at a part of it. Its cells are not calculated then: one of them
+/// can hold this very formula, or an error.
+fn place_only(name: &str) -> bool {
+    matches!(name, "INDEX" | "ROWS" | "COLUMNS" | "ROW" | "COLUMN" | "OFFSET" | "AREAS" | "ISREF" | "ISFORMULA" | "FORMULATEXT")
 }
 
 /// Whether the next argument of a function does not count, because the ones before it say so: IF(TRUE, 1, *not this one*).
@@ -338,7 +346,7 @@ fn unused(name: &str, args: &[(Val, Option<Area>, Option<Vec<Area>>)]) -> bool {
 impl<'a> Parser<'a> {
 
     pub(crate) fn at(src: &str, sheet: &'a Sheet, book: Option<&'a [Sheet]>, row: u32, col: u32) -> Self {
-        Parser { s: src.chars().collect(), i: 0, nest: 0, sheet, book, row, col, vars: Vec::new(), last_ref: None, one: false, current: Val::Num(0.0), last_union: None, place: Default::default() }
+        Parser { s: src.chars().collect(), i: 0, nest: 0, sheet, book, row, col, vars: Vec::new(), last_ref: None, one: false, still: false, current: Val::Num(0.0), last_union: None, place: Default::default() }
     }
 
     /// The sheet called `name` in the workbook (any case).
@@ -366,8 +374,8 @@ impl<'a> Parser<'a> {
         // A name of that sheet: Sales!Rate.
         let len = self.s[self.i..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$')).count();
         let word: String = self.s[self.i..self.i + len].iter().collect();
-        if parse_ref(&word).is_none() && self.s.get(self.i + len) != Some(&':') {
-            if let Some(target) = self.find_sheet(name).filter(|t| t.name_text(&word).is_some()) {
+        if self.s.get(self.i + len) != Some(&':') {
+            if let Some(target) = self.find_sheet(name).filter(|t| t.named_like_cell(&word) || parse_ref(&word).is_none() && t.name_text(&word).is_some()) {
                 self.i += len;
                 let mut p = Parser::at("", target, self.book, self.row, self.col);
                 p.nest = self.nest;
@@ -389,7 +397,7 @@ impl<'a> Parser<'a> {
         self.last_ref = Some((area.clone(), start, self.i));
         if self.s.get(self.i) == Some(&'#') && b.is_none() {
             self.i += 1;
-            return Ok(target.spill_of(area.r1, area.c1, self.book));
+            return Ok(self.spill_ref(target, area, start));
         }
         self.area_val(&area)
     }
@@ -510,6 +518,14 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A1#: the whole array that the formula in `from` (on sheet `on`) made. The array is a reference too.
+    fn spill_ref(&mut self, on: &Sheet, from: Area, start: usize) -> Val {
+        let v = on.spill_of(from.r1, from.c1, self.book);
+        let (rows, cols) = if let Val::Grid(g) = &v { (g.rows as u32, g.cols as u32) } else { (1, 1) };
+        self.last_ref = Some((Area { r2: from.r1 + rows.max(1) - 1, c2: from.c1 + cols.max(1) - 1, ..from }, start, self.i));
+        v
+    }
+
     /// The sheet an area is on.
     pub(crate) fn area_sheet(&self, a: &Area) -> R<&'a Sheet> {
         match &a.sheet {
@@ -524,6 +540,9 @@ impl<'a> Parser<'a> {
             return self.crossing(a);
         }
         let on = self.area_sheet(a)?;
+        if self.still {
+            return Ok(Val::Blank);
+        }
         if a.r1 == a.r2 && a.c1 == a.c2 {
             return Ok(on.cell_val(a.r1, a.c1, self.book));
         }
@@ -551,7 +570,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The cell of a one-row or one-column area in the row or column of this formula (Excel's implicit intersection).
-    fn crossing(&self, a: &Area) -> R<Val> {
+    pub(crate) fn crossing(&self, a: &Area) -> R<Val> {
         let on = self.area_sheet(a)?;
         let (r, c) = match (a.r1 == a.r2, a.c1 == a.c2) {
             (true, true) => (a.r1, a.c1),
@@ -561,6 +580,13 @@ impl<'a> Parser<'a> {
             _ => return err("#VALUE!"),
         };
         Ok(on.cell_val(r, c, self.book))
+    }
+
+    /// The place that the text names, when it is one reference.
+    pub(crate) fn reference(&mut self) -> Option<Area> {
+        self.still = true;
+        self.cmp_all().ok()?;
+        self.area_read(0)
     }
 
     pub(crate) fn run(&mut self) -> R<Val> {
@@ -904,7 +930,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The area of the reference that was read from `start` to here.
-    fn area_read(&self, start: usize) -> Option<Area> {
+    pub(crate) fn area_read(&self, start: usize) -> Option<Area> {
         match &self.last_ref {
             Some((a, s, e)) if (*s == start && *e == self.i) || (*s == usize::MAX && self.arg_is_word(start, self.i)) => Some(a.clone()),
             _ => None,
@@ -919,7 +945,7 @@ impl<'a> Parser<'a> {
             Some(c) if c.is_alphabetic() => {
                 let word: String = rest.iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$')).collect();
                 match rest.get(word.chars().count()) {
-                    Some('(') => matches!(word.to_uppercase().as_str(), "INDEX" | "OFFSET" | "INDIRECT" | "CHOOSE"),
+                    Some('(') => matches!(word.to_uppercase().as_str(), "INDEX" | "OFFSET" | "INDIRECT" | "CHOOSE" | "IF" | "IFS" | "SWITCH" | "XLOOKUP"),
                     Some('!') => true,
                     _ => parse_ref(&word).is_some() || self.sheet.name_text(&word).is_some(),
                 }
@@ -942,6 +968,11 @@ impl<'a> Parser<'a> {
             // The one cell of a range that stands in the row or column of the formula (=@A:A), or the first item of an array.
             self.i += 1;
             self.last_ref = None;
+            if self.peek(&["-", "+"]).is_some() {
+                let v = self.unary()?;
+                self.last_ref = None;
+                return Ok(if let Val::Grid(g) = v { g.get(0, 0) } else { v });
+            }
             self.one = true;
             let v = self.prim();
             self.one = false;
@@ -1138,18 +1169,15 @@ impl<'a> Parser<'a> {
             if up == "FALSE" {
                 return Ok(Val::Bool(false));
             }
-            // LibreOffice had 1,024 columns for a long time, so its files can have a name such as MIN1, which is a cell now.
-            let named = word.len() > 3 && word.as_bytes()[..3].iter().all(u8::is_ascii_alphabetic) && self.sheet.name_text(&word).is_some();
-            if let Some((r, c)) = parse_ref(&word).filter(|_| !named) {
+            if let Some((r, c)) = parse_ref(&word).filter(|_| !self.sheet.named_like_cell(&word)) {
                 let area = Area { sheet: None, r1: r, c1: c, r2: r, c2: c, beyond: (0, 0) };
                 if self.s.get(self.i) == Some(&'#') {
                     // A1# is the whole array that A1's formula spilled.
                     self.i += 1;
-                    self.last_ref = None;
-                    return Ok(self.sheet.spill_of(r, c, self.book));
+                    return Ok(self.spill_ref(self.sheet, area, start));
                 }
-                self.last_ref = Some((area, start, self.i));
-                return Ok(self.sheet.cell_val(r, c, self.book));
+                self.last_ref = Some((area.clone(), start, self.i));
+                return self.area_val(&area);
             }
             return match self.lookup(&word) {
                 Some(v) => Ok(v),
@@ -1207,6 +1235,7 @@ impl<'a> Parser<'a> {
         }
         let mut p = Parser::at(text.strip_prefix('=').unwrap_or(&text), self.sheet, self.book, self.row, self.col);
         p.nest = self.nest;
+        p.still = self.still;
         let v = p.cmp_all();
         self.nest -= 1;
         // A name that is one reference keeps its place for ROW(), OFFSET()...
@@ -1448,7 +1477,12 @@ impl<'a> Parser<'a> {
             } else {
                 self.last_ref = None;
                 self.last_union = None;
-                let v = match self.cmp() {
+                // Inside a function the cells count again, and so it is with a sum of references: only a plain reference is a place.
+                let still = args.is_empty() && place_only(name) && self.plain_arg();
+                let outer = std::mem::replace(&mut self.still, still);
+                let v = self.cmp();
+                self.still = outer;
+                let v = match v {
                     Ok(v) => v,
                     Err(c) if c == "#ERR!" => return Err(c),
                     Err(c) => {
@@ -1476,6 +1510,38 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(args)
+    }
+
+    /// Whether the argument that starts here is one reference: words, "Sheet!", "$" and ":" alone.
+    fn plain_arg(&self) -> bool {
+        let mut quoted = false;
+        let mut len = 0;
+        for c in &self.s[self.i..] {
+            match c {
+                '\'' => quoted = !quoted,
+                _ if quoted => {}
+                ',' | ';' | ')' => break,
+                ' ' if len == 0 => {}
+                ':' | '!' | '$' | '_' | '.' => {}
+                c if c.is_alphanumeric() => {}
+                _ => return false,
+            }
+            len += 1;
+        }
+        let word: String = self.s[self.i..self.i + len].iter().collect();
+        match word.rsplit_once('!') {
+            // Jan:Dec!B4 is a cell on each sheet from Jan to Dec, and no place.
+            Some((sheet, _)) => !sheet.contains(':'),
+            None if word.contains(':') || parse_ref(&word).is_some() && !self.sheet.named_like_cell(&word) => true,
+            // The name of a list or of a calculation has a value, and no place.
+            None => {
+                !self.vars.iter().any(|(n, _)| n.eq_ignore_ascii_case(&word))
+                    && self.sheet.name_for(&word, self.row, self.col).is_some_and(|t| {
+                        let t = t.strip_prefix('=').unwrap_or(&t);
+                        (t.contains('!') || t.contains(':')) && Parser::at(t, self.sheet, self.book, self.row, self.col).plain_arg()
+                    })
+            }
+        }
     }
 
     /// Whether the text from `a` to `b` is one word (a name).
@@ -1517,6 +1583,21 @@ impl<'a> Parser<'a> {
             }
         }
         let cx = crate::funcs::Ctx { p: self, refs: &refs, unions: &unions };
-        crate::funcs::call(name, &args, &cx)
+        let v = crate::funcs::call(name, &args, &cx)?;
+        // The value of IF(yes, A1:A9, B1:B9) is a reference too. Of the values only the one that counts was read (see `unused`).
+        let first: Option<usize> = match name {
+            "IF" | "IFS" => Some(1),
+            "SWITCH" => Some(2),
+            _ => None,
+        };
+        if let Some(first) = first.filter(|_| !matches!(args.first(), Some(Val::Grid(_) | Val::Err(_)))) {
+            let step = if name == "IF" { 1 } else { 2 };
+            let last = if name == "SWITCH" && args.len() % 2 == 0 { Some(args.len() - 1) } else { None };
+            let mut places = (first..args.len()).step_by(step).chain(last).filter_map(|k| refs[k].as_ref());
+            if let (Some(a), None) = (places.next(), places.next()) {
+                cx.gives(a.clone());
+            }
+        }
+        Ok(v)
     }
 }
