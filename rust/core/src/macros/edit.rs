@@ -97,6 +97,11 @@ impl Project {
         !self.locked && !self.damaged
     }
 
+    /// The first letter of a text that the macros of this file cannot hold. An Office file keeps one alphabet for all of them.
+    pub fn foreign(&self, text: &str) -> Option<char> {
+        (self.page != 0).then(|| super::source::encoded(text, self.page).err()).flatten()
+    }
+
     /// The new text of a module, as [`shown`] gave it and the person changed it. True: it is another text now.
     pub fn change(&mut self, library: &str, name: &str, text: &str) -> bool {
         let Some(i) = self.at(library, name).filter(|_| self.can_change()) else { return false };

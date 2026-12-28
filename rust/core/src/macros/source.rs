@@ -132,7 +132,10 @@ pub(super) fn vba(file: &Cfb) -> Option<Project> {
         let wide = || String::from_utf16_lossy(&data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>());
         match id {
             0x03 if len >= 2 => page = u32::from(u16::from_le_bytes([data[0], data[1]])),
-            0x04 => project.name = decoded(data, page),
+            0x04 => {
+                project.name = decoded(data, page);
+                project.page = page;
+            }
             0x19 => module = Some(Module { name: decoded(data, page), ..Default::default() }),
             0x47 => module.iter_mut().for_each(|m| m.name = wide()),
             0x1A => stream = decoded(data, page),
@@ -204,7 +207,7 @@ pub(super) fn basic(parts: &Entries) -> Option<Project> {
     }
     // Macros in other languages can only be named.
     project.others = parts.iter().filter(|(p, _)| p.starts_with("Scripts/") && [".py", ".js", ".bsh"].iter().any(|e| p.ends_with(e))).map(|p| p.0.clone()).collect();
-    project.locked = parts.iter().any(|(p, _)| p.starts_with("Basic/") && p.ends_with(".pba") || p.ends_with(".bin"));
+    project.locked = parts.iter().any(|(p, _)| p.starts_with("Basic/") && (p.ends_with(".pba") || p.ends_with(".bin")));
     (!project.modules.is_empty() || !project.others.is_empty() || project.locked).then_some(project)
 }
 

@@ -93,6 +93,8 @@ pub struct Project {
     pub locked: bool,
     /// Some text could not be read.
     pub damaged: bool,
+    /// The code page of a VBA project that is in a file. 0: the text can hold all letters.
+    pub page: u32,
 }
 
 /// What stops a macro that does not end by itself.

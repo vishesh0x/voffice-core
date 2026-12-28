@@ -131,6 +131,7 @@ fn letters_go_in_the_code_page_of_the_project() {
     let file = saved("a.xlsx", &new_file("xlsx"), &p, "a.xlsm").unwrap();
     let mut back = macros::read(&file).unwrap();
     assert!(back.modules[2].text.contains("Привет"));
+    assert_eq!((p.foreign("你"), back.foreign("Привет ok"), back.foreign("a你")), (None, None, Some('你')));
     // Another alphabet has no place in this project, and the save says which letter it is.
     back.change("", "Module1", "Sub A()\n    MsgBox \"你\"\nEnd Sub");
     let Err(Problem::Message(why)) = saved("a.xlsm", &file, &back, "a.xlsm") else { panic!("no refusal") };
@@ -179,4 +180,15 @@ fn a_project_with_a_password_stays_closed() {
     let text = p.modules[0].text.clone();
     assert!(!p.change("", "Module1", "x") && !p.remove("", "Module1") && !p.rename("", "Module1", "A") && p.add().is_none());
     assert_eq!((p.modules[0].text.clone(), p.modules[0].kind, p.language), (text, ModuleKind::Code, Language::Vba));
+}
+
+#[test]
+fn printer_settings_are_no_locked_macros() {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (n, b) in zip_read(&new_file("xlsx")).unwrap().into_iter().chain([("xl/printerSettings/printerSettings1.bin".to_string(), vec![1, 2])]) {
+        z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(&b).unwrap();
+    }
+    assert_eq!(macros::read(&z.finish().unwrap().into_inner()), None);
 }
