@@ -140,14 +140,60 @@ fn aligned(mut para: Para, align: i32) -> Para {
     para
 }
 
-/// A document template by id (unknown ids give the blank document, as the Kotlin `when` did).
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// A day of the calendar, for the dates in a template.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Day {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+}
+
+impl Day {
+    fn month_name(&self) -> &'static str {
+        MONTHS[(self.month.clamp(1, 12) - 1) as usize]
+    }
+
+    /// The day `n` days later (or earlier).
+    fn plus(&self, n: i64) -> Day {
+        let (y, m, d) = crate::numfmt::civil(crate::numfmt::days_from_civil(self.year as i64, self.month.clamp(1, 12) as i64, self.day.max(1) as i64) + n);
+        Day { year: y as i32, month: m as u32, day: d as u32 }
+    }
+
+    /// 2 December 2026
+    fn long(&self) -> String {
+        format!("{} {} {}", self.day, self.month_name(), self.year)
+    }
+
+    /// 9 Dec
+    fn short(&self) -> String {
+        format!("{} {}", self.day, &self.month_name()[..3])
+    }
+
+    fn formula(&self) -> String {
+        format!("=DATE({},{},{})", self.year, self.month, self.day)
+    }
+}
+
+/// The day that the templates had before they took the day of today.
+const SAMPLE_DAY: Day = Day { year: 2026, month: 12, day: 2 };
+
+/// [`template_doc_on`] with a fixed day.
 pub fn template_doc(id: &str) -> Doc {
+    template_doc_on(id, SAMPLE_DAY)
+}
+
+/// A document template by id (unknown ids give the blank document, as the Kotlin `when` did). A letter, meeting notes, a report and a
+/// proposal have the date `today`.
+pub fn template_doc_on(id: &str, today: Day) -> Doc {
     use PStyle::*;
+    let (date, month, due) = (today.long(), format!("{} {}", today.month_name(), today.year), today.plus(7).short());
     let paras = match id {
         "letter" => vec![
             aligned(p(Body, "Your Name"), 2), aligned(p(Body, "12 Street Name, City 100001"), 2), aligned(p(Body, "you@example.com · +91 98765 43210"), 2),
             p(Body, ""),
-            p(Body, "2 December 2026"),
+            p(Body, &date),
             p(Body, ""),
             p(Body, "Recipient Name"), p(Body, "Company Name"), p(Body, "Address line, City"),
             p(Body, ""),
@@ -180,19 +226,19 @@ pub fn template_doc(id: &str) -> Doc {
         ],
         "meeting" => vec![
             p(Title, "Meeting notes"),
-            table_para(vec![vec!["Date", "2 December 2026"], vec!["Time", "10:00 – 10:45"], vec!["Attendees", "Name, Name, Name"], vec!["Notes by", "Name"]]),
+            table_para(vec![vec!["Date", &date], vec!["Time", "10:00 – 10:45"], vec!["Attendees", "Name, Name, Name"], vec!["Notes by", "Name"]]),
             p(H1, "Agenda"),
             p(Number, "Updates since the last meeting"), p(Number, "Main topic to decide"), p(Number, "Anything else"),
             p(H1, "Notes"),
             p(Bullet, "Key point discussed"), p(Bullet, "Decision made and why"),
             p(H1, "Action items"),
-            table_para(vec![vec!["Task", "Owner", "Due"], vec!["What needs to happen", "Name", "9 Dec"], vec!["", "", ""]]),
+            table_para(vec![vec!["Task", "Owner", "Due"], vec!["What needs to happen", "Name", &due], vec!["", "", ""]]),
             p(H1, "Next meeting"),
             p(Body, "Date, time and place."),
         ],
         "report" => vec![
             p(Title, "Report title"),
-            p(Body, "Prepared by Your Name · December 2026"),
+            p(Body, &format!("Prepared by Your Name · {month}")),
             p(H1, "Summary"),
             p(Body, "The main finding in one paragraph. Someone who reads only this part should know the result and what you recommend."),
             p(H1, "Background"),
@@ -210,7 +256,7 @@ pub fn template_doc(id: &str) -> Doc {
         ],
         "proposal" => vec![
             p(Title, "Project proposal"),
-            p(Body, "For: Client or team · From: Your Name · Date: December 2026"),
+            p(Body, &format!("For: Client or team · From: Your Name · Date: {month}")),
             p(H1, "The problem"),
             p(Body, "What is not working today and who it affects."),
             p(H1, "What we propose"),
@@ -297,8 +343,14 @@ impl SheetBuilder {
     }
 }
 
-/// A sheet template by id (unknown ids give a blank "Sheet1").
+/// [`template_sheet_on`] with a fixed day.
 pub fn template_sheet(id: &str) -> SheetTemplate {
+    template_sheet_on(id, SAMPLE_DAY)
+}
+
+/// A sheet template by id (unknown ids give a blank "Sheet1"). The sample dates of tasks and expenses are near `today`.
+pub fn template_sheet_on(id: &str, today: Day) -> SheetTemplate {
+    let day = |n: i64| today.plus(n).formula();
     let head = (true, 0xFFFDE99Bu32 as i32, 0);
     let bold = (true, 0, 0);
     let money = (false, 0, 4);
@@ -392,10 +444,10 @@ pub fn template_sheet(id: &str) -> SheetTemplate {
             s.row(0, &["Task", "Owner", "Due", "Status", "Days left"]);
             s.fmt_row(0, 0..=4, head);
             let tasks = [
-                ["Write the brief", "Asha", "=DATE(2026,12,5)", "Done"],
-                ["Collect quotes", "Ravi", "=DATE(2026,12,10)", "In progress"],
-                ["Review designs", "Meera", "=DATE(2026,12,15)", "Not started"],
-                ["Launch", "Asha", "=DATE(2026,12,22)", "Not started"],
+                ["Write the brief", "Asha", &day(3), "Done"],
+                ["Collect quotes", "Ravi", &day(8), "In progress"],
+                ["Review designs", "Meera", &day(13), "Not started"],
+                ["Launch", "Asha", &day(20), "Not started"],
             ];
             for (k, t) in tasks.iter().enumerate() {
                 let r = 1 + k as i32;
@@ -446,10 +498,10 @@ pub fn template_sheet(id: &str) -> SheetTemplate {
             s.row(0, &["Date", "Description", "Category", "Amount"]);
             s.fmt_row(0, 0..=3, head);
             let entries = [
-                ["=DATE(2026,12,1)", "Train ticket", "Travel", "450"],
-                ["=DATE(2026,12,1)", "Lunch with client", "Food", "1200"],
-                ["=DATE(2026,12,2)", "Printer paper", "Office", "380"],
-                ["=DATE(2026,12,3)", "Taxi", "Travel", "260"],
+                [&day(-2), "Train ticket", "Travel", "450"],
+                [&day(-2), "Lunch with client", "Food", "1200"],
+                [&day(-1), "Printer paper", "Office", "380"],
+                [&day(0), "Taxi", "Travel", "260"],
             ];
             for (k, v) in entries.iter().enumerate() {
                 let r = 1 + k as i32;
@@ -2204,6 +2256,7 @@ mod tests {
         }
         assert_eq!(template_doc("meeting").paras.iter().filter(|p| p.table.is_some()).count(), 2);
         let letter = template_doc("letter");
+        assert_eq!(letter.paras[4].runs[0].text, "2 December 2026");
         assert_eq!(letter.paras[0].align, 2);
         assert_eq!(letter.paras[10].runs[0].text, "Subject: ");
         assert!(letter.paras[10].runs[0].b);
@@ -2211,6 +2264,25 @@ mod tests {
         assert_eq!(blank.paras.len(), 2);
         assert_eq!(blank.paras[0].style, PStyle::Title);
         assert_eq!(blank.looks, Looks::default_looks());
+    }
+
+    /// Every letter said 2 December 2026, whatever the day.
+    #[test]
+    fn templates_have_the_date_of_today() {
+        let today = Day { year: 2027, month: 12, day: 28 };
+        let all = |id: &str| format!("{:?}", template_doc_on(id, today).paras);
+        for (id, says) in [("letter", "28 December 2027"), ("meeting", "28 December 2027"), ("meeting", "4 Jan"), ("report", "December 2027"), ("proposal", "Date: December 2027")] {
+            assert!(all(id).contains(says), "{id}: {says}");
+        }
+        for id in template_doc_ids() {
+            assert!(!all(&id).contains("2026"), "{id}");
+        }
+        let cells = |id: &str| template_sheet_on(id, today).cells.iter().map(|c| c.value.clone()).collect::<Vec<_>>().join("|");
+        assert!(cells("tasks").contains("=DATE(2027,12,31)") && cells("tasks").contains("=DATE(2028,1,17)"), "{}", cells("tasks"));
+        assert!(cells("expenses").contains("=DATE(2027,12,26)") && cells("expenses").contains("=DATE(2027,12,28)"));
+        for id in template_sheet_ids() {
+            assert!(!cells(&id).contains("2026"), "{id}");
+        }
     }
 
     #[test]
