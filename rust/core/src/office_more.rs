@@ -151,6 +151,12 @@ pub struct Day {
 }
 
 impl Day {
+    /// The day at the place of the person (see [`crate::numfmt::set_clock`]).
+    pub fn today() -> Day {
+        let (y, m, d) = crate::numfmt::civil(crate::numfmt::now().floor() as i64);
+        Day { year: y as i32, month: m as u32, day: d as u32 }
+    }
+
     fn month_name(&self) -> &'static str {
         MONTHS[(self.month.clamp(1, 12) - 1) as usize]
     }

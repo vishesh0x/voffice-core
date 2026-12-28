@@ -164,3 +164,20 @@ fn a_cut_package_says_that_it_is_damaged() {
     }
     assert!(cut_ones > 10, "{cut_ones}");
 }
+
+/// A new letter of the desktop apps said 2 December 2026 on every day.
+#[test]
+fn a_new_file_has_the_date_of_today() {
+    use documents_core::office_more::Day;
+    let before = Day::today();
+    let texts = |id: &str| documents_core::file::word::template(id).paras.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n");
+    let (letter, tasks) = (texts("letter"), documents_core::file::workbook::Workbook::template("tasks"));
+    // At midnight the day can change between the two.
+    let years = [before.year, Day::today().year];
+    assert!(years.iter().any(|y| letter.contains(&y.to_string())), "{letter}");
+    if before == Day::today() && (before.year, before.month, before.day) != (2026, 12, 2) {
+        assert!(!letter.contains("2 December 2026") || before.day == 12 || before.day == 22, "{letter}");
+        assert!(letter.lines().any(|l| l.starts_with(&format!("{} ", before.day)) && l.ends_with(&before.year.to_string())), "{letter}");
+    }
+    assert!(!tasks.book.sheets.is_empty());
+}

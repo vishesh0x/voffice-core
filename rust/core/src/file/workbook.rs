@@ -65,9 +65,9 @@ impl Workbook {
         Ok(Workbook { fonts, form, ..Workbook::from_sheets(sheets) })
     }
 
-    /// A new workbook from one of the core's templates ("blank", "budget", ...).
+    /// A new workbook from one of the core's templates ("blank", "budget", ...); the sample dates are near today.
     pub fn template(id: &str) -> Workbook {
-        let t = office_more::template_sheet(id);
+        let t = office_more::template_sheet_on(id, office_more::Day::today());
         let mut s = Sheet::named(&t.name);
         for c in &t.cells {
             s.set(c.row.max(0) as u32, c.col.max(0) as u32, &c.value);
