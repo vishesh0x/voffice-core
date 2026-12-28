@@ -5,6 +5,7 @@
 //! statement gives an error that the person sees. A run also has limits for time and memory, and the app can stop it.
 
 mod builtins;
+pub mod edit;
 mod excel;
 mod forms;
 mod excel_book;
@@ -23,6 +24,7 @@ pub mod press;
 pub mod remote;
 mod run;
 mod source;
+pub mod store;
 mod syntax;
 mod uno;
 mod uno_dialog;
@@ -39,6 +41,7 @@ mod writer_command;
 mod writer_table;
 mod writer_text;
 mod value;
+mod vba_file;
 
 pub use source::read;
 

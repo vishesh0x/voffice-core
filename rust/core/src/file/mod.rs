@@ -146,6 +146,8 @@ pub struct Origin {
     pub as_copy: bool,
     /// The file was damaged and the content is what could be read.
     pub damaged: bool,
+    /// The macros after the person changed them. A save puts them into the file.
+    pub macros: Option<std::sync::Arc<crate::macros::Project>>,
 }
 
 impl Origin {
@@ -287,6 +289,22 @@ pub fn prepare(content: &mut Content, origin: &Origin, name: &str) -> Result<Pre
             if before > 1 {
                 out.losses.push(save_loss::Loss { id: "sheets", before, after: 1 });
             }
+        }
+    }
+    let wrong = |r| {
+        Problem::new(match r {
+            crate::macros::store::Refusal::Locked => "The macros of this file have a password. Voffice cannot change them.".to_string(),
+            crate::macros::store::Refusal::Letter(c) => format!("The macros of this file cannot hold the letter “{c}”. Take it out of the macros and save again."),
+            crate::macros::store::Refusal::Damaged => "The macros of this file are damaged. Voffice cannot change them.".to_string(),
+        })
+    };
+    if let Some(b) = crate::macros::store::finish(&out.bytes, name, &origin.original, origin.macros.as_deref()).map_err(wrong)? {
+        out.bytes = b;
+        out.losses.retain(|l| l.id != "macros");
+    } else if let Some(n) = origin.macros.as_ref().map(|p| p.modules.len() as u32).filter(|n| *n > 0) {
+        // This kind of file holds no macros, or not those of this language.
+        if !out.losses.iter().any(|l| l.id == "macros") {
+            out.losses.push(save_loss::Loss { id: "macros", before: n, after: 0 });
         }
     }
     let kind = match ext.as_str() {

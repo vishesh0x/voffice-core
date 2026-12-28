@@ -24,7 +24,7 @@ pub fn read(bytes: &[u8]) -> Option<Project> {
 }
 
 /// Unpacks a stream of a VBA project.
-fn unpacked(b: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn unpacked(b: &[u8]) -> Option<Vec<u8>> {
     if b.first() != Some(&1) {
         return None;
     }
@@ -71,9 +71,9 @@ fn unpacked(b: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn decoded(b: &[u8], page: u32) -> String {
+fn table(page: u32) -> &'static encoding_rs::Encoding {
     use encoding_rs as e;
-    let table = match page {
+    match page {
         874 => e::WINDOWS_874,
         932 => e::SHIFT_JIS,
         936 => e::GBK,
@@ -90,12 +90,29 @@ fn decoded(b: &[u8], page: u32) -> String {
         10000 => e::MACINTOSH,
         65001 => e::UTF_8,
         _ => e::WINDOWS_1252,
-    };
-    table.decode_without_bom_handling(b).0.into_owned()
+    }
 }
 
-fn vba(file: &Cfb) -> Option<Project> {
-    let path = file.paths().filter(|p| p.to_ascii_lowercase().ends_with("vba/dir")).min_by_key(|p| p.len())?.to_string();
+pub(super) fn decoded(b: &[u8], page: u32) -> String {
+    table(page).decode_without_bom_handling(b).0.into_owned()
+}
+
+/// The bytes of a text in a code page, or the first letter that the page does not have.
+pub(super) fn encoded(text: &str, page: u32) -> Result<Vec<u8>, char> {
+    let has = |t: &str| {
+        let (b, _, bad) = table(page).encode(t);
+        (!bad).then(|| b.into_owned())
+    };
+    has(text).ok_or_else(|| text.chars().find(|c| has(c.encode_utf8(&mut [0; 4])).is_none()).unwrap_or('?'))
+}
+
+/// Where the list of the modules is in the file.
+pub(super) fn dir_path(file: &Cfb) -> Option<String> {
+    Some(file.paths().filter(|p| p.to_ascii_lowercase().ends_with("vba/dir")).min_by_key(|p| p.len())?.to_string())
+}
+
+pub(super) fn vba(file: &Cfb) -> Option<Project> {
+    let path = dir_path(file)?;
     let folder = &path[..path.len() - 3];
     let dir = unpacked(&file.open_path(&path)?)?;
     let mut project = Project { language: Language::Vba, ..Default::default() };
@@ -157,7 +174,7 @@ fn vba(file: &Cfb) -> Option<Project> {
     (!project.modules.is_empty()).then_some(project)
 }
 
-fn basic(parts: &Entries) -> Option<Project> {
+pub(super) fn basic(parts: &Entries) -> Option<Project> {
     let mut project = Project { language: Language::Basic, name: "Standard".into(), ..Default::default() };
     // A library with a password has its modules packed in another part, or as encrypted XML.
     for (path, b) in parts.iter().filter(|(p, _)| p.starts_with("Basic/") && p.ends_with(".xml")) {
@@ -172,6 +189,14 @@ fn basic(parts: &Entries) -> Option<Project> {
         };
         project.modules.push(Module { name, library, kind, text: root.text.replace("\r\n", "\n") });
     }
+    // The library says the order of its modules.
+    let mut order: Vec<(String, String)> = Vec::new();
+    for (path, b) in parts.iter().filter(|(p, _)| p.starts_with("Basic/") && p.ends_with("/script-lb.xml")) {
+        let library = path.split('/').nth(1).unwrap_or("Standard");
+        let names = parse_lenient(b).map(|r| r.all_local("element").iter().filter_map(|e| e.attr_local("name").map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+        order.extend(names.into_iter().map(|n| (library.to_string(), n)));
+    }
+    project.modules.sort_by_cached_key(|m| order.iter().position(|o| o.0 == m.library && o.1 == m.name).unwrap_or(usize::MAX));
     for (path, b) in parts.iter().filter(|(p, _)| p.starts_with("Dialogs/") && p.ends_with(".xml")) {
         if let Some(d) = parse_lenient(b).ok().and_then(|r| dialog::of_xml(&r, path.split('/').nth(1).unwrap_or("Standard"))) {
             project.dialogs.push(d);

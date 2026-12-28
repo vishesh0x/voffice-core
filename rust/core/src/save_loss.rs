@@ -878,7 +878,7 @@ fn keep_xlsx_print_setup(original: &Entries, saved: &mut Entries, kept: &mut Vec
 }
 
 /// Inserts `add` into a part before the first of `marks` that it holds, else before `close`.
-fn insert_in_part(e: &mut Entries, part: &str, marks: &[&str], close: &str, add: &str) -> bool {
+pub(crate) fn insert_in_part(e: &mut Entries, part: &str, marks: &[&str], close: &str, add: &str) -> bool {
     let Some(cur) = get(e, part).map(|b| text(b).into_owned()) else {
         return false;
     };

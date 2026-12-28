@@ -500,7 +500,7 @@ fn cfb_order(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// A version 3 compound file (512-byte sectors) with these streams; a path's parts are its storages. Streams below
 /// 4096 bytes go in the mini stream, as the format asks.
-fn compound(streams: &[(String, Vec<u8>)]) -> Vec<u8> {
+pub(crate) fn compound(streams: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut dirs = vec![Dir { name: "Root Entry".into(), kind: 5, children: vec![], data: vec![], start: END, left: NONE, right: NONE, child: NONE }];
     for (path, data) in streams {
         let parts: Vec<&str> = path.split('/').collect();

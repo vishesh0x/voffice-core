@@ -79,6 +79,16 @@ impl Policy {
         Permit(m)
     }
 
+    /// The person changed the macros in Voffice, from `old` to `new`: a yes for the old text holds for the new one. A person who
+    /// wrote the first macro of a file needs no question about it.
+    pub fn changed(&mut self, old: &Project, new: &Project) {
+        let own = old.modules.is_empty() && old.others.is_empty() && !old.damaged && !old.locked;
+        if own || self.permit(old).is_some() {
+            let always = self.always.contains(&mark(old));
+            self.allow(new, always);
+        }
+    }
+
     /// The file closed: a yes for this time ends.
     pub fn closed(&mut self, p: &Project) {
         self.now.remove(&mark(p));
