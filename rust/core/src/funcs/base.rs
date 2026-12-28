@@ -374,7 +374,7 @@ pub(crate) fn call(name: &str, args: &[Val]) -> R<Val> {
         }
         "IF" => {
             if boolean(a(0)?)? {
-                a(1)?.clone()
+                args.get(1).cloned().unwrap_or(Val::Bool(true))
             } else {
                 args.get(2).cloned().unwrap_or(Val::Bool(false))
             }

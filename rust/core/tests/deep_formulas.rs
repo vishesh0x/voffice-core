@@ -35,8 +35,29 @@ fn hostile_formulas_give_errors() {
 fn long_chains_still_get_values() {
     // Too deep for the caller's stack budget, so the engine runs it again with a big stack.
     assert_eq!(first_value(chain(250, 0)), Value::Number(250.0));
-    // Deeper than the chain limit (same as the old Kotlin engine): an error, no crash.
-    assert!(matches!(first_value(chain(300, 0)), Value::Error(_)));
-    // Long chains of deeply bracketed formulas: an error, no crash.
-    assert!(matches!(first_value(chain(5000, 150)), Value::Error(_)));
+    // Too long to follow at once: it goes on from a new start.
+    assert_eq!(first_value(chain(300, 0)), Value::Number(300.0));
+    assert_eq!(first_value(chain(5000, 0)), Value::Number(5000.0));
+    // Long chains of deeply bracketed formulas.
+    assert_eq!(first_value(chain(3000, 40)), Value::Number(3000.0));
+}
+
+#[test]
+fn long_chains_with_two_ways_and_long_circles_end() {
+    // Each cell reads the next two: without the kept values this would never end.
+    let two = |n: u32, last: &str| -> Vec<(u32, u32, String)> {
+        (0..n).map(|i| (i, 0, if i + 2 >= n { last.to_string() } else { format!("=MAX(A{},IFERROR(A{},-1))+1", i + 2, i + 3) })).collect()
+    };
+    assert_eq!(first_value(two(2000, "1")), Value::Number(1999.0));
+    // A circle that is longer than one stretch.
+    let mut l = chain(1500, 0);
+    l[1499].2 = "=A1+1".into();
+    assert_eq!(first_value(l), Value::Error("#CIRC!".into()));
+    let mut l = chain(700, 0);
+    l[699].2 = "=A500+1".into();
+    assert_eq!(first_value(l), Value::Error("#CIRC!".into()));
+    // Backwards sums, the usual reason for such a chain.
+    let mut l: Vec<(u32, u32, String)> = (0..1000).map(|i| (i, 0, format!("=SUM(B{},A{})", i + 1, i + 2))).collect();
+    l.extend((0..1000).map(|i| (i, 1, "2".to_string())));
+    assert_eq!(first_value(l), Value::Number(2000.0));
 }

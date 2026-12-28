@@ -423,10 +423,16 @@ pub(crate) struct CacheOut {
 thread_local! {
     /// Formulas being evaluated on this thread, across all sheets (a chain through several sheets is one chain). Same as Kotlin.
     static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// The cell where a chain of formulas got too long to follow at once: its sheet, row and column. While it is set, the values
+    /// on the way back count for nothing, and `Sheet::go_on` calculates from that cell.
+    static CUT: Cell<Option<Place3>> = const { Cell::new(None) };
 }
 
+/// A sheet by its address in memory, a row and a column.
+type Place3 = (usize, u32, u32);
+
 /// Deepest chain of not-yet-evaluated formulas followed at once. Only a stack guard: after the row-major warm-up, chains that point up
-/// or left resolve one level deep, so only long chains pointing down or right can reach it. Same value as Sheet.MAX_DEPTH in Kotlin.
+/// or left resolve one level deep, so only long chains pointing down or right can reach it. A longer one goes on from a new start.
 pub const MAX_DEPTH: u32 = 256;
 
 impl Sheet {
@@ -887,8 +893,10 @@ impl Sheet {
         let names: Vec<(String, String)> = self.own_names.iter().chain(self.names.iter()).cloned().collect();
         let range_name = |n: &str| names.iter().find(|x| x.0.eq_ignore_ascii_case(n)).is_some_and(|x| crate::formula_text::is_range(&x.1));
         let (f, several) = crate::formula_text::plain(f, &range_name);
+        // A name can stand for a list or for a calculation that gives one.
+        let list = names.iter().any(|(n, t)| t.contains(['{', '(']) && f.to_lowercase().contains(&n.to_lowercase()));
         self.set(r, c, &f);
-        if several {
+        if several || list {
             self.fixed.insert((r, c), (0, 0));
         }
     }
@@ -1023,44 +1031,8 @@ impl Sheet {
             if let Some(v) = self.memo.borrow().get(&(r, c)) {
                 return v.clone();
             }
-            if self.rules.rounds.is_some() && self.evaluating.borrow().contains(&(r, c)) {
-                // The value of the last round: at first what the file has.
-                let first = || self.saved_values.get(&(r, c)).map_or(Val::Num(0.0), |v| Val::from_value(v.clone()));
-                return self.rounds.borrow_mut().entry((r, c)).or_insert_with(first).clone();
-            }
-            if d >= MAX_DEPTH || crate::stack::deep() || self.evaluating.borrow().contains(&(r, c)) {
-                return Val::Err("#CIRC!".into());
-            }
-            self.evaluating.borrow_mut().insert((r, c));
-            DEPTH.with(|x| x.set(d + 1));
-            let refused = crate::parser::work_refused();
-            let out = crate::stack::guarded(|| Parser::at(f, self, book, r, c).run());
-            // A range or array this formula needed was past the recalculation's limit: its value is not known.
-            let out = if crate::parser::work_refused() != refused { Err("#CALC!".to_string()) } else { out };
-            DEPTH.with(|x| x.set(d));
-            self.evaluating.borrow_mut().remove(&(r, c));
-            // No "-0".
-            let out = out.map(|v| if let Val::Num(n) = v { Val::Num(n + 0.0) } else { v });
-            let v = match out {
-                Ok(Val::Num(n)) if !n.is_finite() => Val::Err("#NUM!".into()),
-                Ok(v) => match (v, self.fixed.get(&(r, c))) {
-                    (Val::Grid(g), Some((0, _))) => match g.get(0, 0) {
-                        Val::Blank => Val::Num(0.0),
-                        v => v,
-                    },
-                    (v, Some(&(rows, cols))) if rows > 0 && (rows, cols) != (1, 1) => self.spill(r, c, stretch(&v, rows as usize, cols as usize)),
-                    (Val::Grid(g), Some(_)) => g.get(0, 0),
-                    (Val::Grid(g), None) => self.spill(r, c, g),
-                    (v, _) => v,
-                },
-                Err(code) => Val::Err(code),
-            };
-            let v = match (&v, self.saved_values.get(&(r, c))) {
-                (Val::Err(code), Some(saved)) if matches!(code.as_str(), "#NAME?" | "#ERR!" | "#REF!" | "#CALC!") => Val::from_value(saved.clone()),
-                _ => v,
-            };
-            self.memo.borrow_mut().insert((r, c), v.clone());
-            return v;
+            let v = self.step(f, r, c, book);
+            return if d == 0 && CUT.with(Cell::get).is_some() { self.go_on(r, c, book) } else { v };
         }
         if t.is_empty() {
             // An array of a formula that was not calculated yet can cover this cell.
@@ -1129,6 +1101,97 @@ impl Sheet {
             *self.areas.borrow_mut() = Default::default();
         }
         crate::sheet_calc::go_round(self, &keys, book);
+    }
+
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    /// Calculates the formula `f` of a cell and keeps its value, unless a chain on the way got too long (`CUT`).
+    fn step(&self, f: &str, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
+        let d = DEPTH.with(Cell::get);
+        if self.rules.rounds.is_some() && self.evaluating.borrow().contains(&(r, c)) {
+            // The value of the last round: at first what the file has.
+            let first = || self.saved_values.get(&(r, c)).map_or(Val::Num(0.0), |v| Val::from_value(v.clone()));
+            return self.rounds.borrow_mut().entry((r, c)).or_insert_with(first).clone();
+        }
+        if CUT.with(Cell::get).is_some() || self.evaluating.borrow().contains(&(r, c)) {
+            return Val::Err("#CIRC!".into());
+        }
+        if d >= MAX_DEPTH || d > 0 && crate::stack::tight() {
+            CUT.with(|x| x.set(Some((self.address(), r, c))));
+            return Val::Err("#CIRC!".into());
+        }
+        self.evaluating.borrow_mut().insert((r, c));
+        DEPTH.with(|x| x.set(d + 1));
+        let refused = crate::parser::work_refused();
+        let out = crate::stack::guarded(|| Parser::at(f, self, book, r, c).run());
+        // A range or array this formula needed was past the recalculation's limit: its value is not known.
+        let out = if crate::parser::work_refused() != refused { Err("#CALC!".to_string()) } else { out };
+        DEPTH.with(|x| x.set(d));
+        self.evaluating.borrow_mut().remove(&(r, c));
+        if CUT.with(Cell::get).is_some() {
+            return Val::Err("#CIRC!".into());
+        }
+        // No "-0".
+        let out = out.map(|v| if let Val::Num(n) = v { Val::Num(n + 0.0) } else { v });
+        let v = match out {
+            Ok(Val::Num(n)) if !n.is_finite() => Val::Err("#NUM!".into()),
+            Ok(v) => match (v, self.fixed.get(&(r, c))) {
+                (Val::Grid(g), Some((0, _))) => match g.get(0, 0) {
+                    Val::Blank => Val::Num(0.0),
+                    v => v,
+                },
+                (v, Some(&(rows, cols))) if rows > 0 && (rows, cols) != (1, 1) => self.spill(r, c, stretch(&v, rows as usize, cols as usize)),
+                (Val::Grid(g), Some(_)) => g.get(0, 0),
+                (Val::Grid(g), None) => self.spill(r, c, g),
+                (v, _) => v,
+            },
+            Err(code) => Val::Err(code),
+        };
+        let v = match (&v, self.saved_values.get(&(r, c))) {
+            (Val::Err(code), Some(saved)) if matches!(code.as_str(), "#NAME?" | "#ERR!" | "#REF!" | "#CALC!") => Val::from_value(saved.clone()),
+            _ => v,
+        };
+        self.memo.borrow_mut().insert((r, c), v.clone());
+        v
+    }
+
+    /// The value of a cell whose chain of formulas is too long to follow at once: first the cell where it was cut, and from there
+    /// back to this one. A chain that comes to the same cell again is a circle.
+    fn go_on(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Val {
+        let find = |at: usize| if at == self.address() { Some(self) } else { book.and_then(|b| b.iter().find(|s| s.address() == at)) };
+        let circle = || Val::Err("#CIRC!".into());
+        let mut open: Vec<Place3> = vec![(self.address(), r, c)];
+        let mut seen: HashSet<Place3> = open.iter().copied().collect();
+        while let Some(next) = CUT.with(Cell::take) {
+            if !seen.insert(next) {
+                for (s, r, c) in open {
+                    if let Some(s) = find(s) {
+                        s.memo.borrow_mut().insert((r, c), circle());
+                    }
+                }
+                return circle();
+            }
+            open.push(next);
+            while let Some(&(s, r, c)) = open.last() {
+                let Some(s) = find(s) else { return circle() };
+                let known = s.memo.borrow().get(&(r, c)).cloned();
+                let v = match (known, s.cells.get(&(r, c)).and_then(|t| t.strip_prefix('='))) {
+                    (Some(v), _) => v,
+                    (None, Some(f)) => s.step(f, r, c, book),
+                    (None, None) => circle(),
+                };
+                if CUT.with(Cell::get).is_some() {
+                    break;
+                }
+                open.pop();
+                if open.is_empty() {
+                    return v;
+                }
+            }
+        }
+        circle()
     }
 
     /// Whether formulas of the sheet go round in a circle.
@@ -1344,6 +1407,15 @@ impl Sheet {
         let Some(f) = &self.filter else { return true };
         // Rows below the used range stay shown (new rows can be typed in), as in Excel.
         r >= self.rows() || f.passes(self, r)
+    }
+
+    /// Whether the filter of the sheet hides row `r`. A file can have a filter that Voffice cannot calculate: then the hidden rows
+    /// in its area are those of the filter.
+    pub(crate) fn filter_hides(&self, r: u32) -> bool {
+        let Some(f) = &self.filter else { return false };
+        let works = !(f.cols.is_empty() && f.color_cols.is_empty() && f.more.is_empty());
+        let in_area = r > f.row && f.last.is_none_or(|l| r <= l);
+        works && in_area && (self.hidden_rows.contains(&r) || r < self.rows() && !f.passes(self, r))
     }
 
     /// Width of column `c` in characters, when it is not the default.

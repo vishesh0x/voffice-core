@@ -911,12 +911,14 @@ fn read_names(nodes: &[&Node]) -> Vec<(String, String)> {
             let abs = |r: u32, c: u32| format!("${}${}", crate::refs::col_name(c), r + 1);
             // A part without "$" is a distance from the base cell.
             let cells = addr.replace(|c| c == '$' || c == '.', "") != addr.replace('.', "") && addr.rsplit('.').next().is_some_and(|c| c.matches('$').count() == 2);
+            let on = if sheet.is_empty() { String::new() } else { format!("{}!", crate::refs::sheet_ref_name(&sheet)) };
             let text = if !cells {
                 crate::refs::unbased(from_odf_formula(&format!("of:=[{addr}]")).trim_start_matches('='), r0, c0)
             } else if addr.contains(':') {
-                format!("{}!{}:{}", crate::refs::sheet_ref_name(&sheet), abs(r1, c1), abs(r2, c2))
+                format!("{on}{}:{}", abs(r1, c1), abs(r2, c2))
             } else {
-                format!("{}!{}", crate::refs::sheet_ref_name(&sheet), abs(r1, c1))
+                // Without a sheet it is the cell of the sheet that has the formula.
+                format!("{on}{}", abs(r1, c1))
             };
             push(name, text);
         } else {

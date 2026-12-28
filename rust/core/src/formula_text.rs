@@ -276,6 +276,9 @@ fn is_cell(s: &str) -> bool {
 
 /// "[$Sales.A1:.B2]" without the brackets as Excel writes it; None when it is no reference.
 pub(crate) fn odf_reference(inner: &str) -> Option<String> {
+    if inner == "#REF!" {
+        return Some(inner.into());
+    }
     // The ":" between the two ends stands outside quotes.
     let mut cut = None;
     let mut i = 0;
@@ -311,7 +314,7 @@ pub(crate) fn odf_reference(inner: &str) -> Option<String> {
         // 'file:///C:/dir/book.ods'#$Sheet1.A1 is 'C:/dir/[book.ods]Sheet1'!A1.
         let (dir, name) = file.rfind(['/', '\\']).map_or(("", file.as_str()), |k| file.split_at(k + 1));
         out += &format!("'{}[{}]{}'!", dir.replace('\'', "''"), name.replace('\'', "''"), sheet.unwrap_or("").replace('\'', "''"));
-    } else if let Some(s) = sheet {
+    } else if let Some(s) = sheet.filter(|s| !s.is_empty()) {
         let other = last.as_ref().and_then(|l| l.1.as_deref()).filter(|l| *l != s);
         out += &sheet_prefix(s, other);
     }
@@ -730,6 +733,11 @@ fn reference(p: &[T], i: usize, range_name: &dyn Fn(&str) -> bool) -> Option<(us
         // The same cells of several sheets are not a range that one cell can be taken from.
         (T::Word(_), Some(T::Sign(':'))) if matches!((p.get(i + 2), p.get(i + 3)), (Some(T::Word(_)), Some(T::Sign('!')))) => {
             cell_range(p, i + 4).map(|(_, _, n)| (4 + n, false))
+        }
+        // [1]Sales!B:B is in another workbook.
+        (T::Bracket(b), Some(T::Word(_))) if p.get(i + 2) == Some(&T::Sign('!')) && b[1..].starts_with(|c: char| c.is_ascii_digit()) => {
+            let (a, b, n) = cell_range(p, i + 3)?;
+            Some((3 + n, many(a, b)))
         }
         (T::Word(_), Some(T::Bracket(b))) => Some((2, !b.contains('@') && !b.contains("#This Row"))),
         (T::Word(w), next) => match cell_range(p, i) {

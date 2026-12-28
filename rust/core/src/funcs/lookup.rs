@@ -430,7 +430,7 @@ fn offset(args: &[Val], cx: &Ctx) -> R<Val> {
     if r1 < 0 || c1 < 0 || r2 >= MAX_ROW || c2 >= MAX_COL {
         return err("#REF!");
     }
-    let to = Area { sheet: a.sheet, r1: r1 as u32, c1: c1 as u32, r2: r2 as u32, c2: c2 as u32 };
+    let to = Area { sheet: a.sheet, r1: r1 as u32, c1: c1 as u32, r2: r2 as u32, c2: c2 as u32, beyond: (0, 0) };
     cx.gives(to.clone());
     cx.area_val(&to)
 }
@@ -558,7 +558,7 @@ fn ref_area(t: &str, a1: bool, cx: &Ctx) -> Option<Area> {
         if [r1, r2, c1, c2].iter().any(|&x| x < 0) {
             return None;
         }
-        Area { sheet: None, r1: r1.min(r2) as u32, c1: c1.min(c2) as u32, r2: r1.max(r2) as u32, c2: c1.max(c2) as u32 }
+        Area { sheet: None, r1: r1.min(r2) as u32, c1: c1.min(c2) as u32, r2: r1.max(r2) as u32, c2: c1.max(c2) as u32, beyond: (0, 0) }
     };
     if area.r2 as i64 >= MAX_ROW || area.c2 as i64 >= MAX_COL {
         return None;
@@ -663,12 +663,14 @@ fn index(args: &[Val], cx: &Ctx) -> R<Val> {
             return err("#VALUE!");
         }
         if r as usize > g.rows || c as usize > g.cols {
-            return err("#REF!");
+            // An empty cell of a whole column or row.
+            let (rows, cols) = area.map_or((0, 0), |a| a.beyond);
+            return if r as usize <= g.rows + rows as usize && c as usize <= g.cols + cols as usize && r > 0 && c > 0 { Ok(Val::Blank) } else { err("#REF!") };
         }
         if let Some(a) = area {
             let part = |k: i64, lo: u32, hi: u32| if k == 0 { (lo, hi) } else { (lo + k as u32 - 1, lo + k as u32 - 1) };
             let ((r1, r2), (c1, c2)) = (part(r, a.r1, a.r2), part(c, a.c1, a.c2));
-            cx.gives(Area { sheet: a.sheet.clone(), r1, c1, r2, c2 });
+            cx.gives(Area { sheet: a.sheet.clone(), r1, c1, r2, c2, beyond: (0, 0) });
         }
         let (r, c) = (r as usize, c as usize);
         Ok(match (r, c) {
@@ -1518,7 +1520,7 @@ fn current_region(sheet: &crate::sheet::Sheet, a: &Area) -> Area {
             break;
         }
     }
-    Area { sheet: a.sheet.clone(), r1, c1, r2, c2 }
+    Area { sheet: a.sheet.clone(), r1, c1, r2, c2, beyond: (0, 0) }
 }
 
 /// GETPIVOTDATA(data_field, pivot_table, [field1, item1], ...): the engine has no pivot model, so the value is read from the
