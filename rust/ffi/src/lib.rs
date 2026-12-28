@@ -1392,6 +1392,47 @@ pub fn pdf_redact(input: String, pages: Vec<RedactPageRec>, output: String) -> R
     std::fs::write(output, out).map_err(io)
 }
 
+/// A small grey picture: one byte for each point.
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct GrayRec {
+    pub px: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The picture of a page (RGBA) in grey, about 600 points wide, for [`pdf_redact_keep_text`].
+#[uniffi::export]
+pub fn pdf_page_gray(rgba: Vec<u8>, width: u32, height: u32) -> GrayRec {
+    let g = core::pdf::Gray::of_rgba(&rgba, width as usize, height as usize, 620);
+    GrayRec { px: g.px, width: g.w as u32, height: g.h as u32 }
+}
+
+/// A page to redact: the JPEG with the black boxes in it, the boxes (l, t, r, b each, 0..1 of the page as displayed) and the same
+/// picture in grey.
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct RedactKeepRec {
+    pub page: u32,
+    pub jpeg: Vec<u8>,
+    pub boxes: Vec<f32>,
+    pub picture: GrayRec,
+}
+
+/// Replaces the listed pages by pictures of them. The words that no box touches can still be selected and searched.
+#[uniffi::export]
+pub fn pdf_redact_keep_text(input: String, pages: Vec<RedactKeepRec>, output: String) -> Result<(), CoreError> {
+    let pages: Vec<core::pdf::RedactedPage> = pages
+        .into_iter()
+        .map(|p| core::pdf::RedactedPage {
+            index: p.page as usize,
+            jpeg: p.jpeg,
+            boxes: p.boxes.chunks_exact(4).map(|b| core::pdf_text::Rect { l: b[0], t: b[1], r: b[2], b: b[3] }).collect(),
+            picture: core::pdf::Gray { px: p.picture.px, w: p.picture.width as usize, h: p.picture.height as usize },
+        })
+        .collect();
+    let out = core::pdf::redact_pages(&std::fs::read(input).map_err(io)?, &pages).map_err(invalid)?;
+    std::fs::write(output, out).map_err(io)
+}
+
 /// Encrypts (AES-128) with one password that opens the file.
 #[uniffi::export]
 pub fn pdf_protect(input: String, password: String, output: String) -> Result<(), CoreError> {

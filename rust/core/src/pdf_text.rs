@@ -191,6 +191,9 @@ struct Font {
     default_width: f64,
     to_unicode: HashMap<u32, String>,
     encoding: Vec<Option<String>>, // 256 entries for simple fonts
+    /// The places of the letters are a guess: the file gives no widths and names no standard font, or it has a letter code
+    /// that this reader does not know.
+    guessed: bool,
 }
 
 impl Font {
@@ -344,6 +347,7 @@ fn load_font(doc: &Document, dict: &Dictionary) -> Font {
     }
     if subtype == b"Type0" {
         f.two_byte = true;
+        f.guessed = !matches!(dict.get(b"Encoding").map(|o| deref(doc, o)), Ok(Object::Name(n)) if n == b"Identity-H" || n.ends_with(b"UCS2-H") || n.ends_with(b"UTF16-H"));
         f.default_width = 1000.0;
         let desc = match dict.get(b"DescendantFonts").map(|o| deref(doc, o)) {
             Ok(Object::Array(a)) => a.first().map(|o| deref(doc, o).clone()),
@@ -432,6 +436,8 @@ fn load_font(doc: &Document, dict: &Dictionary) -> Font {
         // A standard font may come without widths: those of its own face, by letter.
         let flags = dict.get(b"FontDescriptor").ok().and_then(|o| deref(doc, o).as_dict().ok()).and_then(|d| number(deref(doc, d.get(b"Flags").ok()?))).unwrap_or(0.0) as i64;
         let face = pdf_widths::face_of(&base_font, flags);
+        let name = base_font.rsplit('+').next().unwrap_or_default();
+        f.guessed = !["Helvetica", "Arial", "Times", "Courier", "Symbol", "ZapfDingbats"].iter().any(|n| name.starts_with(n));
         f.default_width = if face == pdf_widths::Face::Courier { 600.0 } else { 556.0 };
         for code in 0..=255u8 {
             let ch = f.encoding[code as usize].as_ref().and_then(|s| s.chars().next());
@@ -474,6 +480,8 @@ struct RawGlyph {
     /// Glyph origin and the end of its advance, in user space.
     origin: (f64, f64),
     end: (f64, f64),
+    /// Not drawn (the text layer of a scan).
+    unseen: bool,
 }
 
 struct Interp<'a> {
@@ -484,6 +492,8 @@ struct Interp<'a> {
     hidden: std::collections::BTreeSet<ObjectId>,
     /// For each open marked-content section (BMC/BDC .. EMC): whether it is in a hidden layer.
     marked: Vec<bool>,
+    /// A letter came from a font whose widths are a guess.
+    guessed: bool,
 }
 
 /// The most bytes one content stream may inflate to. A larger one is a decompression bomb: reading it all would stop
@@ -522,6 +532,7 @@ struct TextState {
     th: f64,
     tl: f64,
     rise: f64,
+    mode: f64,
 }
 
 fn nums(ops: &[Object]) -> Vec<f64> {
@@ -578,7 +589,7 @@ impl<'a> Interp<'a> {
         let Ok(c) = Content::decode(fixed.as_deref().unwrap_or(content)) else { return };
         let mut ctm = base;
         let mut stack: Vec<(M, TextState)> = Vec::new();
-        let mut ts = TextState { font: None, size: 0.0, tc: 0.0, tw: 0.0, th: 1.0, tl: 0.0, rise: 0.0 };
+        let mut ts = TextState { font: None, size: 0.0, tc: 0.0, tw: 0.0, th: 1.0, tl: 0.0, rise: 0.0, mode: 0.0 };
         let (mut tm, mut tlm) = (ID, ID);
         for op in &c.operations {
             let a = &op.operands;
@@ -607,6 +618,7 @@ impl<'a> Interp<'a> {
                 "Tz" if !n.is_empty() => ts.th = n[0] / 100.0,
                 "TL" if !n.is_empty() => ts.tl = n[0],
                 "Ts" if !n.is_empty() => ts.rise = n[0],
+                "Tr" if !n.is_empty() => ts.mode = n[0],
                 "Td" | "TD" if n.len() == 2 => {
                     if op.operator == "TD" {
                         ts.tl = -n[1];
@@ -707,8 +719,9 @@ impl<'a> Interp<'a> {
             let (x0, x1) = (xs.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max));
             let (y0, y1) = (ys.clone().fold(f64::MAX, f64::min), ys.fold(f64::MIN, f64::max));
             if !text.is_empty() && !hidden {
+                self.guessed |= font.guessed;
                 let size = (trm[2] * trm[2] + trm[3] * trm[3]).sqrt();
-                self.glyphs.push(RawGlyph { text, bbox: (x0, y0, x1, y1), size, origin: apply(trm, 0.0, 0.0), end: apply(trm, w0, 0.0) });
+                self.glyphs.push(RawGlyph { text, bbox: (x0, y0, x1, y1), size, origin: apply(trm, 0.0, 0.0), end: apply(trm, w0, 0.0), unseen: ts.mode == 3.0 || ts.mode == 7.0 });
             }
             let tx = (w0 * ts.size + ts.tc + if !font.two_byte && code == 32 { ts.tw } else { 0.0 }) * ts.th;
             *tm = mul([1.0, 0.0, 0.0, 1.0, tx, 0.0], *tm);
@@ -744,10 +757,24 @@ pub fn pages_text(bytes: &[u8]) -> Result<Vec<PageText>, String> {
 }
 
 fn page_text(doc: &Document, id: ObjectId) -> PageText {
-    let Ok(page) = flat_page(doc, id) else { return PageText::default() };
+    page_marks(doc, id).text
+}
+
+/// The text of a page with what a redaction must know of it.
+#[derive(Default)]
+pub(crate) struct PageMarks {
+    pub text: PageText,
+    /// For each character of `text`: the page does not draw it (the text layer of a scan).
+    pub unseen: Vec<bool>,
+    /// The places of some letters are a guess.
+    pub guessed: bool,
+}
+
+pub(crate) fn page_marks(doc: &Document, id: ObjectId) -> PageMarks {
+    let Ok(page) = flat_page(doc, id) else { return PageMarks::default() };
     let res = sub_dict(doc, &page, b"Resources");
     let content = doc.get_page_content_with_limit(id, MAX_CONTENT).unwrap_or_default();
-    let mut it = Interp { doc, fonts: HashMap::new(), glyphs: Vec::new(), hidden: hidden_layers(doc), marked: Vec::new() };
+    let mut it = Interp { doc, fonts: HashMap::new(), glyphs: Vec::new(), hidden: hidden_layers(doc), marked: Vec::new(), guessed: false };
     it.run(&content, &res, ID, 0);
     let (x0, y0, w, h) = crop_rect(doc, &page);
     let rot = page.get(b"Rotate").ok().map(|o| deref(doc, o)).and_then(crate::pdf::as_i64).unwrap_or(0).rem_euclid(360);
@@ -762,6 +789,7 @@ fn page_text(doc: &Document, id: ObjectId) -> PageText {
         (a.clamp(0.0, 1.0) as f32, b.clamp(0.0, 1.0) as f32)
     };
     let mut chars: Vec<(char, Option<Rect>)> = Vec::new();
+    let mut unseen = Vec::new();
     let mut prev: Option<&RawGlyph> = None;
     for g in &it.glyphs {
         if let Some(p) = prev {
@@ -785,9 +813,10 @@ fn page_text(doc: &Document, id: ObjectId) -> PageText {
         for c in g.text.chars() {
             chars.push((c, if c == ' ' { None } else { Some(rect) }));
         }
+        unseen.resize(chars.len(), g.unseen);
         prev = Some(g);
     }
-    PageText { chars }
+    PageMarks { text: PageText { chars }, unseen, guessed: it.guessed }
 }
 
 /// Text and character boxes of one page (zero-based), for selecting text on that page.

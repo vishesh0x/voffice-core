@@ -1,17 +1,39 @@
-//! Redaction: pages become pictures, and nothing of what they had stays in the file.
+//! Redaction: pages become pictures, and of what they had only the text that no black box covers stays in the file.
 
+pub use crate::pdf_kept_text::Gray;
+use crate::pdf_kept_text::Layers;
+use crate::pdf_text::Rect;
 use crate::pdf::{deref, f2, flat_page, jpeg_info, load, named_destination, page_rect, rotation_of, save};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Replaces whole pages by pictures of them (a redaction burns the black boxes into the raster, so nothing underneath survives). Each entry
-/// is a zero-based page and a JPEG of the page as displayed. The page keeps its object number, so a link to it still works.
+/// A page to redact.
+#[derive(Debug, Clone, Default)]
+pub struct RedactedPage {
+    /// Zero-based.
+    pub index: usize,
+    /// The page as displayed, with the black boxes in the picture.
+    pub jpeg: Vec<u8>,
+    /// The black boxes, 0..1 of the page as displayed.
+    pub boxes: Vec<Rect>,
+    /// The same picture in grey ([`Gray::of_rgba`], about 600 points wide). Empty: the page keeps no text.
+    pub picture: Gray,
+}
+
+/// [`redact_pages`] with no text left on the pages.
+pub fn replace_pages_with_jpegs(bytes: &[u8], pages: &[(usize, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    redact_pages(bytes, &pages.iter().map(|(index, jpeg)| RedactedPage { index: *index, jpeg: jpeg.clone(), ..Default::default() }).collect::<Vec<_>>())
+}
+
+/// Replaces whole pages by pictures of them (a redaction burns the black boxes into the raster, so nothing underneath survives). The
+/// words that no box touches lie over the picture without being drawn, so they can still be selected, searched and read aloud
+/// (see `pdf_kept_text`). The page keeps its object number, so a link to it still works.
 ///
 /// Gone from the file: the old content, notes, links and form fields of these pages, and everything that only they used. Gone from the
 /// whole document, because the words of a page can be there too: bookmarks, attached files, scripts, the document's title, author and
 /// other information, page labels, layer names, article threads and the text for screen readers. The form fields of the other
 /// pages become fixed text, and links between pages stay.
-pub fn replace_pages_with_jpegs(bytes: &[u8], pages: &[(usize, Vec<u8>)]) -> Result<Vec<u8>, String> {
+pub fn redact_pages(bytes: &[u8], pages: &[RedactedPage]) -> Result<Vec<u8>, String> {
     let mut doc = load(bytes)?;
     let ids: Vec<ObjectId> = doc.get_pages().values().copied().collect();
     if pages.is_empty() {
@@ -19,7 +41,8 @@ pub fn replace_pages_with_jpegs(bytes: &[u8], pages: &[(usize, Vec<u8>)]) -> Res
     }
     // What each new page needs, before its old objects go.
     let mut new = Vec::new();
-    for (index, jpeg) in pages {
+    let mut layers = Layers::default();
+    for RedactedPage { index, jpeg, boxes, picture } in pages {
         let id = *ids.get(*index).ok_or_else(|| format!("page {} does not exist", index + 1))?;
         let (w, h, comps) = jpeg_info(jpeg)?;
         let cs = match comps {
@@ -31,7 +54,9 @@ pub fn replace_pages_with_jpegs(bytes: &[u8], pages: &[(usize, Vec<u8>)]) -> Res
         let (_, _, bw, bh) = page_rect(&doc, &old);
         let turned = rotation_of(&doc, &old).rem_euclid(180) != 0;
         let parent = doc.get_dictionary(id).ok().and_then(|d| d.get(b"Parent").ok()).and_then(|o| o.as_reference().ok());
-        new.push((id, jpeg, w, h, cs, if turned { (bh, bw) } else { (bw, bh) }, parent));
+        let (pw, ph) = if turned { (bh, bw) } else { (bw, bh) };
+        let text = if picture.px.is_empty() { String::new() } else { layers.text(&doc, id, boxes, picture, pw, ph) };
+        new.push((id, jpeg, w, h, cs, (pw, ph), parent, text));
     }
     let gone: BTreeSet<ObjectId> = new.iter().map(|n| n.0).collect();
     let kept: Vec<ObjectId> = ids.iter().copied().filter(|id| !gone.contains(id)).collect();
@@ -51,18 +76,24 @@ pub fn replace_pages_with_jpegs(bytes: &[u8], pages: &[(usize, Vec<u8>)]) -> Res
         }
     }
 
-    for (id, jpeg, w, h, cs, (pw, ph), parent) in new {
+    for (id, jpeg, w, h, cs, (pw, ph), parent, text) in new {
         let mut image = Stream::new(
             dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => w as i64, "Height" => h as i64, "ColorSpace" => cs, "BitsPerComponent" => 8, "Filter" => "DCTDecode" },
             jpeg.clone(),
         );
         image.allows_compression = false;
         let image_id = doc.add_object(image);
-        let contents = doc.add_object(Stream::new(Dictionary::new(), format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", f2(pw), f2(ph)).into_bytes()));
+        let mut contents = Stream::new(Dictionary::new(), format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n{text}", f2(pw), f2(ph)).into_bytes());
+        let mut resources = dictionary! { "XObject" => dictionary! { "Im0" => image_id } };
+        if !text.is_empty() {
+            let _ = contents.compress();
+            resources.set("Font", dictionary! { "F0" => layers.font(&mut doc) });
+        }
+        let contents = doc.add_object(contents);
         let mut page = dictionary! {
             "Type" => "Page",
             "MediaBox" => vec![0.into(), 0.into(), Object::from(pw), Object::from(ph)],
-            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => image_id } },
+            "Resources" => resources,
             "Contents" => contents,
         };
         if let Some(p) = parent {
@@ -70,6 +101,7 @@ pub fn replace_pages_with_jpegs(bytes: &[u8], pages: &[(usize, Vec<u8>)]) -> Res
         }
         doc.objects.insert(id, Object::Dictionary(page));
     }
+    layers.finish(&mut doc);
     save(doc)
 }
 
