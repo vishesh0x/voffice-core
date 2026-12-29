@@ -414,3 +414,22 @@ fn copied_cells_are_a_table_for_other_programs() {
     sel(&mut e, "A1", "A1");
     assert!(e.copy(false).html().is_none());
 }
+
+#[test]
+fn a_filter_by_colour_and_columns_of_fixed_width() {
+    let mut e = edit(&[&["Name", "Code"], &["a", "INX042abc"], &["b", "DE1"], &["c", "=1+1"]]);
+    sel(&mut e, "A3", "A3");
+    e.format(0, |f| f.fill = 0xFFFF_FF00);
+    sel(&mut e, "A1", "A1");
+    e.toggle_filter();
+    assert_eq!(e.filter_colours(0), [(0, false, 2, false), (0xFFFF_FF00, false, 1, false)]);
+    assert!(e.filter_colours(1).is_empty());
+    e.set_filter_colour(0, 0xFFFF_FF00, false);
+    assert!(!e.sheet().row_visible(1) && e.sheet().row_visible(2) && !e.sheet().row_visible(3));
+    assert!(e.filter_colours(0)[1].3);
+    e.undo();
+    assert!(e.sheet().row_visible(1));
+    sel(&mut e, "B2", "B4");
+    e.split_column_widths(&[2, 4]);
+    assert_eq!([raw(&e, "B2"), raw(&e, "C2"), raw(&e, "D2"), raw(&e, "B3"), raw(&e, "C3"), raw(&e, "B4")], ["IN", "X042", "abc", "DE", "1", "=1+1"]);
+}

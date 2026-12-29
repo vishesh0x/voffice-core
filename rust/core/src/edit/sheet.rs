@@ -1254,6 +1254,46 @@ impl SheetEdit {
         });
     }
 
+    /// The colours of a filtered column: the colour (0: none), whether it is the one of the text, how many rows have it, and
+    /// whether the filter is on for it. Empty when all cells look the same.
+    pub fn filter_colours(&self, c: u32) -> Vec<(u32, bool, usize, bool)> {
+        let s = self.sheet();
+        let Some(f) = &s.filter else { return Vec::new() };
+        let mut f = f.clone();
+        f.grow(s);
+        let end = f.last.map_or(s.rows(), |l| (l + 1).min(s.rows()));
+        let mut out = Vec::new();
+        for font in [false, true] {
+            let mut l: Vec<(u32, bool, usize, bool)> = Vec::new();
+            for r in f.row + 1..end {
+                let look = s.fmt_of(r, c);
+                let rgb = if font { look.color } else { look.fill };
+                match l.iter_mut().find(|x| x.0 == rgb) {
+                    Some(x) => x.2 += 1,
+                    None => l.push((rgb, font, 1, f.color_cols.contains(&(c, rgb, font)))),
+                }
+            }
+            if l.len() > 1 {
+                out.append(&mut l);
+            }
+        }
+        out
+    }
+
+    /// Shows only rows with a fill colour or a text colour in a column.
+    pub fn set_filter_colour(&mut self, c: u32, rgb: u32, font: bool) {
+        self.book(0, |e| {
+            let s = e.sheet_mut();
+            if let Some(mut f) = s.filter.take() {
+                f.grow(s);
+                f.clear(c);
+                f.color_cols.push((c, rgb, font));
+                f.color_cols.sort_by_key(|x| x.0);
+                s.filter = Some(f);
+            }
+        });
+    }
+
     pub fn add_rule(&mut self, r: CondRule) {
         self.book(0, |e| e.sheet_mut().cond.insert(0, r));
     }
@@ -1398,6 +1438,23 @@ impl SheetEdit {
         let raws: Vec<String> = (g.r1..=g.r2).map(|r| s.raw(r, g.c1)).collect();
         let merged: Vec<bool> = (g.r1..=g.r2).map(|r| !self.area(r, g.c1).one()).collect();
         let (w, _) = core_more::text_to_columns_plan(&raws, &merged, sign);
+        self.write(w, Range { r1: g.r1, c1: g.c1, ..g });
+    }
+
+    /// Splits the texts of the first selected column after so many letters each; the last part has the rest.
+    pub fn split_column_widths(&mut self, widths: &[usize]) {
+        let g = self.used();
+        let s = self.sheet();
+        let mut w = Vec::new();
+        for r in g.r1..=g.r2 {
+            let raw = s.raw(r, g.c1);
+            if raw.is_empty() || raw.starts_with('=') || !self.area(r, g.c1).one() {
+                continue;
+            }
+            for (j, p) in crate::sheet_tools::split_fixed_width(&raw, widths).into_iter().enumerate() {
+                w.push(core_more::CellWrite { r: (r - g.r1) as i32, c: j as i32, value: p.trim().to_string() });
+            }
+        }
         self.write(w, Range { r1: g.r1, c1: g.c1, ..g });
     }
 
