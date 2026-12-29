@@ -8,7 +8,8 @@ use crate::slides::{
 };
 use crate::CoreError;
 use documents_core::slides::model as m;
-use documents_core::slides::{odp, pptx};
+use documents_core::edit::text::{bytes, units};
+use documents_core::slides::{odp, pptx, textbox};
 use std::sync::{Arc, Mutex};
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -51,6 +52,83 @@ pub struct DeckLine {
     /// Space before / after the paragraph in points; -1: not given.
     pub space_before: f32,
     pub space_after: f32,
+    /// The parts of the words with their own look, when there is more than one look. Empty: all as the fields above say.
+    #[uniffi(default = [])]
+    pub runs: Vec<DeckRun>,
+    /// 0 no list, 1 bullets, 2 numbers; an empty list item shows no bullet but has a kind here.
+    #[uniffi(default = 0)]
+    pub list: i32,
+    /// The measures of the paragraph as the file has them. None: the app places the line by its level.
+    #[uniffi(default = None)]
+    pub para: Option<DeckPara>,
+}
+
+/// A part of the words of a line with its own look.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckRun {
+    /// Where the part ends in the words (without a list number), in UTF-16 units. It starts where the one before it ends.
+    pub end: i32,
+    pub size_pt: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub color: Option<i32>,
+    pub font: Option<String>,
+    /// 0 as written, 1 small capitals, 2 capitals.
+    pub caps: i32,
+    /// How far the part is raised (above 0) or lowered (below 0), in percent of its size.
+    pub rise: i32,
+    pub strike: bool,
+    /// More space between the letters, in points.
+    pub letter_pt: f32,
+    /// The colour behind the letters.
+    pub back: Option<i32>,
+}
+
+/// The measures of a paragraph, in points.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckPara {
+    /// Space at the start side, and how much further in (above 0) or out (below 0) the first line starts. A bullet or a number
+    /// stands at the start of the first line.
+    pub margin: f32,
+    pub indent: f32,
+    pub end_margin: f32,
+    pub rtl: bool,
+    /// The height of each line; 0: from the font and the spacing of the line.
+    pub line_pt: f32,
+    /// The lines are 1.2 times as high as their letters, whatever the font says.
+    pub even: bool,
+    pub justify: bool,
+    /// The colour of the bullet or number (None: as the text), and its size: above 0 a share of the text, below 0 points.
+    pub mark_color: Option<i32>,
+    pub mark_size: f32,
+}
+
+/// The text of a shape as one text: "\n" is between two paragraphs, and also a line break inside one.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckText {
+    pub text: String,
+    /// Where each paragraph starts, in UTF-16 units.
+    pub starts: Vec<i32>,
+}
+
+/// A place of a layout for a small picture of it, as shares of the slide.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckLayoutBox {
+    /// The type of the place: "title", "body", "pic", ...
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// A slide layout that the file has itself. `part` names it for the editor, `name` is for the user.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckLayout {
+    pub part: String,
+    pub name: String,
+    pub boxes: Vec<DeckLayoutBox>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -139,6 +217,19 @@ pub struct DeckShape {
     pub insets: Vec<f32>,
     /// Text wraps at the box's width; false: one line per paragraph.
     pub wrap: bool,
+    /// How far the text is turned in its shape, clockwise in degrees.
+    #[uniffi(default = 0.0)]
+    pub text_turn: f32,
+    /// The text as a block stands in the middle of the width (its lines keep their side).
+    #[uniffi(default = false)]
+    pub block_center: bool,
+    /// An empty place of the layout, with the type of what it waits for ("title", "body", "pic", "tbl", ...). Only an editor
+    /// shows it (see `DeckHandle.set_exact`).
+    #[uniffi(default = None)]
+    pub place: Option<String>,
+    /// The words of the layout for the empty place; None: the usual ones of the app.
+    #[uniffi(default = None)]
+    pub prompt: Option<String>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -230,7 +321,39 @@ fn image_in(i: &DeckImage) -> m::ImageInput {
     m::ImageInput { bytes: i.bytes.clone(), ext: i.ext.clone(), w_px: i.w_px, h_px: i.h_px }
 }
 fn line_out(l: m::SLine) -> DeckLine {
+    let runs = l
+        .runs
+        .iter()
+        .map(|r| DeckRun {
+            end: units(l.words(), r.end) as i32,
+            size_pt: r.size_pt,
+            bold: r.bold,
+            italic: r.italic,
+            underline: r.underline,
+            color: r.color,
+            font: r.font.clone(),
+            caps: i32::from(r.caps),
+            rise: i32::from(r.rise),
+            strike: r.strike,
+            letter_pt: r.letter_pt,
+            back: r.back,
+        })
+        .collect();
+    let para = l.para.as_deref().map(|p| DeckPara {
+        margin: p.margin,
+        indent: p.indent,
+        end_margin: p.end_margin,
+        rtl: p.rtl,
+        line_pt: p.line_pt,
+        even: p.even,
+        justify: p.justify,
+        mark_color: p.mark_color,
+        mark_size: p.mark_size,
+    });
     DeckLine {
+        runs,
+        para,
+        list: l.list,
         text: l.text,
         size_pt: l.size_pt,
         bold: l.bold,
@@ -250,7 +373,43 @@ fn line_out(l: m::SLine) -> DeckLine {
     }
 }
 fn line_in(l: &DeckLine) -> m::SLine {
+    let words = l.text.strip_prefix(&l.prefix).unwrap_or(&l.text);
+    let runs = l
+        .runs
+        .iter()
+        .map(|r| m::SRun {
+            end: bytes(words, r.end.max(0) as usize),
+            size_pt: r.size_pt,
+            bold: r.bold,
+            italic: r.italic,
+            underline: r.underline,
+            color: r.color,
+            font: r.font.clone(),
+            caps: r.caps.clamp(0, 2) as u8,
+            rise: r.rise.clamp(-100, 100) as i8,
+            strike: r.strike,
+            letter_pt: r.letter_pt,
+            back: r.back,
+        })
+        .collect();
+    let para = l.para.as_ref().map(|p| {
+        Box::new(m::SPara {
+            margin: p.margin,
+            indent: p.indent,
+            end_margin: p.end_margin,
+            rtl: p.rtl,
+            line_pt: p.line_pt,
+            even: p.even,
+            justify: p.justify,
+            mark_color: p.mark_color,
+            mark_size: p.mark_size,
+            ..Default::default()
+        })
+    });
     m::SLine {
+        runs,
+        para,
+        list: l.list,
         text: l.text.clone(),
         size_pt: l.size_pt,
         bold: l.bold,
@@ -349,6 +508,10 @@ fn shape_out(mut s: m::SShape) -> DeckShape {
         text_fit: s.text_fit,
         insets: s.insets,
         wrap: s.wrap,
+        text_turn: s.text_turn,
+        block_center: s.block_center,
+        place: s.place,
+        prompt: s.prompt,
     }
 }
 fn shape_in(s: &DeckShape) -> m::SShape {
@@ -388,6 +551,10 @@ fn shape_in(s: &DeckShape) -> m::SShape {
         text_fit: s.text_fit,
         insets: s.insets.clone(),
         wrap: s.wrap,
+        text_turn: s.text_turn,
+        block_center: s.block_center,
+        place: s.place.clone(),
+        prompt: s.prompt.clone(),
         ..Default::default()
     }
 }
@@ -418,21 +585,39 @@ fn object_out(o: m::SObject) -> DeckObject {
     }
 }
 
+fn slide_out(s: m::SlideM) -> DeckSlide {
+    DeckSlide {
+        shapes: s.shapes.into_iter().map(shape_out).collect(),
+        bg: s.bg,
+        notes: s.notes,
+        transition: s.transition,
+        hidden: s.hidden,
+        fx: s.fx.map(transition_out),
+        anims: s.anims.into_iter().map(anim_out).collect(),
+    }
+}
+fn fmt_in(f: DeckLineFmt) -> m::LineFmt {
+    m::LineFmt {
+        bold: f.bold,
+        italic: f.italic,
+        underline: f.underline,
+        size_pt: f.size_pt,
+        color: f.color,
+        align: f.align,
+        font: f.font,
+        list: f.list,
+        level: f.level,
+        spacing: f.spacing,
+    }
+}
+pub(crate) fn layouts_out(l: Vec<m::OwnLayout>) -> Vec<DeckLayout> {
+    let place = |(kind, b): (String, [f32; 4])| DeckLayoutBox { kind, x: b[0], y: b[1], w: b[2], h: b[3] };
+    l.into_iter().map(|l| DeckLayout { part: l.part, name: l.name, boxes: l.boxes.into_iter().map(place).collect() }).collect()
+}
+
 fn deck_out(d: m::Deck) -> SlideDeck {
     SlideDeck {
-        slides: d
-            .slides
-            .into_iter()
-            .map(|s| DeckSlide {
-                shapes: s.shapes.into_iter().map(shape_out).collect(),
-                bg: s.bg,
-                notes: s.notes,
-                transition: s.transition,
-                hidden: s.hidden,
-                fx: s.fx.map(transition_out),
-                anims: s.anims.into_iter().map(anim_out).collect(),
-            })
-            .collect(),
+        slides: d.slides.into_iter().map(slide_out).collect(),
         w_pt: d.w_pt,
         h_pt: d.h_pt,
     }
@@ -595,19 +780,70 @@ impl DeckHandle {
         self.editor().add_text_box(slide, &text)
     }
     pub fn format_line(&self, ref_id: i64, f: DeckLineFmt) {
-        let fmt = m::LineFmt {
-            bold: f.bold,
-            italic: f.italic,
-            underline: f.underline,
-            size_pt: f.size_pt,
-            color: f.color,
-            align: f.align,
-            font: f.font,
-            list: f.list,
-            level: f.level,
-            spacing: f.spacing,
-        };
-        self.editor().format_line(ref_id, &fmt)
+        self.editor().format_line(ref_id, &fmt_in(f))
+    }
+    /// For an editor: from now on `deck` and `slide` give each paragraph of a shape, also an empty one, and the empty places of
+    /// the layout (`DeckShape.place`).
+    pub fn set_exact(&self, on: bool) {
+        self.editor().set_exact(on)
+    }
+    /// One slide of `deck`, without the work of reading the others.
+    pub fn slide(&self, index: i32) -> Option<DeckSlide> {
+        self.editor().slide(index).map(slide_out)
+    }
+    /// Opens the text of an object for typing: the place of its shape in the shapes of the slide. `x` and `y` are where the
+    /// tap was (shares of the slide): a group has more than one text. None for an object that takes no text.
+    pub fn open_text(&self, slide: i32, id: i32, x: Option<f32>, y: Option<f32>) -> Option<i32> {
+        textbox::open(self.editor().as_mut(), slide, id, x.zip(y)).map(|k| k as i32)
+    }
+    /// The text of a shape as one text.
+    pub fn shape_text(&self, slide: i32, shape: i32) -> DeckText {
+        let (text, starts) = textbox::flat(&textbox::lines(self.editor().as_mut(), slide, shape.max(0) as usize));
+        DeckText { starts: starts.iter().map(|s| units(&text, *s) as i32).collect(), text }
+    }
+    /// Gives a shape this text. `caret` is where the user is in it, and `was` where the user was before the change, in UTF-16
+    /// units. Words that stay keep their look, and a new line is a new paragraph that looks like the one before. Enter in an
+    /// empty list item ends the list, so read the text again after this.
+    pub fn set_shape_text(&self, slide: i32, shape: i32, text: String, caret: i32, was: Option<i32>) -> bool {
+        let mut e = self.editor();
+        let shape = shape.max(0) as usize;
+        let (old, _) = textbox::flat(&textbox::lines(e.as_mut(), slide, shape));
+        let was = was.map(|w| bytes(&old, w.max(0) as usize));
+        let caret = bytes(&text, caret.max(0) as usize);
+        textbox::set(e.as_mut(), slide, shape, &text, caret, was)
+    }
+    /// Gives a part of the text of a shape a look, from one place to another in UTF-16 units. Alignment, lists, levels and line
+    /// spacing are for whole paragraphs. With both places the same it is the word there.
+    pub fn format_shape_text(&self, slide: i32, shape: i32, from: i32, to: i32, f: DeckLineFmt) {
+        let mut e = self.editor();
+        let shape = shape.max(0) as usize;
+        let (text, _) = textbox::flat(&textbox::lines(e.as_mut(), slide, shape));
+        let at = |u: i32| bytes(&text, u.max(0) as usize);
+        textbox::format(e.as_mut(), slide, shape, at(from), at(to), &fmt_in(f))
+    }
+    /// The look at a place of the text of a shape, for the buttons of the app.
+    pub fn look_at(&self, slide: i32, shape: i32, from: i32, to: i32) -> Option<DeckLine> {
+        let lines = textbox::lines(self.editor().as_mut(), slide, shape.max(0) as usize);
+        let (text, _) = textbox::flat(&lines);
+        let at = |u: i32| bytes(&text, u.max(0) as usize);
+        textbox::look(&lines, at(from), at(to)).map(line_out)
+    }
+    /// Puts the object `new` into the empty place `id` of the layout. Gives the id that the object has now, or None when it
+    /// cannot go there.
+    pub fn take_place(&self, slide: i32, id: i32, new: i32) -> Option<i32> {
+        self.editor().take_place(slide, id, new)
+    }
+    /// The slide layouts of the file itself.
+    pub fn own_layouts(&self) -> Vec<DeckLayout> {
+        layouts_out(self.editor().own_layouts())
+    }
+    /// Adds a slide with a layout of the file after slide `after`.
+    pub fn add_slide_of(&self, after: i32, part: String) -> bool {
+        self.editor().add_slide_of(after, &part)
+    }
+    /// Gives a slide another layout of the file.
+    pub fn set_layout_of(&self, slide: i32, part: String) -> bool {
+        self.editor().set_layout_of(slide, &part)
     }
     pub fn set_background(&self, slide: i32, color: Option<i32>) {
         self.editor().set_background(slide, color)

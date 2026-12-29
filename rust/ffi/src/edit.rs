@@ -802,6 +802,16 @@ impl DeckEditHandle {
     pub fn add_slide(&self, layout: i32) {
         lock(&self.inner).edit.add_slide(layout.max(0) as u32);
     }
+    /// The slide layouts of the file itself: an app offers these first.
+    pub fn own_layouts(&self) -> Vec<crate::slides_deck::DeckLayout> {
+        crate::slides_deck::layouts_out(lock(&self.inner).edit.own_layouts())
+    }
+    pub fn add_slide_of(&self, part: String) {
+        lock(&self.inner).edit.add_slide_of(&part);
+    }
+    pub fn set_layout_of(&self, part: String) {
+        lock(&self.inner).edit.set_layout_of(&part);
+    }
     pub fn duplicate_slide(&self) {
         lock(&self.inner).edit.duplicate_slide();
     }
@@ -877,6 +887,10 @@ impl DeckEditHandle {
     /// Starts editing the text of an object; false when it has none.
     pub fn start_text(&self, id: i32) -> bool {
         lock(&self.inner).edit.start_text(id)
+    }
+    /// The same for a tap at a point (shares of the slide): a group has more than one text, and this takes the one there.
+    pub fn start_text_at(&self, id: i32, x: f32, y: f32) -> bool {
+        lock(&self.inner).edit.start_text_at(id, Some((x, y)))
     }
     pub fn stop_text(&self) {
         lock(&self.inner).edit.stop_text();

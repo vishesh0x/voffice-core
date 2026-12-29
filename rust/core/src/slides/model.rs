@@ -137,6 +137,18 @@ pub struct ParaEdit {
     pub text: String,
 }
 
+/// A slide layout that a file has itself.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OwnLayout {
+    /// The part of the file, which names it.
+    pub part: String,
+    /// The name that a person sees, for example "Title and Content".
+    pub name: String,
+    /// Its places as shares of the slide (left, top, width, height), each with its type (see [`SShape::place`]), for a small
+    /// picture of it.
+    pub boxes: Vec<(String, [f32; 4])>,
+}
+
 /// One paragraph of slide text (the Kotlin `SLine`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SLine {
@@ -340,6 +352,13 @@ pub struct SShape {
     pub grid: Option<Arc<STable>>,
     /// The text as a block stands in the middle of the width (its lines keep their side).
     pub block_center: bool,
+    /// An empty place of the layout that waits for something: the `type` of the placeholder as the file writes it ("title",
+    /// "ctrTitle", "subTitle", "body", "obj", "pic", "tbl", "chart", "dgm", "media", "clipArt", "dt", "ftr", "sldNum"). None as
+    /// soon as it holds words or a picture. Only an editor gets it (`DeckEditor::set_exact`), and it is never part of a show,
+    /// a picture of the slide, a PDF or a print.
+    pub place: Option<String>,
+    /// The words that the layout shows in the empty place, when it has some of its own. None: the app shows its usual ones.
+    pub prompt: Option<String>,
 }
 
 impl SShape {
@@ -495,6 +514,8 @@ impl Default for SShape {
             recolor: Vec::new(),
             grid: None,
             block_center: false,
+            place: None,
+            prompt: None,
         }
     }
 }
@@ -770,6 +791,43 @@ pub trait DeckEditor {
     fn format_text(&mut self, _ref_id: i64, _from: usize, _to: usize, _f: &LineFmt) {}
     /// Makes a place for text in a shape that has none, so that `set_paras` works on it.
     fn ensure_text(&mut self, _slide: i32, _id: i32) -> bool {
+        false
+    }
+    /// Puts the object `new` into the empty place `id` of the layout: it takes the box, the drawing order and the role of the
+    /// place, and the place is gone. A picture is cropped to fill the box, as PowerPoint does it, or it is as large as fits.
+    /// Gives the id that the object has now, or None when `id` is no empty place or `new` cannot go there.
+    fn take_place(&mut self, slide: i32, id: i32, new: i32) -> Option<i32> {
+        let key = self.key_of(slide, id);
+        let k = {
+            let s = self.slide(slide)?;
+            s.shapes.iter().any(|s| s.key.is_some() && s.key == key && s.place.is_some()).then_some(())?;
+            let d = self.size();
+            d.0 / d.1.max(1.0)
+        };
+        let l = self.objects(slide);
+        let (b, o) = (l.iter().find(|o| o.id == id)?, l.iter().find(|o| o.id == new)?);
+        let (w, h) = if matches!(o.kind.as_str(), "table" | "chart") { (b.w, if o.kind == "table" { o.h.min(b.h) } else { b.h }) } else { let w = b.w.min(b.h / k * o.aspect); (w, w * k / o.aspect.max(0.001)) };
+        self.update_object(slide, new, b.x + (b.w - w) / 2.0, b.y + if o.kind == "table" { 0.0 } else { (b.h - h) / 2.0 }, w, h, None);
+        // The words that wait in the place are gone with it.
+        self.remove_object(slide, id);
+        Some(new)
+    }
+    /// Width and height of a slide in points.
+    fn size(&self) -> (f32, f32) {
+        (960.0, 540.0)
+    }
+    /// The layouts of the file itself, in the order of its masters. Empty for a kind of file that has none to offer.
+    fn own_layouts(&mut self) -> Vec<OwnLayout> {
+        Vec::new()
+    }
+    /// Adds a slide with a layout of the file after slide `after`: its places are there and empty, and a footer goes on as on
+    /// the slide before. `part` is that of an [`OwnLayout`].
+    fn add_slide_of(&mut self, _after: i32, _part: &str) -> bool {
+        false
+    }
+    /// Gives a slide another layout of the file. What a person put on the slide stays, and it moves to the places of the new
+    /// layout that are for the same.
+    fn set_layout_of(&mut self, _slide: i32, _part: &str) -> bool {
         false
     }
     /// An object with its pictures, charts and styles, for the clipboard.

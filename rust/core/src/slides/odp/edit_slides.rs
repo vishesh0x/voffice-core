@@ -77,6 +77,7 @@ impl OdpDoc {
             }
             None => set_node_text(p, text),
         }
+        self.filled(&path);
         self.bump();
     }
 

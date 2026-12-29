@@ -38,7 +38,7 @@ fn percent(n: &Node, a: &str) -> Option<f32> {
     attr_f(n, a).map(|v| v / 100_000.0)
 }
 
-fn on(v: Option<&str>) -> Option<bool> {
+pub(super) fn on(v: Option<&str>) -> Option<bool> {
     v.map(|v| matches!(v, "1" | "true"))
 }
 

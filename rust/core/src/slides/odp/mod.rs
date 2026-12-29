@@ -1114,6 +1114,10 @@ impl DeckEditor for OdpDoc {
         self.format_text_impl(ref_id, from, to, f)
     }
 
+    fn size(&self) -> (f32, f32) {
+        (self.page_w, self.page_h)
+    }
+
     fn ensure_text(&mut self, slide: i32, id: i32) -> bool {
         self.ensure_text_impl(slide, id)
     }

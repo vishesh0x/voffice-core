@@ -101,9 +101,14 @@ impl DeckFile {
     /// The bytes in the format that `name` asks for. Another package kind than the open one goes through the plain deck.
     pub fn write(&mut self, name: &str) -> Result<Vec<u8>, Problem> {
         let odp = office_logic::format_ext(name) == "odp";
+        // An empty place for a picture or a table is only for the editor.
+        let plain = |mut d: Deck| {
+            d.slides.iter_mut().for_each(|s| s.shapes.retain(|s| s.place.is_none() || !s.lines.is_empty()));
+            d
+        };
         Ok(match (odp, self.package == "odp") {
-            (true, false) => odp::write_deck(&self.editor.deck()),
-            (false, true) => pptx::write_deck(&self.editor.deck()),
+            (true, false) => odp::write_deck(&plain(self.editor.deck())),
+            (false, true) => pptx::write_deck(&plain(self.editor.deck())),
             _ => self.editor.write(),
         })
     }

@@ -615,6 +615,31 @@ impl<'a> Reader<'a> {
         };
         let from = TextFrom { base: chain.clone(), text_style: n.attr("draw:text-style-name"), class: cls, usual: usual_size };
         let mut lines = if empty_place && !self.exact { Vec::new() } else { self.text_lines(text_root, &text_path, &from) };
+        // An empty place holds the words that a program shows there, or none.
+        let mut prompt = None;
+        if empty_place && self.exact {
+            prompt = Some(lines.iter().map(|l| l.words()).collect::<Vec<_>>().join("\n").trim().to_string()).filter(|t| !t.is_empty());
+            lines.truncate(1);
+            for l in &mut lines {
+                l.text.clear();
+                l.prefix.clear();
+                l.runs.clear();
+                l.bullet = false;
+            }
+        }
+        let waits = self.exact && path.is_some() && image.is_none() && lines.iter().all(|l| l.words().trim().is_empty());
+        let empty = cls.filter(|_| waits).map(|c| match c {
+            "title" => "title",
+            "subtitle" => "subTitle",
+            "graphic" => "pic",
+            "table" => "tbl",
+            "chart" => "chart",
+            "object" => "obj",
+            "date-time" => "dt",
+            "footer" => "ftr",
+            "page-number" => "sldNum",
+            _ => "body",
+        });
         // Text along a path is letters with the fill of the shape, as large as the shape.
         let art = eg.is_some_and(|e| e.attr("draw:text-path") == Some("true"));
         if art && !lines.is_empty() {
@@ -640,6 +665,8 @@ impl<'a> Reader<'a> {
         let turn = eg.and_then(|e| e.attr("draw:text-rotate-angle")).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
         let columns = chain.iter().find_map(|s| s.child("style:graphic-properties")?.child("style:columns"));
         let mut sh = SShape {
+            place: empty.map(str::to_string),
+            prompt,
             lines,
             fill,
             image,

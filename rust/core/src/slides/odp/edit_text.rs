@@ -186,6 +186,7 @@ impl OdpDoc {
                     set_words(p, &e.text);
                 }
             }
+            self.filled(&root);
             self.bump();
             return true;
         }
@@ -210,8 +211,19 @@ impl OdpDoc {
         kids.retain(|c| !matches!(c.name.as_str(), "text:p" | "text:h" | "text:list" | "text:section"));
         kids.splice(at.min(kids.len())..at.min(kids.len()), blocks);
         set_children(body, kids);
+        self.filled(&root);
         self.bump();
         true
+    }
+
+    /// The place of the layout around `path` is no empty one any more. With the mark of an empty place, LibreOffice shows its
+    /// own words there and leaves the new ones out of a show.
+    pub(super) fn filled(&mut self, path: &[usize]) {
+        for k in 1..=path.len() {
+            if let Some(n) = node_at_mut(&mut self.root, &path[..k]).filter(|n| n.attr("presentation:placeholder").is_some()) {
+                n.set_attr("presentation:placeholder", None);
+            }
+        }
     }
 
     pub(super) fn format_text_impl(&mut self, ref_id: i64, from: usize, to: usize, f: &LineFmt) {

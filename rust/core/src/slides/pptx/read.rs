@@ -1,6 +1,6 @@
 //! Reading a slide as PowerPoint lays it out: placeholders inherited from layout and master, text styles, tables and charts.
 
-use super::text::TextFrom;
+use super::text::{on, TextFrom};
 use super::*;
 
 pub(super) struct Ctx {
@@ -380,21 +380,24 @@ impl<'a> Reader<'a> {
                     if !(artwork && ph_of(n).is_some()) {
                         let ctx = self.ctx_for(n, part, th, artwork, mode);
                         // The shape with what its style takes from the theme and what a group gives to it.
-                        let own = n.child("p:spPr");
-                        let mut full = ctx.th.with_style(own, ctx.style_node.as_ref());
+                        let (own, fill_part) = props_with_layout(&ctx, part);
+                        let mut full = ctx.th.with_style(own.as_ref(), ctx.style_node.as_ref());
                         if let (Some(f), Some(p)) = (&self.group_fill, full.as_mut().filter(|p| p.child("a:grpFill").is_some())) {
                             p.retain_children(|c| c.name != "a:grpFill");
                             p.add(f.clone());
                         }
                         // A shape filled with a picture shows the picture, cut to the shape (before: not drawn at all).
-                        self.pic_fill = full.as_ref().and_then(|p| self.pic_fill_of(p, part, &ctx.th));
+                        self.pic_fill = full.as_ref().and_then(|p| self.pic_fill_of(p, &fill_part, &ctx.th));
                         self.shape(n, full.as_ref(), &ctx, xf, out);
                         self.pic_fill = None;
                     }
                 }
                 "p:pic" => {
                     if !(artwork && ph_of(n).is_some()) {
-                        if let Some(b) = self.box_of(std::slice::from_ref(n), xf, false) {
+                        // A picture in a place of the layout can take its box and its outline from there.
+                        let ctx = self.ctx_for(n, part, th, artwork, mode);
+                        if let Some(b) = self.box_of(&ctx.chain, xf, false) {
+                            let own = props_with_layout(&ctx, part).0;
                             let rid = first_all(n, "a:blip").and_then(|bl| bl.attr("r:embed")).map(|s| s.to_string());
                             let poster = self.picture(part, rid.as_deref());
                             let media = self.media_of(part, n, poster.clone());
@@ -404,7 +407,7 @@ impl<'a> Reader<'a> {
                                 out.push(picture_gap(b, n));
                             } else {
                                 // The picture is cut to its shape (a rounded box, a circle, its own outline), as in PowerPoint.
-                                let geom = geom_of(n.child("p:spPr"));
+                                let geom = geom_of(own.as_ref());
                                 let mut sh = SShape { x: b[0], y: b[1], w: b[2], h: b[3], image: poster, rotation: b[4], geom, ..Default::default() };
                                 if let Some(x) = n.child("p:spPr").and_then(|p| p.child("a:xfrm")) {
                                     sh.flip_h = x.attr("flipH") == Some("1");
@@ -412,8 +415,8 @@ impl<'a> Reader<'a> {
                                 }
                                 sh.media = media;
                                 sh.recolor = first_all(n, "a:blip").map_or(Vec::new(), |b| recolor_of(b, th));
-                                sh.look = look_of(n.child("p:spPr"), th, None);
-                                sh.adj = adjust_values(n.child("p:spPr"));
+                                sh.look = look_of(own.as_ref(), th, None);
+                                sh.adj = adjust_values(own.as_ref());
                                 sh.alt_text = alt_of(n);
                                 sh.crop = crop_of_node(n);
                                 sh.opacity = n.child("p:blipFill").map_or(1.0, opacity_of_fill);
@@ -619,7 +622,9 @@ impl<'a> Reader<'a> {
         let pic_fill = self.pic_fill.take();
         // A shape of a Word drawing has its text elsewhere, and says so in its description.
         let words = sp.child("p:nvSpPr").and_then(|n| n.child("p:cNvPr")).and_then(|n| n.attr("descr")).is_some_and(|d| d.starts_with('\u{1}'));
-        if lines.is_empty() && fill.is_none() && line.is_none() && pic_fill.is_none() && !words {
+        // An editor shows an empty place of the layout, so that a person can fill it. All others leave it out.
+        let place = if self.exact && c.is_ph && !c.artwork && pic_fill.is_none() && lines.iter().all(|l| l.words().trim().is_empty()) { place_of(&c.chain) } else { None };
+        if lines.is_empty() && fill.is_none() && line.is_none() && pic_fill.is_none() && !words && place.is_none() {
             return;
         }
         let mut sh = SShape {
@@ -639,6 +644,8 @@ impl<'a> Reader<'a> {
             line,
             rotation: b[4],
             look: look_of(sp_pr, &c.th, line),
+            prompt: place.as_ref().and_then(|_| prompt_of(&c.chain)),
+            place,
             ..Default::default()
         };
         Self::body_of(&mut sh, &bodies);
@@ -664,6 +671,56 @@ impl<'a> Reader<'a> {
         }
         out.push(sh);
     }
+}
+
+/// The p:ph of a shape or a picture.
+fn ph_node(n: &Node) -> Option<&Node> {
+    ["p:nvSpPr", "p:nvPicPr", "p:nvGraphicFramePr"].iter().find_map(|h| n.child(h)?.child("p:nvPr")?.child("p:ph"))
+}
+
+/// The kind of an empty place: what its slide says, else its layout. A place without a type takes any content.
+fn place_of(chain: &[Node]) -> Option<String> {
+    ph_node(chain.first()?)?;
+    Some(chain.iter().find_map(|n| ph_node(n)?.attr("type")).unwrap_or("obj").to_string())
+}
+
+/// The words that a layout shows in an empty place, when they are its own (hasCustomPrompt).
+fn prompt_of(chain: &[Node]) -> Option<String> {
+    let up = chain.iter().skip(1).find(|n| ph_node(n).is_some_and(|p| on(p.attr("hasCustomPrompt")) == Some(true)))?;
+    let words = |p: &Node| -> String {
+        p.children
+            .iter()
+            .map(|r| match r.name.as_str() {
+                "a:br" => "\n",
+                "a:r" | "a:fld" => r.child("a:t").map_or("", |t| t.text.as_str()),
+                _ => "",
+            })
+            .collect()
+    };
+    let text = up.child("p:txBody")?.kids("a:p").map(words).collect::<Vec<_>>().join("\n");
+    Some(text.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// The p:spPr of a shape with the outline, fill, line and effects that a place takes from its layout and its master where
+/// it says nothing itself, and the part that the fill is in.
+fn props_with_layout(c: &Ctx, part: &str) -> (Option<Node>, String) {
+    let mut out = c.chain[0].child("p:spPr").cloned();
+    let mut fill_part = part.to_string();
+    for (up, up_part) in c.chain.iter().zip(&c.parts).skip(1) {
+        let Some(pr) = up.child("p:spPr") else { continue };
+        let own = out.get_or_insert_with(|| Node::new("p:spPr", &[]));
+        for tags in [&["a:custGeom", "a:prstGeom"][..], &FILLS[..], &["a:ln"][..], &["a:effectLst", "a:effectDag"][..]] {
+            let there = |n: &Node| tags.iter().any(|t| n.child(t).is_some());
+            if there(own) || !there(pr) {
+                continue;
+            }
+            if tags.len() == FILLS.len() {
+                fill_part = up_part.clone();
+            }
+            pr.children.iter().filter(|x| tags.contains(&x.name.as_str())).for_each(|x| own.add(x.clone()));
+        }
+    }
+    (out, fill_part)
 }
 
 /// Whether an object is switched off in the file.

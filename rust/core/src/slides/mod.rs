@@ -19,4 +19,5 @@ pub mod shapes;
 pub mod paint;
 pub mod size;
 pub mod style;
+pub mod textbox;
 pub mod theme;
