@@ -282,7 +282,7 @@ impl DocxLooks {
         fmt
     }
 
-    fn add_fmt(&self, fmt: &mut RunFmt, r: &Node) {
+    pub(super) fn add_fmt(&self, fmt: &mut RunFmt, r: &Node) {
         fn set<T>(to: &mut Option<T>, v: Option<T>) {
             if v.is_some() {
                 *to = v;
@@ -355,7 +355,7 @@ impl DocxLooks {
                     (id.to_string(), xml)
                 })
                 .collect();
-            Arc::new(CharStyle { id: id.to_string(), xml, fmt: self.char_look(Some(id), None).run(&RunFmt::default(), &RunFmt::default(), &self.base) })
+            Arc::new(CharStyle { id: id.to_string(), xml, fmt: self.char_look(Some(id), None).run(&RunFmt::default(), &RunFmt::default(), &self.base, None) })
         });
         self.kept.borrow_mut().insert(id.to_string(), made.clone());
         made
@@ -465,6 +465,29 @@ pub(super) struct RunFmt {
 }
 
 impl RunFmt {
+    /// This format, and `under` where it says nothing.
+    pub(super) fn over(&self, under: &RunFmt) -> RunFmt {
+        let (a, b) = (self.clone(), under.clone());
+        RunFmt {
+            bold: a.bold.or(b.bold),
+            italic: a.italic.or(b.italic),
+            size: a.size.or(b.size),
+            color: a.color.or(b.color),
+            font: a.font.or(b.font),
+            hidden: a.hidden.or(b.hidden),
+            strike: a.strike.or(b.strike),
+            dstrike: a.dstrike.or(b.dstrike),
+            caps: a.caps.or(b.caps),
+            small_caps: a.small_caps.or(b.small_caps),
+            spacing: a.spacing.or(b.spacing),
+            under: a.under.or(b.under),
+            va: a.va.or(b.va),
+            hl: a.hl.or(b.hl),
+            complex: (a.complex.0.or(b.complex.0), a.complex.1.or(b.complex.1), a.complex.2.or(b.complex.2), a.complex.3.or(b.complex.3)),
+            is_complex: a.is_complex.or(b.is_complex),
+        }
+    }
+
     /// The format for letters of complex scripts.
     pub(super) fn for_complex(&self) -> RunFmt {
         let c = self.complex.clone();
@@ -473,19 +496,23 @@ impl RunFmt {
 
     /// The run with this format, of a character style and the text itself. `all` and `para`: what the document and the style of
     /// the paragraph say; `look`: the look of the paragraph, which the app adds by itself.
-    pub(super) fn run(&self, all: &RunFmt, para: &RunFmt, look: &Look) -> Run {
+    /// `cell`: what the style of the table says, which is weaker than the style of the paragraph.
+    pub(super) fn run(&self, all: &RunFmt, para: &RunFmt, look: &Look, cell: Option<&RunFmt>) -> Run {
+        fn from<T: Clone>(own: &Option<T>, para: &Option<T>, cell: Option<&Option<T>>) -> Option<T> {
+            own.clone().or_else(|| cell.filter(|_| para.is_none()).cloned().flatten())
+        }
         let is = |f: fn(&RunFmt) -> Option<bool>| f(self).or(f(para)).or(f(all)).unwrap_or(false);
         let under = self.under.or(para.under).or(all.under).flatten();
         let dstrike = is(|f| f.dstrike);
         Run {
-            b: self.bold == Some(true),
-            i: self.italic == Some(true),
+            b: from(&self.bold, &para.bold, cell.map(|c| &c.bold)) == Some(true),
+            i: from(&self.italic, &para.italic, cell.map(|c| &c.italic)) == Some(true),
             off: if self.bold == Some(false) && look.bold { Run::NOT_BOLD } else { 0 } | if self.italic == Some(false) && look.italic { Run::NOT_ITALIC } else { 0 },
             u: under.is_some(),
             u_style: under.unwrap_or(0),
-            size: self.size.unwrap_or(0.0),
-            color: self.color.unwrap_or(0),
-            font: self.font.clone(),
+            size: from(&self.size, &para.size, cell.map(|c| &c.size)).unwrap_or(0.0),
+            color: from(&self.color, &para.color, cell.map(|c| &c.color)).unwrap_or(0),
+            font: from(&self.font, &para.font, cell.map(|c| &c.font)),
             // Word draws one of the two: double strikethrough wins when a file sets both.
             strike: is(|f| f.strike) && !dstrike,
             double_strike: dstrike,

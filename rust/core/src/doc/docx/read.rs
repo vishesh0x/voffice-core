@@ -402,6 +402,8 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
         section_widths: body.all("w:sectPr").iter().map(|s| page_of_section(Some(s)).text_width() * EMU_PER_PT).collect(),
         break_next: false,
         table_depth: 0,
+        cell_fmt: None,
+        weak: weak_defaults(&z, &looks),
         block: None,
         inline: Default::default(),
         bullet_uses: HashMap::new(),
@@ -770,6 +772,8 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         section_widths: vec![text_emu],
         break_next: false,
         table_depth: 0,
+        cell_fmt: None,
+        weak: Default::default(),
         block: None,
         inline: Default::default(),
         bullet_uses: HashMap::new(),
@@ -1030,6 +1034,10 @@ pub(super) struct Reader<'a> {
     pub(super) section_widths: Vec<f32>,
     pub(super) break_next: bool,
     pub(super) table_depth: usize,
+    /// What the table style says of the text in the cell that is read now.
+    pub(super) cell_fmt: Option<Arc<CellStyle<'a>>>,
+    /// The size and the alignment that the standard style sets, but that are weaker than a table style (see [`weak_defaults`]).
+    pub(super) weak: (bool, bool),
     /// The content control around the paragraphs that are read now, and the one around the runs.
     pub(super) block: Option<Arc<Control>>,
     pub(super) inline: std::cell::RefCell<Option<Arc<Control>>>,
@@ -1376,6 +1384,13 @@ impl<'a> Reader<'a> {
         let mut break_after = false;
         let (all_fmt, style_fmt) = self.looks.para_fmt(style_raw);
         let style_look = self.looks.look(style_raw);
+        let mut style_fmt = style_fmt;
+        let cell_fmt = self.cell_fmt.clone();
+        let cell_fmt = cell_fmt.as_ref().map(|c| &c.run);
+        if self.weak.0 && cell_fmt.is_some_and(|c| c.size.is_some()) && style_raw.is_none_or(|s| Some(s) == self.looks.default_id.as_deref()) {
+            style_fmt.size = None;
+        }
+        let all_fmt = cell_fmt.map_or_else(|| all_fmt.clone(), |c| c.over(&all_fmt));
         let style_hidden = style_fmt.hidden.or(all_fmt.hidden).unwrap_or(false);
         for item in items {
             let (node, link, rev, control) = match item {
@@ -1412,7 +1427,7 @@ impl<'a> Reader<'a> {
             let rpr = node.child("w:rPr");
             let char_id = rpr.and_then(|r| r.child("w:rStyle")).and_then(|n| n.attr("w:val"));
             let look = self.looks.char_look(char_id, rpr);
-            let fmt = Run { more: self.more(char_id, rpr), ..look.run(&all_fmt, &style_fmt, &style_look) };
+            let fmt = Run { more: self.more(char_id, rpr), ..look.run(&all_fmt, &style_fmt, &style_look, cell_fmt) };
             let mut sb = String::new();
             // The text of the run in pieces: an object in the line of text and a reading over text are runs of their own.
             let mut pieces: Vec<Piece> = Vec::new();
@@ -1517,7 +1532,7 @@ impl<'a> Reader<'a> {
                     _ => crate::doc::geo::scripts(&text),
                 };
                 if parts.iter().any(|p| p.1) {
-                    let complex = Run { more: fmt.more.clone(), ..look.for_complex().run(&all_fmt.for_complex(), &style_fmt.for_complex(), &style_look.complex()) };
+                    let complex = Run { more: fmt.more.clone(), ..look.for_complex().run(&all_fmt.for_complex(), &style_fmt.for_complex(), &style_look.complex(), cell_fmt.map(RunFmt::for_complex).as_ref()) };
                     for (at, c) in parts {
                         let own = if c { &complex } else { &fmt };
                         run_list.push(Run { text: text[at].to_string(), code: code.clone(), marks: self.codes.marks(), link: link.clone().or(goes.clone()), rev: self.rev_out(rev), by: self.rev_by(rev), control: control.clone(), ..own.clone() });
@@ -1619,7 +1634,7 @@ impl<'a> Reader<'a> {
                 .and_then(|x| x.child("w:jc"))
                 .and_then(|n| n.attr("w:val"))
                 .map(jc)
-                .or_else(|| if look.align >= 0 { Some(look.align) } else { None })
+                .or_else(|| self.style_align(style_raw, &look))
                 .unwrap_or(0);
             if let Some(sp) = ppr.and_then(|x| x.child("w:spacing")) {
                 if let Some(v) = f32_of(sp.attr("w:before")) {
@@ -1656,6 +1671,9 @@ impl<'a> Reader<'a> {
                     // Only the end mark gives the height of a line without text.
                     geo.end_size = ppr.child("w:rPr").and_then(|r| r.child("w:sz")).and_then(|n| f32_of(n.attr("w:val"))).map_or(0.0, |v| (v / 2.0).clamp(0.5, 400.0));
                 }
+            }
+            if let Some(v) = cell_fmt.and_then(|c| c.size).filter(|_| para.runs.is_empty() && geo.end_size == 0.0 && style_fmt.size.is_none()) {
+                geo.end_size = v.clamp(0.5, 400.0);
             }
             // The definition of the list, also for a heading that has a number and is no list item here.
             let direct = num_pr.and_then(|np| np.child("w:numId")).and_then(|n| n.attr("w:val")).map(str::to_string);
@@ -1748,7 +1766,7 @@ impl<'a> Reader<'a> {
             // A picture before the text of its paragraph (a mark before a label) comes first, and every picture takes the
             // paragraph's alignment, as Word lays it out.
             let look = self.looks.look(style_raw);
-            let align = ppr.and_then(|x| x.child("w:jc")).and_then(|n| n.attr("w:val")).map(jc).or((look.align >= 0).then_some(look.align)).unwrap_or(0);
+            let align = ppr.and_then(|x| x.child("w:jc")).and_then(|n| n.attr("w:val")).map(jc).or_else(|| self.style_align(style_raw, &look)).unwrap_or(0);
             let space = |a: &str| f32_of(ppr.and_then(|x| x.child("w:spacing")).and_then(|s| s.attr(a))).map(|v| v / 20.0);
             let count = images.len();
             for (k, (im, object)) in images.into_iter().enumerate() {
@@ -1861,6 +1879,35 @@ impl<'a> Reader<'a> {
         Some(im)
     }
 
+    /// The alignment that the styles of the paragraph and of the table give.
+    fn style_align(&self, style: Option<&str>, look: &Look) -> Option<i32> {
+        let own = Some(look.align).filter(|a| *a >= 0 && *a != self.looks.base.align);
+        let weak = self.weak.1 && style.is_none_or(|s| Some(s) == self.looks.default_id.as_deref());
+        let table = || self.cell_fmt.as_ref().and_then(|c| c.align);
+        own.filter(|_| !weak).or_else(table).or((look.align >= 0).then_some(look.align))
+    }
+
+    /// The paragraph settings of a table style hold where the style of the paragraph leaves Word's own defaults.
+    fn style_paras(&self, set: &[&Node], ps: &mut [Para]) {
+        if set.is_empty() {
+            return;
+        }
+        let base = &self.looks.base;
+        let o = set.iter().fold(base.clone(), |l, p| self.looks.apply_para(l, Some(p)));
+        for p in ps {
+            let look = self.looks.look(p.style_id.as_deref());
+            if p.before.is_none() && look.before == base.before && o.before != base.before {
+                p.before = Some(o.before);
+            }
+            if p.after.is_none() && look.after == base.after && o.after != base.after {
+                p.after = Some(o.after);
+            }
+            if p.line.is_none() && look.line == base.line && o.line != base.line && p.geo.as_ref().is_none_or(|g| g.line.is_none()) {
+                p.line = Some(o.line);
+            }
+        }
+    }
+
     pub(super) fn table(&mut self, t: &'a Node) {
         let start = self.out.len();
         // A page break before the table is that of the table, and not of the first paragraph in it.
@@ -1868,7 +1915,7 @@ impl<'a> Reader<'a> {
         self.table_depth += 1;
         let trs = rows_of(t);
         let tbl_pr = t.child("w:tblPr");
-        let style = TableStyle::of(self.looks, tbl_pr);
+        let mut style = TableStyle::of(self.looks, tbl_pr, &trs);
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut rich: Vec<((u32, u32), Vec<Para>)> = Vec::new();
         let mut grid_ends: Vec<usize> = Vec::new();
@@ -1878,13 +1925,17 @@ impl<'a> Reader<'a> {
             for (tc, gs) in spans_of(tr) {
                 let n0 = self.out.len();
                 let outer = self.block.take();
+                let look = style.cell(self.looks, r, c, gs);
+                let outer_fmt = self.cell_fmt.replace(look.clone());
                 self.in_cell(tc, 0);
                 self.block = outer;
-                let ps: Vec<Para> = self.out.drain(n0..).collect();
+                self.cell_fmt = outer_fmt;
+                let mut ps: Vec<Para> = self.out.drain(n0..).collect();
+                self.style_paras(&look.paras, &mut ps);
                 // Only a cell with one plain empty paragraph needs no paragraphs of its own.
                 let normal = self.looks.default_id.as_deref().map(|s| self.looks.remap_id(s));
                 let special = |p: &Para| *p != Para { style_id: normal.clone(), ..Para::default() };
-                if ps.len() > 1 || ps.iter().any(special) {
+                if ps.len() > 1 || ps.iter().any(special) || !look.paras.is_empty() {
                     rich.push(((r as u32, c as u32), ps.clone()));
                 }
                 while row.len() <= c {
@@ -1924,7 +1975,7 @@ impl<'a> Reader<'a> {
         let cells_off = !tcs.is_empty()
             && tcs.iter().all(|tc| {
                 tc.child("w:tcPr").and_then(|x| x.child("w:tcBorders")).is_some_and(|b| {
-                    ["w:top", "w:left", "w:bottom", "w:right"].iter().all(|side| !visible(b.child(side)))
+                    ["w:top", "w:left", "w:bottom", "w:right"].iter().all(|side| b.child(side).is_some_and(|s| !visible(Some(s))))
                 })
             });
         let widths: Option<Vec<f32>> = t
@@ -1952,7 +2003,6 @@ impl<'a> Reader<'a> {
         let n_rows = trs.len();
         let default_pads = margins(tbl_pr.and_then(|x| x.child("w:tblCellMar")), margins(style.table_prop("w:tblCellMar"), [0.0, 5.4, 0.0, 5.4]));
         let mut place = TablePlace { pads: default_pads, ..Default::default() };
-        let mut cell_runs: Vec<((u32, u32), RunFmt)> = Vec::new();
         for (r, tr) in trs.iter().enumerate() {
             if on(tr.child("w:trPr").and_then(|x| x.child("w:cantSplit"))) {
                 place.whole.push(r as u32);
@@ -1997,7 +2047,7 @@ impl<'a> Reader<'a> {
                 if let Some(x) = rest(tc_pr, &known[..known.len() - usize::from(!turned)]) {
                     place.cell_more.push((key, x.to_string()));
                 }
-                let from_style = style.cell(self.looks, r, c, (1, gs), (n_rows, cols));
+                let from_style = style.cell(self.looks, r, c, gs);
                 let color = shade_of(tc_pr.and_then(|x| x.child("w:shd"))).or(from_style.shade).unwrap_or(0);
                 if color != 0 {
                     shading.push((key, color));
@@ -2014,14 +2064,9 @@ impl<'a> Reader<'a> {
                 if edges.iter().any(Option::is_some) {
                     place.edges.push((key, edges));
                 }
-                if let Some(m) = tc_pr.and_then(|x| x.child("w:tcMar")) {
-                    let own = margins(Some(m), default_pads);
-                    if own != default_pads {
-                        place.cell_pads.push((key, own));
-                    }
-                }
-                if from_style.run.bold.is_some() || from_style.run.italic.is_some() || from_style.run.color.is_some() {
-                    cell_runs.push((key, from_style.run));
+                let own = from_style.pads.iter().copied().chain(tc_pr.and_then(|x| x.child("w:tcMar"))).fold(default_pads, |pads, m| margins(Some(m), pads));
+                if own != default_pads {
+                    place.cell_pads.push((key, own));
                 }
                 if let Some(d) = tc_pr.and_then(|x| x.child("w:textDirection")).and_then(|n| n.attr("w:val")) {
                     let dir = match d {
@@ -2033,11 +2078,7 @@ impl<'a> Reader<'a> {
                         text_dir.push(((r as u32, c as u32), dir));
                     }
                 }
-                let va = match tc_pr.and_then(|x| x.child("w:vAlign")).and_then(|n| n.attr("w:val")) {
-                    Some("center") => 1,
-                    Some("bottom") => 2,
-                    _ => 0,
-                };
+                let va = v_align_of(tc_pr).unwrap_or(from_style.v_align);
                 if va != 0 {
                     v_align.push(((r as u32, c as u32), va));
                 }
@@ -2171,35 +2212,6 @@ impl<'a> Reader<'a> {
             });
         }
         table.place = Some(Arc::new(place));
-        // The paragraph settings of the table style hold where the style of the paragraph leaves Word's own defaults.
-        let base = &self.looks.base;
-        let over = style.paras().fold(None, |l: Option<Look>, p| Some(self.looks.apply_para(l.unwrap_or_else(|| base.clone()), Some(p))));
-        for ((r, c), ps) in &mut table.rich {
-            let runs = cell_runs.iter().find(|(k, _)| *k == (*r, *c)).map(|(_, f)| f);
-            for p in ps.iter_mut() {
-                if let Some(o) = &over {
-                    let look = self.looks.look(p.style_id.as_deref());
-                    if p.before.is_none() && look.before == base.before && o.before != base.before {
-                        p.before = Some(o.before);
-                    }
-                    if p.after.is_none() && look.after == base.after && o.after != base.after {
-                        p.after = Some(o.after);
-                    }
-                    if p.line.is_none() && look.line == base.line && o.line != base.line && p.geo.as_ref().is_none_or(|g| g.line.is_none()) {
-                        p.line = Some(o.line);
-                    }
-                }
-                if let Some(f) = runs {
-                    for r in &mut p.runs {
-                        r.b |= f.bold == Some(true) && r.off & Run::NOT_BOLD == 0;
-                        r.i |= f.italic == Some(true) && r.off & Run::NOT_ITALIC == 0;
-                        if r.color == 0 {
-                            r.color = f.color.unwrap_or(0);
-                        }
-                    }
-                }
-            }
-        }
         let mut para = Para::default();
         para.page_break = page_break;
         para.table = Some(table);
@@ -2274,13 +2286,13 @@ pub(super) fn rows_of(t: &Node) -> Vec<&Node> {
 }
 
 /// The columns that a row leaves out at one of its ends.
-fn gap(tr: &Node, tag: &str) -> usize {
+pub(super) fn gap(tr: &Node, tag: &str) -> usize {
     tr.child("w:trPr").and_then(|p| p.child(tag)).and_then(|n| i32_of(n.attr("w:val"))).unwrap_or(0).clamp(0, 200) as usize
 }
 
 /// The cells of a row, each with its number of columns. A cell of the older form of a merge (w:hMerge) belongs to the one
 /// before it.
-fn spans_of(tr: &Node) -> Vec<(&Node, usize)> {
+pub(super) fn spans_of(tr: &Node) -> Vec<(&Node, usize)> {
     let mut out: Vec<(&Node, usize)> = Vec::new();
     for tc in cells_of(tr) {
         let pr = tc.child("w:tcPr");
@@ -2307,6 +2319,16 @@ fn inside<'a>(n: &'a Node, name: &str, out: &mut Vec<&'a Node>, depth: usize) {
             inside(c, name, out, depth + 1);
         }
     }
+}
+
+/// Whether the size and the alignment that the standard style sets are weaker than those of a table style. Word has this rule for
+/// 11 and 12 points and for text at the left, unless the file switches it off.
+fn weak_defaults(z: &HashMap<String, Vec<u8>>, looks: &DocxLooks) -> (bool, bool) {
+    let off = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()).is_some_and(|s| {
+        s.child("w:compat").is_some_and(|c| c.kids("w:compatSetting").any(|c| c.attr("w:name") == Some("overrideTableStyleFontSizeAndJustification") && matches!(c.attr("w:val"), Some("1" | "true" | "on"))))
+    });
+    let look = looks.look(None);
+    (!off && (look.size_pt == 11.0 || look.size_pt == 12.0), !off && look.align <= 0)
 }
 
 /// Whether the document is laid out by the rules of Word 2010 and older (its compatibility mode is under 15).

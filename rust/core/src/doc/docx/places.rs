@@ -1,5 +1,6 @@
 //! Where the file puts text: indents, tab stops, lines, list levels, table styles and cell space ([`crate::doc::geo`]).
 use super::*;
+use super::read::{gap, spans_of};
 use crate::doc::numerals;
 use crate::doc::geo::{Geo, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind, TextFrame};
 use std::sync::Arc;
@@ -295,10 +296,16 @@ pub(super) fn with_page_tokens(n: &Node) -> Node {
 
 /// What the style of a table gives to one cell.
 #[derive(Default)]
-pub(super) struct CellStyle {
+pub(super) struct CellStyle<'a> {
     pub(super) edges: [Option<Edge>; 4],
     pub(super) shade: Option<i32>,
     pub(super) run: RunFmt,
+    /// The paragraph settings, the strongest last.
+    pub(super) paras: Vec<&'a Node>,
+    /// The boxes with cell margins, the strongest last.
+    pub(super) pads: Vec<&'a Node>,
+    pub(super) v_align: i32,
+    pub(super) align: Option<i32>,
 }
 
 /// A table style with the styles it is based on, the oldest first.
@@ -306,10 +313,29 @@ pub(super) struct TableStyle<'a> {
     chain: Vec<&'a Node>,
     /// The parts of the style that the table uses: first row, last row, first column, last column, no row bands, no column bands.
     look: [bool; 6],
+    /// How many rows and columns a band has.
+    bands: [usize; 2],
+    /// The size of the table, and how many of its first rows are header rows.
+    size: (usize, usize),
+    heads: usize,
+    /// The cells of one kind get the same from the style.
+    seen: HashMap<(u16, u32), Arc<CellStyle<'a>>>,
+}
+
+/// Where a cell is in a part of a table: at its top, left, bottom and right side.
+type Sides = [bool; 4];
+
+/// The value of a w:vAlign element: 0 at the top, 1 in the middle, 2 at the bottom.
+pub(super) fn v_align_of(tc: Option<&Node>) -> Option<i32> {
+    Some(match tc?.child("w:vAlign")?.attr("w:val")? {
+        "center" => 1,
+        "bottom" => 2,
+        _ => 0,
+    })
 }
 
 impl<'a> TableStyle<'a> {
-    pub(super) fn of(looks: &'a DocxLooks, tbl_pr: Option<&Node>) -> TableStyle<'a> {
+    pub(super) fn of(looks: &'a DocxLooks, tbl_pr: Option<&Node>, trs: &[&Node]) -> TableStyle<'a> {
         let mut chain = Vec::new();
         let mut cur = tbl_pr.and_then(|p| p.child("w:tblStyle")).and_then(|n| n.attr("w:val")).and_then(|id| looks.table_style(id)).or_else(|| looks.default_table());
         while let (Some(s), true) = (cur, chain.len() < 12) {
@@ -319,7 +345,17 @@ impl<'a> TableStyle<'a> {
         let l = tbl_pr.and_then(|p| p.child("w:tblLook"));
         let bits = l.and_then(|l| l.attr("w:val")).and_then(|v| i32::from_str_radix(v, 16).ok()).unwrap_or(0x04A0);
         let flag = |name: &str, bit: i32| match l.and_then(|l| l.attr(name)) { Some(v) => matches!(v, "1" | "true" | "on"), None => bits & bit != 0 };
-        TableStyle { chain, look: [flag("w:firstRow", 0x20), flag("w:lastRow", 0x40), flag("w:firstColumn", 0x80), flag("w:lastColumn", 0x100), flag("w:noHBand", 0x200), flag("w:noVBand", 0x400)] }
+        let look = [flag("w:firstRow", 0x20), flag("w:lastRow", 0x40), flag("w:firstColumn", 0x80), flag("w:lastColumn", 0x100), flag("w:noHBand", 0x200), flag("w:noVBand", 0x400)];
+        let cols = trs.iter().map(|tr| gap(tr, "w:gridBefore") + spans_of(tr).iter().map(|(_, n)| n).sum::<usize>() + gap(tr, "w:gridAfter")).max().unwrap_or(0);
+        // Every row that repeats on each page is a header row for the style too.
+        let heads = trs.iter().take_while(|tr| on(tr.child("w:trPr").and_then(|x| x.child("w:tblHeader")))).count();
+        let heads = if look[0] { heads.max(1) } else { 0 };
+        let mut out = TableStyle { chain, look, bands: [1; 2], size: (trs.len(), cols), heads, seen: HashMap::new() };
+        for (k, tag) in ["w:tblStyleRowBandSize", "w:tblStyleColBandSize"].iter().enumerate() {
+            let n = tbl_pr.and_then(|p| p.child(tag)).or_else(|| out.table_prop(tag)).and_then(|n| n.attr("w:val")).and_then(|v| v.parse().ok());
+            out.bands[k] = n.unwrap_or(1).clamp(1, 10_000);
+        }
+        out
     }
 
     /// An element of the style's own w:tblPr, the newest style first.
@@ -327,62 +363,84 @@ impl<'a> TableStyle<'a> {
         self.chain.iter().rev().find_map(|s| s.child("w:tblPr")?.child(tag))
     }
 
-    /// The paragraph settings of the style.
-    pub(super) fn paras(&self) -> impl Iterator<Item = &'a Node> + '_ {
-        self.chain.iter().filter_map(|s| s.child("w:pPr"))
+    /// The parts of the style that a cell belongs to, the strongest last, and its place in each.
+    fn parts(&self, r: usize, c: usize, wide: usize) -> Vec<(&'static str, Sides)> {
+        let [_, last_row, first_col, last_col, no_h, no_v] = self.look;
+        let end = |at: usize, size: usize| at + 1 >= size;
+        let (top, bottom, left, right) = (r == 0, end(r, self.size.0), c == 0, end(c + wide - 1, self.size.1));
+        let mut parts = vec![("wholeTable", [top, left, bottom, right])];
+        let foot = last_row && bottom && self.size.0 > 1 && r >= self.heads;
+        // The bands start after the header rows and the first column. The last row and column cut them off.
+        let (rows, cols) = (self.size.0 - usize::from(last_row && self.size.0 > 1).min(self.size.0), self.size.1.saturating_sub(usize::from(last_col)));
+        if let (Some(k), false) = (c.checked_sub(usize::from(first_col)), no_v) {
+            let n = self.bands[1];
+            let sides = [r == self.heads, k % n == 0, end(r, rows), (k + wide) % n == 0 || end(c + wide - 1, cols)];
+            parts.push((if k / n % 2 == 0 { "band1Vert" } else { "band2Vert" }, sides));
+        }
+        if let (Some(k), false) = (r.checked_sub(self.heads), no_h) {
+            let n = self.bands[0];
+            let sides = [k % n == 0, left, (k + 1) % n == 0 || end(r, rows), right];
+            parts.push((if k / n % 2 == 0 { "band1Horz" } else { "band2Horz" }, sides));
+        }
+        let (at_first, at_last) = (first_col && left, last_col && right);
+        if at_last { parts.push(("lastCol", [top, true, bottom, true])); }
+        if at_first { parts.push(("firstCol", [top, true, bottom, true])); }
+        if foot { parts.push(("lastRow", [true, left, true, right])); }
+        if r < self.heads { parts.push(("firstRow", [top, left, r + 1 == self.heads, right])); }
+        for (is, name) in [(r < self.heads && at_last, "neCell"), (r < self.heads && at_first, "nwCell"), (foot && at_last, "seCell"), (foot && at_first, "swCell")] {
+            if is { parts.push((name, [true; 4])); }
+        }
+        parts
     }
 
-    pub(super) fn cell(&self, looks: &DocxLooks, r: usize, c: usize, span: (usize, usize), size: (usize, usize)) -> CellStyle {
-        let [first_row, last_row, first_col, last_col, no_h, no_v] = self.look;
-        let (last_r, last_c) = (r + span.0 >= size.0, c + span.1 >= size.1);
-        let mut parts: Vec<&str> = vec!["wholeTable"];
-        let (br, bc) = (r.checked_sub(usize::from(first_row)), c.checked_sub(usize::from(first_col)));
-        if let (Some(k), false) = (bc, no_v) {
-            parts.push(if k % 2 == 0 { "band1Vert" } else { "band2Vert" });
+    /// What the cell at a row and a column gets, which goes over `wide` columns.
+    pub(super) fn cell(&mut self, looks: &DocxLooks, r: usize, c: usize, wide: usize) -> Arc<CellStyle<'a>> {
+        const NAMES: [&str; 13] = ["wholeTable", "band1Vert", "band2Vert", "band1Horz", "band2Horz", "lastCol", "firstCol", "lastRow", "firstRow", "neCell", "nwCell", "seCell", "swCell"];
+        let parts = self.parts(r, c, wide.max(1));
+        let kind = parts.iter().fold(0u16, |k, (n, _)| k | 1 << NAMES.iter().position(|x| x == n).unwrap_or(15));
+        let sides = parts.iter().fold(0u32, |k, (_, s)| s.iter().fold(k, |k, e| k << 1 | u32::from(*e)));
+        let key = (kind, sides);
+        if let Some(v) = self.seen.get(&key) {
+            return v.clone();
         }
-        if let (Some(k), false) = (br, no_h) {
-            parts.push(if k % 2 == 0 { "band1Horz" } else { "band2Horz" });
-        }
-        if last_col && last_c { parts.push("lastCol"); }
-        if first_col && c == 0 { parts.push("firstCol"); }
-        if last_row && last_r && size.0 > 1 { parts.push("lastRow"); }
-        if first_row && r == 0 { parts.push("firstRow"); }
+        let out = Arc::new(self.make(looks, &parts));
+        self.seen.insert(key, out.clone());
+        out
+    }
+
+    fn make(&self, looks: &DocxLooks, parts: &[(&'static str, Sides)]) -> CellStyle<'a> {
         let mut out = CellStyle::default();
-        for part in parts {
+        for (part, at) in parts {
             for s in &self.chain {
-                let boxes: Vec<&Node> = if part == "wholeTable" { vec![s] } else { s.kids("w:tblStylePr").filter(|p| p.attr("w:type") == Some(part)).collect() };
-                for b in boxes {
+                // The style itself holds for all cells. The lines and margins of its own table are read with the table.
+                let whole = (*part == "wholeTable").then_some(*s);
+                for b in whole.into_iter().chain(s.kids("w:tblStylePr").filter(|p| p.attr("w:type") == Some(part))) {
                     let tc = b.child("w:tcPr");
                     if let Some(v) = shade_of(tc.and_then(|t| t.child("w:shd"))) {
                         out.shade = Some(v);
                     }
-                    if part != "wholeTable" {
-                        // The lines of a part go around the part; its inside lines go between its own cells.
-                        let whole_row = matches!(part, "firstRow" | "lastRow" | "band1Horz" | "band2Horz");
-                        let sides = |k: usize| -> &[&str] {
-                            match (k, whole_row) {
-                                (0, _) => &["w:top"],
-                                (2, _) => &["w:bottom"],
-                                (1, true) if c > 0 => &["w:insideV"],
-                                (3, true) if !last_c => &["w:insideV"],
-                                (1, _) => &["w:left", "w:start"],
-                                _ => &["w:right", "w:end"],
-                            }
-                        };
-                        for borders in [b.child("w:tblPr").and_then(|t| t.child("w:tblBorders")), tc.and_then(|t| t.child("w:tcBorders"))].into_iter().flatten() {
-                            for (k, e) in out.edges.iter_mut().enumerate() {
-                                if let Some(v) = sides(k).iter().find_map(|t| edge_of(borders.child(t))) {
-                                    *e = Some(v);
-                                }
+                    if let Some(v) = v_align_of(tc) {
+                        out.v_align = v;
+                    }
+                    let table = b.child("w:tblPr").filter(|_| b.name == "w:tblStylePr");
+                    // The lines of a part go around the part; its inside lines go between its own cells.
+                    for borders in [table.and_then(|t| t.child("w:tblBorders")), tc.and_then(|t| t.child("w:tcBorders"))].into_iter().flatten() {
+                        for (k, e) in out.edges.iter_mut().enumerate() {
+                            let outer: [&[&str]; 4] = [&["w:top"], &["w:left", "w:start"], &["w:bottom"], &["w:right", "w:end"]];
+                            let names = if at[k] { outer[k] } else if k % 2 == 0 { &["w:insideH"] } else { &["w:insideV"] };
+                            if let Some(v) = names.iter().find_map(|t| edge_of(borders.child(t))) {
+                                *e = Some(v);
                             }
                         }
                     }
-                    let f = looks.char_look(None, b.child("w:rPr"));
-                    let o = &mut out.run;
-                    o.bold = f.bold.or(o.bold);
-                    o.italic = f.italic.or(o.italic);
-                    o.color = f.color.or(o.color);
-                    o.size = f.size.or(o.size);
+                    out.pads.extend([table.and_then(|t| t.child("w:tblCellMar")), tc.and_then(|t| t.child("w:tcMar"))].into_iter().flatten());
+                    if let Some(p) = b.child("w:pPr") {
+                        out.align = p.child("w:jc").and_then(|n| n.attr("w:val")).map(jc).or(out.align);
+                        out.paras.push(p);
+                    }
+                    if let Some(f) = b.child("w:rPr") {
+                        looks.add_fmt(&mut out.run, f);
+                    }
                 }
             }
         }
