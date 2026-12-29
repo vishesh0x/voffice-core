@@ -185,6 +185,27 @@ fn a_table_changes_its_columns_with_its_frame() {
 }
 
 #[test]
+fn the_plain_button_takes_the_layout_of_the_slide_before() {
+    let mut e = open();
+    let own = e.own_layouts();
+    let at = |e: &mut DeckEdit| {
+        let i = e.slide() as i32;
+        e.file().editor().layout_for_next(i).and_then(|p| own.iter().position(|l| l.part == p))
+    };
+    // The first slide has the first layout: it is the cover, so the next slide is one for a title and a text.
+    let next = at(&mut e).unwrap();
+    let kinds: Vec<&str> = own[next].boxes.iter().map(|b| b.0.as_str()).collect();
+    assert!(kinds.contains(&"title") && kinds.contains(&"body"), "{own:?}");
+    e.go(1);
+    e.add_next_slide();
+    assert_eq!((e.deck().slides.len(), e.slide()), (3, 2));
+    let places: Vec<String> = e.this().shapes.iter().filter_map(|s| s.place.clone()).collect();
+    assert_eq!(places, ["title", "body", "body", "pic", "tbl"]);
+    assert!(e.undo());
+    assert_eq!(e.deck().slides.len(), 2);
+}
+
+#[test]
 fn slides_come_from_the_layouts_of_the_file() {
     let mut e = open();
     let own = e.own_layouts();

@@ -809,6 +809,10 @@ impl DeckEditHandle {
     pub fn add_slide_of(&self, part: String) {
         lock(&self.inner).edit.add_slide_of(&part);
     }
+    /// The plain "New slide" button: the layout of the current slide, or after a cover the first one with a title and a text.
+    pub fn add_next_slide(&self) {
+        lock(&self.inner).edit.add_next_slide();
+    }
     pub fn set_layout_of(&self, part: String) {
         lock(&self.inner).edit.set_layout_of(&part);
     }

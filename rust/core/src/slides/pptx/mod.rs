@@ -1303,6 +1303,10 @@ impl DeckEditor for PptxDoc {
         self.add_slide_of_impl(after, part)
     }
 
+    fn layout_for_next(&mut self, after: i32) -> Option<String> {
+        self.layout_for_next_impl(after)
+    }
+
     fn set_layout_of(&mut self, slide: i32, part: &str) -> bool {
         self.set_layout_of_impl(slide, part)
     }

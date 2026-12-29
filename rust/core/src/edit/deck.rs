@@ -225,6 +225,16 @@ impl DeckEdit {
         }
     }
 
+    /// Adds a slide after the current one as the button "New slide" does it: with the layout of the current slide, or after a
+    /// cover with the first one for a title and a text. A file with no layouts of its own gets the usual title and text.
+    pub fn add_next_slide(&mut self) {
+        let i = self.slide as i32;
+        match self.file.editor().layout_for_next(i) {
+            Some(part) => self.add_slide_of(&part),
+            None => self.add_slide(1),
+        }
+    }
+
     /// Gives the current slide another layout of the file.
     pub fn set_layout_of(&mut self, part: &str) {
         let part = part.to_string();

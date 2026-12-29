@@ -885,6 +885,10 @@ impl DeckHandle {
     pub fn add_slide_of(&self, after: i32, part: String) -> bool {
         self.editor().add_slide_of(after, &part)
     }
+    /// The layout of the file for a new slide after slide `after` when nobody picks one; None: use one of Voffice.
+    pub fn layout_for_next(&self, after: i32) -> Option<String> {
+        self.editor().layout_for_next(after)
+    }
     /// Gives a slide another layout of the file.
     pub fn set_layout_of(&self, slide: i32, part: String) -> bool {
         self.editor().set_layout_of(slide, &part)

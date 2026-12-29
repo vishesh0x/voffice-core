@@ -88,11 +88,34 @@ impl PptxDoc {
         out
     }
 
+    pub(super) fn layout_for_next_impl(&mut self, after: i32) -> Option<String> {
+        let all = self.own_layouts_impl();
+        let key = &self.slides.get(usize::try_from(after).ok()?)?.key;
+        let rels = self.part(&rel_key_of(key))?;
+        let target = rels.kids("Relationship").find(|r| r.attr("Type").is_some_and(|t| t.ends_with("/slideLayout")))?.attr("Target")?;
+        let now = real_name(&self.entries, &resolve(key, target))?;
+        let at = all.iter().position(|l| l.part == now)?;
+        let root = self.part(&now)?;
+        let first = |l: &OwnLayout, k: &[&str]| l.boxes.iter().any(|b| k.contains(&b.0.as_str()));
+        // Templates that people make seldom say that a layout is for the cover. The first layout on the first slide is one.
+        if !all.iter().any(|l| first(l, &["title", "ctrTitle"])) {
+            // Only empty paper, as in the files that Voffice makes: its own layouts are of more use.
+            return None;
+        }
+        let cover = root.attr("type") == Some("title") || first(&all[at], &["ctrTitle"]) || (after == 0 && at == 0);
+        let next = all.iter().find(|l| l.part != now && first(l, &["title"]) && first(l, &["body", "obj"]));
+        Some(next.filter(|_| cover).map_or(now, |l| l.part.clone()))
+    }
+
     pub(super) fn add_slide_of_impl(&mut self, after: i32, part: &str) -> bool {
         let Some(layout) = self.part(part) else { return false };
         let at = (after.max(0) as usize).min(self.slides.len().saturating_sub(1));
-        // A footer of the slide before goes on when the new layout has a place for it.
-        let feet: Vec<Node> = self.slides.get(at).map_or(Vec::new(), |s| places(&s.root).into_iter().filter(|n| is_foot(kind(n)) && !is_empty(n)).cloned().collect());
+        // A footer goes on when the new layout has a place for it: that of the slide before, or of the nearest slide that has one
+        // (a cover has none).
+        let feet_of = |s: &Src| -> Vec<Node> { places(&s.root).into_iter().filter(|n| is_foot(kind(n)) && !is_empty(n)).cloned().collect() };
+        let mut near: Vec<usize> = (0..self.slides.len()).collect();
+        near.sort_by_key(|i| (i.abs_diff(at), i > &at));
+        let feet: Vec<Node> = near.into_iter().map(|i| feet_of(&self.slides[i])).find(|f| !f.is_empty()).unwrap_or_default();
         // A blank slide gives the parts of the package that each slide has; then it gets the layout and its places.
         if !self.add_slide_impl(after, layout::BLANK as i32, &[]) {
             return false;

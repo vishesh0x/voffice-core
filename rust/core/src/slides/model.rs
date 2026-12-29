@@ -861,6 +861,11 @@ pub trait DeckEditor {
     fn add_slide_of(&mut self, _after: i32, _part: &str) -> bool {
         false
     }
+    /// The layout of the file for a new slide after slide `after` when nobody picks one: the layout of that slide, but after a
+    /// cover the first one with a title and a text.
+    fn layout_for_next(&mut self, _after: i32) -> Option<String> {
+        None
+    }
     /// Gives a slide another layout of the file. What a person put on the slide stays, and it moves to the places of the new
     /// layout that are for the same.
     fn set_layout_of(&mut self, _slide: i32, _part: &str) -> bool {
