@@ -6,10 +6,9 @@
 use super::text;
 use crate::file::deck::DeckFile;
 use crate::slides::arrange::{self, Align, Point, Rect};
-use crate::slides::model::{Deck, DeckEditor, Entries, ImageInput, LineFmt, ObjClip, OwnLayout, ParaEdit, SLine, SObject, SShape, SlideM};
+use crate::slides::model::{Deck, DeckEditor, ImageInput, LineFmt, Moment, ObjClip, OwnLayout, ParaEdit, SLine, SObject, SShape, SlideM};
 use crate::slides::style::ShapeStyle;
-use crate::slides::textbox;
-use std::sync::Arc;
+use crate::slides::{places, textbox};
 
 /// The caret or selection in the text of a shape. Paragraph numbers are lines of the shape, places are bytes of
 /// [`SLine::words`].
@@ -35,12 +34,6 @@ struct Place {
     slide: usize,
     objects: Vec<i32>,
     text: Option<TextSel>,
-}
-
-/// The package at one moment. Parts that did not change since the moment before are shared with it.
-struct Moment {
-    light: Box<dyn DeckEditor + Send>,
-    parts: Vec<(String, Arc<Vec<u8>>)>,
 }
 
 struct Step {
@@ -152,26 +145,8 @@ impl DeckEdit {
     }
 
     fn moment(&mut self) -> Moment {
-        let e = self.file.editor();
-        let all: Entries = std::mem::take(e.parts());
-        let light = e.copy();
-        let last = self.undo.last().or(self.redo.last()).map(|s| &s.moment.parts);
-        let parts = all
-            .iter()
-            .enumerate()
-            .map(|(i, (n, b))| {
-                let same = last.and_then(|l| l.get(i).filter(|p| p.0 == *n).or_else(|| l.iter().find(|p| p.0 == *n))).filter(|p| *p.1 == *b);
-                (n.clone(), same.map_or_else(|| Arc::new(b.clone()), |p| p.1.clone()))
-            })
-            .collect();
-        *self.file.editor().parts() = all;
-        Moment { light, parts }
-    }
-
-    fn restore(&mut self, m: &Moment) {
-        let mut e = m.light.copy();
-        *e.parts() = m.parts.iter().map(|(n, b)| (n.clone(), b.as_ref().clone())).collect();
-        self.file.set_editor(e);
+        let last = self.undo.last().or(self.redo.last()).map(|s| &s.moment);
+        Moment::of(self.file.editor(), last)
     }
 
     fn place(&self) -> Place {
@@ -210,7 +185,7 @@ impl DeckEdit {
     fn swap(&mut self, back: bool) -> bool {
         let Some(s) = (if back { self.undo.pop() } else { self.redo.pop() }) else { return false };
         let now = Step { moment: self.moment(), place: self.place(), rev: self.rev, live: s.live };
-        self.restore(&s.moment);
+        self.file.set_editor(s.moment.editor());
         self.rev = s.rev;
         self.live = 0;
         if back { self.redo.push(now) } else { self.undo.push(now) }
@@ -435,25 +410,14 @@ impl DeckEdit {
     /// The empty place of the layout that a new object of this kind goes into: the selected one, or with nothing selected the
     /// first one of the slide that is for it. `kind` is the type of the place: "pic", "tbl", "chart" or "media".
     pub fn place_for(&mut self, kind: &str) -> Option<i32> {
-        let sel = self.selected.clone();
-        let of = sel.first().map(|id| self.shapes_of(*id)).unwrap_or_default();
-        let shapes = &self.this().shapes;
-        let mut l = shapes.iter().enumerate().filter(|(k, s)| {
-            let takes = s.place.as_deref().is_some_and(|p| p == kind || p == "obj" || (kind == "pic" && p == "clipArt"));
-            takes && if sel.is_empty() { true } else { sel.len() == 1 && of.contains(k) }
-        });
-        l.next().and_then(|(_, s)| s.key)
+        let (i, sel) = (self.slide as i32, self.selected.clone());
+        places::place_for(self.file.editor(), i, kind, &sel)
     }
 
     /// Like `add`, for an object that fills an empty place of the layout when there is one for it.
     fn add_to_place(&mut self, kind: &str, f: impl FnOnce(&mut dyn DeckEditor, i32)) -> Option<i32> {
-        let Some(place) = self.place_for(kind) else { return self.add(None, f) };
-        let before = self.ids();
-        let id = self.step(0, Touch::Slide, |e, i| {
-            f(e, i as i32);
-            let new = e.objects(i as i32).into_iter().rev().find(|o| !before.contains(&o.id))?.id;
-            Some(e.take_place(i as i32, place, new).unwrap_or(new))
-        });
+        let sel = self.selected.clone();
+        let id = self.step(0, Touch::Slide, |e, i| places::add(e, i as i32, kind, &sel, |e| f(e, i as i32)));
         self.text = None;
         self.selected = id.into_iter().collect();
         id

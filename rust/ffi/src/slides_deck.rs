@@ -9,7 +9,7 @@ use crate::slides::{
 use crate::CoreError;
 use documents_core::slides::model as m;
 use documents_core::edit::text::{bytes, units};
-use documents_core::slides::{odp, pptx, textbox};
+use documents_core::slides::{odp, places, pptx, textbox};
 use std::sync::{Arc, Mutex};
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -255,6 +255,9 @@ pub struct DeckObject {
     pub alt_text: Option<String>,
     pub crop: Option<DeckCrop>,
     pub connector: Option<DeckConnector>,
+    /// The `DeckShape.key` of the shapes that this object is drawn as.
+    #[uniffi(default = None)]
+    pub key: Option<i32>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -582,6 +585,7 @@ fn object_out(o: m::SObject) -> DeckObject {
         alt_text: o.alt_text,
         crop: o.crop.map(crop_out),
         connector: o.connector.map(connector_out),
+        key: None,
     }
 }
 
@@ -666,7 +670,7 @@ pub fn pptx_read(data: Vec<u8>) -> Result<SlideDeck, CoreError> {
 /// Writes a deck as a new `.pptx` package from scratch.
 #[uniffi::export]
 pub fn pptx_write_deck(deck: SlideDeck) -> Vec<u8> {
-    pptx::write_deck(&deck_in(&deck))
+    pptx::write_deck(&places::without(deck_in(&deck)))
 }
 
 /// Reads an `.odp` package into a deck (flat `.fodp` is converted by the caller, as before).
@@ -678,10 +682,20 @@ pub fn odp_read(data: Vec<u8>) -> Result<SlideDeck, CoreError> {
 /// Writes a deck as a new `.odp` package from scratch.
 #[uniffi::export]
 pub fn odp_write_deck(deck: SlideDeck) -> Vec<u8> {
-    odp::write_deck(&deck_in(&deck))
+    odp::write_deck(&places::without(deck_in(&deck)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the editor
+
+/// A deck at one moment, for undo (see `DeckHandle.keep`).
+#[derive(uniffi::Object)]
+pub struct DeckMoment(Mutex<m::Moment>);
+
+impl DeckMoment {
+    fn get(&self) -> std::sync::MutexGuard<'_, m::Moment> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 /// An opened slide package edited in place (`.pptx` or `.odp`): the Kotlin `DeckDoc`.
 #[derive(uniffi::Object)]
@@ -759,7 +773,9 @@ impl DeckHandle {
         self.editor().write()
     }
     pub fn objects(&self, slide: i32) -> Vec<DeckObject> {
-        self.editor().objects(slide).into_iter().map(object_out).collect()
+        let mut e = self.editor();
+        let l = e.objects(slide);
+        l.into_iter().map(|o| DeckObject { key: e.key_of(slide, o.id), ..object_out(o) }).collect()
     }
     pub fn add_picture(&self, slide: i32, img: DeckImage) -> bool {
         self.editor().add_picture(slide, &image_in(&img))
@@ -832,6 +848,34 @@ impl DeckHandle {
     /// cannot go there.
     pub fn take_place(&self, slide: i32, id: i32, new: i32) -> Option<i32> {
         self.editor().take_place(slide, id, new)
+    }
+    /// The empty place of the layout that a new object goes into: `selected`, or with none the first one of the slide. `kind`
+    /// is "pic", "tbl", "chart" or "media".
+    pub fn place_for(&self, slide: i32, kind: String, selected: Option<i32>) -> Option<i32> {
+        places::place_for(self.editor().as_mut(), slide, &kind, selected.as_slice())
+    }
+    /// Adds a picture into the place for it, else in the middle of the slide. Gives the id of the picture.
+    pub fn put_picture(&self, slide: i32, img: DeckImage, selected: Option<i32>) -> Option<i32> {
+        places::add(self.editor().as_mut(), slide, "pic", selected.as_slice(), |e| _ = e.add_picture(slide, &image_in(&img)))
+    }
+    /// Adds a table into the place for it, else in the middle of the slide. Gives the id of the table.
+    pub fn put_table(&self, slide: i32, rows: i32, cols: i32, selected: Option<i32>) -> Option<i32> {
+        places::add(self.editor().as_mut(), slide, "tbl", selected.as_slice(), |e| _ = e.add_table(slide, rows, cols))
+    }
+    /// Adds a chart into the place for it, else in the middle of the slide. Gives the id of the chart.
+    pub fn put_chart(&self, slide: i32, kind: i32, categories: Vec<String>, series: Vec<DeckSeries>, title: String, selected: Option<i32>) -> Option<i32> {
+        let series: Vec<(String, Vec<f64>)> = series.into_iter().map(|s| (s.name, s.values)).collect();
+        places::add(self.editor().as_mut(), slide, "chart", selected.as_slice(), |e| _ = e.add_chart(slide, kind, &categories, &series, &title))
+    }
+    /// The deck as it is now, for undo. Parts that did not change since `last` are shared with it.
+    pub fn keep(&self, last: Option<Arc<DeckMoment>>) -> Arc<DeckMoment> {
+        let last = last.as_ref().map(|l| l.get());
+        Arc::new(DeckMoment(Mutex::new(m::Moment::of(self.editor().as_mut(), last.as_deref()))))
+    }
+    /// Makes the deck what it was at that moment.
+    pub fn go_back(&self, to: Arc<DeckMoment>) {
+        let e = to.get().editor();
+        *self.editor() = e;
     }
     /// The slide layouts of the file itself.
     pub fn own_layouts(&self) -> Vec<DeckLayout> {
@@ -1008,6 +1052,33 @@ impl DeckHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_deck_comes_back_and_an_object_knows_its_shape() {
+        let line = m::SLine::new("Before", 18.0);
+        let shape = m::SShape { x: 0.1, y: 0.1, w: 0.5, h: 0.2, lines: vec![line], ..Default::default() };
+        let deck = m::Deck { slides: vec![m::SlideM { shapes: vec![shape], ..Default::default() }], ..Default::default() };
+        let open = |odf: bool| {
+            let e = m::read_entries(&if odf { odp::write_deck(&deck) } else { pptx::write_deck(&deck) }).unwrap();
+            let e = e.into_iter().map(|(name, bytes)| DeckEntry { name, bytes }).collect();
+            if odf { DeckHandle::odp(e) } else { DeckHandle::pptx(e) }.unwrap()
+        };
+        for odf in [false, true] {
+            let h = open(odf);
+            h.set_exact(true);
+            let o = h.objects(0).into_iter().next().unwrap();
+            let k = h.slide(0).unwrap().shapes.iter().position(|s| s.key == o.key).unwrap() as i32;
+            assert_eq!(h.open_text(0, o.id, None, None), Some(k));
+            let first = h.keep(None);
+            assert!(h.set_shape_text(0, k, "Before\nand after".into(), 16, Some(6)));
+            let then = h.keep(Some(first.clone()));
+            assert!(first.get().shares(&then.get()), "parts are kept twice");
+            h.go_back(first);
+            assert_eq!(h.shape_text(0, k).text, "Before");
+            h.go_back(then);
+            assert_eq!(h.shape_text(0, k).starts, [0, 7]);
+        }
+    }
 
     /// An editor whose `set_text` panics, the way a codec fault would.
     struct Faulty(i32, Vec<(String, Vec<u8>)>);

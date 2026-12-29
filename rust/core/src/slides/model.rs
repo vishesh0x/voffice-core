@@ -611,6 +611,42 @@ pub struct Caps {
     pub supports_layout_change: bool,
 }
 
+/// A package at one moment, for undo. Parts that did not change since another moment are shared with it.
+pub struct Moment {
+    light: Box<dyn DeckEditor + Send>,
+    parts: Vec<(String, Arc<Vec<u8>>)>,
+}
+
+impl Moment {
+    pub fn of(e: &mut dyn DeckEditor, last: Option<&Moment>) -> Moment {
+        let all: Entries = std::mem::take(e.parts());
+        let light = e.copy();
+        let last = last.map(|m| &m.parts);
+        let parts = all
+            .iter()
+            .enumerate()
+            .map(|(i, (n, b))| {
+                let same = last.and_then(|l| l.get(i).filter(|p| p.0 == *n).or_else(|| l.iter().find(|p| p.0 == *n))).filter(|p| *p.1 == *b);
+                (n.clone(), same.map_or_else(|| Arc::new(b.clone()), |p| p.1.clone()))
+            })
+            .collect();
+        *e.parts() = all;
+        Moment { light, parts }
+    }
+
+    /// Whether the two hold a part of the file only once.
+    pub fn shares(&self, other: &Moment) -> bool {
+        self.parts.iter().any(|a| other.parts.iter().any(|b| Arc::ptr_eq(&a.1, &b.1)))
+    }
+
+    /// The editor as it was.
+    pub fn editor(&self) -> Box<dyn DeckEditor + Send> {
+        let mut e = self.light.copy();
+        *e.parts() = self.parts.iter().map(|(n, b)| (n.clone(), b.as_ref().clone())).collect();
+        e
+    }
+}
+
 /// The in-place slide editor contract: the Kotlin `DeckDoc`, method for method. Defaults match the interface
 /// defaults (unsupported operations do nothing / return false / None).
 pub trait DeckEditor {

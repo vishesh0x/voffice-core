@@ -14,6 +14,7 @@ pub mod odp;
 pub mod pptx;
 pub mod motion;
 pub mod package;
+pub mod places;
 pub mod retext;
 pub mod shapes;
 pub mod paint;
