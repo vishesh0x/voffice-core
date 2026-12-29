@@ -86,3 +86,23 @@ fn words_in_a_script_without_a_dictionary_are_not_marked() {
     s.add_dictionary("hi_IN", b"SET UTF-8\n", "2\nपाठ\nघर\n".as_bytes()).unwrap();
     assert_eq!(wrong(&s, "The red हिंदी पाठ"), ["हिंदी"]);
 }
+
+#[test]
+fn the_spell_check_of_the_system_works_as_a_dictionary() {
+    struct Two;
+    impl documents_core::spell::Checker for Two {
+        fn right(&self, w: &str) -> bool {
+            matches!(w, "red" | "letter")
+        }
+        fn near(&self, _: &str) -> Vec<String> {
+            vec!["red".into(), "letter".into()]
+        }
+    }
+    let mut s = Speller::new();
+    s.add_checker("en_US", Box::new(Two));
+    assert!(s.ready());
+    assert_eq!(wrong(&s, "red leter Привет ABC x1"), ["leter"]);
+    assert_eq!(s.suggest("leter", 5)[0], "letter");
+    s.learn("leter");
+    assert!(wrong(&s, "red leter").is_empty());
+}

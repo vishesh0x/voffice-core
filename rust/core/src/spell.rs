@@ -1,4 +1,5 @@
-//! Spell check with Hunspell dictionaries (the .aff and .dic files that most systems and LibreOffice bring).
+//! Spell check with Hunspell dictionaries (the .aff and .dic files that most systems and LibreOffice bring), or with the
+//! dictionaries of the system.
 //!
 //! The app finds the files and gives their bytes. Here are the rules: what a word is, which words are not checked, and the
 //! words that a person added.
@@ -13,9 +14,40 @@ const KNOWN: usize = 50_000;
 /// A longer row of letters is no word of a person.
 const LONGEST: usize = 64;
 
+/// The spell check of a system for one language, such as the one of Windows.
+pub trait Checker: Send + Sync {
+    /// Whether one word is right.
+    fn right(&self, word: &str) -> bool;
+    /// Words that are near a wrong one.
+    fn near(&self, word: &str) -> Vec<String>;
+}
+
+enum Dictionary {
+    File(Box<spellbook::Dictionary>),
+    System(Box<dyn Checker>),
+}
+impl Dictionary {
+    fn check(&self, word: &str) -> bool {
+        match self {
+            Dictionary::File(d) => d.check(word),
+            Dictionary::System(c) => c.right(word),
+        }
+    }
+    fn suggest(&self, word: &str) -> Vec<String> {
+        match self {
+            Dictionary::File(d) => {
+                let mut l = Vec::new();
+                d.suggest(word, &mut l);
+                l
+            }
+            Dictionary::System(c) => c.near(word),
+        }
+    }
+}
+
 struct Language {
     code: String,
-    dictionary: spellbook::Dictionary,
+    dictionary: Dictionary,
     /// The scripts that its words are written in.
     scripts: Vec<u32>,
 }
@@ -46,6 +78,35 @@ fn scripts(dic: &str) -> Vec<u32> {
     dic.chars().filter_map(script).for_each(|s| *count.entry(s).or_default() += 1);
     let all: usize = count.values().sum();
     count.into_iter().filter(|(_, n)| n * 50 >= all).map(|(s, _)| s).collect()
+}
+
+/// The scripts of a language, for a checker that has no list of words to count.
+fn scripts_of(code: &str) -> Vec<u32> {
+    let letter = match code.split(['_', '-']).next().unwrap_or(code) {
+        "el" => 'α',
+        "ru" | "uk" | "be" | "bg" | "mk" | "kk" | "ky" | "tg" | "mn" => 'я',
+        "sr" if !code.contains("Latn") => 'я',
+        "hy" => 'ա',
+        "he" | "yi" => 'א',
+        "ar" | "fa" | "ur" | "ps" | "sd" | "ug" | "ckb" | "ku" => 'ع',
+        "ka" => 'ა',
+        "ko" => '가',
+        "am" | "ti" => 'አ',
+        "hi" | "mr" | "ne" | "sa" | "kok" => 'क',
+        "bn" | "as" => 'ক',
+        "pa" => 'ਕ',
+        "gu" => 'ક',
+        "or" => 'କ',
+        "ta" => 'க',
+        "te" => 'క',
+        "kn" => 'ಕ',
+        "ml" => 'ക',
+        "si" => 'ක',
+        "th" => 'ก',
+        "lo" => 'ກ',
+        _ => 'a',
+    };
+    script(letter).into_iter().collect()
 }
 
 /// The dictionaries in use, and the words of the person.
@@ -169,9 +230,16 @@ impl Speller {
         let dic = decoded(dic, aff);
         let dictionary = spellbook::Dictionary::new(&decoded(aff, aff), &dic).map_err(|e| format!("This dictionary cannot be read: {e}"))?;
         self.languages.retain(|l| l.code != code);
-        self.languages.push(Language { code: code.to_string(), dictionary, scripts: scripts(&dic) });
+        self.languages.push(Language { code: code.to_string(), dictionary: Dictionary::File(Box::new(dictionary)), scripts: scripts(&dic) });
         self.forget();
         Ok(())
+    }
+
+    /// Adds the spell check of the system for a language. It takes the place of a dictionary of the same language.
+    pub fn add_checker(&mut self, code: &str, checker: Box<dyn Checker>) {
+        self.languages.retain(|l| l.code != code);
+        self.languages.push(Language { code: code.to_string(), dictionary: Dictionary::System(checker), scripts: scripts_of(code) });
+        self.forget();
     }
 
     pub fn remove_dictionary(&mut self, code: &str) {
@@ -263,8 +331,7 @@ impl Speller {
         }
         let mut out: Vec<String> = Vec::new();
         for l in &self.languages {
-            let mut l2 = Vec::new();
-            l.dictionary.suggest(&plain, &mut l2);
+            let mut l2 = l.dictionary.suggest(&plain);
             let english = l.code.starts_with("en");
             let small = plain.to_lowercase();
             let near = COMMON.split_whitespace().filter(|_| english).filter(|w| w.len().abs_diff(small.len()) < 2 && far(&small, w) < 1.2);
