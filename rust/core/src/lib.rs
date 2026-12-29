@@ -98,6 +98,7 @@ mod xlsb;
 mod xlsb_look;
 mod xls_more;
 mod xls_look;
+mod xls_old;
 mod xls_page;
 pub mod xlsx;
 pub mod zip_salvage;

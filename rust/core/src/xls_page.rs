@@ -24,7 +24,7 @@ pub(crate) struct XlsPages {
 
 impl XlsPages {
     /// A record inside a sheet. `text` is the string of a HEADER or FOOTER record.
-    pub fn record(&mut self, sheet: usize, op: i32, b: &[u8], biff5: bool, text: impl Fn() -> Option<String>) {
+    pub fn record(&mut self, sheet: usize, op: i32, b: &[u8], text: impl Fn() -> Option<String>) {
         if !matches!(op, 0x14 | 0x15 | 0x1A | 0x1B | 0x26..=0x2B | 0x81 | 0x83 | 0x84 | 0xA1) {
             return;
         }
@@ -38,10 +38,9 @@ impl XlsPages {
             0x14 => p.head.odd = text().unwrap_or_default(),
             0x15 => p.foot.odd = text().unwrap_or_default(),
             0x1A | 0x1B => {
-                let step = if biff5 { 2 } else { 6 };
                 let end = if op == 0x1B { 65_536 } else { 256 };
                 let n = u16_at(b, 0).unwrap_or(0) as usize;
-                let mut l: Vec<u32> = (0..n).map_while(|k| u16_at(b, 2 + k * step)).filter(|v| (1..end).contains(v)).collect();
+                let mut l: Vec<u32> = (0..n).map_while(|k| u16_at(b, 2 + k * 6)).filter(|v| (1..end).contains(v)).collect();
                 l.sort_unstable();
                 l.dedup();
                 if op == 0x1B { p.row_breaks = l } else { p.col_breaks = l }
@@ -87,36 +86,30 @@ impl XlsPages {
     }
 
     /// A NAME record: the print area and the print titles.
-    pub fn name(&mut self, b: &[u8], biff5: bool) {
+    pub fn name(&mut self, b: &[u8]) {
         let (Some(flags), Some(sheet), Some(cch)) = (u16_at(b, 0), u16_at(b, 8), b.get(3).copied()) else { return };
         if flags & 0x20 == 0 || sheet == 0 || cch != 1 {
             return;
         }
-        let at = if biff5 { 14 } else { 15 };
-        let titles = match b.get(at) { Some(6) => false, Some(7) => true, _ => return };
-        let f = b.get(at + 1..).unwrap_or(&[]);
+        let titles = match b.get(15) { Some(6) => false, Some(7) => true, _ => return };
+        let f = b.get(16..).unwrap_or(&[]);
         let f = &f[..f.len().min(u16_at(b, 4).unwrap_or(0) as usize)];
         let (mut o, mut out) = (0, Vec::new());
         while let Some(t) = f.get(o) {
             let v = |k: usize| u16_at(f, o + k);
-            match (t & 0x1F | 0x20, *t, biff5) {
-                (_, 0x10, _) => o += 1,
+            match (t & 0x1F | 0x20, *t) {
+                (_, 0x10) => o += 1,
                 (0x29, ..) => o += 3,
                 (0x26, ..) => o += 7,
-                (0x3B, _, false) => {
+                (0x3B, _) => {
                     let (Some(r1), Some(r2), Some(c1), Some(c2)) = (v(3), v(5), v(7), v(9)) else { break };
                     out.push([r1, c1 & 0x3FFF, r2, c2 & 0x3FFF]);
                     o += 11;
                 }
-                (0x3A, _, false) => {
+                (0x3A, _) => {
                     let (Some(r), Some(c)) = (v(3), v(5)) else { break };
                     out.push([r, c & 0x3FFF, r, c & 0x3FFF]);
                     o += 7;
-                }
-                (0x3B, _, true) => {
-                    let (Some(r1), Some(r2), Some(c1), Some(c2)) = (v(15), v(17), f.get(o + 19), f.get(o + 20)) else { break };
-                    out.push([r1 & 0x3FFF, u32::from(*c1), r2 & 0x3FFF, u32::from(*c2)]);
-                    o += 21;
                 }
                 _ => break,
             }

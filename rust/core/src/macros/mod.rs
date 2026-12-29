@@ -24,6 +24,7 @@ pub mod press;
 pub mod remote;
 mod run;
 mod source;
+pub(crate) use source::decoded;
 pub mod store;
 mod syntax;
 mod uno;

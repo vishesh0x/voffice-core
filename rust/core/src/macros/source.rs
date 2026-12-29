@@ -93,7 +93,7 @@ fn table(page: u32) -> &'static encoding_rs::Encoding {
     }
 }
 
-pub(super) fn decoded(b: &[u8], page: u32) -> String {
+pub(crate) fn decoded(b: &[u8], page: u32) -> String {
     table(page).decode_without_bom_handling(b).0.into_owned()
 }
 

@@ -14,8 +14,11 @@ pub(crate) const PALETTE: [u32; 64] = [
     0x993300, 0x993366, 0x333399, 0x333333,
 ];
 
-/// The colour with this number as ARGB; 0 for "automatic" (64 and up).
+/// The colour with this number as ARGB; 0 for "automatic" (64 and up), but 65 is that of the paper.
 pub(crate) fn indexed(i: usize) -> u32 {
+    if i == 65 {
+        return 0xFFFF_FFFF;
+    }
     PALETTE.get(i).map_or(0, |c| c | 0xFF00_0000)
 }
 
@@ -110,15 +113,13 @@ fn border_kind(line: u32) -> u8 {
 }
 
 impl Looks {
-    pub(crate) fn font(&mut self, b: &[u8], biff5: bool) {
+    pub(crate) fn font(&mut self, b: &[u8]) {
         // The bold weight is 700; 400 is normal.
         let flags = u16_at(b, 2);
         let weight = if b.len() >= 8 { u16_at(b, 6) } else { 400 };
         // The name: its length, and in newer files a mark for letters of two bytes.
         let n = usize::from(b.get(14).copied().unwrap_or(0));
-        let name: String = if biff5 {
-            b.get(15..).unwrap_or(&[]).iter().take(n).map(|c| crate::office_logic::cp1252(*c)).collect()
-        } else if b.get(15).is_some_and(|f| f & 1 != 0) {
+        let name: String = if b.get(15).is_some_and(|f| f & 1 != 0) {
             char::decode_utf16(b.get(16..).unwrap_or(&[]).chunks_exact(2).take(n).map(|c| u16::from_le_bytes([c[0], c[1]]))).filter_map(Result::ok).collect()
         } else {
             b.get(16..).unwrap_or(&[]).iter().take(n).map(|c| char::from(*c)).collect()
@@ -148,7 +149,7 @@ impl Looks {
         self.palette = b.get(2..).unwrap_or(&[]).chunks_exact(4).take(n.min(56)).map(|c| u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2])).collect();
     }
 
-    pub(crate) fn xf(&mut self, b: &[u8], biff5: bool) {
+    pub(crate) fn xf(&mut self, b: &[u8]) {
         let kind = u16_at(b, 4);
         let align = b.get(6).copied().unwrap_or(0);
         let mut fmt = CellFmt {
@@ -168,42 +169,23 @@ impl Looks {
             ..CellFmt::default()
         };
         let n = |v: u32| v as usize;
-        let (fill, lines) = if biff5 {
-            fmt.rotation = match b.get(7).copied().unwrap_or(0) & 3 {
-                1 => 255,
-                2 => 90,
-                3 => -90,
-                _ => 0,
-            };
-            let (a, c) = (u32_at(b, 8), u32_at(b, 12));
-            (
-                ((a >> 16 & 0x3F) as u8, n(a & 0x7F), n(a >> 7 & 0x7F)),
-                [
-                    (border_kind(c >> 3 & 7), n(c >> 16 & 0x7F)),
-                    (border_kind(c >> 6 & 7), n(c >> 23 & 0x7F)),
-                    (border_kind(c & 7), n(c >> 9 & 0x7F)),
-                    (border_kind(a >> 22 & 7), n(a >> 25 & 0x7F)),
-                ],
-            )
-        } else {
-            fmt.rotation = match i16::from(b.get(7).copied().unwrap_or(0)) {
-                255 => 255,
-                v @ 0..=90 => v,
-                v @ 91..=180 => 90 - v,
-                _ => 0,
-            };
-            fmt.shrink = b.get(8).copied().unwrap_or(0) & 0x10 != 0;
-            let (a, c, d) = (u32_at(b, 10), u32_at(b, 14), u16_at(b, 18));
-            (
-                ((c >> 26 & 0x3F) as u8, n(d & 0x7F), n(d >> 7 & 0x7F)),
-                [
-                    (border_kind(a & 15), n(a >> 16 & 0x7F)),
-                    (border_kind(a >> 4 & 15), n(a >> 23 & 0x7F)),
-                    (border_kind(a >> 8 & 15), n(c & 0x7F)),
-                    (border_kind(a >> 12 & 15), n(c >> 7 & 0x7F)),
-                ],
-            )
+        fmt.rotation = match i16::from(b.get(7).copied().unwrap_or(0)) {
+            255 => 255,
+            v @ 0..=90 => v,
+            v @ 91..=180 => 90 - v,
+            _ => 0,
         };
+        fmt.shrink = b.get(8).copied().unwrap_or(0) & 0x10 != 0;
+        let (a, c, d) = (u32_at(b, 10), u32_at(b, 14), u16_at(b, 18));
+        let (fill, lines) = (
+            ((c >> 26 & 0x3F) as u8, n(d & 0x7F), n(d >> 7 & 0x7F)),
+            [
+                (border_kind(a & 15), n(a >> 16 & 0x7F)),
+                (border_kind(a >> 4 & 15), n(a >> 23 & 0x7F)),
+                (border_kind(a >> 8 & 15), n(c & 0x7F)),
+                (border_kind(a >> 12 & 15), n(c >> 7 & 0x7F)),
+            ],
+        );
         let mut more = More {
             horizontal: match align & 7 {
                 4 => Some("fill"),
@@ -212,15 +194,13 @@ impl Looks {
                 7 => Some("distributed"),
                 _ => None,
             },
-            indent: if biff5 { 0 } else { u32::from(b.get(8).copied().unwrap_or(0) & 15) },
+            indent: u32::from(b.get(8).copied().unwrap_or(0) & 15),
             ..Default::default()
         };
-        if !biff5 {
-            let (a, c) = (u32_at(b, 10), u32_at(b, 14));
-            let style = border_kind(c >> 21 & 15);
-            if a >> 30 != 0 && style != 0 {
-                more.diagonal = Some((a >> 30 & 1 != 0, a >> 31 != 0, Border { style, color: c >> 14 & 0x7F }));
-            }
+        let (a, c) = (u32_at(b, 10), u32_at(b, 14));
+        let style = border_kind(c >> 21 & 15);
+        if a >> 30 != 0 && style != 0 {
+            more.diagonal = Some((a >> 30 & 1 != 0, a >> 31 != 0, Border { style, color: c >> 14 & 0x7F }));
         }
         self.xfs.push(Xf { more, font: n(u16_at(b, 0)), format: u16_at(b, 2) as i32, fmt, fill, lines });
     }
