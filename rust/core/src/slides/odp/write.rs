@@ -98,10 +98,8 @@ pub fn write_deck(deck: &Deck) -> Vec<u8> {
                     let crop = sh.crop.filter(|c| !c.is_empty());
                     let clip = crop
                         .map(|c| {
-                            let (fw, fh) = (sh.w * w_pt, sh.h * h_pt);
-                            let ow = fw / (1.0 - c.left - c.right).max(0.05);
-                            let oh = fh / (1.0 - c.top - c.bottom).max(0.05);
-                            format!(" fo:clip=\"rect({} {} {} {})\"", cm(c.top * oh), cm(c.right * ow), cm(c.bottom * oh), cm(c.left * ow))
+                            let whole = sh.image.as_ref().and_then(|p| crate::office_logic::picture_points(&p.bytes)).unwrap_or((sh.w * w_pt, sh.h * h_pt));
+                            format!(" fo:clip=\"{}\"", crate::odf_geom::clip_rect([c.top, c.right, c.bottom, c.left], whole))
                         })
                         .unwrap_or_default();
                     // The room around the text, and what the box does with text that does not fit.

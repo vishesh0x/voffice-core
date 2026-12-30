@@ -729,8 +729,11 @@ fn odf_steps<T: Copy>(g: &Node, stop: impl Fn(&Node) -> Option<T>, end: impl Fn(
     let kind = g.attr_local("style").unwrap_or("linear");
     let round = !matches!(kind, "linear" | "axial");
     if kind == "axial" {
-        // The first colour is at both sides.
-        let half: Vec<(f32, T)> = stops.iter().map(|s| (s.0 / 2.0, s.1)).collect();
+        // The first colour is in the middle, and the last one, with the border, at both sides.
+        for s in &mut stops {
+            s.0 = (s.0 - border).max(0.0);
+        }
+        let half: Vec<(f32, T)> = stops.iter().rev().map(|s| ((1.0 - s.0) / 2.0, s.1)).collect();
         stops = half.iter().copied().chain(half.iter().rev().map(|s| (1.0 - s.0, s.1))).collect();
         stops.dedup_by(|a, b| a.0 == b.0);
     } else if round {

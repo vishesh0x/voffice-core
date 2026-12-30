@@ -685,7 +685,7 @@ impl OdpDoc {
         if n.child("draw:image").is_none() {
             return false;
         }
-        let (Some(fw), Some(fh)) = (pt(n.attr("svg:width")), pt(n.attr("svg:height"))) else { return false };
+        let whole = self.picture_points(n);
         match crop {
             None => {
                 self.set_graphic(slide, id, &[("fo:clip".into(), None)]);
@@ -700,10 +700,7 @@ impl OdpDoc {
                 let r = crop.right.clamp(0.0, 0.9);
                 let t = crop.top.clamp(0.0, 0.9);
                 let b = crop.bottom.clamp(0.0, 0.9);
-                let orig_w = fw / (1.0 - l - r).max(0.05);
-                let orig_h = fh / (1.0 - t - b).max(0.05);
-                // fo:clip rect(top right bottom left), as lengths of the whole picture cut away.
-                let clip = format!("rect({} {} {} {})", cm(t * orig_h), cm(r * orig_w), cm(b * orig_h), cm(l * orig_w));
+                let clip = odf_geom::clip_rect([t, r, b, l], whole);
                 self.set_graphic(slide, id, &[("fo:clip".into(), Some(clip))]);
                 true
             }

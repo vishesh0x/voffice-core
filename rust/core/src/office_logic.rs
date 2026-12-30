@@ -43,6 +43,40 @@ pub fn tiff_size(b: &[u8]) -> Option<(i32, i32)> {
     Some((tag(256)?, tag(257)?)).filter(|s| s.0 > 0 && s.1 > 0)
 }
 
+/// The size of a picture in points as the file means it: from its pixels for each inch, 96 where it does not say.
+pub fn picture_points(b: &[u8]) -> Option<(f32, f32)> {
+    if let Some(s) = crate::metafile::size_of(&crate::metafile::unzipped(b)) {
+        return Some(s);
+    }
+    let (w, h) = picture_size(b)?;
+    let be = |i: usize, n: usize| b.get(i..i + n).map(|s| s.iter().fold(0u32, |a, v| a << 8 | u32::from(*v)));
+    let dpi = match picture_type(b)? {
+        "png" => {
+            let mut at = 8usize;
+            loop {
+                let Some(len) = be(at, 4) else { break None };
+                match b.get(at + 4..at + 8) {
+                    // Pixels for each metre.
+                    Some(b"pHYs") if b.get(at + 16) == Some(&1) => break Some((be(at + 8, 4)? as f32 * 0.0254, be(at + 12, 4)? as f32 * 0.0254)),
+                    None | Some(b"IDAT" | b"IEND" | b"pHYs") => break None,
+                    _ => at = at.saturating_add(len as usize).saturating_add(12),
+                }
+            }
+        }
+        "jpeg" => b.windows(5).take(64).position(|w| w == b"JFIF\0").and_then(|i| {
+            let (x, y) = (be(i + 8, 2)? as f32, be(i + 10, 2)? as f32);
+            match b.get(i + 7)? { 1 => Some((x, y)), 2 => Some((x * 2.54, y * 2.54)), _ => None }
+        }),
+        "bmp" => {
+            let le = |i: usize| b.get(i..i + 4).map(|s| s.iter().rev().fold(0u32, |a, v| a << 8 | u32::from(*v)) as f32 * 0.0254);
+            Some((le(38)?, le(42)?))
+        }
+        _ => None,
+    };
+    let (dx, dy) = dpi.filter(|d| (5.0..10_000.0).contains(&d.0) && (5.0..10_000.0).contains(&d.1)).unwrap_or((96.0, 96.0));
+    Some((w as f32 * 72.0 / dx, h as f32 * 72.0 / dy))
+}
+
 /// Width and height in pixels from the header, or None when unknown/damaged.
 pub fn picture_size(b: &[u8]) -> Option<(i32, i32)> {
     let u8at = |i: usize| -> Option<i32> { b.get(i).map(|x| *x as i32) };

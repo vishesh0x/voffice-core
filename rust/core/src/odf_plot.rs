@@ -10,8 +10,61 @@ const COLORS: [u32; 12] = [0xFF00_4586, 0xFFFF_420E, 0xFFFF_D320, 0xFF57_9D1C, 0
 
 const MAX_CELLS: usize = 32_000;
 
+/// One colour for each gradient ("gradient:name"), pattern of lines ("hatch:name") and picture ("bitmap:name") that styles
+/// name: the parts of a chart are drawn with plain colours, and this one is nearest to what the file shows.
+pub(crate) type Means = HashMap<String, u32>;
+
+fn mix(a: u32, b: u32, share: f32) -> u32 {
+    [16, 8, 0].iter().fold(0xFF, |o, s| o << 8 | (((a >> s) & 255) as f32 * (1.0 - share) + ((b >> s) & 255) as f32 * share).round() as u32)
+}
+
+pub(crate) fn means_of(roots: &[&Node], picture: &dyn Fn(&str) -> Option<u32>) -> Means {
+    use crate::slides::style::Fill;
+    let mut out = Means::new();
+    let steps = |stops: &[(f32, u32)]| {
+        let mut sum = [0f32; 3];
+        for w in stops.windows(2) {
+            let part = (w[1].0 - w[0].0).max(0.0) / 2.0;
+            for (k, s) in [16, 8, 0].iter().enumerate() {
+                sum[k] += part * (((w[0].1 >> s) & 255) + ((w[1].1 >> s) & 255)) as f32;
+            }
+        }
+        sum.iter().fold(0xFF, |o, v| o << 8 | (v.round() as u32).min(255))
+    };
+    for root in roots {
+        let mut put = |kind: &str, n: &Node, c: Option<u32>| {
+            if let (Some(name), Some(c)) = (n.attr("draw:name"), c) {
+                out.insert(format!("{kind}:{name}"), c);
+            }
+        };
+        for g in root.all("draw:gradient") {
+            put("gradient", g, match crate::slides::style::gradient_from_odf(crate::slides::odp::mixed_xml(g).as_bytes()) {
+                Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) => Some(steps(&stops)),
+                Some(Fill::Solid(c)) => Some(c),
+                _ => None,
+            });
+        }
+        for h in root.all("draw:hatch") {
+            // Lines of about a hair's width: they cover more when they are close together.
+            let far = h.attr("draw:distance").and_then(odf_len_pt).unwrap_or(4.0).max(0.5);
+            let ways = match h.attr("draw:style") { Some("double") => 2.0, Some("triple") => 3.0, _ => 1.0 };
+            put("hatch", h, hex(h.attr("draw:color")).map(|c| mix(0xFFFF_FFFF, c, (ways * 0.75 / far).clamp(0.05, 0.9))));
+        }
+        for o in root.all("draw:opacity") {
+            // The middle of the steps, from 0 to 255.
+            let end = |a: &str| o.attr(a).and_then(odf_share).unwrap_or(1.0).clamp(0.0, 1.0);
+            put("opacity", o, Some(((end("draw:start") + end("draw:end")) * 127.5).round() as u32));
+        }
+        for i in root.all("draw:fill-image") {
+            put("bitmap", i, i.attr("xlink:href").and_then(picture));
+        }
+    }
+    out
+}
+
 /// The styles of the chart and the cells of its own table.
 struct Book<'a> {
+    means: &'a Means,
     styles: HashMap<&'a str, &'a Node>,
     formats: HashMap<String, &'a Node>,
     rows: Vec<Vec<(String, Option<String>)>>,
@@ -107,8 +160,15 @@ impl<'a> Book<'a> {
     }
 
     fn fill(&self, n: &Node) -> Ink<u32> {
-        let c = hex(self.drawn(n, "draw:fill-color"));
-        let a = share(self.drawn(n, "draw:opacity")).map_or(255, |a| (a.clamp(0.0, 1.0) * 255.0).round() as u32);
+        let named = |kind: &str, a: &str| self.drawn(n, a).and_then(|v| self.means.get(&format!("{kind}:{v}"))).copied();
+        let a = named("opacity", "draw:opacity-name").or_else(|| share(self.drawn(n, "draw:opacity")).map(|a| (a.clamp(0.0, 1.0) * 255.0).round() as u32)).unwrap_or(255);
+        let c = match self.drawn(n, "draw:fill") {
+            Some("gradient") => named("gradient", "draw:fill-gradient-name"),
+            Some("hatch") => named("hatch", "draw:fill-hatch-name"),
+            Some("bitmap") => named("bitmap", "draw:fill-image-name"),
+            _ => None,
+        }
+        .or_else(|| hex(self.drawn(n, "draw:fill-color")));
         match (self.drawn(n, "draw:fill"), c) {
             (Some("none"), _) => Ink::None,
             (_, Some(c)) => Ink::Own((c & 0xFF_FFFF) | a << 24),
@@ -271,10 +331,11 @@ fn kind_of(class: Option<&str>, across: bool) -> Option<Kind> {
 }
 
 /// The chart of a chart document. None: there is none in it, or it says no cells for its series.
-pub(crate) fn read(root: &Node) -> Option<Plot> {
+pub(crate) fn read(root: &Node, means: &Means) -> Option<Plot> {
     let chart = root.all("chart:chart").into_iter().next()?;
     let area = chart.child("chart:plot-area")?;
     let mut book = Book {
+        means,
         styles: root.all("style:style").into_iter().filter_map(|s| Some((s.attr("style:name")?, s))).collect(),
         formats: ["number", "date", "time", "percentage", "currency", "boolean", "text"]
             .iter()
@@ -328,6 +389,10 @@ pub(crate) fn read(root: &Node) -> Option<Plot> {
     };
     out.cat.on_place = matches!(main, Kind::Scatter | Kind::Bubble | Kind::Area);
     let stack = if book.chart(area, "chart:percentage") == Some("true") { 2 } else { u8::from(book.chart(area, "chart:stacked") == Some("true")) };
+    // The values of a pie go clockwise when their axis goes backward.
+    let pie = matches!(main, Kind::Pie | Kind::Doughnut);
+    let ccw = pie && !out.val.reversed;
+    out.val.reversed &= !pie;
     let filled = chart.attr("chart:class") == Some("chart:filled-radar");
     let mut shared: Option<Cells> = None;
     let mut groups: Vec<Group> = Vec::new();
@@ -410,6 +475,7 @@ pub(crate) fn read(root: &Node) -> Option<Plot> {
                 overlap: gap("chart:overlap", if stack > 0 { 100.0 } else { 0.0 }).clamp(-100.0, 100.0),
                 hole: 50.0,
                 angle: (90.0 - num(book.chart(area, "chart:angle-offset")).unwrap_or(90.0) as f32).rem_euclid(360.0),
+                ccw,
                 vary: matches!(kind, Kind::Pie | Kind::Doughnut),
                 second,
                 filled,
@@ -466,7 +532,7 @@ mod tests {
 
     #[test]
     fn a_chart_has_its_kinds_values_and_looks() {
-        let p = read(&crate::xml::parse(CHART.as_bytes()).unwrap()).unwrap();
+        let p = read(&crate::xml::parse(CHART.as_bytes()).unwrap(), &Means::new()).unwrap();
         assert_eq!(p.groups.iter().map(|g| (g.kind, g.stack, g.second)).collect::<Vec<_>>(), [(Kind::Bar, 1, false), (Kind::Line, 1, true)]);
         let s = &p.groups[0].series[0];
         assert_eq!((s.name.texts(), s.cats.texts()), (vec!["One".to_string()], vec!["a".to_string(), "b".into()]));

@@ -47,8 +47,9 @@ impl<'a> Bytes<'a> {
     }
     /// A polygon that can have curves.
     fn curved(&mut self) -> Option<Vec<PathCmd>> {
-        let p = self.poly()?;
-        let flags = if self.u8()? != 0 { self.take(p.len())? } else { &[] };
+        let (_, mut b) = self.part()?;
+        let p = b.poly()?;
+        let flags = if b.u8()? != 0 { b.take(p.len())? } else { &[] };
         Some(path_of(&p, flags))
     }
     fn polys(&mut self) -> Option<Vec<PathCmd>> {
@@ -500,7 +501,7 @@ impl Play {
             136 => self.now.align = p.u16()?,
             137 => {
                 let (u, zero, k) = map_mode(p)?;
-                if u == 11 {
+                if u == 13 {
                     // This one counts on the mode before it.
                     self.now.zero = ((self.now.zero.0 / k.0) + zero.0, (self.now.zero.1 / k.1) + zero.1);
                     self.now.scale = (self.now.scale.0 * k.0, self.now.scale.1 * k.1);
@@ -670,7 +671,8 @@ impl Play {
             return Some(None);
         }
         let mut out = Vec::new();
-        if kind == 2 {
+        // 1: nothing shows. 2 and 3: one rectangle or more, in bands.
+        if kind >= 2 {
             let mut band = (0.0, 0.0);
             loop {
                 match p.u16()? {
@@ -822,6 +824,21 @@ mod tests {
         let Some(Op::Text(w)) = p.ops.last() else { panic!("{:?}", p.ops) };
         assert_eq!((w.text.as_str(), w.hold), ("π", 1));
         assert!((w.x - 7.2).abs() < 0.01 && (w.y - 14.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn curves_regions_and_relative_measures() {
+        let u = |v: &[u16]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        // One polygon of two points, and once more as a curve; its flags come with their own length.
+        let curve = part(1, &[&u(&[4])[..], &ints(&[0, 0, 0, 1270, 2540, 1270, 2540, 0]), &[1, 0, 2, 2, 0]].concat());
+        let shape = [&u(&[1, 2])[..], &ints(&[0, 0, 9, 9]), &u(&[1, 0]), &curve].concat();
+        // A region of the kind 3 with its outline and no bands.
+        let region = part(2, &[&u(&[2, 3, 2])[..], &[1], &u(&[1, 3]), &ints(&[0, 0, 2540, 0, 0, 1270])].concat());
+        let relative = part(1, &[&u(&[13])[..], &ints(&[1270, 0, 1, 2, 1, 1]), &[0]].concat());
+        let p = super::super::play(&file(&[(128, part(1, &[&region[..], &[1]].concat())), (137, part(1, &relative)), (111, part(2, &shape))])).unwrap();
+        assert!(matches!(&p.ops[1], Op::Clip { path, .. } if path[1] == PathCmd::Line(72.0, 0.0)));
+        let Op::Shape { path, .. } = &p.ops[2] else { panic!("{:?}", p.ops) };
+        assert_eq!(path[..2], [PathCmd::Move(18.0, 0.0), PathCmd::Cubic(18.0, 36.0, 54.0, 36.0, 54.0, 0.0)]);
     }
 
     #[test]

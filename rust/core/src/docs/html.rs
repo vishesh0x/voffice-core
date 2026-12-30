@@ -1439,7 +1439,7 @@ pub(crate) fn css_colour(v: &str) -> Option<u32> {
         "lightyellow" => 0xFFFFE0,
         "violet" => 0xEE82EE,
         "indigo" => 0x4B0082,
-        _ => return None,
+        other => crate::slides::theme::named(&other.replace("grey", "gray"))? & 0xFF_FFFF,
     };
     Some(0xFF00_0000 | rgb)
 }

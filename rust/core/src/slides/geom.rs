@@ -466,6 +466,86 @@ pub fn outline(name: &str, w: f32, h: f32, adj: &[f32]) -> Outline {
         .unwrap_or_else(|| x.one(rect(w, h)))
 }
 
+/// The line `p` of width `lw` without the parts that its heads cover (the kinds of [`arrow_head`] at its start and its end):
+/// a thick line does not show beside the point of a triangle.
+pub fn cut_for_heads(p: &SubPath, head: u8, tail: u8, lw: f32) -> SubPath {
+    let size = if lw.is_finite() { lw.abs().max(0.5) * 3.0 } else { 1.5 };
+    let cut = |kind: u8| match kind { 1 => size * 0.5, 2 => size * 0.4, 5 => size * 0.15, _ => 0.0 };
+    let (a, b) = (cut(head), cut(tail));
+    if a + b == 0.0 || p.cmds.len() < 2 || p.cmds.contains(&PathCmd::Close) || p.cmds.iter().filter(|c| matches!(c, PathCmd::Move(..))).count() != 1 {
+        return p.clone();
+    }
+    let mut out = p.clone();
+    if b > 0.0 {
+        out.cmds = cut_start(&backward(&out.cmds), b);
+        out.cmds = backward(&out.cmds);
+    }
+    if a > 0.0 {
+        out.cmds = cut_start(&out.cmds, a);
+    }
+    out
+}
+
+/// One open figure without the first `by` points of its length; at least a fifth of its first step stays.
+fn cut_start(cmds: &[PathCmd], by: f32) -> Vec<PathCmd> {
+    let (Some(PathCmd::Move(x, y)), Some(first)) = (cmds.first().copied(), cmds.get(1).copied()) else { return cmds.to_vec() };
+    let mix = |p: Pt, q: Pt, t: f32| (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+    let far = |p: Pt, q: Pt| (q.0 - p.0).hypot(q.1 - p.1);
+    let p0 = (x, y);
+    let mut out = cmds.to_vec();
+    let (start, step) = match first {
+        PathCmd::Line(a, b) => (mix(p0, (a, b), (by / far(p0, (a, b)).max(EPS)).min(0.4)), first),
+        PathCmd::Cubic(a, b, c, d, e, f) => {
+            let (p1, p2, p3) = ((a, b), (c, d), (e, f));
+            // The share of the curve whose chord is as long as the cut.
+            let at = |t: f32| {
+                let (q0, q1, q2) = (mix(p0, p1, t), mix(p1, p2, t), mix(p2, p3, t));
+                let (r0, r1) = (mix(q0, q1, t), mix(q1, q2, t));
+                (mix(r0, r1, t), r1, q2)
+            };
+            let (mut lo, mut hi) = (0.0f32, 0.8f32);
+            for _ in 0..20 {
+                let t = (lo + hi) / 2.0;
+                if far(p0, at(t).0) < by { lo = t } else { hi = t }
+            }
+            let (s, c1, c2) = at(lo);
+            (s, PathCmd::Cubic(c1.0, c1.1, c2.0, c2.1, e, f))
+        }
+        PathCmd::Quad(a, b, e, f) => {
+            let t = (by / (far(p0, (a, b)) * 2.0).max(EPS)).min(0.8);
+            let (q0, q1) = (mix(p0, (a, b), t), mix((a, b), (e, f), t));
+            (mix(q0, q1, t), PathCmd::Quad(q1.0, q1.1, e, f))
+        }
+        _ => return out,
+    };
+    out[0] = PathCmd::Move(start.0, start.1);
+    out[1] = step;
+    out
+}
+
+/// The same figure, drawn from its end to its start.
+pub(crate) fn backward(f: &[PathCmd]) -> Vec<PathCmd> {
+    let end = |c: &PathCmd| match *c {
+        PathCmd::Move(x, y) | PathCmd::Line(x, y) | PathCmd::Cubic(_, _, _, _, x, y) | PathCmd::Quad(_, _, x, y) => Some((x, y)),
+        PathCmd::Close => None,
+    };
+    let steps: Vec<&PathCmd> = f.iter().filter(|c| **c != PathCmd::Close).collect();
+    let Some(last) = steps.last().and_then(|c| end(c)) else { return f.to_vec() };
+    let mut out = vec![PathCmd::Move(last.0, last.1)];
+    for w in steps.windows(2).rev() {
+        let Some((x, y)) = end(w[0]) else { continue };
+        out.push(match *w[1] {
+            PathCmd::Cubic(a, b, c, d, ..) => PathCmd::Cubic(c, d, a, b, x, y),
+            PathCmd::Quad(a, b, ..) => PathCmd::Quad(a, b, x, y),
+            _ => PathCmd::Line(x, y),
+        });
+    }
+    if f.contains(&PathCmd::Close) {
+        out.push(PathCmd::Close);
+    }
+    out
+}
+
 /// Arrow heads for lines and connectors: kind 0 none, 1 triangle, 2 stealth, 3 diamond, 4 oval, 5 open arrow ("arrow").
 /// Returns the head outline at the end point `tip` of a line coming from `from`, sized for line width `lw`.
 pub fn arrow_head(kind: u8, from: Pt, tip: Pt, lw: f32) -> SubPath {
@@ -1666,7 +1746,7 @@ mod tests {
 pub const CUSTOM: &str = "cust:";
 
 /// A custom outline as a geometry name: `cust:` then one part per path, separated by `;`. A part starts with two flags,
-/// fill and stroke (`1` or `0`), then steps `M x y`, `L x y`, `C x1 y1 x2 y2 x y`, `Q x1 y1 x y` and `Z`, with x and y as
+/// fill and stroke (`1` or `0`), and `-` or `+` for a darker or a lighter fill, then steps `M x y`, `L x y`, `C x1 y1 x2 y2 x y`, `Q x1 y1 x y` and `Z`, with x and y as
 /// fractions of the box (0..1, values outside are kept).
 pub fn custom_spec(parts: &[SubPath]) -> String {
     let n = |v: f32| {
@@ -1681,6 +1761,9 @@ pub fn custom_spec(parts: &[SubPath]) -> String {
         }
         out.push(if p.fill { '1' } else { '0' });
         out.push(if p.stroke { '1' } else { '0' });
+        if p.shade != 0 {
+            out.push(if p.shade < 0 { '-' } else { '+' });
+        }
         for c in &p.cmds {
             let t = match *c {
                 PathCmd::Move(x, y) => format!(" M {} {}", n(x), n(y)),
@@ -1701,7 +1784,7 @@ fn custom(spec: &str, w: f32, h: f32) -> Option<Outline> {
     for part in spec.split(';') {
         let mut it = part.split_whitespace();
         let flags = it.next()?.as_bytes();
-        if flags.len() != 2 {
+        if !(2..=3).contains(&flags.len()) {
             return None;
         }
         let num = |it: &mut std::str::SplitWhitespace| -> Option<f32> { it.next()?.parse::<f32>().ok().filter(|v| v.is_finite()) };
@@ -1717,7 +1800,7 @@ fn custom(spec: &str, w: f32, h: f32) -> Option<Outline> {
             };
             cmds.push(c);
         }
-        paths.push(SubPath { cmds, fill: flags[0] == b'1', stroke: flags[1] == b'1', shade: 0 });
+        paths.push(SubPath { cmds, fill: flags[0] == b'1', stroke: flags[1] == b'1', shade: match flags.get(2) { Some(b'-') => -1, Some(b'+') => 1, _ => 0 } });
     }
     if paths.iter().all(|p| p.cmds.is_empty()) {
         return None;

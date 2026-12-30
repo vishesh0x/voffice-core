@@ -562,7 +562,8 @@ fn custom_geom(cg: &Node, ew: f32, eh: f32) -> Option<String> {
         let fill = path.attr("fill") != Some("none");
         let stroke = !matches!(path.attr("stroke"), Some("0") | Some("false"));
         if !cmds.is_empty() {
-            parts.push(SubPath { cmds, fill, stroke, shade: 0 });
+            let shade = match path.attr("fill") { Some("darken" | "darkenLess") => -1, Some("lighten" | "lightenLess") => 1, _ => 0 };
+            parts.push(SubPath { cmds, fill, stroke, shade });
         }
     }
     (!parts.is_empty()).then(|| super::geom::custom_spec(&parts))

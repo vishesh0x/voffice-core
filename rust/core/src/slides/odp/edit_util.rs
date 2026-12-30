@@ -381,7 +381,12 @@ impl OdpDoc {
 
     pub(super) fn crop_of_node(&self, n: &Node) -> Option<SCrop> {
         let clip = self.graphic_props(n)?.attr("fo:clip")?.to_string();
-        crop_from_clip(&clip, pt(n.attr("svg:width"))?, pt(n.attr("svg:height"))?)
+        crop_from_clip(&clip, self.picture_points(n))
+    }
+
+    /// The own size of the picture of a frame, in points.
+    pub(super) fn picture_points(&self, n: &Node) -> (f32, f32) {
+        own_size(&self.entries, n)
     }
 
     pub(super) fn xml_id_of(n: &Node) -> Option<String> {
@@ -620,7 +625,8 @@ pub(super) fn chart_content_xml(kind: i32, categories: &[String], series: &[(Str
     };
     let legend = if series.len() > 1 || kind == 3 { "<chart:legend chart:legend-position=\"bottom\"/>" } else { "" };
     let axes = if kind == 3 {
-        String::new()
+        // The parts of a pie go clockwise when this axis goes backward.
+        "<chart:axis chart:dimension=\"y\" chart:name=\"primary-y\" chart:style-name=\"chTurn\"/>".to_string()
     } else {
         format!(
             "<chart:axis chart:dimension=\"x\" chart:name=\"primary-x\"><chart:categories chart:cell-range-address=\"local-table.$A$2:local-table.$A${}\"/></chart:axis>\
@@ -639,6 +645,7 @@ pub(super) fn chart_content_xml(kind: i32, categories: &[String], series: &[(Str
          <style:style style:name=\"chTitle\" style:family=\"chart\"><style:text-properties fo:font-size=\"18pt\" fo:font-weight=\"bold\"/></style:style>\
          <style:style style:name=\"chPlot\" style:family=\"chart\"><style:chart-properties chart:vertical=\"{}\" chart:data-source-has-labels=\"both\"/></style:style>\
          <style:style style:name=\"chGrid\" style:family=\"chart\"><style:graphic-properties draw:stroke=\"solid\" svg:stroke-color=\"#d9d9d9\"/></style:style>\
+         <style:style style:name=\"chTurn\" style:family=\"chart\"><style:chart-properties chart:display-label=\"false\" chart:visible=\"false\" chart:reverse-direction=\"true\"/></style:style>\
          {ser_styles}</office:automatic-styles><office:body><office:chart>\
          <chart:chart chart:class=\"{cls}\" svg:width=\"16cm\" svg:height=\"9cm\">{title_xml}{legend}\
          <chart:plot-area chart:style-name=\"chPlot\" chart:data-source-has-labels=\"both\">{}{axes}</chart:plot-area>{}\

@@ -36,6 +36,7 @@ pub mod office_crypto;
 pub mod odf_crypto;
 pub mod spell;
 pub mod old_crypto;
+mod picture_mean;
 pub mod platform_logic;
 pub mod number_format;
 pub mod numfmt;

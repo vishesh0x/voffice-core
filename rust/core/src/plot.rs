@@ -162,6 +162,8 @@ pub struct Group {
     /// The hole of a ring and the first angle of a pie.
     pub hole: f32,
     pub angle: f32,
+    /// The parts of a pie go counter-clockwise.
+    pub ccw: bool,
     /// Each point has a colour of its own.
     pub vary: bool,
     /// The values count on the second axis, at the other side.
@@ -530,6 +532,7 @@ pub fn read(root: &Node, color: &dyn Fn(&Node) -> Option<u32>, accents: Vec<u32>
             gap: num(g, "gapWidth").unwrap_or(150.0).clamp(0.0, 500.0) as f32,
             overlap: num(g, "overlap").unwrap_or(if stack > 0 { 100.0 } else { 0.0 }).clamp(-100.0, 100.0) as f32,
             hole: num(g, "holeSize").unwrap_or(50.0).clamp(1.0, 90.0) as f32,
+            ccw: false,
             angle: num(g, "firstSliceAng").unwrap_or(0.0) as f32,
             vary: kid(g, "varyColors").is_some_and(|_| flag(g, "varyColors")) || matches!(kind, Kind::Pie | Kind::Doughnut) && kid(g, "varyColors").is_none(),
             second,

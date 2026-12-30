@@ -165,7 +165,7 @@ impl Reader<'_> {
     fn level_of(&self, name: Option<&str>, level: i32, base: &[&Node]) -> Option<&Node> {
         let want = format!("{}", level + 1);
         let of = |ls: &'_ Node| -> Option<usize> { ls.children.iter().position(|c| c.name.starts_with("text:list-level-style") && c.attr("text:level") == Some(&want)) };
-        if let Some(ls) = name.and_then(|n| self.list_styles.get(n)) {
+        if let Some(ls) = name.and_then(|n| self.list_style(n)) {
             if let Some(i) = of(ls) {
                 return Some(&ls.children[i]);
             }
@@ -174,7 +174,7 @@ impl Reader<'_> {
         for s in base {
             let Some(ls) = s.child("style:graphic-properties").and_then(|g| g.child("text:list-style")) else { continue };
             // The nodes of `base` live as long as the reader does; the same one is found again by its name.
-            let own = ls.attr("style:name").and_then(|n| self.list_styles.get(n));
+            let own = ls.attr("style:name").and_then(|n| self.list_style(n));
             if let Some((ls, i)) = own.and_then(|l| Some((l, of(l)?))) {
                 return Some(&ls.children[i]);
             }
@@ -422,6 +422,7 @@ fn fields(n: &mut Node, page: &PageInfo) -> bool {
         let v = match c.name.as_str() {
             "text:page-number" if page.no > 0 => page.no.to_string(),
             "text:page-count" if page.no > 0 => page.count.to_string(),
+            "text:page-name" | "loext:page-name" if page.no > 0 => page.name.clone(),
             "presentation:footer" => page.footer.clone(),
             "presentation:header" => page.header.clone(),
             "presentation:date-time" => page.date.clone(),

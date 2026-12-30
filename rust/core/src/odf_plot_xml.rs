@@ -307,7 +307,9 @@ pub(crate) fn write(p: &Plot, size: (f32, f32)) -> Option<(String, String)> {
         }
     }
     let gaps = format!(" chart:gap-width=\"{}\" chart:overlap=\"{}\"", first.gap, first.overlap);
-    let mut axes = st.axis(&p.cat, "x", "primary-x", "", &cats, size) + &st.axis(&p.val, "y", "primary-y", &gaps, "", size);
+    // The parts of a pie go clockwise when the axis goes backward.
+    let val = Axis { reversed: if matches!(first.kind, Kind::Pie | Kind::Doughnut) { !first.ccw } else { p.val.reversed }, ..p.val.clone() };
+    let mut axes = st.axis(&p.cat, "x", "primary-x", "", &cats, size) + &st.axis(&val, "y", "primary-y", &gaps, "", size);
     if p.groups.iter().any(|g| g.second) {
         axes += &st.axis(&p.val2, "y", "secondary-y", &gaps, "", size);
     }
@@ -399,7 +401,7 @@ mod tests {
         for sheet in [true, false] {
             let p = plot(sheet);
             let (xml, ranges) = write(&p, (400.0, 200.0)).unwrap();
-            let back = crate::odf_plot::read(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+            let back = crate::odf_plot::read(&crate::xml::parse(xml.as_bytes()).unwrap(), &Default::default()).unwrap();
             assert_eq!(!ranges.is_empty(), sheet);
             assert_eq!((&back.title, &back.cat, &back.val, &back.val2), (&p.title, &p.cat, &p.val, &p.val2));
             assert_eq!((&back.back, &back.frame, &back.area_back, &back.letters, back.place), (&p.back, &p.frame, &p.area_back, &p.letters, p.place));

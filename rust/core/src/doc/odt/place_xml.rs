@@ -444,9 +444,11 @@ impl Writer {
 
 /// The fo:clip attribute of a cropped picture.
 pub(super) fn clip_of(im: &Image) -> Option<String> {
-    let pct = |v: f32| format!("{}%", kt::fixed((v * 100.0) as f64, 2));
-    (im.crop_l > 0.0 || im.crop_t > 0.0 || im.crop_r > 0.0 || im.crop_b > 0.0)
-        .then(|| format!(" fo:clip=\"rect({} {} {} {})\"", pct(im.crop_t), pct(im.crop_r), pct(im.crop_b), pct(im.crop_l)))
+    // LibreOffice reads lengths only, and they count in the own size of the picture.
+    (im.crop_l > 0.0 || im.crop_t > 0.0 || im.crop_r > 0.0 || im.crop_b > 0.0).then(|| {
+        let whole = crate::office_logic::picture_points(&im.bytes).unwrap_or((im.w.max(1) as f32 * 0.75, im.h.max(1) as f32 * 0.75));
+        format!(" fo:clip=\"{}\"", crate::odf_geom::clip_rect([im.crop_t, im.crop_r, im.crop_b, im.crop_l], whole))
+    })
 }
 
 /// The settings that LibreOffice needs to place the text as this app does.

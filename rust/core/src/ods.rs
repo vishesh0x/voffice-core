@@ -530,13 +530,14 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
         return Err(crate::office_crypto::PASSWORD_NEEDED.into());
     }
     // A damaged list of parts at the end of the file: the parts are read from their own headers instead.
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok();
+    let zip = zip::ZipArchive::new(Cursor::new(bytes)).ok();
     let salvaged: HashMap<String, Vec<u8>> = if zip.is_none() { crate::zip_salvage::salvage(bytes).into_iter().collect() } else { HashMap::new() };
     if zip.is_none() && salvaged.is_empty() {
         return Err("Not an OpenDocument file".into());
     }
-    let mut part = |name: &str| -> Option<Node> {
-        let v = match zip.as_mut() {
+    let zip = std::cell::RefCell::new(zip);
+    let raw = |name: &str| -> Option<Vec<u8>> {
+        Some(match zip.borrow_mut().as_mut() {
             Some(zip) => {
                 let f = zip.by_name(name).ok()?;
                 let mut v = Vec::new();
@@ -544,9 +545,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                 v
             }
             None => salvaged.get(name)?.clone(),
-        };
-        xml::parse(&v).ok()
+        })
     };
+    let part = |name: &str| -> Option<Node> { xml::parse(&raw(name)?).ok() };
     let content = part("content.xml").ok_or("Not an OpenDocument file")?;
     let views = part("settings.xml").map(|st| sheet_views(&st)).unwrap_or_default();
     let mut maps = StyleMaps::default();
@@ -835,7 +836,9 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
     }
     crate::ods_objects::read(bytes, &content, styles.as_ref(), &tables, &mut sheets, &mut |obj, sheet, place| {
         let doc = part(&format!("{obj}/content.xml"))?;
-        crate::odf_plot::read(&doc).and_then(|p| crate::charts::of_plot(p, sheet, place)).or_else(|| chart_spec(&doc).map(Ok))
+        let styles = part(&format!("{obj}/styles.xml"));
+        let means = crate::odf_plot::means_of(&styles.iter().collect::<Vec<_>>(), &|href| crate::picture_mean::of(&raw(&format!("{obj}/{}", href.trim_start_matches("./")))?));
+        crate::odf_plot::read(&doc, &means).and_then(|p| crate::charts::of_plot(p, sheet, place)).or_else(|| chart_spec(&doc).map(Ok))
     });
     let linked = std::sync::Arc::new(crate::sheet_linked::Linked::from_odf(&mut sheets));
     let rules = std::sync::Arc::new(crate::sheet_calc::CalcRules::of_odf(content.all("table:calculation-settings").first().copied()));

@@ -1,7 +1,7 @@
 //! Places and outlines of the shapes of OpenDocument files: `draw:transform`, `draw:enhanced-geometry` with its formulas,
 //! `svg:d` and `draw:points`. An outline is given in shares of the box of the shape.
 
-use crate::slides::geom::{arc_cubics, custom_spec, PathCmd, SubPath};
+use crate::slides::geom::{arc_cubics, backward, custom_spec, PathCmd, SubPath};
 use crate::slides::style::odf_len_pt;
 use crate::xml::Node;
 use std::collections::HashMap;
@@ -40,6 +40,9 @@ pub(crate) fn place(n: &Node) -> Place {
     let (w, h) = (w * if sx > 0.0 { sx } else { 1.0 }, h * if sy > 0.0 { sy } else { 1.0 });
     let flip = m[0] * m[3] - m[1] * m[2] < 0.0;
     let turn = if n.attr("draw:transform").is_some() { m[1].atan2(m[0]).to_degrees() } else { 0.0 };
+    // A shape that its own geometry mirrors once turns the other way: LibreOffice mirrors it after the turn.
+    let mirrored = |a: &str| n.child("draw:enhanced-geometry").and_then(|e| e.attr(a)) == Some("true");
+    let turn = if mirrored("draw:mirror-horizontal") != mirrored("draw:mirror-vertical") { -turn } else { turn };
     let turn = if turn.abs() < 0.01 { 0.0 } else { turn.rem_euclid(360.0) };
     Place { x: c.0 - w / 2.0, y: c.1 - h / 2.0, w, h, turn, flip }
 }
@@ -206,6 +209,31 @@ pub(crate) fn caption(n: &Node, w: f32, h: f32) -> Option<String> {
     Some(custom_spec(&[SubPath { cmds, fill: true, stroke: true, shade: 0 }, SubPath { cmds: line, fill: false, stroke: true, shade: 0 }]))
 }
 
+/// The shares that `fo:clip="rect(top right bottom left)"` cuts off a picture: top, right, bottom, left. The lengths count in
+/// the picture's own size `whole`, in points, however large it is shown.
+pub(crate) fn clip_shares(clip: &str, whole: (f32, f32)) -> Option<[f32; 4]> {
+    let inner = clip.split_once("rect(")?.1.split(')').next()?;
+    let parts: Vec<&str> = inner.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
+    let parts: [&str; 4] = parts.try_into().ok()?;
+    let mut out = [0.0; 4];
+    for (i, (o, v)) in out.iter_mut().zip(parts).enumerate() {
+        let side = if i % 2 == 0 { whole.1 } else { whole.0 };
+        let share = match v.strip_suffix('%') {
+            Some(p) => p.parse::<f32>().unwrap_or(0.0) / 100.0,
+            None => odf_len_pt(v).unwrap_or(0.0) / side.max(0.01),
+        };
+        *o = if share.is_finite() { share } else { 0.0 };
+    }
+    Some(out)
+}
+
+/// The `rect(…)` of the shares top, right, bottom, left.
+pub(crate) fn clip_rect(shares: [f32; 4], whole: (f32, f32)) -> String {
+    let cm = |v: f32| format!("{:.4}cm", v * 2.54 / 72.0);
+    let [t, r, b, l] = shares;
+    format!("rect({}, {}, {}, {})", cm(t * whole.1), cm(r * whole.0), cm(b * whole.1), cm(l * whole.0))
+}
+
 /// The steps of an SVG path.
 pub(crate) fn path_data(d: &str) -> Vec<PathCmd> {
     let b = d.as_bytes();
@@ -263,7 +291,16 @@ pub(crate) fn path_data(d: &str) -> Vec<PathCmd> {
             b'A' => 7,
             _ => break,
         };
-        let v: Vec<f32> = (0..n).map_while(|_| num(&mut i)).collect();
+        // The two flags of an arc are one digit each, and the next number can follow with nothing between.
+        let flag = |i: &mut usize| {
+            while b.get(*i).is_some_and(|c| c.is_ascii_whitespace() || *c == b',') {
+                *i += 1;
+            }
+            let v = b.get(*i).filter(|c| matches!(c, b'0' | b'1')).map(|c| f32::from(c - b'0'));
+            *i += usize::from(v.is_some());
+            v
+        };
+        let v: Vec<f32> = (0..n).map_while(|k| if n == 7 && matches!(k, 3 | 4) { flag(&mut i) } else { num(&mut i) }).collect();
         if v.len() < n {
             break;
         }
@@ -590,11 +627,81 @@ fn tokens(t: &str) -> Vec<String> {
     out
 }
 
+/// The darker (-1) and lighter (1) sides that a shape with this name has in LibreOffice, for each part of its outline.
+fn shades_of(kind: &str) -> &'static [i8] {
+    match kind {
+        "quad-bevel" => &[0, 1, -1, -1, 1],
+        "octagon-bevel" | "col-60da8460" => &[0, -1, -1, -1, 1, 1],
+        "diamond-bevel" | "col-502ad400" => &[0, 1, -1, -1, 1],
+        "cube" => &[0, 1, -1],
+        "can" => &[0, 1],
+        "paper" | "mso-spt102" | "mso-spt103" | "mso-spt104" | "mso-spt105" => &[0, -1],
+        "smiley" | "vertical-scroll" | "horizontal-scroll" => &[0, -1, -1],
+        _ => &[],
+    }
+}
+
+/// A figure inside another one is a hole, whichever way it is drawn: the drawers fill where the figures turn, so a hole
+/// must turn the other way.
+fn with_holes(cmds: Vec<PathCmd>) -> Vec<PathCmd> {
+    let mut figures: Vec<Vec<PathCmd>> = Vec::new();
+    for c in cmds {
+        match figures.last_mut() {
+            Some(f) if !matches!(c, PathCmd::Move(..)) => f.push(c),
+            _ => figures.push(vec![c]),
+        }
+    }
+    if figures.len() < 2 || figures.len() > 200 {
+        return figures.concat();
+    }
+    let flat: Vec<Vec<Pt>> = figures.iter().map(|f| corners(f)).collect();
+    let area = |p: &[Pt]| (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f32>();
+    let inside = |p: &[Pt], q: Pt| {
+        (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).filter(|(a, b)| (a.1 > q.1) != (b.1 > q.1) && q.0 < (b.0 - a.0) * (q.1 - a.1) / (b.1 - a.1) + a.0).count() % 2 == 1
+    };
+    // The way that the outer figure goes; one figure in it goes the other way, the next one again as the outer one.
+    let around = |i: usize| (0..flat.len()).filter(|&k| k != i && flat[i].iter().all(|q| inside(&flat[k], *q))).collect::<Vec<_>>();
+    let outer: Vec<Vec<usize>> = (0..flat.len()).map(around).collect();
+    for i in 0..figures.len() {
+        let Some(&first) = outer[i].iter().find(|k| outer[**k].is_empty()) else { continue };
+        let same = (area(&flat[i]) > 0.0) == (area(&flat[first]) > 0.0);
+        if same == (outer[i].len() % 2 == 1) {
+            figures[i] = backward(&figures[i]);
+        }
+    }
+    figures.concat()
+}
+
+/// Points along one figure.
+fn corners(f: &[PathCmd]) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::new();
+    for c in f {
+        let from = out.last().copied().unwrap_or((0.0, 0.0));
+        match *c {
+            PathCmd::Move(x, y) | PathCmd::Line(x, y) => out.push((x, y)),
+            PathCmd::Cubic(a, b, c, d, x, y) => out.extend([0.25f32, 0.5, 0.75, 1.0].map(|t| {
+                let on = |p: f32, q: f32, r: f32, s: f32| p * (1.0 - t).powi(3) + 3.0 * q * t * (1.0 - t).powi(2) + 3.0 * r * t * t * (1.0 - t) + s * t.powi(3);
+                (on(from.0, a, c, x), on(from.1, b, d, y))
+            })),
+            PathCmd::Quad(a, b, x, y) => out.extend([0.5f32, 1.0].map(|t| {
+                let on = |p: f32, q: f32, r: f32| p * (1.0 - t) * (1.0 - t) + 2.0 * q * t * (1.0 - t) + r * t * t;
+                (on(from.0, a, x), on(from.1, b, y))
+            })),
+            PathCmd::Close => {}
+        }
+    }
+    out
+}
+
 /// The outline of a `draw:enhanced-geometry` on a shape of `w` × `h` points.
 pub(crate) fn enhanced(eg: &Node, w: f32, h: f32) -> Option<Custom> {
     let path = eg.attr("draw:enhanced-path").filter(|p| !p.trim().is_empty())?;
     let real = (w.max(0.01) * 2540.0 / 72.0, h.max(0.01) * 2540.0 / 72.0);
     let mut vb = view_box(eg).unwrap_or([0.0; 4]);
+    // The usual measure of the shapes that LibreOffice knows by their names.
+    if eg.attr("svg:viewBox").is_none() && eg.attr("draw:type").is_some_and(|t| t != "non-primitive") {
+        vb = [0.0, 0.0, 21600.0, 21600.0];
+    }
     if vb[2] <= 0.0 {
         vb[2] = real.0;
     }
@@ -691,6 +798,8 @@ pub(crate) fn enhanced(eg: &Node, w: f32, h: f32) -> Option<Custom> {
             }
             b'F' => cur.fill = false,
             b'S' => cur.stroke = false,
+            b'H' | b'I' => cur.shade = -1,
+            b'J' | b'K' => cur.shade = 1,
             b'T' | b'U' => {
                 for a in args.chunks_exact(6) {
                     let (mid, r, from, end) = (pt(a, 0), (a[2].abs(), a[3].abs()), a[4], a[5]);
@@ -713,7 +822,7 @@ pub(crate) fn enhanced(eg: &Node, w: f32, h: f32) -> Option<Custom> {
                 }
             }
             k @ (b'A' | b'B' | b'W' | b'V') => {
-                for a in args.chunks_exact(8) {
+                for (n, a) in args.chunks_exact(8).enumerate() {
                     let (p, q) = (pt(a, 0), pt(a, 2));
                     let mid = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
                     let r = ((q.0 - p.0).abs() / 2.0, (q.1 - p.1).abs() / 2.0);
@@ -726,7 +835,7 @@ pub(crate) fn enhanced(eg: &Node, w: f32, h: f32) -> Option<Custom> {
                         sweep = if clock { whole } else { -whole };
                     }
                     let s = (mid.0 + r.0 * t0.cos(), mid.1 + r.1 * t0.sin());
-                    if matches!(k, b'B' | b'V') || c.is_empty() {
+                    if n == 0 && matches!(k, b'B' | b'V') || c.is_empty() {
                         start = s;
                         c.push(PathCmd::Move(s.0, s.1));
                     } else {
@@ -765,6 +874,10 @@ pub(crate) fn enhanced(eg: &Node, w: f32, h: f32) -> Option<Custom> {
     if !cur.cmds.is_empty() {
         parts.push(cur);
     }
+    let shades = shades_of(eg.attr("draw:type").unwrap_or(""));
+    for (p, s) in parts.iter_mut().zip(shades).filter(|(p, _)| p.shade == 0) {
+        p.shade = *s;
+    }
     parts.retain(|p| p.cmds.len() > 1 && (p.fill || p.stroke));
     if parts.is_empty() {
         return None;
@@ -778,7 +891,7 @@ pub(crate) fn enhanced(eg: &Node, w: f32, h: f32) -> Option<Custom> {
                 Some(s) => scaled(p.cmds, |q| (q.0 / s.0, q.1 / s.1)),
                 None => scaled(p.cmds, to),
             };
-            SubPath { cmds, ..p }
+            SubPath { cmds: with_holes(cmds), ..p }
         })
         .collect();
     let areas: Vec<String> = eg.attr("draw:text-areas").map(tokens).unwrap_or_default();
@@ -814,6 +927,27 @@ mod tests {
 
     fn node(xml: &str) -> Node {
         crate::xml::parse(xml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn arc_flags_without_spaces() {
+        let (a, b) = (path_data("M0 0a5 5 0 0110 0l1 1"), path_data("M 0 0 a 5 5 0 0 1 10 0 l 1 1"));
+        assert_eq!(a, b);
+        assert_eq!(a.last(), Some(&PathCmd::Line(11.0, 1.0)));
+    }
+
+    #[test]
+    fn holes_and_darker_sides_of_shapes() {
+        // Two squares that are drawn the same way: the inner one turns the other way in the outline that is given.
+        let e = |t: &str, path: &str| enhanced(&node(&format!(r#"<a svg:viewBox="0 0 10 10" draw:type="{t}" draw:enhanced-path="{path}"/>"#)), 50.0, 50.0).unwrap().geom;
+        assert_eq!(e("frame", "M 0 0 L 10 0 10 10 0 10 Z M 2 2 L 8 2 8 8 2 8 Z N"), "cust:11 M 0 0 L 1 0 L 1 1 L 0 1 Z M 0.2 0.8 L 0.8 0.8 L 0.8 0.2 L 0.2 0.2 Z");
+        // Beside each other they stay as they are.
+        assert!(e("x", "M 0 0 L 2 0 2 2 Z M 5 5 L 8 5 8 8 Z N").ends_with("M 0.5 0.5 L 0.8 0.5 L 0.8 0.8 Z"));
+        assert_eq!(e("can", "M 0 0 L 10 0 10 10 Z N M 0 0 L 2 0 2 2 Z N"), "cust:11 M 0 0 L 1 0 L 1 1 Z;11+ M 0 0 L 0.2 0 L 0.2 0.2 Z");
+        assert!(e("ooxml-can", "M 0 0 L 10 0 10 10 Z I N").starts_with("cust:11- "));
+        // A shape with a known name and no measure of its own, and more arcs in one step.
+        let g = enhanced(&node(r#"<a draw:type="mso-spt100" draw:enhanced-path="V 0 0 21600 21600 10800 0 21600 10800 0 0 21600 21600 10800 21600 0 10800 Z N"/>"#), 10.0, 20.0).unwrap().geom;
+        assert!(g.starts_with("cust:11 M 0.5 0 C ") && g.contains(" L 0.5 1 C ") && !g[9..].contains('M'), "{g}");
     }
 
     #[test]

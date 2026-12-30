@@ -11,6 +11,7 @@
 //! [`read`], [`OdpDoc::from_bytes`] and [`OdpDoc::new`] all take either form; saving always writes a zipped
 //! `.odp` package, as the Kotlin editor does.
 
+use crate::odf_geom;
 use super::arrange::{bounds, reorder, resize_group, Rect, ZMove};
 use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::geom;
@@ -187,7 +188,7 @@ fn style_fill(root: &Node, name: Option<&str>) -> Option<i32> {
     rgb(c)
 }
 
-fn mixed_xml(n: &Node) -> String {
+pub(crate) fn mixed_xml(n: &Node) -> String {
     let mut s = String::new();
     n.to_mixed_xml(&mut s);
     s

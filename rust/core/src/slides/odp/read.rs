@@ -10,6 +10,10 @@ use crate::odf_geom;
 pub(super) struct Reader<'a> {
     pub(super) entries: &'a Entries,
     pub(super) by_name: HashMap<String, Node>,
+    /// The styles of styles.xml. The automatic ones can have the names of others in content.xml, and a master page means these.
+    of_masters: (HashMap<String, Node>, HashMap<String, Node>),
+    /// A master page is read now.
+    pub(super) in_master: std::cell::Cell<bool>,
     pub(super) page_layouts: HashMap<String, Node>,
     pub(super) masters: HashMap<String, Node>,
     pub(super) gradients: HashMap<String, Node>,
@@ -20,6 +24,7 @@ pub(super) struct Reader<'a> {
     /// The family of each font face.
     pub(super) faces: HashMap<String, String>,
     pub(super) dashes: HashMap<String, Node>,
+    hatches: HashMap<String, Node>,
     /// Fills that become transparent in steps.
     pub(super) opacities: HashMap<String, Node>,
     pub(super) templates: HashMap<String, Node>,
@@ -27,6 +32,10 @@ pub(super) struct Reader<'a> {
     pub(super) size: std::cell::Cell<(f32, f32)>,
     /// The colour behind the slide that is read now.
     pub(super) bg: std::cell::Cell<Option<i32>>,
+    /// The borders of the page: top, right, bottom, left.
+    pub(super) borders: std::cell::Cell<[f32; 4]>,
+    /// LibreOffice or OpenOffice wrote the file.
+    pub(super) libre: bool,
     /// The words of headers, footers and dates, by kind and name.
     pub(super) decls: HashMap<String, String>,
     pub(super) page: RefCell<PageInfo>,
@@ -46,6 +55,8 @@ impl<'a> Reader<'a> {
             exact: false,
             entries,
             by_name: HashMap::new(),
+            of_masters: Default::default(),
+            in_master: std::cell::Cell::new(false),
             page_layouts: HashMap::new(),
             masters: HashMap::new(),
             gradients: HashMap::new(),
@@ -54,17 +65,27 @@ impl<'a> Reader<'a> {
             defaults: HashMap::new(),
             faces: HashMap::new(),
             dashes: HashMap::new(),
+            hatches: HashMap::new(),
             opacities: HashMap::new(),
             templates: HashMap::new(),
             size: std::cell::Cell::new((960.0, 540.0)),
             bg: std::cell::Cell::new(None),
+            borders: std::cell::Cell::new([0.0; 4]),
+            libre: {
+                let meta = entry(entries, "meta.xml").and_then(|b| parse_xml(b).ok());
+                let names = |n: &Node| n.all("meta:generator").iter().any(|g| ["LibreOffice", "OpenOffice", "Collabora", "NeoOffice"].iter().any(|k| g.text.contains(k)));
+                meta.as_ref().is_some_and(names) || names(content)
+            },
             decls: HashMap::new(),
             page: RefCell::new(PageInfo::default()),
             imgs: RefCell::new(HashMap::new()),
             refs: RefCell::new(Vec::new()),
         };
         // content.xml last: its automatic styles win on a name clash
-        for root in styles.iter().chain([content]) {
+        for (k, root) in styles.iter().chain([content]).enumerate() {
+            if k > 0 {
+                r.of_masters = (r.by_name.clone(), r.list_styles.clone());
+            }
             for s in root.all("style:style") {
                 if let Some(name) = s.attr("style:name") {
                     r.by_name.insert(format!("{}:{name}", s.attr("style:family").unwrap_or("")), s.clone());
@@ -101,7 +122,7 @@ impl<'a> Reader<'a> {
                     r.faces.insert(name.to_string(), family.split(',').next().unwrap_or("").trim().trim_matches(|c| c == '\'' || c == '"').to_string());
                 }
             }
-            for (tag, map) in [("draw:stroke-dash", &mut r.dashes), ("draw:opacity", &mut r.opacities)] {
+            for (tag, map) in [("draw:stroke-dash", &mut r.dashes), ("draw:opacity", &mut r.opacities), ("draw:hatch", &mut r.hatches)] {
                 for d in root.all(tag) {
                     if let Some(name) = d.attr("draw:name") {
                         map.insert(name.to_string(), d.clone());
@@ -129,7 +150,12 @@ impl<'a> Reader<'a> {
 
     pub(super) fn style(&self, name: Option<&str>, family: Option<&str>) -> Option<&Node> {
         let name = name?;
-        self.by_name.get(&format!("{}:{name}", family.unwrap_or(""))).or_else(|| self.by_name.get(&format!(":{name}")))
+        let map = if self.in_master.get() && !self.of_masters.0.is_empty() { &self.of_masters.0 } else { &self.by_name };
+        map.get(&format!("{}:{name}", family.unwrap_or(""))).or_else(|| map.get(&format!(":{name}")))
+    }
+
+    pub(super) fn list_style(&self, name: &str) -> Option<&Node> {
+        if self.in_master.get() && !self.of_masters.1.is_empty() { self.of_masters.1.get(name) } else { self.list_styles.get(name) }
     }
 
     /// A property of `props_el` (e.g. style:text-properties) on the style `name` or its parents.
@@ -166,6 +192,8 @@ impl<'a> Reader<'a> {
                     })
                     .and_then(|l| l.child("style:page-layout-properties"))
             });
+        let side = |k: &str| pt(props.and_then(|p| p.attr(&format!("fo:margin-{k}")).or_else(|| p.attr("fo:margin")))).unwrap_or(0.0).clamp(0.0, 500.0);
+        self.borders.set([side("top"), side("right"), side("bottom"), side("left")]);
         page_dims(pt(props.and_then(|p| p.attr("fo:page-width"))), pt(props.and_then(|p| p.attr("fo:page-height"))))
     }
 
@@ -201,30 +229,19 @@ impl<'a> Reader<'a> {
                 *self.page.borrow_mut() = PageInfo {
                     no: no + 1,
                     count: pages.len(),
+                    name: page.attr("draw:name").map_or_else(|| format!("Slide {}", no + 1), str::to_string),
                     header: said("presentation:use-header-name", "header").unwrap_or_default(),
                     footer: said("presentation:use-footer-name", "footer").unwrap_or_default(),
                     date: said("presentation:use-date-time-name", "date-time").unwrap_or_default(),
                 };
                 let mut out: Vec<SShape> = Vec::new();
-                let fill = |style_name: Option<&str>| {
-                    color(
-                        self.prop(style_name, Some("drawing-page"), "style:drawing-page-properties", "draw:fill-color")
-                            .as_deref()
-                            .filter(|_| {
-                                self.prop(style_name, Some("drawing-page"), "style:drawing-page-properties", "draw:fill").as_deref()
-                                    == Some("solid")
-                            }),
-                    )
-                };
                 let master = page.attr("draw:master-page-name").and_then(|n| self.masters.get(n));
-                let bg = fill(page.attr("draw:style-name")).or_else(|| fill(master.and_then(|m| m.attr("draw:style-name"))));
-                // A gradient or picture background is drawn as a shape over the whole page (the page's own, else the master's).
-                let bg_shape = self.bg_shape(page.attr("draw:style-name")).or_else(|| {
-                    master
-                        .and_then(|m| m.attr("draw:style-name"))
-                        .filter(|_| self.page_fill(page.attr("draw:style-name"), "draw:fill").is_none())
-                        .and_then(|n| self.bg_shape(Some(n)))
-                });
+                // The page's own background counts, else that of its master.
+                let own = page.attr("draw:style-name").filter(|n| self.page_fill(Some(n), "draw:fill").is_some_and(|f| f != "none"));
+                self.in_master.set(own.is_none());
+                let back = own.or_else(|| master.and_then(|m| m.attr("draw:style-name"))).map(|n| self.background(n, own.is_some()));
+                self.in_master.set(false);
+                let (bg, bg_shape) = back.unwrap_or_default();
                 if let Some(s) = bg_shape {
                     out.push(s);
                 }
@@ -245,7 +262,9 @@ impl<'a> Reader<'a> {
                             _ => false,
                         };
                         if shown && n.name != "presentation:notes" {
+                            self.in_master.set(true);
                             self.shape(n, &None, w, h, &mut art);
+                            self.in_master.set(false);
                         }
                     }
                     for mut sh in art {
@@ -339,22 +358,61 @@ impl<'a> Reader<'a> {
         self.prop(style_name, Some("drawing-page"), "style:drawing-page-properties", attr)
     }
 
-    pub(super) fn bg_shape(&self, style_name: Option<&str>) -> Option<SShape> {
+    /// The background that a page style gives: a colour over the whole page, or something that is drawn first.
+    fn background(&self, style_name: &str, own: bool) -> (Option<i32>, Option<SShape>) {
         let mut props: Vec<(String, String)> = Vec::new();
-        for (k, v) in self.chain(style_name, "drawing-page").iter().filter_map(|s| s.child("style:drawing-page-properties")).flat_map(|g| &g.attrs) {
+        for (k, v) in self.chain(Some(style_name), "drawing-page").iter().filter_map(|s| s.child("style:drawing-page-properties")).flat_map(|g| &g.attrs) {
             if !props.iter().any(|(n, _)| n == k) {
                 props.push((k.clone(), v.clone()));
             }
         }
-        let f = self.style_of_odf(&props).fill?;
-        let whole = SShape { x: 0.0, y: 0.0, w: 1.0, h: 1.0, ..Default::default() };
+        let has = |props: &[(String, String)], k: &str| props.iter().any(|(n, _)| n == k);
+        if self.style(Some(style_name), Some("drawing-page")).is_none() {
+            return (None, None);
+        }
+        // LibreOffice writes no fill for a master page that has the usual one, which is a colour.
+        if !has(&props, "draw:fill") && self.libre {
+            props.push(("draw:fill".into(), "solid".into()));
+        }
+        if !has(&props, "draw:fill-color") {
+            let usual = self.defaults.get("graphic").and_then(|d| d.child("style:graphic-properties")?.attr("draw:fill-color")).unwrap_or("#729fcf");
+            props.push(("draw:fill-color".into(), usual.to_string()));
+        }
+        let get = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        // A master can keep the borders of the page free.
+        let (w, h) = self.size.get();
+        let b = if own || get("draw:background-size").as_deref() != Some("border") { [0.0; 4] } else { self.borders.get() };
+        let area = SShape { x: b[3] / w, y: b[0] / h, w: 1.0 - (b[1] + b[3]) / w, h: 1.0 - (b[0] + b[2]) / h, ..Default::default() };
+        let whole = b == [0.0; 4];
+        if let Some(pic) = self.hatched(&props, area.w * w, area.h * h) {
+            return (None, Some(SShape { image: Some(pic), ..area }));
+        }
+        let Some(f) = self.style_of_odf(&props).fill else { return (None, None) };
         match f {
-            Fill::Linear { .. } | Fill::Radial { .. } => Some(SShape { fill: fill_color(&f), look: Some(ShapeStyle { fill: Some(f), ..Default::default() }), ..whole }),
-            Fill::Picture { rel_id, .. } => {
-                let (pic, tile) = self.pattern(&rel_id, &props)?;
-                Some(SShape { image: Some(pic), tile, ..whole })
+            Fill::None => (None, None),
+            Fill::Solid(c) => {
+                // The page is white under a colour that lets light through.
+                let a = c >> 24;
+                let c = 0xFF00_0000 | [16, 8, 0].iter().fold(0, |o, s| o << 8 | (((c >> s) & 255) * a + 255 * (255 - a)) / 255);
+                if whole { (Some(c as i32), None) } else { (None, Some(SShape { fill: Some(c as i32), ..area })) }
             }
-            _ => None,
+            Fill::Picture { rel_id, .. } => {
+                let Some((pic, tile)) = self.pattern(&rel_id, &props, (area.w * w, area.h * h)) else {
+                    // The picture is not there: the colour stands in for it.
+                    return (get("draw:fill-color").as_deref().and_then(rgb), None);
+                };
+                let area = match tile.as_ref().filter(|_| get("style:repeat").as_deref() == Some("no-repeat")) {
+                    // One copy at its place.
+                    Some(t) => {
+                        let (aw, ah) = (area.w * w, area.h * h);
+                        let at = |k: u8, side: f32, own: f32| (side - own) * f32::from(k) / 2.0;
+                        return (None, Some(SShape { x: area.x + (at(t.align.0, aw, t.w) + t.dx) / w, y: area.y + (at(t.align.1, ah, t.h) + t.dy) / h, w: t.w / w, h: t.h / h, image: Some(pic), ..Default::default() }));
+                    }
+                    None => area,
+                };
+                (None, Some(SShape { image: Some(pic), tile, ..area }))
+            }
+            f => (None, Some(SShape { fill: fill_color(&f), look: Some(ShapeStyle { fill: Some(f), ..Default::default() }), ..area })),
         }
     }
 
@@ -473,7 +531,7 @@ impl<'a> Reader<'a> {
         };
         let turned = |sh: SShape| SShape { rotation: p.turn, alt_text: alt_of(n), ..sh };
         // The styles that a file has say what a shape without a word on it looks like.
-        let usual = !frame && self.defaults.contains_key("graphic");
+        let usual = !frame && (self.libre || self.defaults.contains_key("graphic"));
         let mut look = self.style_of_odf(&props);
         if look.fill.is_none() && usual {
             look.fill = Some(Fill::Solid(color(g("draw:fill-color")).unwrap_or(0xFF72_9FCF_u32 as i32) as u32));
@@ -500,11 +558,16 @@ impl<'a> Reader<'a> {
         let mut image = None;
         let mut tile = None;
         let mut opacity = 1.0;
+        let share = || g("draw:opacity").and_then(style::odf_share).unwrap_or(1.0).clamp(0.0, 1.0);
+        if let Some(pic) = look.fill.as_ref().and_then(|_| self.hatched(&props, p.w, p.h)) {
+            (image, opacity) = (Some(pic), share());
+            look.fill = None;
+        }
         if let Some(Fill::Picture { rel_id, .. }) = &look.fill {
-            if let Some((pic, t)) = self.pattern(rel_id, &props) {
+            if let Some((pic, t)) = self.pattern(rel_id, &props, (p.w, p.h)) {
                 image = Some(pic);
                 tile = t;
-                opacity = g("draw:opacity").and_then(style::odf_share).unwrap_or(1.0).clamp(0.0, 1.0);
+                opacity = share();
             }
             look.fill = None;
         }
@@ -519,10 +582,9 @@ impl<'a> Reader<'a> {
                 }
             }
             if let Some(href) = n.child("draw:object").and_then(|o| o.attr("xlink:href")) {
-                if let Some(chart) = self.chart(href.strip_prefix("./").unwrap_or(href)) {
+                if let Some(chart) = self.chart(href.strip_prefix("./").unwrap_or(href), (p.w, p.h)) {
                     let (chart, back) = chart;
-                    let (image, tile) = back.map_or((None, None), |(p, t)| (Some(p), t));
-                    out.push(place(SShape { chart: Some(chart), image, tile, ..Default::default() }));
+                    out.push(place(SShape { chart: Some(chart), ..back }));
                     return;
                 }
             }
@@ -538,7 +600,7 @@ impl<'a> Reader<'a> {
                     let mirror = g("style:mirror").unwrap_or("");
                     let mut sh = place(SShape {
                         image: Some(pic),
-                        crop: self.crop_of(n, fw * w, fh * h),
+                        crop: self.crop_of(n),
                         flip_h: mirror.split_whitespace().any(|m| m.starts_with("horizontal")),
                         flip_v: mirror.contains("vertical"),
                         opacity: g("draw:image-opacity").and_then(style::odf_share).unwrap_or(1.0),
@@ -554,8 +616,10 @@ impl<'a> Reader<'a> {
                     out.push(sh);
                     return;
                 }
-                // A picture (or a chart's replacement picture) that cannot be drawn: a grey box at its place.
-                out.push(place(SShape { fill: Some(super::super::pptx::PICTURE_GAP_FILL), line: Some(super::super::pptx::PICTURE_GAP_LINE), ..Default::default() }));
+                // A picture (or a chart's replacement picture) that cannot be drawn: a grey box at its place. One that is
+                // not in the file gets a line only, so that it hides nothing.
+                let here = n.kids("draw:image").filter_map(|i| i.attr("xlink:href")).any(|h| entry(self.entries, h.strip_prefix("./").unwrap_or(h)).is_some());
+                out.push(place(SShape { fill: here.then_some(super::super::pptx::PICTURE_GAP_FILL), line: Some(super::super::pptx::PICTURE_GAP_LINE), ..Default::default() }));
                 return;
             }
         }
@@ -710,22 +774,32 @@ impl<'a> Reader<'a> {
     }
 
     /// The picture that fills a shape, and how it repeats.
-    fn pattern(&self, name: &str, props: &[(String, String)]) -> Option<(Picture, Option<STile>)> {
-        self.pattern_at(self.fill_images.get(name)?.attr("xlink:href")?, props)
+    /// The lines that fill an area of `w` × `h` points, as a picture of it.
+    fn hatched(&self, props: &[(String, String)], w: f32, h: f32) -> Option<Picture> {
+        let g = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        let hatch = self.hatches.get(g("draw:fill-hatch-name").filter(|_| g("draw:fill") == Some("hatch"))?)?;
+        let under = g("draw:fill-color").filter(|_| g("draw:fill-hatch-solid") == Some("true"));
+        Picture::of(hatch_picture(hatch, under, w, h)?.into_bytes()).filter(|p| p.width > 0)
     }
 
-    fn pattern_at(&self, href: &str, props: &[(String, String)]) -> Option<(Picture, Option<STile>)> {
+    fn pattern(&self, name: &str, props: &[(String, String)], area: (f32, f32)) -> Option<(Picture, Option<STile>)> {
+        self.pattern_at(self.fill_images.get(name)?.attr("xlink:href")?, props, area)
+    }
+
+    fn pattern_at(&self, href: &str, props: &[(String, String)], area: (f32, f32)) -> Option<(Picture, Option<STile>)> {
         let g = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         let pic = self.picture(href)?;
-        if g("style:repeat").is_some_and(|r| r != "repeat") {
+        if g("style:repeat") == Some("stretch") {
             return Some((pic, None));
         }
-        let size = |k: &str, px: i32| match g(k) {
-            Some(v) if v.ends_with('%') => style::odf_share(v).filter(|v| *v > 0.0).map(|v| v * px as f32 * 0.75),
+        let own = entry(self.entries, href.strip_prefix("./").unwrap_or(href)).and_then(crate::office_logic::picture_points).unwrap_or((pic.width as f32 * 0.75, pic.height as f32 * 0.75));
+        // A share counts from the area that is filled.
+        let size = |k: &str, own: f32, whole: f32| match g(k) {
+            Some(v) if v.ends_with('%') => style::odf_share(v).filter(|v| *v > 0.0).map(|v| v * whole),
             v => pt(v).filter(|v| *v > 0.0),
         }
-        .unwrap_or(px as f32 * 0.75);
-        let (w, h) = (size("draw:fill-image-width", pic.width), size("draw:fill-image-height", pic.height));
+        .unwrap_or(own);
+        let (w, h) = (size("draw:fill-image-width", own.0, area.0), size("draw:fill-image-height", own.1, area.1));
         let at = g("draw:fill-image-ref-point").unwrap_or("center");
         let align = (
             if at.contains("left") { 0 } else if at.contains("right") { 2 } else { 1 },
@@ -737,26 +811,38 @@ impl<'a> Reader<'a> {
     }
 
     /// How a picture frame is cropped: fo:clip rect(top right bottom left) in its graphic style.
-    pub(super) fn crop_of(&self, n: &Node, frame_w: f32, frame_h: f32) -> Option<SCrop> {
+    pub(super) fn crop_of(&self, n: &Node) -> Option<SCrop> {
         let (g_name, g_family) = graphic_style_of(n);
         let clip = self.prop(g_name, Some(g_family), "style:graphic-properties", "fo:clip")?;
-        crop_from_clip(&clip, frame_w, frame_h)
+        crop_from_clip(&clip, own_size(self.entries, n))
     }
 
     /// An embedded chart object: its kind from chart:class, values from the chart's own data table.
-    pub(super) fn chart(&self, dir: &str) -> Option<(SChart, Option<(Picture, Option<STile>)>)> {
+    pub(super) fn chart(&self, dir: &str, size: (f32, f32)) -> Option<(SChart, SShape)> {
         let root = parse_xml(entry(self.entries, &format!("{dir}/content.xml"))?).ok()?;
-        let mut look = crate::odf_plot::read(&root);
-        // The picture behind the chart is one of the object's own.
+        let styles = entry(self.entries, &format!("{dir}/styles.xml")).and_then(|b| parse_xml(b).ok());
+        let part = |href: &str| format!("{dir}/{}", href.strip_prefix("./").unwrap_or(href));
+        let means = crate::odf_plot::means_of(&styles.iter().collect::<Vec<_>>(), &|href| crate::picture_mean::of(entry(self.entries, &part(href))?));
+        let mut look = crate::odf_plot::read(&root, &means);
+        // The picture or the gradient behind the chart is one of the object's own.
         let back = || {
             let name = root.all("chart:chart").first()?.attr("chart:style-name")?.to_string();
             let style = root.all("style:style").into_iter().find(|s| s.attr("style:name") == Some(&name))?;
             let props = merged(&[style]);
             let get = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-            let image = get("draw:fill-image-name").filter(|_| get("draw:fill") == Some("bitmap"))?;
-            let styles = parse_xml(entry(self.entries, &format!("{dir}/styles.xml"))?).ok()?;
-            let href = styles.all("draw:fill-image").into_iter().find(|f| f.attr("draw:name") == Some(image))?.attr("xlink:href")?.to_string();
-            self.pattern_at(&format!("{dir}/{}", href.strip_prefix("./").unwrap_or(&href)), &props)
+            let named = |tag: &str, a: &str| styles.as_ref()?.all(tag).into_iter().find(|f| f.attr("draw:name") == get(a));
+            match get("draw:fill")? {
+                "bitmap" => {
+                    let (image, tile) = self.pattern_at(&part(named("draw:fill-image", "draw:fill-image-name")?.attr("xlink:href")?), &props, size)?;
+                    Some(SShape { image: Some(image), tile, ..Default::default() })
+                }
+                "gradient" => {
+                    let f = style::gradient_from_odf(mixed_xml(named("draw:gradient", "draw:fill-gradient-name")?).as_bytes())?;
+                    let f = style::with_opacity(f, named("draw:opacity", "draw:opacity-name"), get("draw:opacity").and_then(style::odf_share));
+                    Some(SShape { fill: fill_color(&f), look: Some(ShapeStyle { fill: Some(f), ..Default::default() }), ..Default::default() })
+                }
+                _ => None,
+            }
         };
         let back = back();
         if let (Some(l), true) = (&mut look, back.is_some()) {
@@ -767,7 +853,7 @@ impl<'a> Reader<'a> {
         // A kind that only the look knows (a scatter chart, a radar) has no plain values.
         let mut chart = plain.or_else(|| look.as_ref().map(|_| SChart::default()))?;
         chart.look = look;
-        Some((chart, back))
+        Some((chart, back.unwrap_or_default()))
     }
 }
 
@@ -777,9 +863,40 @@ pub(super) struct PageInfo {
     /// The number of the slide from 1; 0 when no slide is read.
     pub(super) no: usize,
     pub(super) count: usize,
+    pub(super) name: String,
     pub(super) header: String,
     pub(super) footer: String,
     pub(super) date: String,
+}
+
+/// A `draw:hatch` over an area of `w` × `h` points as an SVG picture.
+fn hatch_picture(hatch: &Node, under: Option<&str>, w: f32, h: f32) -> Option<String> {
+    use std::fmt::Write;
+    let color = hatch.attr("draw:color").filter(|c| rgb(c).is_some()).unwrap_or("#000000");
+    if !(w > 0.5 && h > 0.5 && w * h < 4e7) {
+        return None;
+    }
+    let far = pt(hatch.attr("draw:distance")).filter(|d| *d > 0.0).unwrap_or(3.0);
+    let far = far.max((w + h) / 2000.0).max(0.75);
+    let turn = hatch.attr("draw:rotation").and_then(|v| v.strip_suffix("deg").map_or_else(|| v.parse::<f32>().ok().map(|v| v / 10.0), |v| v.trim().parse().ok())).filter(|v| v.is_finite()).unwrap_or(0.0);
+    let more: &[f32] = match hatch.attr("draw:style") {
+        Some("double") => &[0.0, 90.0],
+        Some("triple") => &[0.0, 45.0, 90.0],
+        _ => &[0.0],
+    };
+    let mut d = String::new();
+    let half = w.hypot(h) / 2.0;
+    for t in more {
+        let (s, c) = (-(turn + t)).to_radians().sin_cos();
+        let n = (half / far) as i32;
+        for k in -n..=n {
+            let off = k as f32 * far;
+            let (x, y) = (w / 2.0 - off * s, h / 2.0 + off * c);
+            let _ = write!(d, "M{:.2} {:.2}L{:.2} {:.2}", x - half * c, y - half * s, x + half * c, y + half * s);
+        }
+    }
+    let under = under.filter(|c| rgb(c).is_some()).map_or(String::new(), |c| format!("<rect width=\"{w}\" height=\"{h}\" fill=\"{c}\"/>"));
+    Some(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}pt\" height=\"{h}pt\" viewBox=\"0 0 {w} {h}\">{under}<path d=\"{d}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"0.5\"/></svg>"))
 }
 
 /// The elements that are drawn as one shape.
@@ -818,28 +935,18 @@ pub(super) fn alt_of(n: &Node) -> Option<String> {
     (!t.is_empty()).then_some(t)
 }
 
-pub(super) fn crop_from_clip(clip: &str, frame_w: f32, frame_h: f32) -> Option<SCrop> {
-    let inner = clip.strip_prefix("rect(").unwrap_or(clip).strip_suffix(')').unwrap_or(clip);
-    let parts: Vec<&str> = inner.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
-    if parts.len() != 4 {
-        return None;
-    }
-    let frac = |v: &str, frame: f32, other: &str| -> f32 {
-        if let Some(p) = v.strip_suffix('%') {
-            return p.parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(0.0) / 100.0;
-        }
-        let len = pt(Some(v)).unwrap_or(0.0);
-        let other_len = if other.ends_with('%') { 0.0 } else { pt(Some(other)).unwrap_or(0.0) };
-        let whole = frame + len + other_len;
-        if whole > 0.0 { len / whole } else { 0.0 }
-    };
-    let crop = SCrop {
-        left: frac(parts[3], frame_w, parts[1]),
-        top: frac(parts[0], frame_h, parts[2]),
-        right: frac(parts[1], frame_w, parts[3]),
-        bottom: frac(parts[2], frame_h, parts[0]),
-    };
+pub(super) fn crop_from_clip(clip: &str, whole: (f32, f32)) -> Option<SCrop> {
+    let [top, right, bottom, left] = odf_geom::clip_shares(clip, whole)?;
+    let crop = SCrop { left, top, right, bottom };
     super::super::model::clean_crop((!crop.is_empty()).then_some(crop))
+}
+
+/// The own size of the first picture of a frame that the file holds, in points; else that of the frame.
+pub(super) fn own_size(entries: &Entries, n: &Node) -> (f32, f32) {
+    n.kids("draw:image")
+        .filter_map(|i| i.attr("xlink:href"))
+        .find_map(|h| crate::office_logic::picture_points(entry(entries, h.strip_prefix("./").unwrap_or(h))?))
+        .unwrap_or_else(|| (pt(n.attr("svg:width")).unwrap_or(1.0), pt(n.attr("svg:height")).unwrap_or(1.0)))
 }
 
 /// Embedded audio/video of a frame: its draw:plugin, with the frame's draw:image as the poster.

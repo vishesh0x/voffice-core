@@ -1349,28 +1349,11 @@ impl<'a> Reader<'a> {
         let frac = frame_w.map(|w| (w / self.page_now.as_ref().unwrap_or(&self.looks.page).text_width().max(1.0)).clamp(0.002, 1.0)).unwrap_or(0.6);
         let Some(mut img) = Image::from_raw(bytes.clone(), frac) else { return Img::Unreadable };
         let gs = fr.attr("draw:style-name");
-        // Crop: fo:clip="rect(top right bottom left)", in percent of the picture or as lengths cropped off each side.
+        // Crop: fo:clip="rect(top right bottom left)", in the measure of the picture itself.
         if let Some(clip) = self.graphic_attr(gs, "fo:clip").or_else(|| fr.attr("fo:clip").map(|v| v.to_string())) {
-            let inner = clip.split('(').nth(1).unwrap_or("").split(')').next().unwrap_or("");
-            let parts: Vec<&str> = inner.split(|c: char| c.is_whitespace() || c == ',').filter(|p| !p.is_empty()).collect();
-            if parts.len() == 4 {
-                let amount = |s: &str, frame: Option<f32>, other: &str| -> f32 {
-                    if let Some(p) = s.strip_suffix('%') {
-                        return p.parse::<f32>().unwrap_or(0.0) / 100.0;
-                    }
-                    let Some(len) = pt(Some(s)) else { return 0.0 };
-                    // The frame holds what is left after cropping, so the whole side is frame + both crops.
-                    let whole = frame.unwrap_or(0.0) + len + pt(Some(other)).unwrap_or(0.0);
-                    if whole > 0.0 {
-                        len / whole
-                    } else {
-                        0.0
-                    }
-                };
-                img.crop_t = amount(parts[0], frame_h, parts[2]).clamp(0.0, 0.9);
-                img.crop_b = amount(parts[2], frame_h, parts[0]).clamp(0.0, 0.9);
-                img.crop_r = amount(parts[1], frame_w, parts[3]).clamp(0.0, 0.9);
-                img.crop_l = amount(parts[3], frame_w, parts[1]).clamp(0.0, 0.9);
+            let whole = crate::office_logic::picture_points(bytes).unwrap_or((frame_w.unwrap_or(1.0), frame_h.unwrap_or(1.0)));
+            if let Some([t, r, b, l]) = crate::odf_geom::clip_shares(&clip, whole) {
+                (img.crop_t, img.crop_r, img.crop_b, img.crop_l) = (t.clamp(0.0, 0.9), r.clamp(0.0, 0.9), b.clamp(0.0, 0.9), l.clamp(0.0, 0.9));
             }
         }
         // Rotation: draw:transform="rotate(angle)"; ODF angles are radians, a larger value is read as degrees.
