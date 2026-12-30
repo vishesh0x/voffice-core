@@ -237,3 +237,31 @@ fn slides_come_from_the_layouts_of_the_file() {
     p.sort();
     assert_eq!(p, ["body", "pic", "tbl", "title"]);
 }
+
+/// Files from Google Slides have shapes whose only text is an empty run. The end of the paragraph says how it looks, as in
+/// PowerPoint, and only without that the run does. The first letter takes that look, and it stays when the letter goes away.
+#[test]
+fn the_first_letter_takes_the_look_of_the_empty_paragraph() {
+    let look = |tag: &str, sz: u32, font: &str| format!("<a:{tag} sz=\"{sz}\"><a:latin typeface=\"{font}\"/></a:{tag}>");
+    let run = |look: &str| format!("<a:r>{look}<a:t></a:t></a:r>");
+    for (words, want) in [
+        (run("") + &look("endParaRPr", 2000, "Georgia"), (20.0, "Georgia")),
+        (run(&look("rPr", 1400, "Arial")) + &look("endParaRPr", 2000, "Georgia"), (20.0, "Georgia")),
+        (run(&look("rPr", 1400, "Arial")), (14.0, "Arial")),
+        (look("endParaRPr", 2000, "Georgia"), (20.0, "Georgia")),
+    ] {
+        let mut p = template();
+        let shape = place(2, "", [1_000_000, 1_000_000, 2_000_000, 900_000], "ellipse", "", "").replace("<p:ph />", "").replace("<a:r><a:rPr/><a:t></a:t></a:r>", &words);
+        assert!(shape.contains(&words) && !shape.contains("p:ph"));
+        set_entry(&mut p, "ppt/slides/slide1.xml", format!("<p:sld {NS}>{}</p:sld>", tree(&shape)).into_bytes());
+        let mut e = DeckEdit::new(DeckFile::read(&write_entries(&p, false), "pptx").unwrap());
+        assert!(e.start_text(2));
+        let look = |e: &DeckEdit| (e.this().shapes[0].lines[0].size_pt, e.this().shapes[0].lines[0].font.clone().unwrap_or_default());
+        assert_eq!(look(&e), (want.0, want.1.to_string()), "{words}");
+        e.insert("x", TYPING);
+        assert_eq!(look(&e), (want.0, want.1.to_string()), "typed in {words}");
+        e.select_all_text();
+        e.erase(false, false);
+        assert_eq!(look(&e), (want.0, want.1.to_string()), "emptied {words}");
+    }
+}

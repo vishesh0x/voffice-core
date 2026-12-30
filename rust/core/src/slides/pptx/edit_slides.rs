@@ -93,9 +93,17 @@ fn renamed(n: &Node, name: &str) -> Node {
 }
 
 fn set_words(p: &mut Node, text: &str) {
-    let old = pieces_of(p);
+    let mut old = pieces_of(p);
     let mut fresh = Node::new("a:r", &[]);
-    fresh.add(p.child("a:endParaRPr").map_or_else(|| Node::new("a:rPr", &[("lang", "en-US")]), |e| renamed(e, "a:rPr")));
+    if let Some(end) = p.child("a:endParaRPr") {
+        // An empty run does not say how the first letter looks: the end of the paragraph does.
+        if old.iter().all(|q| q.text.is_empty()) {
+            old.retain(|q| q.atom);
+        }
+        fresh.add(renamed(end, "a:rPr"));
+    } else {
+        fresh.add(Node::new("a:rPr", &[("lang", "en-US")]));
+    }
     let look = old.iter().rev().find(|q| !q.atom).and_then(|q| q.data.child("a:rPr")).map(|r| renamed(r, "a:endParaRPr"));
     let new = retext(old, text, fresh, |r| {
         let mut br = Node::new("a:br", &[]);

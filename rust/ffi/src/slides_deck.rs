@@ -817,6 +817,11 @@ impl DeckHandle {
     pub fn open_text(&self, slide: i32, id: i32, x: Option<f32>, y: Option<f32>) -> Option<i32> {
         textbox::open(self.editor().as_mut(), slide, id, x.zip(y)).map(|k| k as i32)
     }
+    /// One shape of `slide` with its lines, and without its picture and media: an app reads it after each letter.
+    pub fn shape(&self, slide: i32, shape: i32) -> Option<DeckShape> {
+        let s = self.editor().slide(slide)?.shapes.into_iter().nth(usize::try_from(shape).ok()?)?;
+        Some(shape_out(m::SShape { image: None, media: None, ..s }))
+    }
     /// The text of a shape as one text.
     pub fn shape_text(&self, slide: i32, shape: i32) -> DeckText {
         let (text, starts) = textbox::flat(&textbox::lines(self.editor().as_mut(), slide, shape.max(0) as usize));
