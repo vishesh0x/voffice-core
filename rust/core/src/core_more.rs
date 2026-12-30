@@ -2165,35 +2165,39 @@ pub fn chart_data_plan(
 
 // ---------------------------------------------------------------- Sheet find / sort / dedupe (Xlsx.kt)
 
-/// `findCells`: keys of cells whose raw or shown text contains [q] (case ignored), in
-/// row/column order, at most [limit]. [keys] are cell keys, [raws]/[showns] parallel to them.
-pub fn find_cells_plan(keys: &[i64], raws: &[String], showns: &[String], q: &str, limit: i64) -> Vec<i64> {
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let mut hits: Vec<i64> = keys
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| {
-            raws.get(*i).is_some_and(|v| contains_ignore_case(v, q))
-                || showns.get(*i).is_some_and(|v| contains_ignore_case(v, q))
-        })
-        .map(|(_, &k)| k)
-        .collect();
-    hits.sort_by_key(|&k| ((k >> 20) as i32, (k & 0xFFFFF) as i32));
-    if hits.len() as i64 > limit {
-        hits.truncate(limit.max(0) as usize);
-    }
+/// `findCells`: keys of cells whose raw or shown text contains [q], in row/column order, at most [limit].
+/// [keys] are cell keys, [raws]/[showns] parallel to them. Capital letters count only with [case]; [whole] asks for whole words.
+pub fn find_cells_plan(keys: &[i64], raws: &[String], showns: &[String], q: &str, case: bool, whole: bool, limit: i64) -> Vec<i64> {
+    let has = |l: &[String], i: usize| l.get(i).is_some_and(|v| !crate::edit::text::find(v, q, case, whole).is_empty());
+    let mut hits: Vec<i64> = keys.iter().enumerate().filter(|(i, _)| has(raws, *i) || has(showns, *i)).map(|(_, &k)| k).collect();
+    hits.sort_unstable();
+    hits.truncate(usize::try_from(limit).unwrap_or(0));
     hits
 }
 
-/// `replaceCells`: each raw text with [q] replaced by [with] (case ignored, literally —
-/// the regex fold, ASCII only). Parallel to [raws]; unchanged cells come back as they were.
-pub fn replace_cells_plan(raws: &[String], q: &str, with: &str) -> Vec<String> {
-    if q.is_empty() {
-        return raws.to_vec();
-    }
-    find_replace_texts(raws, q, with, false, false).0
+/// `replaceCells`: each raw text with [q] replaced by [with], literally, by the same rule as [`find_cells_plan`].
+/// Parallel to [raws]; unchanged cells come back as they were.
+pub fn replace_cells_plan(raws: &[String], q: &str, with: &str, case: bool, whole: bool) -> Vec<String> {
+    raws.iter()
+        .map(|t| {
+            let mut t = t.clone();
+            for (a, b) in crate::edit::text::find(&t, q, case, whole).into_iter().rev() {
+                t.replace_range(a..b, with);
+            }
+            t
+        })
+        .collect()
+}
+
+/// The match that the arrows of the Find bar go to from cell ([row], [col]): the next one (step 1), the one before (step -1), or the one
+/// in the cell itself and else the next (step 0). It goes round at the ends. An index in [hits] (as [`find_cells_plan`] gives them), or -1.
+pub fn next_cell(hits: &[i64], row: i32, col: i32, step: i32) -> i32 {
+    let me = (i64::from(row) << 20) | i64::from(col);
+    let at = match step {
+        s if s < 0 => hits.iter().rposition(|&h| h < me).or(hits.len().checked_sub(1)),
+        s => hits.iter().position(|&h| if s == 0 { h >= me } else { h > me }).or(if hits.is_empty() { None } else { Some(0) }),
+    };
+    at.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1)
 }
 
 /// `removeDuplicates` decision: (removed, keep) where removed is -1 when a merged range
