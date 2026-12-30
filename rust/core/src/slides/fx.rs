@@ -716,7 +716,7 @@ const EMPH: [Def; 7] = [
 const EXIT: [Def; 8] = [
     d(10, 0, "fade-out", "", 500),
     d(1, 0, "disappear", "", 0),
-    d(2, 4, "fly-out", "from-bottom", 500),
+    d(2, 4, "fly-out", "to-bottom", 500),
     d(53, 32, "zoom", "out", 500),
     d(22, 8, "wipe", "from-left", 500),
     d(42, 0, "ascend", "", 1000), // "Float Out": unsure whether PowerPoint uses 42 or 47 here.
@@ -758,10 +758,13 @@ fn default_amount(class: EffectClass, effect: u16) -> f32 {
 }
 
 /// The sub-type names of LibreOffice and the numbers that PowerPoint has for them.
-const SUBS: [(&str, u16); 14] = [
+const SUBS: [(&str, u16); 22] = [
     ("from-top", 1), ("from-right", 2), ("from-bottom", 4), ("from-left", 8), ("from-top-right", 3), ("from-bottom-right", 6),
     ("from-top-left", 9), ("from-bottom-left", 12), ("vertical-in", 21), ("horizontal-in", 26), ("vertical-out", 37), ("horizontal-out", 42),
     ("in", 16), ("out", 32),
+    // The side that a shape leaves by.
+    ("to-top", 1), ("to-right", 2), ("to-bottom", 4), ("to-left", 8), ("to-top-right", 3), ("to-bottom-right", 6), ("to-top-left", 9),
+    ("to-bottom-left", 12),
 ];
 
 /// Number of effects in a class (ids are 0..count).
@@ -828,10 +831,10 @@ pub fn effect_from_pptx(class: EffectClass, preset_id: u16) -> u16 {
     let pick = |entr: u16, ex: u16| if out { ex } else { entr };
     match preset_id {
         1 => pick(entrance::APPEAR, exit::DISAPPEAR),
-        2 | 7 => pick(entrance::FLY_IN, exit::FLY_OUT),
-        22 | 3 | 14 | 18 => pick(entrance::WIPE, exit::WIPE),
+        2 | 7 | 37 => pick(entrance::FLY_IN, exit::FLY_OUT),
+        22 | 3 | 12 | 14 | 18 => pick(entrance::WIPE, exit::WIPE),
         53 | 23 | 51 | 55 | 50 => pick(entrance::ZOOM, exit::ZOOM),
-        42 | 47 | 37 | 30 => pick(entrance::FLOAT_IN, exit::FLOAT_OUT),
+        42 | 47 | 30 => pick(entrance::FLOAT_IN, exit::FLOAT_OUT),
         16 => pick(entrance::SPLIT, exit::SPLIT),
         31 | 49 => pick(entrance::GROW_AND_TURN, exit::SHRINK_AND_TURN),
         21 if !out => entrance::WHEEL,
@@ -859,8 +862,8 @@ pub fn effect_from_odf(class: EffectClass, preset_id: &str) -> u16 {
         EffectClass::Entrance => match name {
             "appear" => entrance::APPEAR,
             "fly-in" | "fly-in-slow" | "rise-up" => entrance::FLY_IN,
-            "zoom" | "fade-in-and-zoom" | "magnify" | "expand" => entrance::ZOOM,
-            "wipe" | "venetian-blinds" => entrance::WIPE,
+            "zoom" | "fade-in-and-zoom" | "magnify" | "expand" | "compress" => entrance::ZOOM,
+            "wipe" | "venetian-blinds" | "random-bars" | "diagonal-squares" | "peek-in" => entrance::WIPE,
             "ascend" | "descend" | "float" | "float-in" => entrance::FLOAT_IN,
             "split" => entrance::SPLIT,
             "wheel" => entrance::WHEEL,
@@ -877,9 +880,9 @@ pub fn effect_from_odf(class: EffectClass, preset_id: &str) -> u16 {
         },
         EffectClass::Exit => match name {
             "disappear" => exit::DISAPPEAR,
-            "fly-out" | "fly-out-slow" | "sink-down" => exit::FLY_OUT,
-            "zoom" | "fade-out-and-zoom" | "contract" => exit::ZOOM,
-            "wipe" | "venetian-blinds" => exit::WIPE,
+            "fly-out" | "crawl-out" | "sink-down" => exit::FLY_OUT,
+            "zoom" | "fade-out-and-zoom" | "contract" | "magnify" | "collapse" => exit::ZOOM,
+            "wipe" | "venetian-blinds" | "random-bars" | "diagonal-squares" | "peek-out" => exit::WIPE,
             "ascend" | "descend" | "float" | "float-out" => exit::FLOAT_OUT,
             "split" => exit::SPLIT,
             "turn-and-grow" | "shrink-and-turn" | "spin-out" => exit::SHRINK_AND_TURN,
@@ -1288,13 +1291,16 @@ pub fn timing_pptx_xml_for(anims: &[Anim], build: impl Fn(u32) -> bool) -> Strin
 /// Longest effect or delay that is read: one day.
 const MAX_MS: u32 = 86_400_000;
 
-/// The effects that a side or a way to open belongs to.
-fn sided(class: EffectClass, effect: u16) -> bool {
-    match class {
-        EffectClass::Entrance => matches!(effect, entrance::FLY_IN | entrance::WIPE | entrance::SPLIT),
-        EffectClass::Exit => matches!(effect, exit::FLY_OUT | exit::WIPE | exit::SPLIT),
+/// The side or the way to open of an effect: 0 when it has none, when it is the effect's own, and when the number means something else
+/// (blinds, which this app shows as a wipe, are horizontal or vertical).
+fn read_sub(class: EffectClass, effect: u16, sub: u16) -> u16 {
+    let known = match (class, effect) {
+        (EffectClass::Entrance, entrance::FLY_IN) | (EffectClass::Exit, exit::FLY_OUT) => matches!(sub, 1 | 2 | 3 | 4 | 6 | 8 | 9 | 12),
+        (EffectClass::Entrance, entrance::WIPE) | (EffectClass::Exit, exit::WIPE) => matches!(sub, 1 | 2 | 4 | 8),
+        (EffectClass::Entrance, entrance::SPLIT) | (EffectClass::Exit, exit::SPLIT) => matches!(sub, 21 | 26 | 37 | 42),
         _ => false,
-    }
+    };
+    if known && sub != def(class, effect).sub { sub } else { 0 }
 }
 
 /// Keeps an amount only when it is not the effect's own.
@@ -1366,7 +1372,7 @@ pub fn timing_from_pptx(slide_xml: &[u8]) -> Vec<Anim> {
         // The parts of a chart come in one after another: the first one brings the chart, and the others are only clicks.
         let paras = if paras == Some(NO_PART) && !out.iter().any(|a: &Anim| a.key == key) { None } else { paras };
         let sub = eff.attr("presetSubtype").and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
-        let sub = if sided(class, effect) && sub != def(class, effect).sub { sub } else { 0 };
+        let sub = read_sub(class, effect, sub);
         let repeat = match eff.attr("repeatCount") {
             Some("indefinite") => FOREVER,
             v => v.and_then(|v| v.parse::<u32>().ok()).filter(|n| *n != 1000).unwrap_or(0),
@@ -1442,7 +1448,8 @@ pub fn timing_odf_xml_for(anims: &[Anim], id: impl Fn(u32, Option<u16>) -> Strin
 fn odf_effect(a: &Anim, id: &str) -> String {
     let ms = eff_ms(a);
     let (preset, own_sub) = odf_preset(a.class, a.effect);
-    let sub = SUBS.iter().find(|(_, n)| sided(a.class, a.effect) && *n == a.sub).map(|(name, _)| *name).or(own_sub);
+    let leaves = a.class == EffectClass::Exit && a.effect == exit::FLY_OUT;
+    let sub = SUBS.iter().find(|(name, n)| *n == read_sub(a.class, a.effect, a.sub) && name.starts_with("to-") == leaves).map(|(name, _)| *name).or(own_sub);
     let from = Side::of(a);
     let amount = short(a.amount_or_default());
     let part = if a.each_para().next().is_some() { " anim:sub-item=\"text\"" } else { "" };
@@ -1554,7 +1561,9 @@ fn amount_from_odf(eff: &Node, class: EffectClass, effect: u16) -> f32 {
     let first = |v: &str| v.split([',', ' ']).next().and_then(|v| v.trim().parse::<f32>().ok());
     let transform = |ty: &str| eff.all("anim:animateTransform").into_iter().find(|t| t.attr("svg:type") == Some(ty));
     let v = match (class, effect) {
-        (EffectClass::Emphasis, emphasis::GROW_SHRINK) => transform("scale").and_then(|t| t.attr("smil:to").or_else(|| t.attr("smil:by"))).and_then(first),
+        (EffectClass::Emphasis, emphasis::GROW_SHRINK) => transform("scale").and_then(|t| {
+            t.attr("smil:to").and_then(first).or_else(|| t.attr("smil:by").and_then(first).map(|by| 1.0 + by))
+        }),
         (EffectClass::Emphasis, emphasis::SPIN) => transform("rotate").and_then(|t| t.attr("smil:by")).and_then(first),
         (EffectClass::Emphasis, emphasis::TRANSPARENCY) => {
             eff.all("anim:set").into_iter().find(|s| s.attr("smil:attributeName") == Some("opacity")).and_then(|s| s.attr("smil:to")).and_then(first)
@@ -1601,7 +1610,7 @@ pub fn timing_from_odf_text(page_xml: &[u8], find: impl Fn(&str) -> Option<(u32,
         let paras = para.map(|p| (p, p));
         let effect = effect_from_odf(class, eff.attr("presentation:preset-id").unwrap_or(""));
         let sub = eff.attr("presentation:preset-sub-type").and_then(|s| SUBS.iter().find(|(name, _)| *name == s)).map_or(0, |x| x.1);
-        let sub = if sided(class, effect) && sub != def(class, effect).sub { sub } else { 0 };
+        let sub = read_sub(class, effect, sub);
         let repeat = match eff.attr("smil:repeatCount") {
             Some("indefinite") => FOREVER,
             v => v.and_then(|v| v.parse::<f32>().ok()).filter(|n| *n > 0.0 && *n != 1.0).map_or(0, |n| (n * 1000.0).round().min(1e9) as u32),
@@ -2122,7 +2131,7 @@ mod tests {
         assert_eq!(pptx_preset(EffectClass::Entrance, entrance::APPEAR), ("entr", 1, 0));
         assert_eq!(pptx_preset(EffectClass::Entrance, entrance::WIPE), ("entr", 22, 8));
         assert_eq!(pptx_preset(EffectClass::Emphasis, emphasis::SPIN), ("emph", 8, 0));
-        assert_eq!(odf_preset(EffectClass::Exit, exit::FLY_OUT), ("ooo-exit-fly-out".to_string(), Some("from-bottom")));
+        assert_eq!(odf_preset(EffectClass::Exit, exit::FLY_OUT), ("ooo-exit-fly-out".to_string(), Some("to-bottom")));
         // The ids the Kotlin reader knew still read the same.
         assert_eq!(effect_from_pptx(EffectClass::Entrance, 23), entrance::ZOOM);
         assert_eq!(effect_from_odf(EffectClass::Entrance, "ooo-entrance-venetian-blinds"), entrance::WIPE);

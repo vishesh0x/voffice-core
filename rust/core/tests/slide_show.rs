@@ -374,3 +374,64 @@ fn odp_sides_repeats_and_letters_are_read() {
         d = odp::OdpDoc::from_bytes(&d.write()).unwrap();
     }
 }
+
+#[test]
+fn effects_that_this_app_shows_as_another_one_keep_a_good_side() {
+    // Blinds and random bars are horizontal (10) or vertical (5): these are not sides of a wipe.
+    let t = target(4, None);
+    for (preset, sub) in [(3, 10), (3, 5), (14, 10), (14, 5), (18, 12), (22, 5), (2, 48), (16, 5)] {
+        let body = show(&t) + &filter(&t, "in", "blinds(horizontal)", 500);
+        let mut d = deck(&shape(4, &[]), "", &[effect("entr", preset, sub, "clickEffect", 0, "", &body)]);
+        assert_eq!(d.deck().slides[0].anims[0].sub, 0, "preset {preset} sub-type {sub}");
+    }
+}
+
+#[test]
+fn odp_and_pptx_show_the_same_effect_for_the_same_preset() {
+    // LibreOffice's name, PowerPoint's number.
+    for (name, ppt) in [("random-bars", 14), ("venetian-blinds", 3), ("diagonal-squares", 18), ("peek-in", 12), ("rise-up", 37), ("fly-in-slow", 7), ("compress", 50), ("expand", 55), ("magnify", 51), ("ascend", 42), ("descend", 47)] {
+        assert_eq!(fx::effect_from_odf(EffectClass::Entrance, &format!("ooo-entrance-{name}")), fx::effect_from_pptx(EffectClass::Entrance, ppt), "{name}");
+    }
+    for (name, ppt) in [("random-bars", 14), ("venetian-blinds", 3), ("diagonal-squares", 18), ("peek-out", 12), ("sink-down", 37), ("crawl-out", 7), ("collapse", 50), ("contract", 55), ("magnify", 51), ("ascend", 42), ("descend", 47)] {
+        assert_eq!(fx::effect_from_odf(EffectClass::Exit, &format!("ooo-exit-{name}")), fx::effect_from_pptx(EffectClass::Exit, ppt), "{name}");
+    }
+    assert_eq!(fx::effect_from_odf(EffectClass::Entrance, "ooo-entrance-peek-in"), fx::entrance::WIPE);
+    assert_eq!(fx::effect_from_odf(EffectClass::Exit, "ooo-exit-sink-down"), fx::exit::FLY_OUT);
+}
+
+#[test]
+fn odp_exits_leave_by_the_side_that_the_file_names() {
+    let exit = |id: &str, sub: &str| odp_effect("par", id, sub, "", "box").replace("\"entrance\"", "\"exit\"").replace("\"visible\"", "\"hidden\"");
+    for (name, (x, y)) in [("to-left", (-1.0, 0.0)), ("to-right", (1.0, 0.0)), ("to-top", (0.0, -1.0)), ("to-bottom", (0.0, 1.0)), ("to-top-right", (1.0, -1.0)), ("to-bottom-left", (-1.0, 1.0))] {
+        let mut d = odp_deck(&exit("ooo-exit-fly-out", name));
+        for saved in [false, true] {
+            let deck = d.deck();
+            let s = &deck.slides[0];
+            let end = at(&line(s), s.anims[0].key, None, 1, 499);
+            assert!((end.dx - x).abs() < 0.05 && (end.dy - y).abs() < 0.05, "{name}, saved {saved}: {end:?}");
+            let anims = s.anims.clone();
+            d.set_anims(0, &anims);
+            let bytes = d.write();
+            assert!(xml_of(&bytes).contains(&format!("presentation:preset-sub-type=\"{name}\"")), "LibreOffice's own name for the side ({name}, saved {saved})");
+            d = odp::OdpDoc::from_bytes(&bytes).unwrap();
+        }
+    }
+}
+
+fn xml_of(odp: &[u8]) -> String {
+    String::from_utf8(read_entries(odp).unwrap().into_iter().find(|p| p.0 == "content.xml").unwrap().1).unwrap()
+}
+
+#[test]
+fn odp_grow_by_a_part_adds_to_the_size() {
+    // LibreOffice writes "by 0.5" for a shape that grows to 150 %.
+    for (more, scale) in [("smil:by=\"0.5,0.5\"", 1.5), ("smil:by=\"-0.5,-0.5\"", 0.5), ("smil:by=\"1.5,1.5\"", 2.5), ("smil:to=\"3,3\"", 3.0)] {
+        let eff = format!(
+            "<anim:par smil:begin=\"next\"><anim:par smil:begin=\"0s\"><anim:par smil:begin=\"0s\" smil:fill=\"hold\" presentation:node-type=\"on-click\" presentation:preset-class=\"emphasis\" presentation:preset-id=\"ooo-emphasis-grow-and-shrink\">\
+             <anim:animateTransform smil:dur=\"2s\" smil:fill=\"hold\" {more} svg:type=\"scale\" smil:targetElement=\"box\"/></anim:par></anim:par></anim:par>"
+        );
+        let deck = odp_deck(&eff).deck();
+        let s = &deck.slides[0];
+        assert!((at(&line(s), s.anims[0].key, None, 1, END).scale - scale).abs() < 1e-3, "{more}: {:?}", s.anims);
+    }
+}
