@@ -15,6 +15,9 @@
 //!
 //! All work is linear in the length of the text, and no input makes it panic.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
 /// One problem found in the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
@@ -79,6 +82,117 @@ pub fn check_document<T: AsRef<str>>(texts: &[T], language: &str) -> Vec<(usize,
         out.extend(check(t.as_ref(), clear(n).unwrap_or(whole)).into_iter().map(|x| (i, x)));
     }
     out
+}
+
+/// Text of a paragraph that Track Changes marked deleted: the document still shows it, struck through. UTF-16 offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deleted {
+    pub paragraph: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// As [`check_document`], for texts that still hold deleted text. That text is not checked, and the text at its two sides is
+/// read as one. The offsets of a problem are those of the text with the deleted text in it; the words to show are without it.
+pub fn check_tracked<T: AsRef<str>>(texts: &[T], deleted: &[Deleted], language: &str) -> Vec<(usize, Issue, Shown)> {
+    let mut by_paragraph: BTreeMap<usize, Vec<(u32, u32)>> = BTreeMap::new();
+    for d in deleted {
+        by_paragraph.entry(d.paragraph as usize).or_default().push((d.start, d.end));
+    }
+    // For each paragraph with deleted text: the place in the shown text of each unit of the text to check.
+    let mut places: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+    let left: Vec<Cow<str>> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let Some(cuts) = by_paragraph.get(&i) else { return Cow::Borrowed(t.as_ref()) };
+            let (mut text, mut place, mut at) = (String::new(), Vec::new(), 0u32);
+            for c in t.as_ref().chars() {
+                let n = c.len_utf16() as u32;
+                if !cuts.iter().any(|(a, b)| *a <= at && at < *b) {
+                    text.push(c);
+                    place.extend(at..at + n);
+                }
+                at += n;
+            }
+            places.insert(i, place);
+            Cow::Owned(text)
+        })
+        .collect();
+    let mut out: Vec<_> = check_document(&left, language)
+        .into_iter()
+        .map(|(i, issue)| {
+            let s = show(left.get(i).map_or("", |t| t.as_ref()), &issue);
+            (i, issue, s)
+        })
+        .collect();
+    for (i, issue, _) in &mut out {
+        let Some(place) = places.get(i) else { continue };
+        let last = issue.end.checked_sub(1).and_then(|e| place.get(e as usize)).map_or(issue.end, |e| e + 1);
+        issue.start = place.get(issue.start as usize).copied().unwrap_or(last).min(last);
+        issue.end = last;
+    }
+    out
+}
+
+/// What a screen shows for a problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// The words before the problem, on its line. "…" is where a long text was cut.
+    pub before: String,
+    pub fault: String,
+    pub after: String,
+    /// The words for the button of each suggestion. A suggestion with no letter or digit shows with the words at its sides.
+    pub labels: Vec<String>,
+}
+
+/// The problem `issue` of `text` with the words around it.
+pub fn show(text: &str, issue: &Issue) -> Shown {
+    let start = byte_of(text, issue.start);
+    let end = byte_of(text, issue.end).max(start);
+    let (left, right) = (text.get(..start).unwrap_or(""), text.get(end..).unwrap_or(""));
+    let left = left.rsplit('\n').next().unwrap_or("");
+    let right = right.split('\n').next().unwrap_or("");
+    let before = match left.char_indices().rev().nth(AROUND) {
+        None => left.to_string(),
+        Some((i, _)) => {
+            let part = left.get(i..).unwrap_or("");
+            // From the first full word, if there is one.
+            let word = part.trim_end().find(' ').and_then(|k| part.get(k + 1..)).unwrap_or(part);
+            format!("…{}", word.trim_start())
+        }
+    };
+    let after = match right.char_indices().nth(AROUND) {
+        None => right.to_string(),
+        Some((i, _)) => {
+            let part = right.get(..i).unwrap_or("");
+            let word = part.rfind(' ').filter(|k| *k > 0).and_then(|k| part.get(..k)).unwrap_or(part);
+            format!("{}…", word.trim_end())
+        }
+    };
+    let first = left.rsplit(' ').next().unwrap_or("");
+    let last = right.split(' ').next().unwrap_or("");
+    let labels = issue
+        .suggestions
+        .iter()
+        .map(|s| if s.chars().any(char::is_alphanumeric) { s.clone() } else { format!("{first}{s}{last}").trim().to_string() })
+        .collect();
+    Shown { before, fault: text.get(start..end).unwrap_or("").to_string(), after, labels }
+}
+
+/// How many characters a screen shows at each side of a problem.
+const AROUND: usize = 48;
+
+/// The byte offset of a UTF-16 offset.
+fn byte_of(text: &str, unit: u32) -> usize {
+    let mut n = 0;
+    text.char_indices()
+        .find(|(_, c)| {
+            let here = n >= unit;
+            n += c.len_utf16() as u32;
+            here
+        })
+        .map_or(text.len(), |x| x.0)
 }
 
 /// Small words that show a language. A word that two of these languages have is not in the list.
