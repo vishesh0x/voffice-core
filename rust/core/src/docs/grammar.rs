@@ -202,7 +202,7 @@ struct Checker<'a> {
     out: Vec<Raw>,
 }
 
-fn is_mark(c: char) -> bool {
+pub(super) fn is_mark(c: char) -> bool {
     let u = c as u32;
     match u {
         0x0300..=0x036F | 0x0483..=0x0489 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE00..=0xFE0F
@@ -1057,7 +1057,7 @@ impl<'a> Checker<'a> {
 }
 
 /// Whether `word` takes "an" (`Some(true)`), "a" (`Some(false)`), or is unclear (`None`).
-fn expected_an(word: &str, after: Option<char>) -> Option<bool> {
+pub(super) fn expected_an(word: &str, after: Option<char>) -> Option<bool> {
     let first = word.chars().next()?;
     if !first.is_ascii_alphabetic() || word.chars().any(|c| c.is_ascii_digit()) || word.chars().count() < 2 {
         return None;

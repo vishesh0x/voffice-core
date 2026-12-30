@@ -194,6 +194,14 @@ mod tests {
     }
 
     #[test]
+    fn thesaurus_by_meaning() {
+        let l = thesaurus_lookup("Bought".into());
+        assert!(l.iter().any(|s| s.kind == 1 && s.words.contains(&"Purchased".to_string())));
+        assert_eq!(thesaurus_word_at("a big day".into(), 3, 3), vec![2, 5]);
+        assert_eq!(thesaurus_replace("a big day".into(), 2, 5, "enormous".into()), TextChange { start: 0, end: 5, text: "an enormous".into() });
+    }
+
+    #[test]
     fn grammar_and_equations() {
         assert!(grammar_check("This is a apple.".into(), "en".into()).iter().any(|i| i.rule == "a_an"));
         assert_eq!(equation_text("x^2+y^2".into()), "x² + y²");
@@ -205,8 +213,48 @@ mod tests {
     }
 }
 
-/// Offline thesaurus: synonyms for one word, in the case pattern of the input. Empty when the word is not known.
+/// Offline thesaurus: words with the same meaning in one list, for a small menu. [`thesaurus_lookup`] gives them by meaning.
 #[uniffi::export]
 pub fn synonyms(word: String) -> Vec<String> {
     thesaurus::synonyms(&word)
+}
+
+/// Words for one meaning of a word.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct ThesaurusSense {
+    /// 0 noun, 1 verb, 2 adjective, 3 adverb.
+    pub kind: u8,
+    /// The meaning in a few words, or empty.
+    pub meaning: String,
+    pub words: Vec<String>,
+}
+
+/// The words for each meaning of `word`, the most common meaning first, with the ending and the capital letters of `word`:
+/// "Bought" gives "Purchased". Empty when the word is not known.
+#[uniffi::export]
+pub fn thesaurus_lookup(word: String) -> Vec<ThesaurusSense> {
+    thesaurus::lookup(&word).into_iter().map(|s| ThesaurusSense { kind: s.kind as u8, meaning: s.meaning, words: s.words }).collect()
+}
+
+/// The start and the end of the word that a person asks about: the selection without the spaces and signs at its ends, or
+/// the word at the caret. All places are UTF-16 units.
+#[uniffi::export]
+pub fn thesaurus_word_at(text: String, start: u32, end: u32) -> Vec<u32> {
+    let (a, b) = thesaurus::word_at(&text, start, end);
+    vec![a, b]
+}
+
+/// A change in a text: put `text` in the place from `start` to `end` (UTF-16 units).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct TextChange {
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+}
+
+/// The change that puts `with` in the place of a word. "a" or "an" before the word changes too, when it must.
+#[uniffi::export]
+pub fn thesaurus_replace(text: String, start: u32, end: u32, with: String) -> TextChange {
+    let c = thesaurus::replace(&text, start, end, &with);
+    TextChange { start: c.start, end: c.end, text: c.text }
 }

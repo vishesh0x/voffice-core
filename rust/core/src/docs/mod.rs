@@ -7,6 +7,7 @@ pub mod epub_read;
 pub mod grammar;
 pub mod compare;
 pub mod math;
+pub mod english;
 pub mod thesaurus;
 
 pub use model::*;
