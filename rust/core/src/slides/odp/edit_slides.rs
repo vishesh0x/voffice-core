@@ -481,8 +481,10 @@ impl OdpDoc {
         let live: Vec<Anim> = anims
             .iter()
             .copied()
-            .filter(|a| page.children.get(a.key as usize).map(|n| n.name.starts_with("draw:")).unwrap_or(false))
+            .filter(|a| [Some(a.key), a.on].into_iter().flatten().all(|k| page.children.get(k as usize).is_some_and(|n| n.name.starts_with("draw:"))))
             .collect();
+        // The time of what comes after text by word or by letter needs the number of words or letters.
+        let texts = if live.iter().any(|a| a.by.is_some()) { self.deck().slides.get(slide as usize).map(|s| fx::texts_of(&s.shapes)).unwrap_or_default() } else { Vec::new() };
         // Shapes are named by id in the timing tree: give the ones without an id one.
         let mut taken: HashSet<String> = HashSet::new();
         fn walk(n: &Node, taken: &mut HashSet<String>) {
@@ -498,9 +500,9 @@ impl OdpDoc {
         }
         walk(&self.root, &mut taken);
         let mut keys: Vec<u32> = Vec::new();
-        for a in &live {
-            if !keys.contains(&a.key) {
-                keys.push(a.key);
+        for k in live.iter().flat_map(|a| [Some(a.key), a.on]).flatten() {
+            if !keys.contains(&k) {
+                keys.push(k);
             }
         }
         let mut next = 1;
@@ -547,21 +549,21 @@ impl OdpDoc {
                 n.set_attr("xml:id", Some(&id));
             }
         }
-        // Out with the old main sequence; transitions stay where they are.
+        // Out with the old sequences; transitions stay where they are.
         if let Some(page) = self.page_mut(slide) {
             for tr in page.children.iter_mut().filter(|c| c.name == "anim:par") {
-                remove_children(tr, false, |c| c.name == "anim:seq" && c.attr("presentation:node-type") == Some("main-sequence"));
+                remove_children(tr, false, |c| c.name == "anim:seq" && matches!(c.attr("presentation:node-type"), Some("main-sequence" | "interactive-sequence")));
             }
             remove_children(page, false, |c| c.name == "anim:par" && c.children.is_empty());
         }
         let ids: HashMap<(u32, Option<u16>), String> = self.page(slide).map(|page| anim_ids(page).into_iter().map(|(id, at)| (at, id)).collect()).unwrap_or_default();
-        let xml = fx::timing_odf_xml_for(&live, |key, para| ids.get(&(key, para)).or_else(|| ids.get(&(key, None))).cloned().unwrap_or_default());
-        let seq = if xml.is_empty() {
-            None
+        let xml = fx::timing_odf_xml_for(&live, &texts, |key, para| ids.get(&(key, para)).or_else(|| ids.get(&(key, None))).cloned().unwrap_or_default());
+        let seqs: Vec<Node> = if xml.is_empty() {
+            Vec::new()
         } else {
-            parse_xml(xml.as_bytes()).ok().and_then(|root| root.child("anim:seq").cloned())
+            parse_xml(xml.as_bytes()).map(|root| root.kids("anim:seq").cloned().collect()).unwrap_or_default()
         };
-        if let Some(seq) = seq {
+        if !seqs.is_empty() {
             declare_ns(
                 &mut self.root,
                 &[
@@ -591,7 +593,9 @@ impl OdpDoc {
                         }
                     }
                 };
-                page.children[idx].add(seq);
+                for seq in seqs {
+                    page.children[idx].add(seq);
+                }
             }
         }
         self.bump();

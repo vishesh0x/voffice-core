@@ -591,8 +591,8 @@ impl PptxDoc {
         }
         // An animation of a shape that is gone makes PowerPoint offer to repair the file: drop it.
         let anims = pptx_anims(&self.slides[slide].root);
-        if anims.iter().any(|a| a.key as i32 == id) {
-            let rest: Vec<Anim> = anims.into_iter().filter(|a| a.key as i32 != id).collect();
+        if anims.iter().any(|a| a.key as i32 == id || a.on == Some(id as u32)) {
+            let rest: Vec<Anim> = anims.into_iter().filter(|a| a.key as i32 != id && a.on != Some(id as u32)).collect();
             self.set_anims(slide_i, &rest);
         }
     }

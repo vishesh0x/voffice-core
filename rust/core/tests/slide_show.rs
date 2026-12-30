@@ -1,7 +1,7 @@
 //! The slide show over time: the timing that PowerPoint and LibreOffice write is read from whole files, and the look of each shape and
 //! each paragraph is checked at many moments, not only that the timing is there.
 
-use documents_core::slides::fx::{self, Anim, EffectClass, ShapeState, Timeline, TransitionKind, Trigger};
+use documents_core::slides::fx::{self, Anim, EffectClass, ShapeState, Tap, Timeline, TransitionKind, Trigger};
 use documents_core::slides::model::{read_entries, set_entry, write_entries, DeckEditor, Entries, SlideM};
 use documents_core::slides::{odp, pptx};
 
@@ -43,6 +43,11 @@ fn fade_in(id: u32, node: &str, para: Option<(u16, u16)>) -> (bool, String) {
 }
 
 fn timing(effects: &[(bool, String)]) -> String {
+    timing_with(effects, "")
+}
+
+/// The click groups of a sequence.
+fn groups(effects: &[(bool, String)]) -> String {
     let mut clicks: Vec<String> = Vec::new();
     for (i, (click, xml)) in effects.iter().enumerate() {
         if *click || i == 0 {
@@ -50,11 +55,16 @@ fn timing(effects: &[(bool, String)]) -> String {
         }
         *clicks.last_mut().unwrap() += xml;
     }
-    let main: String = clicks
+    clicks
         .iter()
         .map(|c| format!("<p:par><p:cTn id=\"9\" fill=\"hold\"><p:stCondLst><p:cond delay=\"indefinite\"/></p:stCondLst><p:childTnLst><p:par><p:cTn id=\"9\" fill=\"hold\"><p:stCondLst><p:cond delay=\"0\"/></p:stCondLst><p:childTnLst>{c}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>"))
-        .collect();
-    format!("<p:timing><p:tnLst><p:par><p:cTn id=\"1\" dur=\"indefinite\" restart=\"never\" nodeType=\"tmRoot\"><p:childTnLst><p:seq concurrent=\"1\" nextAc=\"seek\"><p:cTn id=\"2\" dur=\"indefinite\" nodeType=\"mainSeq\"><p:childTnLst>{main}</p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>")
+        .collect()
+}
+
+/// The timing with more sequences after the main one.
+fn timing_with(effects: &[(bool, String)], more: &str) -> String {
+    let main = groups(effects);
+    format!("<p:timing><p:tnLst><p:par><p:cTn id=\"1\" dur=\"indefinite\" restart=\"never\" nodeType=\"tmRoot\"><p:childTnLst><p:seq concurrent=\"1\" nextAc=\"seek\"><p:cTn id=\"2\" dur=\"indefinite\" nodeType=\"mainSeq\"><p:childTnLst>{main}</p:childTnLst></p:cTn></p:seq>{more}</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>")
 }
 
 fn shape(id: u32, paras: &[&str]) -> String {
@@ -63,10 +73,13 @@ fn shape(id: u32, paras: &[&str]) -> String {
 }
 
 fn deck(shapes: &str, transition: &str, effects: &[(bool, String)]) -> pptx::PptxDoc {
+    deck_timed(shapes, transition, &timing(effects))
+}
+
+fn deck_timed(shapes: &str, transition: &str, timing: &str) -> pptx::PptxDoc {
     let mut e = corpus("launch.pptx");
     let xml = format!(
-        "<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>{transition}{}</p:sld>",
-        timing(effects)
+        "<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>{transition}{timing}</p:sld>"
     );
     set_entry(&mut e, "ppt/slides/slide1.xml", xml.into_bytes());
     pptx::PptxDoc::new(e)
@@ -74,7 +87,7 @@ fn deck(shapes: &str, transition: &str, effects: &[(bool, String)]) -> pptx::Ppt
 
 fn line(s: &SlideM) -> Timeline {
     let keys: Vec<u32> = s.shapes.iter().filter_map(|s| s.key).map(|k| k as u32).collect();
-    Timeline::new(&s.anims, &keys)
+    Timeline::with_text(&s.anims, &keys, &fx::texts_of(&s.shapes))
 }
 
 fn at(l: &Timeline, key: u32, para: Option<u16>, click: u32, t: u32) -> ShapeState {
@@ -434,4 +447,229 @@ fn odp_grow_by_a_part_adds_to_the_size() {
         let s = &deck.slides[0];
         assert!((at(&line(s), s.anims[0].key, None, 1, END).scale - scale).abs() < 1e-3, "{more}: {:?}", s.anims);
     }
+}
+
+// ------------------------------------------------------------------------------------------------------- text by word and by letter
+
+fn iterate(ty: &str, gap: &str) -> String {
+    format!("<p:iterate type=\"{ty}\">{gap}</p:iterate>")
+}
+
+/// A fade of 500 ms on a click, of the shape or of one paragraph, by word or by letter.
+fn by_piece(class: &str, id: u32, para: Option<(u16, u16)>, ty: &str, gap: &str) -> (bool, String) {
+    let t = target(id, para);
+    let body = if class == "exit" { filter(&t, "out", "fade", 500) } else { show(&t) + &filter(&t, "in", "fade", 500) };
+    let (click, xml) = effect(class, 10, 0, "clickEffect", 0, "", &body);
+    (click, xml.replacen("<p:childTnLst>", &(iterate(ty, gap) + "<p:childTnLst>"), 1))
+}
+
+/// The pieces of a paragraph at a moment: what is seen of its text, and how ("One=there two=moving").
+fn pieces(s: &SlideM, l: &Timeline, key: u32, para: u16, click: u32, t: u32) -> String {
+    let text: Vec<u16> = s.shapes.iter().filter(|x| x.key == Some(key as i32)).flat_map(|x| &x.lines).find(|x| x.at == para).unwrap().text.encode_utf16().collect();
+    let all = l.text_at(click, t, &[]);
+    let runs = &all.iter().find(|x| x.key == key && x.para == para).unwrap_or_else(|| panic!("no pieces for {para} in {all:?}")).runs;
+    assert_eq!((runs[0].from, runs.last().unwrap().to), (0, text.len() as u32), "the runs are all of the text");
+    assert!(runs.windows(2).all(|w| w[0].to == w[1].from), "with no hole: {runs:?}");
+    runs.iter().map(|r| format!("{}={}", String::from_utf16(&text[r.from as usize..r.to as usize]).unwrap().trim(), seen(r.state))).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn text_comes_in_word_by_word() {
+    let mut d = deck(&shape(4, &["One two three"]), "", &[by_piece("entr", 4, Some((0, 0)), "wd", "<p:tmPct val=\"50000\"/>")]);
+    for saved in [false, true] {
+        let deck = d.deck();
+        let s = &deck.slides[0];
+        let l = line(s);
+        assert_eq!(l.clicks(), 1, "saved {saved}");
+        // Each word takes 500 ms and starts 250 ms after the one before it.
+        assert_eq!(l.click_duration_ms(1), 1000, "saved {saved}");
+        let row: Vec<String> = [(0, END), (1, 100), (1, 300), (1, 600), (1, 900), (1, END)].iter().map(|&(c, t)| pieces(s, &l, 4, 0, c, t)).collect();
+        assert_eq!(row, ["One two three=hidden", "One=moving two three=hidden", "One=moving two=moving three=hidden", "One=there two=moving three=moving", "One two=there three=moving", "One two three=there"], "saved {saved}");
+        // The paragraph itself does not fade a second time.
+        assert_eq!(seen(at(&l, 4, Some(0), 1, 100)), "there");
+        let anims = s.anims.clone();
+        d.set_anims(0, &anims);
+        d = pptx::PptxDoc::from_bytes(&d.write()).unwrap();
+        assert_eq!(d.deck().slides[0].anims, anims);
+    }
+}
+
+#[test]
+fn letters_are_what_a_reader_sees_as_one() {
+    // A vowel sign, a joined sign and a letter with its accent stay with their letter; spaces take no time.
+    let mut d = deck(&shape(4, &["कि ab e\u{301}👨‍👩‍👧"]), "", &[by_piece("entr", 4, Some((0, 0)), "lt", "<p:tmAbs val=\"100\"/>")]);
+    let deck = d.deck();
+    let s = &deck.slides[0];
+    let l = line(s);
+    assert_eq!(l.click_duration_ms(1), 500 + 4 * 100);
+    assert_eq!(pieces(s, &l, 4, 0, 1, 250), "कि=moving a=moving b=moving e\u{301}👨‍👩‍👧=hidden");
+}
+
+#[test]
+fn a_whole_title_by_letter_goes_on_from_paragraph_to_paragraph() {
+    let mut d = deck(&shape(4, &["ab", "", "cd"]), "", &[by_piece("entr", 4, None, "lt", "<p:tmAbs val=\"1000\"/>"), by_piece("exit", 4, None, "wd", "<p:tmAbs val=\"1000\"/>")]);
+    let deck = d.deck();
+    let s = &deck.slides[0];
+    let l = line(s);
+    assert_eq!(l.click_duration_ms(1), 3500);
+    assert_eq!((pieces(s, &l, 4, 0, 0, END), pieces(s, &l, 4, 2, 0, END)), ("ab=hidden".into(), "cd=hidden".into()));
+    assert_eq!((pieces(s, &l, 4, 0, 1, 1200), pieces(s, &l, 4, 2, 1, 1200)), ("a=there b=moving".into(), "cd=hidden".into()));
+    assert_eq!((pieces(s, &l, 4, 0, 1, 2200), pieces(s, &l, 4, 2, 1, 2200)), ("ab=there".into(), "c=moving d=hidden".into()));
+    // The box of the text comes with the first letter, and goes with the first word.
+    assert_eq!([seen(at(&l, 4, None, 0, END)), seen(at(&l, 4, None, 1, 200)), seen(at(&l, 4, None, 1, END))], ["hidden", "moving", "there"]);
+    assert_eq!((pieces(s, &l, 4, 0, 2, 600), pieces(s, &l, 4, 2, 2, 600)), ("ab=hidden".into(), "cd=there".into()));
+    assert_eq!((pieces(s, &l, 4, 0, 2, END), pieces(s, &l, 4, 2, 2, END)), ("ab=hidden".into(), "cd=hidden".into()));
+}
+
+#[test]
+fn what_comes_after_text_by_word_waits_for_its_last_word() {
+    let mut d = deck(&(shape(4, &["One two three"]) + &shape(5, &[])), "", &[by_piece("entr", 4, Some((0, 0)), "wd", "<p:tmAbs val=\"500\"/>"), fade_in(5, "afterEffect", None)]);
+    let deck = d.deck();
+    let l = line(&deck.slides[0]);
+    assert_eq!([seen(at(&l, 5, None, 1, 1400)), seen(at(&l, 5, None, 1, 1700)), seen(at(&l, 5, None, 1, END))], ["hidden", "moving", "there"]);
+    // With no text at hand it plays as a whole, and so does a calm show.
+    for l in [Timeline::new(&deck.slides[0].anims, &[4, 5]), Timeline::with_text(&fx::calm(&deck.slides[0].anims), &[4, 5], &fx::texts_of(&deck.slides[0].shapes))] {
+        assert_eq!(l.click_duration_ms(1), 1000);
+        assert_eq!(seen(at(&l, 4, Some(0), 1, 250)), "moving");
+        assert!(l.text_at(1, 250, &[]).is_empty());
+    }
+}
+
+#[test]
+fn odp_text_by_letter_is_read_and_kept() {
+    let eff = odp_effect("iterate", "ooo-entrance-fade-in", "", " anim:iterate-type=\"by-letter\" anim:iterate-interval=\"0.1s\"", "p1");
+    let mut d = odp_deck(&eff);
+    for saved in [false, true] {
+        let deck = d.deck();
+        let s = &deck.slides[0];
+        let l = line(s);
+        let key = s.anims[0].key;
+        assert_eq!(l.click_duration_ms(1), 700, "saved {saved}");
+        assert_eq!(pieces(s, &l, key, 0, 1, 550), "O=there n=moving e=moving", "saved {saved}");
+        let anims = s.anims.clone();
+        d.set_anims(0, &anims);
+        let bytes = d.write();
+        assert!(xml_of(&bytes).contains("anim:iterate-type=\"by-letter\""));
+        d = odp::OdpDoc::from_bytes(&bytes).unwrap();
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------- a tap on a shape
+
+/// A sequence that starts with a click on a shape, as PowerPoint writes it.
+fn on_tap(id: u32, effects: &[(bool, String)]) -> String {
+    let cond = format!("<p:cond evt=\"onClick\" delay=\"0\"><p:tgtEl><p:spTgt spid=\"{id}\"/></p:tgtEl></p:cond>");
+    format!("<p:seq concurrent=\"1\" nextAc=\"seek\"><p:cTn id=\"9\" restart=\"whenNotActive\" fill=\"hold\" evtFilter=\"cancelBubble\" nodeType=\"interactiveSeq\"><p:stCondLst>{cond}</p:stCondLst><p:endSync evt=\"end\" delay=\"0\"><p:rtn val=\"all\"/></p:endSync><p:childTnLst>{}</p:childTnLst></p:cTn><p:nextCondLst>{cond}</p:nextCondLst></p:seq>", groups(effects).replace("delay=\"indefinite\"", "delay=\"0\""))
+}
+
+fn fade_out(id: u32) -> (bool, String) {
+    let t = target(id, None);
+    effect("exit", 10, 0, "clickEffect", 0, "", &filter(&t, "out", "fade", 500))
+}
+
+/// The look of a shape after these taps.
+fn tapped(l: &Timeline, key: u32, click: u32, taps: &[Tap]) -> &'static str {
+    seen(*l.look(click, END, taps).iter().find(|s| s.key == key && s.para.is_none()).unwrap())
+}
+
+/// `taps` with one more, made `ms` ago; those before it are over.
+fn tap(l: &Timeline, taps: &[Tap], on: u32, click: u32, ms: u32) -> Vec<Tap> {
+    let mut all = l.tap(taps, on, click).unwrap();
+    all.iter_mut().for_each(|t| t.t_ms = END);
+    all.last_mut().unwrap().t_ms = ms;
+    all
+}
+
+#[test]
+fn an_effect_starts_with_a_tap_on_its_shape() {
+    let two = timing_with(&[fade_in(6, "clickEffect", None)], &(on_tap(4, &[fade_in(5, "clickEffect", None), fade_out(5)]) + &on_tap(6, &[fade_out(4)])));
+    let mut d = deck_timed(&(shape(4, &[]) + &shape(5, &[]) + &shape(6, &[])), "", &two);
+    for saved in [false, true] {
+        let deck = d.deck();
+        let s = &deck.slides[0];
+        let l = line(s);
+        assert_eq!(l.clicks(), 1, "only the main sequence takes clicks (saved {saved})");
+        assert_eq!([4, 5, 6].map(|k| seen(at(&l, k, None, 0, END))), ["there", "hidden", "hidden"], "saved {saved}");
+        // A click for the next step leaves them as they are.
+        assert_eq!([4, 5, 6].map(|k| seen(at(&l, k, None, 1, END))), ["there", "hidden", "there"], "saved {saved}");
+        // The first tap brings the shape, the next one takes it away, and then it starts again.
+        let one = tap(&l, &[], 4, 0, 250);
+        assert_eq!(tapped(&l, 5, 0, &one), "moving", "saved {saved}");
+        assert_eq!(l.tap_ms(4, one[0].click), 500);
+        let one = tap(&l, &[], 4, 0, END);
+        assert_eq!(tapped(&l, 5, 0, &one), "there");
+        let two = tap(&l, &one, 4, 0, END);
+        assert_eq!(tapped(&l, 5, 0, &two), "hidden");
+        let three = tap(&l, &two, 4, 0, END);
+        assert_eq!((tapped(&l, 5, 0, &three), three.len()), ("there", 1));
+        assert!(one[0].id != two[1].id && two[1].id != three[0].id, "each tap has its own name");
+        // It stays there after the next click, and is not there on a step before the tap.
+        let later = tap(&l, &[], 4, 1, END);
+        assert_eq!([tapped(&l, 5, 1, &later), tapped(&l, 5, 0, &later), tapped(&l, 5, 1, &three)], ["there", "hidden", "there"]);
+        // A shape that starts nothing.
+        assert!(l.tap(&[], 5, 0).is_none());
+        let anims = s.anims.clone();
+        d.set_anims(0, &anims);
+        d = pptx::PptxDoc::from_bytes(&d.write()).unwrap();
+        assert_eq!(d.deck().slides[0].anims, anims, "the save keeps them");
+    }
+}
+
+#[test]
+fn a_tap_finds_the_shape_that_can_be_seen_there() {
+    let t = timing_with(&[fade_in(6, "clickEffect", None)], &(on_tap(4, &[fade_in(5, "clickEffect", None)]) + &on_tap(6, &[fade_out(5)])));
+    let mut d = deck_timed(&(shape(4, &[]) + &shape(5, &[]) + &shape(6, &[])), "", &t);
+    let l = line(&d.deck().slides[0]);
+    // Shape 6 lies over a part of shape 4 and comes with the first click.
+    let boxes = [(4, (0.1, 0.1, 0.4, 0.4), 0.0), (5, (0.1, 0.1, 0.8, 0.8), 0.0), (6, (0.3, 0.3, 0.4, 0.4), 0.0)];
+    assert_eq!(l.tapped(0.4, 0.4, 1.0, &boxes, 0, END, &[]), Some(4));
+    assert_eq!(l.tapped(0.4, 0.4, 1.0, &boxes, 1, END, &[]), Some(6));
+    assert_eq!(l.tapped(0.2, 0.2, 1.0, &boxes, 1, END, &[]), Some(4));
+    assert_eq!(l.tapped(0.9, 0.9, 1.0, &boxes, 1, END, &[]), None);
+    // A turned bar: a quarter turn makes the wide one tall.
+    let bar = [(4, (0.2, 0.45, 0.6, 0.1), 90.0)];
+    assert_eq!((l.tapped(0.5, 0.7, 1.0, &bar, 0, END, &[]), l.tapped(0.25, 0.5, 1.0, &bar, 0, END, &[])), (Some(4), None));
+}
+
+#[test]
+fn odp_effects_start_with_a_tap_on_their_shape() {
+    let eff = odp_effect("par", "ooo-entrance-fade-in", "", "", "box").replacen("smil:begin=\"next\"", "smil:begin=\"star.click+0s\"", 1);
+    let mut d = odp_deck("");
+    // The sequence of the tap stands after the main one, and the shape to tap stands on the page.
+    let mut e = read_entries(&d.write()).unwrap();
+    let i = e.iter().position(|p| p.0 == "content.xml").unwrap();
+    let xml = String::from_utf8(e[i].1.clone()).unwrap();
+    let at_seq = xml.find("<anim:seq presentation:node-type=\"main-sequence\"").unwrap();
+    let xml = format!("{}<anim:seq presentation:node-type=\"interactive-sequence\">{eff}</anim:seq>{}", &xml[..at_seq], &xml[at_seq..]);
+    let xml = xml.replacen("<draw:frame xml:id=\"box\"", "<draw:rect xml:id=\"star\" draw:id=\"star\" svg:width=\"3cm\" svg:height=\"3cm\" svg:x=\"20cm\" svg:y=\"2cm\"/><draw:frame xml:id=\"box\"", 1);
+    e[i].1 = xml.into_bytes();
+    d = odp::OdpDoc::from_bytes(&write_entries(&e, true)).unwrap();
+    for saved in [false, true] {
+        let deck = d.deck();
+        let s = &deck.slides[0];
+        assert_eq!(s.anims.len(), 1, "saved {saved}");
+        let (key, on) = (s.anims[0].key, s.anims[0].on.unwrap());
+        let l = line(s);
+        assert_eq!((l.clicks(), seen(at(&l, key, None, 0, END))), (0, "hidden"), "saved {saved}");
+        assert_eq!(tapped(&l, key, 0, &tap(&l, &[], on, 0, END)), "there", "saved {saved}");
+        let anims = s.anims.clone();
+        d.set_anims(0, &anims);
+        d = odp::OdpDoc::from_bytes(&d.write()).unwrap();
+    }
+}
+
+#[test]
+fn a_shape_that_goes_takes_only_its_own_effects() {
+    let t = timing_with(&[fade_in(6, "clickEffect", None), by_piece("entr", 4, Some((0, 0)), "wd", "<p:tmAbs val=\"500\"/>"), fade_out(5)], &(on_tap(6, &[fade_in(7, "clickEffect", None)]) + &on_tap(4, &[fade_in(8, "clickEffect", None)])));
+    let shapes: String = [4, 5, 6, 7, 8].iter().map(|k| shape(*k, &["One two"])).collect();
+    let mut d = deck_timed(&shapes, "", &t);
+    let before = d.deck().slides[0].anims.clone();
+    assert_eq!(before.len(), 5);
+    d.remove_object(0, 6);
+    // Shape 6 had an effect of its own, and a tap on it started another one.
+    let rest: Vec<Anim> = before.into_iter().filter(|a| a.key != 6 && a.on != Some(6)).collect();
+    assert_eq!(d.deck().slides[0].anims, rest);
+    // Two shapes that become one group: the others keep their effects as they are.
+    assert!(d.group_objects(0, &[5, 7]).is_some());
+    assert_eq!(d.deck().slides[0].anims, rest.into_iter().filter(|a| ![5, 7].contains(&a.key)).collect::<Vec<_>>());
 }
