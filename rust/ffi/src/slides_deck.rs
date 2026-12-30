@@ -126,6 +126,20 @@ pub struct DeckLayoutBox {
     pub h: f32,
 }
 
+/// What a typed letter made (see `DeckHandle.type_text`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckTyped {
+    pub shape: DeckShape,
+    pub look: Option<DeckLine>,
+}
+
+fn set_text_of(e: &mut (dyn m::DeckEditor + Send), slide: i32, shape: i32, text: &str, caret: i32, was: Option<i32>) -> bool {
+    let lines = textbox::lines(e, slide, shape.max(0) as usize);
+    let (old, _) = textbox::flat(&lines);
+    let was = was.map(|w| bytes(&old, w.max(0) as usize));
+    textbox::set_lines(e, &lines, text, bytes(text, caret.max(0) as usize), was)
+}
+
 /// A slide layout that the file has itself. `part` names it for the editor, `name` is for the user.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct DeckLayout {
@@ -831,12 +845,17 @@ impl DeckHandle {
     /// units. Words that stay keep their look, and a new line is a new paragraph that looks like the one before. Enter in an
     /// empty list item ends the list, so read the text again after this.
     pub fn set_shape_text(&self, slide: i32, shape: i32, text: String, caret: i32, was: Option<i32>) -> bool {
+        set_text_of(self.editor().as_mut(), slide, shape, &text, caret, was)
+    }
+    /// `set_shape_text`, and what an app shows after a letter: the shape without its picture, and the look at the caret.
+    pub fn type_text(&self, slide: i32, shape: i32, text: String, caret: i32, was: Option<i32>) -> Option<DeckTyped> {
         let mut e = self.editor();
-        let shape = shape.max(0) as usize;
-        let (old, _) = textbox::flat(&textbox::lines(e.as_mut(), slide, shape));
-        let was = was.map(|w| bytes(&old, w.max(0) as usize));
-        let caret = bytes(&text, caret.max(0) as usize);
-        textbox::set(e.as_mut(), slide, shape, &text, caret, was)
+        set_text_of(e.as_mut(), slide, shape, &text, caret, was);
+        let s = e.slide(slide)?.shapes.into_iter().nth(usize::try_from(shape).ok()?)?;
+        let (now, _) = textbox::flat(&s.lines);
+        let at = bytes(&now, caret.max(0) as usize);
+        let look = textbox::look(&s.lines, at, at).map(line_out);
+        Some(DeckTyped { shape: shape_out(m::SShape { image: None, media: None, ..s }), look })
     }
     /// Gives a part of the text of a shape a look, from one place to another in UTF-16 units. Alignment, lists, levels and line
     /// spacing are for whole paragraphs. With both places the same it is the word there.
@@ -1091,6 +1110,10 @@ mod tests {
             assert_eq!(h.shape_text(0, k).text, "Before");
             h.go_back(then);
             assert_eq!(h.shape_text(0, k).starts, [0, 7]);
+            let t = h.type_text(0, k, "Before\nand after!".into(), 17, Some(16)).unwrap();
+            assert_eq!(t.shape.lines.last().unwrap().text, "and after!");
+            let look = |l: Option<DeckLine>| l.map(|l| DeckLine { ref_id: None, ..l });
+            assert_eq!(look(t.look), look(h.look_at(0, k, 17, 17)));
         }
     }
 

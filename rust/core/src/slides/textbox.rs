@@ -145,9 +145,14 @@ pub fn lines(e: &mut dyn DeckEditor, slide: i32, shape: usize) -> Vec<SLine> {
 /// another one than `new`: read it again. False when nothing changed.
 pub fn set(e: &mut dyn DeckEditor, slide: i32, shape: usize, new: &str, caret: usize, was: Option<usize>) -> bool {
     let lines = lines(e, slide, shape);
+    set_lines(e, &lines, new, caret, was)
+}
+
+/// Like [`set`], for a caller that has the lines of the shape already: a slide is not read twice for a letter.
+pub fn set_lines(e: &mut dyn DeckEditor, lines: &[SLine], new: &str, caret: usize, was: Option<usize>) -> bool {
     let new = new.replace("\r\n", "\n").replace('\r', "\n");
     let caret = crate::edit::text::fit(&new, caret);
-    let (old, starts) = flat(&lines);
+    let (old, starts) = flat(lines);
     let Some(r) = lines.iter().find_map(|l| l.ref_id).filter(|_| old != new) else { return false };
     let no_list = LineFmt { list: Some(0), ..Default::default() };
     if let Some(l) = was.and_then(|w| lines.get(place(&starts, w).0).filter(|_| starts.contains(&w) && w <= old.len())).filter(|l| l.list > 0) {
@@ -159,7 +164,7 @@ pub fn set(e: &mut dyn DeckEditor, slide: i32, shape: usize, new: &str, caret: u
             return true;
         }
     }
-    e.set_paras(r, &edits(&lines, &new, caret))
+    e.set_paras(r, &edits(lines, &new, caret))
 }
 
 /// Gives the letters between two places a look. Alignment, lists, levels and line spacing are for the whole paragraphs. With
