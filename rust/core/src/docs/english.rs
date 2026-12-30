@@ -55,7 +55,7 @@ pub fn classes(word: &str) -> u16 {
 /// Base, past and participle of the verbs with forms of their own. `/` separates two forms that are both right.
 const IRREGULAR: &str = "arise arose arisen,awake awoke awoken,bear bore borne,beat beat beaten,become became become,begin began begun,\
 bend bent bent,bet bet bet,bid bid bid,bind bound bound,bite bit bitten,bleed bled bled,blow blew blown,break broke broken,breed bred bred,\
-bring brought brought,broadcast broadcast broadcast,build built built,burn burnt/burned burnt/burned,burst burst burst,buy bought bought,\
+bring brought brought,broadcast broadcast broadcast,build built built,burn burnt/burned burnt/burned,buy bought bought,\
 cast cast cast,catch caught caught,choose chose chosen,cling clung clung,come came come,cost cost cost,creep crept crept,cut cut cut,\
 deal dealt dealt,dig dug dug,do did done,draw drew drawn,dream dreamt/dreamed dreamt/dreamed,drink drank drunk,drive drove driven,\
 eat ate eaten,fall fell fallen,feed fed fed,feel felt felt,fight fought fought,find found found,flee fled fled,fling flung flung,\
@@ -77,7 +77,7 @@ stick stuck stuck,sting stung stung,strike struck struck,strive strove striven,s
 swim swam swum,swing swung swung,take took taken,teach taught taught,tear tore torn,tell told told,think thought thought,\
 throw threw thrown,thrust thrust thrust,tread trod trodden,undergo underwent undergone,understand understood understood,\
 undertake undertook undertaken,undo undid undone,uphold upheld upheld,upset upset upset,wake woke woken,wear wore worn,weave wove woven,\
-weep wept wept,win won won,wind wound wound,withdraw withdrew withdrawn,withhold withheld withheld,withstand withstood withstood,write wrote written";
+weep wept wept,wet wet wet,wed wed wed,fit fit/fitted fit/fitted,knit knit/knitted knit/knitted,spit spat spat,burst burst burst,win won won,wind wound wound,withdraw withdrew withdrawn,withhold withheld withheld,withstand withstood withstood,write wrote written";
 
 fn irregular() -> &'static [(&'static str, &'static str, &'static str)] {
     static T: OnceLock<Vec<(&'static str, &'static str, &'static str)>> = OnceLock::new();

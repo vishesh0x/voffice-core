@@ -1,0 +1,329 @@
+# The English rules of the grammar check, read by grammar_rules.rs. One rule in a line:
+#
+#   pattern => replacement / second choice | id | message
+#
+# Pattern, word by word:
+#   word|word      one of these words              @name       a kind of word (see `kind` in grammar_rules.rs)
+#   a&!b           a and not b                     !spec       a word that is not this
+#   ?spec          the word can be there or not    >spec       the next word is this (it is not a part of the match)
+#   >!spec         the next word is not this       <spec <!spec   the same for the word before
+#   ^              the start of a sentence         %           the start of a sentence or of a part such as "because ..."
+#   %+             as %, and also after "and"
+#   $              the end of a part: a sign or the end of the text
+#   [ ]            the text to replace             #name       a question about the whole sentence (see `asks`)
+# Replacement: {2} is the second word of the pattern, {2:past} a form of it: base s past part ing pl sg.
+#
+# The first rule that fits a place wins. A rule must be almost always right: a wrong warning is worse than a missed fault.
+
+# --- one word -----------------------------------------------------------------------------------------------------
+he|she|it [dont] => doesn't | apostrophe | The apostrophe is missing.
+[dont|doesnt|didnt|isnt|arent|wasnt|werent|hasnt|havent|hadnt|couldnt|wouldnt|shouldnt|mustnt|neednt] => {1:not} | apostrophe | The apostrophe is missing.
+<@pron|@n|@np|@name|people|we [cant|wont] >!to => {1:not} | apostrophe | The apostrophe is missing.
+[cant|wont] >@base|you|we|i|he|she|it|they => {1:not} | apostrophe | The apostrophe is missing.
+[im] >!@cap => I'm | apostrophe | The apostrophe is missing.
+[ive] => I've | apostrophe | The apostrophe is missing.
+[youre|theyre] => {1:are} | apostrophe | The apostrophe is missing.
+[youve|theyve|weve] => {1:have} | apostrophe | The apostrophe is missing.
+[youll|theyll] => {1:will} | apostrophe | The apostrophe is missing.
+[thats|whats|theres|heres|wheres|whos|hows] => {1:is} | apostrophe | The apostrophe is missing.
+^ [hes|shes] => {1:is} | apostrophe | The apostrophe is missing.
+^ [lets] >@base&!me => Let's | apostrophe | The apostrophe is missing.
+[alot] => a lot | common_confusion | Write "a lot" as two words.
+[aswell] => as well | common_confusion | Write this as two words.
+[infact] => in fact | common_confusion | Write this as two words.
+[incase] => in case | common_confusion | Write this as two words.
+[inspite] => in spite | common_confusion | Write this as two words.
+[atleast] => at least | common_confusion | Write this as two words.
+[ofcourse] => of course | common_confusion | Write this as two words.
+[eachother] => each other | common_confusion | Write this as two words.
+[everytime] => every time | common_confusion | Write this as two words.
+[infront] => in front | common_confusion | Write this as two words.
+[noone] => no one | common_confusion | Write this as two words.
+[thankyou] => thank you | common_confusion | Write this as two words.
+[upto] => up to | common_confusion | Write this as two words.
+[abit] => a bit | common_confusion | Write this as two words.
+[irregardless] => regardless | common_confusion | Use "regardless".
+[hisself] => himself | pronoun | The right word is "himself".
+[theirself|theirselves|themselfs|theyself] => themselves | pronoun | The right word is "themselves".
+[ourself|ourselfs] => ourselves | pronoun | The right word is "ourselves".
+every [@np&!@odd] => {2:sg} | plural | Use the singular after "every".
+[my|your|him|her|it self] => {1}self | pronoun | Write this as one word.
+[our|them|your selves] => {1}selves | pronoun | Write this as one word.
+[childs|childrens] >!@anyn => children | plural | The plural is "children".
+[womans] >!@anyn => women | plural | The plural is "women".
+<@det|@num|many|all|these|those|few|several|some [mans] => men | plural | The plural is "men".
+[sheeps] => sheep | plural | The plural is "sheep".
+[wifes|knifes|shelfs|thiefs|loafs|halfs|wolfs] => {1:ves} | plural | The plural of this word ends in "ves".
+<@det|@num|many|our|your|their [lifes] => lives | plural | The plural is "lives".
+[foots|tooths|gooses|oxes|criterias|phenomenas] => {1:pl} | plural | This word has a plural of its own.
+
+# --- words that sound or look the same -----------------------------------------------------------------------------
+[some|any|every thing] >!of|@ing&!@adj => {1}thing | common_confusion | Write this as one word.
+[every|any|some|no body] >!of|@anyn => {1}body | common_confusion | Write this as one word.
+^ [may be] >@pron|the|this|that|there|my|your|our|tomorrow|next => Maybe | common_confusion | "Maybe" (perhaps) is one word.
+[everyday] $ => every day | common_confusion | "Every day" is two words when it says how often.
+[everyday] >at|in|on|from|to|for|before|after|and|but|because|when|i|we|he|she|they|it|with|by|until => every day | common_confusion | "Every day" is two words when it says how often.
+know|knows|knew|ask|asks|asked|wonder|wonders|wondered|decide|decided|check|checks|checked|sure|see|tell|doubt|question|matter|say|confirm ?me|us|him|her|them|if [weather] >@pron|the|or|to|this|that|there|my|your|our|his|their|a|any => whether | common_confusion | Did you mean "whether" (if)?
+[weather] or not => whether | common_confusion | Did you mean "whether" (if)?
+[whose] >going|coming|there|been|not|the|a|an|gonna|calling|speaking|next&!to => who's | common_confusion | Did you mean "who's" (who is)?
+[who's] @n|@np is|are|was|were|did|do|does|has|have => whose | common_confusion | Did you mean "whose" (of whom)?
+<!did|do|does|and|or we|they [where] >!@pron|@modal|the|possible|to => were | common_confusion | Did you mean "were"?
+^ [were] are|is|do|does|did|have|has|can|will|should|was => where | common_confusion | Did you mean "where" (the place)?
+know|knows|knew|see|ask|tell|remember|forgot|find|exactly|that's|show [were] @pron|the|my|your|his|their|our => where | common_confusion | Did you mean "where" (the place)?
+i|he|she|we|they|you|who [past] the|my|your|his|her|our|their|this|that|a|an|all|it|every => passed | common_confusion | Did you mean "passed"?
+half|quarter [passed] @num|one|ten => past | common_confusion | Did you mean "past" (after the hour)?
+in the [passed] $ => past | common_confusion | Did you mean "past" (the time before)?
+be|keep|stay|kept|stayed [quite] $ => quiet | common_confusion | Did you mean "quiet" (no noise)?
+be|keep|stay|kept|stayed [quite] >during|and|please|when|while|for|in|until => quiet | common_confusion | Did you mean "quiet" (no noise)?
+a|the|very [quite] >place|room|street|corner|life|voice|evening|night|area|town|village => quiet | common_confusion | Did you mean "quiet" (no noise)?
+everyone|everybody|nobody|anyone|all|everything|nothing|anything|except&!except|came|went|agreed|left|@np&!@v [accept] >@name|me|him|her|them|us|you|for|the|my|one => except | common_confusion | Did you mean "except" (but not)?
+please|will|would|to|i|we|they|you|not|can|can't|cannot|must|should|don't|didn't|won't [except] >my|the|our|your|this|that|his|her|their|it|an|a => accept | common_confusion | Did you mean "accept" (say yes to)?
+good|bad|some|any|much|his|her|my|your|our|their|of|legal|medical|free|useful|more|best|this [advise] => advice | common_confusion | "Advice" is the thing, "advise" is what you do.
+i|we|you|they|to|would|will|should|must|can|could|strongly|please|kindly [advice] >you|him|her|them|that|to|against|us|me|the|all|everyone => advise | common_confusion | "Advise" is what you do, "advice" is the thing.
+deep|a|my|your|his|her|our|their|of|bad|fresh [breathe] >!@obj => breath | common_confusion | "Breath" is the thing, "breathe" is what you do.
+can|can't|cannot|could|couldn't|to|not|hardly|don't [breath] => breathe | common_confusion | "Breathe" is what you do, "breath" is the thing.
+to|will|would|not|does|did|may|might|can|could|should|doesn't|didn't|won't|not|also|directly [effect] the|my|your|his|her|our|their|you|me|him|us|them|all|everyone|its|it|this >!change|changes|transfer|repairs|cure|payment|sale => affect | common_confusion | "Affect" is to change something, "effect" is the result.
+a|an|the|no|any|its|this ?big|bad|good|huge|great|strong|little|major|significant|small|real|positive|direct|lasting|serious [affect] => effect | common_confusion | "Effect" is the result, "affect" is to change something.
+side [affect] => effect | common_confusion | "Effect" is the result, "affect" is to change something.
+side [affects] => effects | common_confusion | "Effect" is the result, "affect" is to change something.
+don't|not|will|would|may|might|can|could|did|didn't|won't|can't|never|to|i|we|you|they|should|must [loose] >the|my|your|his|her|our|their|it|weight|money|time|a|an|any|all|this|that|hope|control|faith|them|him|me|everything|interest|track => lose | common_confusion | Did you mean "lose" (no longer have)?
+[loosing] => losing | common_confusion | Did you mean "losing" (no longer having)?
+[peace] of paper|cake|land|advice|wood|cloth|bread|music|art|work|equipment|furniture|information|glass|metal => piece | common_confusion | Did you mean "piece" (a part)?
+[piece] of mind $ => peace | common_confusion | Did you mean "peace of mind"?
+can|could|do|did|don't|didn't|can't|will i|you|we|they [here] >me|you|him|them|us|from|about|what => hear | common_confusion | Did you mean "hear" (with your ears)?
+can|could|to|didn't|don't|can't|cannot|couldn't|will [here] >me|you|him|them|us|from|about|what => hear | common_confusion | Did you mean "hear" (with your ears)?
+<!to [hear] >is|are => here | common_confusion | Did you mean "here" (this place)?
+i|you|we|they [no] >the|that|how|what|why|where|who|if|it|about|him|her|them|this|when|you|he|she => know | common_confusion | Did you mean "know"?
+don't|didn't|doesn't [no] $ => know | common_confusion | Did you mean "know"?
+don't|didn't|doesn't [no] >the|that|how|what|why|where|who|if|it|about|him|her|them|this|when|you|he|she => know | common_confusion | Did you mean "know"?
+i|he|she|we|they [new] >that|the|it|he|she|him|her|they|what|how|about => knew | common_confusion | Did you mean "knew"?
+was|were|has|have|had|is|are|been|being [lead] by|to|the|a|us|them|him => led | common_confusion | The past of "lead" is "led".
+school|college|vice|deputy|assistant|university [principle] => principal | common_confusion | The head of a school is the "principal".
+the|our|my|your [principle] called|said|told|asked|came|spoke|gave|signed => principal | common_confusion | The head of a school is the "principal".
+[principle] >reason|cause|amount|aim|source|sum|investigator => principal | common_confusion | Did you mean "principal" (the main one)?
+in [principal] $ => principle | common_confusion | Did you mean "in principle"?
+sell|sells|sold|selling|buy|buys|bought|office|school|need|order|ordered [stationary] => stationery | common_confusion | Paper and pens are "stationery".
+[stationary] >shop|store|item|items|supplies => stationery | common_confusion | Paper and pens are "stationery".
+[stationery] >car|vehicle|bike|object|bus|train|truck => stationary | common_confusion | "Stationary" means that it does not move.
+[bare] with me|us => bear | common_confusion | Did you mean "bear with me"?
+take|lunch|tea|coffee|quick|short [brake] >!@anyn => break | common_confusion | A rest is a "break".
+<!the|a|his|her|their|our|its could|should|would|might|must|couldn't|shouldn't|wouldn't [of] >!course => have | common_confusion | Use "have" after this word.
+at|for all [intensive] purposes => intents and | common_confusion | The phrase is "for all intents and purposes".
+
+# too, to
+^ me [to] $ => too | common_confusion | Did you mean "too" (also)?
+#nowh want|like|love to come|go|join|play|help|try [to] $ => too | common_confusion | Did you mean "too" (also)?
+is|are|was|were|am|be|been|it's|its|that's|there's|have|has|had|way|far|got|eat|ate|drink|spend|spent|made|cost|costs [to] many|much >!a => too | common_confusion | Did you mean "too" (more than enough)?
+is|are|was|were|am|been|it's|its|that's|be|way|far|feel|felt|seems|looks [to] late|heavy|small|expensive|difficult|big|short|old|young|tired|busy|bad|high|far|loud|dark|large|weak|strong|sweet|tight|tall|thick|wide|deep|dangerous|risky|complicated|complex|noisy|easy|soon|hot|early|boring|good|hard >!@n&!@v => too | common_confusion | Did you mean "too" (more than enough)?
+
+# than, then
+@comp|rather|other|more|less|worse|fewer [then] >@any >!and|but|when|because|too|as|so|or|i'll|we'll => than | common_confusion | Use "than" in comparisons.
+more|less @adj&!@comp|often|quickly|slowly [then] >@any >!and|but|when|because|too|as|so|or => than | common_confusion | Use "than" in comparisons.
+and|back|since|until|till|by|just [than] >i|we|he|she|they|you|the|it|go|went|came|there => then | common_confusion | Did you mean "then" (at that time, after that)?
+
+# its, it's
+^ [its] >to|very|so|too|really|quite|always|never|just|only|still|now|here|ok|okay|fine|true|you|me|him|her|them|my >!existence|nature => it's | common_confusion | Did you mean "it's" (it is)?
+[its] @adj&!@anyn&!own $ => it's | common_confusion | Did you mean "it's" (it is)?
+[its] going to @base >!is|was => it's | common_confusion | Did you mean "it's" (it is)?
+[its] a|an|the|not|been|gonna|getting|raining|snowing|alright => it's | common_confusion | Did you mean "it's" (it is)?
+% [its] important|clear|possible|impossible|necessary|easy|hard|difficult|good|nice|bad|great|better|best|time|likely|safe to|that|for|if|when => it's | common_confusion | Did you mean "it's" (it is)?
+in|on|with|from|of|by|at|into|under|lost|changed|changes|has|have|had|gave|moved|opened|closed|reached|made|sold|released|announced|started|increased|reduced|wagged|kept|improved|updated|published|completed|finished [it's] @n&!time|@np|own => its | common_confusion | Did you mean "its" (of it)?
+[your] a|an|the|not|gonna => you're | common_confusion | Did you mean "you're" (you are)?
+[your] going to @base => you're | common_confusion | Did you mean "you're" (you are)?
+% [your] welcome $ => you're | common_confusion | Did you mean "you're" (you are)?
+[you're] own => your | common_confusion | Did you mean "your" (of you)?
+[their] going to @base => they're | common_confusion | Did you mean "they're" (they are)?
+[there|they're] own => their | common_confusion | Did you mean "their" (of them)?
+[they're] is|are => there | common_confusion | Did you mean "there"?
+[it's] own => its | common_confusion | Did you mean "its" (of it)?
+
+# your, you're
+% [your] right|wrong|late|kidding|joking|lucky|crazy|fired|hired|invited|mistaken|correct|amazing|awesome $ => you're | common_confusion | Did you mean "you're" (you are)?
+% [your] right|wrong|late|sure|able|not|very about|that|to|again|and => you're | common_confusion | Did you mean "you're" (you are)?
+this|that|is|are|like|of|in|with|for|to|on|from|lost|take|bring|open|use|see|check|read [you're] @n&!(home,family,here)&!@ing|@np&!friends => your | common_confusion | Did you mean "your" (of you)?
+^ [you're] @n&!(home,family,history,toast) is|was|has|will => your | common_confusion | Did you mean "your" (of you)?
+
+# there, their, they're
+^ [there] @n|@np is|are|was|were|has|have|will|had|looks|look >!@num => their | common_confusion | Did you mean "their" (of them)?
+^ [their] going|coming|not|very|happy|ready|late|here >!@anyn|away => they're | common_confusion | Did you mean "they're" (they are)?
+[their] $ => there | common_confusion | Did you mean "there" (that place)?
+go|goes|went|going|been|live|lives|lived|stay|stayed|come|came|over|sit|sat|are|is|was|were [their] >yesterday|today|tomorrow|now|again|every|when|and|with|by|in|at|for|on|last|next|because|once|twice|soon|before|after => there | common_confusion | Did you mean "there" (that place)?
+% [their is|was] to|too|many|two|several|some|lots => there {2:many} | common_confusion | Did you mean "there are"?
+% [their] is|are|was|were|has|seems => there | common_confusion | Did you mean "there"?
+[they're] car|house|name|names|own|parents|team|company|work|father|mother|children|home is|are|was|were|has|have => their | common_confusion | Did you mean "their" (of them)?
+
+# --- forms of verbs ------------------------------------------------------------------------------------------------
+am|is|are|was|were|i'm|he's|she's|we're|you're|they're|it's|not [suppose] to => supposed | verb_form | The phrase is "supposed to".
+#past <!@modal|to [have|has @pastonly] => {2} | verb_form | With a time such as "yesterday" the past has no "have".
+have|has|had|having|i've|we've|you've|they've|haven't|hasn't|hadn't ?not|never|already|just|also|always|ever|only|recently [@pastonly&!(bit,bore,rose,spoke,stole,wove,froze,woke,broke)] => {3:part} | verb_form | After "have" the verb has another form.
+have|has|had|i've|we've|you've|they've|haven't|hasn't|hadn't ?not|never|already|just [spoke|stole|broke|woke|froze] >the|my|to|with|a|an|his|her|our|their|it|down|up|about => {3:part} | verb_form | After "have" the verb has another form.
+have|has|haven't|hasn't ?not|already|just [@base&!@anyn&!@past|complete|finish|receive] the|my|your|his|her|our|their|this|that|these|all|it >!@v&!@anyn => {3:part} | verb_form | After "have" the verb has another form.
+<!@had i|he|she|we|they|you [seen|done|gone|been&!been] => {2:past} | verb_form | Use the past here, or put "have" before the verb.
+<!@had i|we|they|you [been] => have been | verb_form | "Been" needs "have" before it.
+was|were|is|are|been|being|be|wasn't|weren't|isn't|aren't ?not|also|never [wrote|took|gave|drove|chose|ate|threw|drew|knew|wore|tore|stole|grew|began|flew|swore|shook|forgave|forgot] => {3:part} | verb_form | After "be" the verb has another form.
+window|glass|door|phone|screen|chair|cup|machine|car|lock|key|toy|link|laptop|computer|bridge was|is|were|are [broke] => broken | verb_form | After "be" the verb has another form.
+didn't|doesn't|don't|couldn't|can't|won't|wouldn't|shouldn't|mustn't ?really|even|ever|always|just|also [@s&!@anyn|@pastonly|@past&!@base&!@adj&!@anyn] => {3:base} | verb_form | Use the simple form of the verb here.
+did|does|do|could|can|will|would|should|must|may|might|cannot not [@s&!@anyn|@pastonly|@past&!@base&!@adj&!@anyn] => {3:base} | verb_form | Use the simple form of the verb here.
+did|does|do i|you|he|she|it|we|they|anyone|someone|everyone|anybody|everybody ?really|ever|always|also [@s|@pastonly|@past&!@base&!@adj] >!@s => {4:base} | verb_form | In a question the verb has its simple form.
+<!a|the|my|his|her|your|our|their|this|that|free|good|strong|with|of|at @pron|who|that|@n|@np|@name|everyone|nobody|it can|could|will|would|shall|should|may|might|must|cannot|can't [@s&!@anyn|@pastonly|@past&!@base&!@adj&!@anyn|discussed|goes] => {3:base} | verb_form | Use the simple form of the verb after this word.
+@pron can|could|will|would|should|may|might|must|cannot [@s&!@np|@pastonly|@past&!@base&!@adj] => {3:base} | verb_form | Use the simple form of the verb after this word.
+i|we|you|he|she|it|they must|should [to] >@base => {} | verb_form | "To" does not go here.
+^ i|we|you|he|she|it|they can|could [to] >@base => {} | verb_form | "To" does not go here.
+must|should|can|could [to] >@base&!@anyn|finish|work|start|help|call => {} | verb_form | "To" does not go here.
+i [can|could|will able to] => am able to | verb_form | Use "am able to" or "can".
+he|she|it|@n|@name [can able to] => is able to / can | verb_form | Use "is able to" or "can".
+we|you|they|@np [can able to] => are able to / can | verb_form | Use "are able to" or "can".
+[will able to] => will be able to | verb_form | "Be" is missing.
+i|we|you|they [am|are|was|were agree|disagree] => {3} | verb_form | "Agree" has no "am" or "are" before it.
+he|she [is|was agree|disagree] => {3:s} | verb_form | "Agree" has no "is" before it.
+i|we|you|they|he|she am|is|are|was|were [@base&!@anyn&!@adj&!@part&!@past&!(agree,like,further,multiply,wed,please)|go] => {3:ing} | verb_form | After "be" use the form with "-ing".
+to [went|goes|has|ate|saw|took|gave|wrote|came|drove|knew|did|is|was|does|began|spoke|bought] => {2:base} | verb_form | After "to" use the simple form of the verb.
+writing|want|wants|wanted|need|needs|needed|going|able|like|try|trying|tried|happy|glad|plan|planning|decided|has|have|had|ready|pleased|sorry to [@past&!@base] >you|me|him|us|them|the|my|your|our => {3:base} | verb_form | After "to" use the simple form of the verb.
+writing|want|wants|wanted|need|needs|needed|going|able|like|try|trying|tried|happy|glad|plan|planning|decided|has|have|had|ready|easy|hard to [@past&!@base&!@adj&!@anyn] => {3:base} | verb_form | After "to" use the simple form of the verb.
+the|your|my|our|find|this [attach] >file|files|document|documents|copy|letter|report|resume|cv|invoice|herewith|please|the|my => attached | verb_form | The word here is "attached".
+sing|sings|sang|speak|speaks|spoke|play|plays|played|write|writes|wrote|work|works|worked|cook|cooks|cooked|drive|drives|drove|dance|dances|danced|did|does very|so|really|quite [good] $ => well | verb_form | "Well" says how a person does something.
+it [dependent] on|upon => depends | verb_form | Did you mean "depends"?
+ask|asks|asked ?me|us|him|her|them|you [that] >where|what|how|why|when|if|whether|who => {} | verb_form | "That" does not go before a question word.
+tell|know|knows|wonder|explain|understand ?me|us|him|her where|when|what [is|are|was|were the|my|your|his|her|our|their ?@adj&!@anyn @n|@np&!matter] $ => {5} {6} {7} {4} | verb_form | In a question inside a sentence the verb comes last.
+look|looks|looking|looked forward to [@base&!@anyn|meet|see|hear|work|visit|talk|join|start|discuss|help|play] >!of|on|for => {4:ing} | verb_form | After "look forward to" use the form with "-ing".
+enjoy|enjoys|enjoyed|avoid|avoids|avoided|dislike|dislikes [to @base] => {3:ing} | verb_form | After this verb use the form with "-ing".
+% i [suppose] to @base => am supposed | verb_form | The phrase is "supposed to".
+% we|you|they [suppose] to @base => are supposed | verb_form | The phrase is "supposed to".
+^ i|we|you|they [use] to @base => used | verb_form | For a habit of the past, write "used to".
+<!did|does|didn't he|she|it|there [use] to @base => used | verb_form | For a habit of the past, write "used to".
+[let's|lets to] @base => let's | verb_form | "To" does not go here.
+
+# --- the verb and its subject ---------------------------------------------------------------------------------------
+he|she|it [don't] >!@pron => doesn't | agreement | The verb does not agree with the subject.
+we|they [doesn't|isn't|wasn't|hasn't] >!@pron => {2:many} | agreement | The verb does not agree with the subject.
+i [doesn't|hasn't] >!@pron => {2:many} | agreement | The verb does not agree with the subject.
+<!@bareok he|she|it [haven't|aren't|weren't] >!@pron => {2:one} | agreement | The verb does not agree with the subject.
+<!@bareok he|she|it [have] @det|been|had|done|gone|seen|made|taken|given|got|become|two|three|many|much|no|not|never|to => has | agreement | The verb does not agree with the subject.
+we|they [was] => were | agreement | The verb does not agree with the subject.
+% [he|she|it are] => {1} is | agreement | The verb does not agree with the subject.
+# "He go". Not after words that ask for the simple form: "does he go", "let him", "I suggest he go".
+<!@bareok he|she ?always|often|never|also|really|usually|sometimes|still [lead] => led / leads | agreement | The verb does not agree with the subject.
+#past <!@bareok he|she ?always|often|never|also|really|usually|sometimes|still [@base&!@past&!@modal&!(be,do,have,lead)] => {3:past} / {3:s} | agreement | The verb does not agree with the subject.
+<!@bareok he|she ?always|often|never|also|really|usually|sometimes|still [@base&!@past&!@modal&!(be,please)] => {3:s} | agreement | The verb does not agree with the subject.
+% it ?always|often|never|also|really|usually|sometimes|still [@base&!@past&!@modal&!(be,please)] => {3:s} | agreement | The verb does not agree with the subject.
+<!@bareok he|she|it [do] not => does | agreement | The verb does not agree with the subject.
+<!anyone|everyone|people|those|of we|they ?always|often|never|also|really|usually|sometimes|still [@s&!(is,was,has,does)] => {3:base} | agreement | The verb does not agree with the subject.
+^ i|you ?always|often|never|also|really|usually|sometimes|still [@s&!(is,was)] => {3:base} | agreement | The verb does not agree with the subject.
+we|they [is|has|does] => {2:many} | agreement | The verb does not agree with the subject.
+^ you [is|was|has|does] => {2:many} | agreement | The verb does not agree with the subject.
+^ i [has|does] => {2:many} | agreement | The verb does not agree with the subject.
+% i [is|are] => am | agreement | The verb does not agree with the subject.
+[do] he|she => does | agreement | The verb does not agree with the subject.
+% [does] we|they|you => do | agreement | The verb does not agree with the subject.
+%+ everyone|everybody|someone|somebody|anyone|anybody|nobody|everything|nothing|something [have|are|were|do] => {2:one} | agreement | "Everyone" and words like it take the same verb as "he".
+%+ everyone|everybody|someone|somebody|nobody|anybody|anyone [@base&!@past&!@modal&!(like,please,be,have,do)] => {2:s} | agreement | "Everyone" and words like it take the same verb as "he".
+% no one [have|are|were] => {3:one} | agreement | "No one" takes the same verb as "he".
+# there is, there are
+there [is|was] many|several|few|both|two|three|four|five|six|seven|eight|nine|ten >!hundred|thousand|lakh|crore|percent|hours|minutes|years|days|weeks|months|rupees|dollars|km|miles|kg => {2:many} | agreement | Use "are" for more than one.
+there [is|was] a few|couple => {2:many} | agreement | Use "are" for more than one.
+there [is|was] ?no|some|also|still|other|more|lots @np&!@odd >!and|section|department|team|shop => {2:many} | agreement | Use "are" for more than one.
+#noand there [are|were] a|an|one @n&!@quantity|@mass >!@anyn => {2:one} | agreement | Use "is" for one thing.
+#noand there [are|were] a|an ?@adj&!@anyn @n&!@quantity >!@anyn => {2:one} | agreement | Use "is" for one thing.
+# the reports was
+%+ the|my|your|his|her|our|their|these|those|all|some|many ?@adj&!@anyn @np&!@odd ?also|still|often|always|never [is|was|has|does] => {5:many} | agreement | Use the verb for more than one.
+%+ the|my|your|his|her|our|their|these|those ?@adj&!@anyn @np&!@odd ?also|still|often|always|never [doesn't|isn't|wasn't|hasn't] => {5:many} | agreement | Use the verb for more than one.
+% the|my|your|his|her|our|their|these|those ?@adj&!@anyn @np&!@odd [@s&!@anyn&!(is,was,has,does)] => {4:base} | agreement | Use the verb for more than one.
+% the|my|your|his|her|our|their|these|those ?@adj&!@anyn @np&!@odd [need|needs|want|wants&!need&!want] a|an|the|to|more|some => {4:base} | agreement | Use the verb for more than one.
+% the|my|your|his|her|our|their|this|that ?@adj&!@anyn @n&!@odd&!@coll&!@mass ?also|still|often|always|never [are|have|don't|aren't|haven't|weren't] => {5:one} | agreement | Use the verb for one.
+% the|my|your|his|her|our|their|this ?@adj&!@anyn @n&!@odd&!@coll [@base&!@past&!@anyn&!@adj&!@modal&!(be,have,do,let)] => {4:s} | agreement | Use the verb for one.
+% the|my|your|his|her|our|their|this ?@adj&!@anyn @n&!@odd&!@coll [need|want] a|an|the|to|more|some => {4:s} | agreement | Use the verb for one.
+% the list|number|price|cost|quality|name|size|purpose|importance|result|aim|value|role|effect of ?the|my|our|your|these|those|all @np [are|were|have] => {6:one} | agreement | The verb goes with the first noun, not with the last one.
+<!and|or my|your|his|her|our|their father|mother|brother|sister|son|daughter|wife|husband|friend|teacher|manager|boss|doctor|uncle|aunt|cousin|neighbour|colleague|parent [work|live|play|study|drive|travel|talk|walk|sleep|love|cook|visit|help|plan|start|teach|speak|stay|come|go|run|sing|smoke|drink|eat|watch] >@prep|@det|here|there|very|hard|every|cricket|football => {3:s} | agreement | Use the verb for one.
+both of them|us|you|these|those [was|is|has] => {4:many} | agreement | Use the verb for more than one.
+each|one|neither|either of the|my|your|his|her|our|their|these|those|them|us|you ?@adj&!@anyn ?@np [have|are|were|do] => {6:one} | agreement | "Each of" and "one of" take the verb for one.
+
+# --- one and more than one --------------------------------------------------------------------------------------------
+[this] @np&!@odd&!@coll are|were|have => these | plural | Use "these" for more than one.
+[this] @np&!@odd&!@coll&!@s $ => these | plural | Use "these" for more than one.
+% [these] @n&!@odd&!@coll&!@base|report|kind|type&!(kind,type) is|was|has => this | plural | Use "this" for one thing.
+[these|those @n&!@odd&!@coll&!@mass&!@v&!@adj&!kind&!sort&!type&!one] $ => {1} {2:pl} | plural | Use the plural after this word.
+one of the|my|your|his|her|our|their|these|those ?@adj&!@anyn|@sup|main|most [@n&!@odd&!@coll&!@mass] >!@anyn&!@prep|@adj&!@prep|@ing => {5:pl} | plural | After "one of" use the plural.
+one of the|my|your|his|her|our|their|these|those ?@adj&!@anyn|@sup|main|most [@n&!@odd&!@coll&!@mass] >lives|works|is|was|has|came|said|told|who|that|works|wants|calls => {5:pl} | plural | After "one of" use the plural.
+<!you|we|they|us|these|those|chapter|page|part|class|section|room|number|step|day|week|level|unit|figure|table|question|half|phase @num|many|several|few ?@adj&!@anyn&!@num [@n&!@odd&!@mass&!@unitlike&!@num&!@past&!@adj&!@base|mistake] >@prep|@be|@have|@modal|here|there|today|now|every|each|@v&!@anyn&!@adj => {3:pl} | plural | Use the plural for more than one.
+<!you|we|they|us|these|those|chapter|page|part|class|section|room|number|step|day|week|level|unit|figure|table|question|half|phase @num|many|several|few [@n&!@odd&!@mass&!@unitlike&!@num&!@past&!@adj] $ => {2:pl} | plural | Use the plural for more than one.
+
+# words with no plural
+[the|these ?@adj equipments|furnitures|informations|luggages|softwares|advices|homeworks are|were] => {1:the} {2} {3:sg} {4:one} | uncountable | This word has no plural.
+[many|several|few equipments|furnitures|informations|luggages|softwares|advices|homeworks|feedbacks] => a lot of {2:sg} | uncountable | This word has no plural.
+[informations|advices|equipments|furnitures|homeworks|luggages|baggages|knowledges|softwares|hardwares|feedbacks|sceneries|jewelleries|stationeries] => {1:sg} | uncountable | This word has no plural.
+[a|an ?good|useful|great|small|new|important advice|information|furniture|equipment|homework|luggage|baggage] >!@anyn&!@prep => some {2} {3} | uncountable | You cannot count this word.
+have|has|had|did|do|got|get|need|with|has|were [many] work|information|advice|money|time|water|homework|equipment|furniture|luggage|traffic|knowledge >!@anyn&!@prep&!today => a lot of | uncountable | Use "a lot of" or "much" with a word that you cannot count.
+how|so|too|very [much] people|@np&!@odd >!@base|@modal|have|do => many | uncountable | Use "many" for things that you can count.
+<!very|or|no [much] people => many | uncountable | Use "many" for things that you can count.
+<!or|for|in|with [less] people|@np&!@odd&!@unitlike => fewer | uncountable | Use "fewer" for things that you can count.
+
+# --- comparison ---------------------------------------------------------------------------------------------------------
+[more better|worse|easier|faster|cheaper|bigger|smaller|larger|higher|lower|older|younger|stronger|safer|happier|simpler|taller|longer|shorter|nicer|harder|cleaner|richer|quicker|later|earlier|greater] >!@anyn&!@prep|@adj&!@prep => {2} | comparison | Use "more" or the ending "-er", not both.
+is|are|was|were|feel|looks|much [more @comp] than => {3} | comparison | Use "more" or the ending "-er", not both.
+[most @sup] => {2} | comparison | Use "most" or the ending "-est", not both.
+superior|inferior|senior|junior|prior [than] => to | preposition | Use "to" after this word.
+prefer|prefers|preferred @any [than] @any => to | preposition | The phrase is "prefer one to the other".
+prefer|prefers|preferred @any @any [than] @any => to | preposition | The phrase is "prefer one to the other".
+
+# --- two times no -------------------------------------------------------------------------------------------------------
+is|was|are|were|have|has|had no [any] => {} | double_negative | "No" is enough here.
+don't|doesn't|didn't|can't|won't|haven't|hasn't|couldn't|wouldn't|never|cannot ?have|got|get|want|need|see|know|take|has|had|find|make|give|buy [no] >@n|@np|money|time|@adj|problem|idea|friends|food => any | double_negative | Two words for "no" in one sentence mean yes.
+don't|doesn't|didn't|can't|won't|haven't|hasn't|couldn't|wouldn't|cannot ?ever|really @base|@part|seen [nothing|nobody|nowhere|none] => {4:any} | double_negative | Two words for "no" in one sentence mean yes.
+[can't|cannot|couldn't hardly|barely|scarcely] => {1:yes} {2} | double_negative | "Hardly" already means "almost not".
+
+# --- prepositions and small words ------------------------------------------------------------------------------------------
+discuss|discusses|discussed|discussing [about] >!a|an|@num|half => {} | preposition | "Discuss" has no "about".
+return|returned|returning|returns|revert|reply|replied [back] => {} | preposition | "Back" is already in the meaning of the verb.
+[despite of] => despite | preposition | The word is "despite" or "in spite of".
+in|In spite [the|this|my|his|her|our|their] => of {3} | preposition | The phrase is "in spite of".
+married [with] >!children|kids|@num|one|no => to | preposition | The phrase is "married to".
+[since] @num|many|several|a years|months|weeks|days|hours|minutes >!ago => for | preposition | Use "for" with a length of time and "since" with a date.
+[in|at] monday|tuesday|wednesday|thursday|friday|saturday|sunday >!@np => on | preposition | Use "on" with a day.
+[on|at] january|february|april|june|july|september|october|november|december $ => in | preposition | Use "in" with a month.
+[on|in|at] last|next week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday $ => {} | preposition | "Last" and "next" need no word before them here.
+<!@be [on|in|at] yesterday|tomorrow $ => {} | preposition | This word needs no "on", "in" or "at" before it.
+explain|explained|explains [me|us|him|them the|this|my|our|your|his|a|an @n|@np] $ => {3} {4} to {2} | preposition | You explain something to a person.
+explain|explained|explains [me|us|him|them] that|how|why|what|the|this => to {2} | preposition | You explain something to a person.
+[said me|us|him|them] that|to|about|how => told {2} | preposition | You say something, but you tell a person.
+listen|listens|listened|listening [music|songs|me|him|them|us|the|radio|this|my|your] => to {2} | preposition | The phrase is "listen to".
+depend|depends|depended|depending [of|from] => on | preposition | The phrase is "depend on".
+good|bad|excellent|poor|weak|brilliant [in] maths|math|mathematics|english|hindi|physics|chemistry|sports|cricket|football|cooking|singing|dancing|drawing|studies|painting|swimming|chess|science => at | preposition | You are good "at" something.
+<!@det reach|reached|reaches|reaching [to|at] the|my|our|his|her|their|home|office|a|your|@name|school|work => {} | preposition | "Reach" has no "to" or "at" for a place.
+cope|coped|copes|coping [up with] => with | preposition | The phrase is "cope with".
+enter|entered|enters|entering [into] the|a|my|his|her|our|their|this ?@adj&!@anyn room|house|office|building|hall|class|classroom|shop|store|school|car|bus|gate|premises|city|village|kitchen => {} | preposition | "Enter" has no "into" for a place.
+am|is|are|was|were|been|i'm|we're|he's|she's|they're waiting [you|him|her|me|us|them] => for {3} | preposition | The phrase is "wait for".
+interested [on|for|about] => in | preposition | The phrase is "interested in".
+comprises|comprise [of] => {} | preposition | "Comprise" has no "of".
+[with regards to] => with regard to | preposition | The phrase is "with regard to".
+[in regards to] => in regard to | preposition | The phrase is "in regard to".
+afraid|scared|proud|aware|capable [from|about] => of | preposition | Use "of" after this word.
+angry [on] me|him|her|us|them|you => with | preposition | You are angry "with" a person.
+one [in the] same $ => and the | common_confusion | The phrase is "one and the same".
+[case and point] => case in point | common_confusion | The phrase is "a case in point".
+
+# --- pronouns ---------------------------------------------------------------------------------------------------------------
+between @any and [i|he|she|they|we] >!@v&!@anyn => {4:obj} | pronoun | After "between" use "me", "him", "her", "them" or "us".
+for|with|to|from|by|told|gave|invited|asked|called @name|you|him|her and [i] $ => me | pronoun | Use "me" here, as in "for me".
+^ [me and @name|you] @v|@modal|@be|@have => {3} and I | pronoun | Use "I" when you are the one who does it.
+^ [i and my @n|@np] @v|@modal|@be|@have => my {4} and I | pronoun | Put yourself last: "my friend and I".
+^ [i and @name|you] @v|@modal|@be|@have => {3} and I | pronoun | Put yourself last: "Ravi and I".
+^ [me and my @n|@np] @v|@modal|@be|@have => my {4} and I | pronoun | Use "I" when you are the one who does it.
+^ [him and] => he and | pronoun | Use "he" for the one who does it.
+^ [her and] his|my|i|@name|he => she and | pronoun | Use "she" for the one who does it.
+^ [them and] => they and | pronoun | Use "they" for the ones who do it.
+
+# --- capital letters ----------------------------------------------------------------------------------------------------------
+[monday|tuesday|wednesday|thursday|friday|saturday|sunday] => {1:cap} | capital_name | Names of days have a capital letter.
+[january|february|april|june|july|september|october|november|december] => {1:cap} | capital_name | Names of months have a capital letter.
+[english|hindi|spanish|arabic|urdu|tamil|telugu|marathi|gujarati|punjabi|bengali|kannada|malayalam|sanskrit|japanese|russian|italian|portuguese|korean|indian|american|british|european|african|asian|australian|canadian|pakistani|christmas|diwali|christian|muslim|hindu|sikh] >!whispers|roulette|numerals => {1:cap} | capital_name | Names of languages, peoples and feasts have a capital letter.
+[french] >!fries|press|windows|doors|toast|beans|kiss => {1:cap} | capital_name | Names of languages, peoples and feasts have a capital letter.
+[german|chinese] => {1:cap} | capital_name | Names of languages, peoples and feasts have a capital letter.
+[india|pakistan|america|england|france|germany|russia|canada|australia|nepal|bangladesh|europe|africa|asia|delhi|mumbai|chennai|kolkata|bengaluru|hyderabad|pune|indore|bhopal|london|paris] => {1:cap} | capital_name | Names of places have a capital letter.
+in|from|to [china|japan] >!shop|plate|cup|plates|cups => {2:cap} | capital_name | Names of places have a capital letter.
+
+# --- a comma -------------------------------------------------------------------------------------------------------------------
+#nocomma ^ [however] >we|i|he|she|they|it|you|the|this|there|our|my => However, | intro_comma | Put a comma after this word.
+^ [moreover|furthermore|unfortunately] >we|i|he|she|they|it|you|the|this|there|our|my => {1}, | intro_comma | Put a comma after this word.
+^ [in addition|fact] >we|i|he|she|they|it|you|the|this|there|our|my => {1} {2}, | intro_comma | Put a comma after these words.
+^ [for example] >we|i|he|she|they|it|you|the|this|there|our|my|if|when => {1} {2}, | intro_comma | Put a comma after these words.
+^ [on the other hand] >we|i|he|she|they|it|you|the|this|there|our|my => {1} {2} {3} {4}, | intro_comma | Put a comma after these words.

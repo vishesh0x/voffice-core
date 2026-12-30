@@ -8,9 +8,10 @@
 //! suggestion replaces exactly the range `start..end`.
 //!
 //! Language-neutral rules (every language): `repeated_word`, `double_space`, `space_before_punct`,
-//! `missing_space_after_punct`, `unbalanced_bracket`, `unbalanced_quote`.
-//! English rules (`en`, `en-*`, `en_*` only): `sentence_start_lowercase`, `a_an`, `common_confusion`, `agreement`,
-//! `wordy`, `capital_i`.
+//! `missing_space_after_punct`, `repeated_punct`, `unbalanced_bracket`, `unbalanced_quote`.
+//! English rules (`en`, `en-*`, `en_*` only): `sentence_start_lowercase`, `a_an`, `wordy`, `capital_i`, and the rules in
+//! `grammar_rules.txt`: `common_confusion`, `agreement`, `verb_form`, `plural`, `uncountable`, `comparison`,
+//! `double_negative`, `preposition`, `pronoun`, `apostrophe`, `capital_name`, `intro_comma`.
 //!
 //! All work is linear in the length of the text, and no input makes it panic.
 
@@ -48,16 +49,66 @@ pub fn check(text: &str, language: &str) -> Vec<Issue> {
     c.double_spaces();
     c.space_before_punct();
     c.missing_space_after_punct();
+    c.repeated_punct();
     c.brackets_and_quotes();
     if english {
         c.sentence_start();
         c.articles();
-        c.confusions();
-        c.agreement();
         c.wordy();
         c.capital_i();
+        c.rules();
     }
     c.finish()
+}
+
+/// Checks the paragraphs of a document. The text says which language a paragraph has; `language` (that of the app or of the
+/// document) counts only when the text is too short to tell. Gives the number of the paragraph with each problem.
+pub fn check_document<T: AsRef<str>>(texts: &[T], language: &str) -> Vec<(usize, Issue)> {
+    let mut all = [0u32; LANGUAGES.len()];
+    let each: Vec<[u32; LANGUAGES.len()]> = texts
+        .iter()
+        .map(|t| {
+            let n = signs_of(t.as_ref());
+            all.iter_mut().zip(n).for_each(|(a, b)| *a += b);
+            n
+        })
+        .collect();
+    let whole = clear(&all).unwrap_or(language);
+    let mut out = Vec::new();
+    for (i, (t, n)) in texts.iter().zip(&each).enumerate() {
+        out.extend(check(t.as_ref(), clear(n).unwrap_or(whole)).into_iter().map(|x| (i, x)));
+    }
+    out
+}
+
+/// Small words that show a language. A word that two of these languages have is not in the list.
+const LANGUAGES: [(&str, &str); 7] = [
+    ("en", " the and is are was were of to for with this that have has you they we he she it not be been will from at your my which there "),
+    ("de", " und der das ist nicht ein eine den dem mit auf für sich von sie wir ich auch bei nach sind wird oder zum zur im des "),
+    ("fr", " le les et est une dans pour sur pas avec il elle nous vous qui sont ce cette au aux du ou été très "),
+    ("es", " el los las y del una por con para es son pero como más está muy su sus al lo fue hay "),
+    ("pt", " os um uma não com para em é são mas mais foi ao à das dos pelo pela seu sua está você ele ela "),
+    ("id", " yang dan untuk dengan tidak ini itu dari ke pada adalah saya kami akan ada juga dalam oleh kita mereka dia "),
+    ("hi", " है हैं और में के की का को से पर यह वह नहीं था थी एक हूँ "),
+];
+
+/// How many small words of each language are in a text. A long text shows it in its first words.
+fn signs_of(text: &str) -> [u32; LANGUAGES.len()] {
+    let mut n = [0; LANGUAGES.len()];
+    for w in text.split(|c: char| !(c.is_alphanumeric() || is_mark(c))).filter(|w| !w.is_empty() && w.len() < 16).take(300) {
+        let w = format!(" {} ", w.to_lowercase());
+        for (k, l) in LANGUAGES.iter().enumerate() {
+            n[k] += u32::from(l.1.contains(&w));
+        }
+    }
+    n
+}
+
+/// The language with clearly the most of its words: two or more, and twice as many as the next one.
+fn clear(n: &[u32; LANGUAGES.len()]) -> Option<&'static str> {
+    let (best, most) = n.iter().enumerate().max_by_key(|x| x.1)?;
+    let next = n.iter().enumerate().filter(|x| x.0 != best).map(|x| *x.1).max()?;
+    (*most >= 2 && *most >= 2 * next).then(|| LANGUAGES[best].0)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -113,35 +164,6 @@ const NOT_AFTER_ARTICLE: &[&str] = &[
     "who", "whom", "whose", "how", "why", "what", "does", "did", "do", "should", "would", "could", "may", "might",
     "must", "shall", "am", "its", "it's", "he", "she", "we", "they", "you", "me", "him", "her", "us", "them", "my",
     "our", "your", "their", "his", "about", "only", "either", "neither", "each", "every",
-];
-
-/// Comparatives that take "than".
-const COMPARATIVES: &[&str] = &[
-    "rather", "other", "more", "less", "better", "worse", "fewer", "greater", "larger", "smaller", "bigger", "higher",
-    "lower", "faster", "slower", "older", "younger", "easier", "harder", "cheaper", "stronger", "weaker", "taller",
-    "shorter", "longer", "wider", "heavier", "lighter", "richer", "poorer", "happier", "smarter", "safer", "quicker",
-];
-
-const DETERMINERS: &[&str] = &[
-    "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our", "their", "no", "some",
-    "any", "many", "much", "several", "every", "each", "enough", "two", "three", "four", "five", "ten",
-];
-
-const PARTICIPLES: &[&str] = &[
-    "been", "had", "done", "gone", "seen", "made", "taken", "given", "got", "gotten", "become", "known", "written",
-    "said", "eaten", "found", "left", "lost", "told", "thought", "brought", "bought", "taught", "caught", "won", "begun",
-    "chosen", "driven", "forgotten", "spoken", "broken", "fallen", "felt", "kept", "met", "paid", "sent", "spent",
-    "stood", "understood", "heard", "held", "built", "read", "run", "shown", "grown", "drawn", "flown", "worn",
-    "already", "never", "always", "just", "not",
-];
-
-/// Words before a pronoun after which a bare "have" is correct ("does he have", "let it have", "that he have").
-const HAVE_OK_BEFORE: &[&str] = &[
-    "does", "did", "do", "will", "would", "can", "could", "should", "shall", "may", "might", "must", "let", "make",
-    "made", "makes", "help", "helps", "helped", "see", "saw", "watch", "hear", "heard", "feel", "felt", "have", "had",
-    "doesn't", "didn't", "don't", "won't", "wouldn't", "can't", "couldn't", "shouldn't", "mustn't", "mightn't",
-    "shan't", "cannot", "not", "to", "that", "and", "or", "nor", "lest", "if", "whether", "why", "need", "dare",
-    "bid", "bade", "rather", "sooner", "than", "neither", "nor", "but",
 ];
 
 /// Wordy phrases and their plain replacements.
@@ -236,7 +258,7 @@ fn is_opener(c: char) -> bool {
     matches!(c, '(' | '[' | '{' | '"' | '\u{201C}' | '\u{2018}' | '\'' | '\u{AB}' | '\u{201E}')
 }
 
-fn capitalize(s: &str) -> String {
+pub(super) fn capitalize(s: &str) -> String {
     let mut it = s.chars();
     match it.next() {
         Some(f) => f.to_uppercase().chain(it).collect(),
@@ -410,10 +432,6 @@ impl<'a> Checker<'a> {
         &self.text[t.start..t.end]
     }
 
-    fn is_lowercase_tok(&self, i: usize) -> bool {
-        !self.orig(i).chars().any(|c| c.is_uppercase())
-    }
-
     /// Tokens `i` and `i + 1` exist and are separated by spaces or tabs only.
     fn adj(&self, i: usize) -> bool {
         if i + 1 >= self.toks.len() {
@@ -421,15 +439,6 @@ impl<'a> Checker<'a> {
         }
         let gap = &self.text[self.toks[i].end..self.toks[i + 1].start];
         !gap.is_empty() && gap.chars().all(|c| c == ' ' || c == '\t' || c == '\u{A0}')
-    }
-
-    /// Token `i + 1` is the word `word`, right after token `i`, and is not the start of a hyphenated compound.
-    fn next_is(&self, i: usize, word: &str) -> bool {
-        self.adj(i) && self.w(i + 1) == word && self.char_at(self.toks[i + 1].end) != Some('-')
-    }
-
-    fn next_in(&self, i: usize, words: &[&str]) -> bool {
-        self.adj(i) && words.contains(&self.w(i + 1)) && self.char_at(self.toks[i + 1].end) != Some('-')
     }
 
     /// Token `i` is followed by the end of the text, a line break or punctuation that ends a clause.
@@ -582,6 +591,10 @@ impl<'a> Checker<'a> {
             if c == ':' && before.is_ascii_digit() {
                 continue;
             }
+            // ". . ." is an ellipsis.
+            if c == '.' && self.ch(k + 1) == Some(' ') && self.ch(k + 2) == Some('.') || c == '.' && k >= 2 && self.ch(k - 2) == Some('.') {
+                continue;
+            }
             match self.ch(k + 1) {
                 None => {}
                 Some(nc) if nc.is_whitespace() => {}
@@ -613,7 +626,9 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let left2 = k >= 2 && self.ch(k - 2).is_some_and(|c| c.is_alphabetic());
-            let right2 = self.ch(k + 2).is_some_and(|c| c.is_alphabetic());
+            // "Yes,I will": "I" is a whole word.
+            let i = self.chars[k + 1].1 == 'I' && self.ch(k + 2).is_some_and(|c| c == ' ' || is_apostrophe(c));
+            let right2 = self.ch(k + 2).is_some_and(|c| c.is_alphabetic()) || i;
             let right2_lower = self.ch(k + 2).is_some_and(|c| c.is_lowercase());
             let ok = match c {
                 ',' | ';' => left2 && right2 && chunk.list_punct <= 1,
@@ -646,6 +661,24 @@ impl<'a> Checker<'a> {
                     "Add a space after the punctuation mark.",
                     vec![format!("{c} ")],
                 );
+            }
+        }
+    }
+
+    /// ",," and "..", but not "..." and not a path such as "../a".
+    fn repeated_punct(&mut self) {
+        let mut k = 1;
+        while k < self.chars.len() {
+            let c = self.chars[k].1;
+            let s = k;
+            while self.ch(k) == Some(c) {
+                k += 1;
+            }
+            let before = self.chars[s - 1].1;
+            let after = self.ch(k).is_none_or(|c| c.is_whitespace() || is_closer(c));
+            if k - s == 2 && matches!(c, ',' | ';' | '.') && after && (before.is_alphanumeric() || is_mark(before) || is_closer(before)) {
+                let (a, b) = (self.chars[s].0, self.chars[k - 1].0 + c.len_utf8());
+                self.push(a, b, "repeated_punct", "One mark is enough here.", vec![c.to_string()]);
             }
         }
     }
@@ -796,7 +829,23 @@ impl<'a> Checker<'a> {
     // --- English rules ---------------------------------------------------------------------------------------------
 
     fn sentence_start(&mut self) {
+        // In a quotation "!" and "?" often stand inside a sentence: “Oh! how nice.”
+        let mut quoted = false;
         for i in 0..self.toks.len() {
+            let from = if i == 0 { 0 } else { self.toks[i - 1].end };
+            let mut soft = false;
+            for c in self.text[from..self.toks[i].start].chars() {
+                match c {
+                    '\n' | '\u{201D}' => quoted = false,
+                    '\u{201C}' => quoted = true,
+                    '"' => quoted = !quoted,
+                    '!' | '?' => soft = quoted,
+                    _ => {}
+                }
+            }
+            if soft && quoted {
+                continue;
+            }
             let start = if i == 0 {
                 let before = &self.text[..self.toks[0].start];
                 if !before.chars().all(|c| c.is_whitespace() || is_opener(c)) {
@@ -820,6 +869,10 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let w = self.w(i);
+            // 'tower block' is a name for ...: a word in single quotes is not the start of a sentence, and 'tis has a sign before it.
+            if matches!(self.char_before(self.toks[i].start), Some('\'' | '\u{2018}' | '\u{2019}')) {
+                continue;
+            }
             if matches!(w, "i" | "i'm" | "i've" | "i'll" | "i'd")
                 || self.chunk_at(self.toks[i].start).is_some_and(|c| c.urlish)
             {
@@ -881,114 +934,62 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn confusion(&mut self, i: usize, repl: &str, message: &str) {
-        let orig = self.orig(i).to_string();
-        let fixed = self.with_apos(i, &match_case(&orig, repl));
-        let (s, e) = (self.toks[i].start, self.toks[i].end);
-        self.push(s, e, "common_confusion", message, vec![fixed]);
-    }
-
-    fn confusions(&mut self) {
-        const ITS_NEXT: &[&str] = &["a", "an", "the", "not", "been", "gonna", "getting", "alright", "okay", "raining", "snowing"];
-        const YOURE_NEXT: &[&str] = &["a", "an", "the", "not", "gonna"];
-        for i in 0..self.toks.len() {
-            let w = self.w(i).to_string();
-            let next_lower = i + 1 < self.toks.len() && self.is_lowercase_tok(i + 1);
-            match w.as_str() {
-                "its" if next_lower
-                    && (self.next_in(i, ITS_NEXT) || (self.next_is(i, "going") && self.next_is(i + 1, "to"))) =>
-                {
-                    self.confusion(i, "it's", "Did you mean \"it's\" (it is)?");
+    /// The rules of `grammar_rules.txt`.
+    fn rules(&mut self) {
+        use super::grammar_rules::{find, kinds, Word};
+        let n = self.toks.len();
+        let mut known: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        let mut words = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = &self.toks[i];
+            let hyphen = |c: Option<char>| matches!(c, Some('-' | '_' | '@' | '#' | '/' | '\\'));
+            let closed = hyphen(self.char_before(t.start)) || hyphen(self.char_at(t.end)) || self.chunk_at(t.start).is_some_and(|c| c.urlish);
+            let starts = self.starts_sentence(i);
+            let capital = self.text[t.start..].starts_with(char::is_uppercase);
+            words.push(Word {
+                lower: &t.lower,
+                kinds: *known.entry(&t.lower).or_insert_with(|| kinds(&t.lower)),
+                joined: self.adj(i),
+                closed,
+                starts,
+                ends: self.ends_clause(i),
+                name: capital && !starts && t.lower != "i",
+                capital,
+            });
+        }
+        let hits = find(&words, |i| self.orig(i).to_string());
+        let mut out = Vec::with_capacity(hits.len());
+        for h in hits {
+            let (mut s, mut e) = (self.toks[h.from].start, self.toks[h.to - 1].end);
+            let first = self.orig(h.from);
+            let shout = first.chars().filter(|c| c.is_alphabetic()).count() > 1 && !first.chars().any(char::is_lowercase);
+            let with: Vec<String> = h
+                .with
+                .iter()
+                .map(|w| {
+                    let w = self.with_apos(h.from, w);
+                    match first.chars().next() {
+                        _ if shout => w.to_uppercase(),
+                        Some(c) if c.is_uppercase() && (first != "I" || words[h.from].starts) => capitalize(&w),
+                        _ => w,
+                    }
+                })
+                .collect();
+            // A word that goes takes a space with it.
+            if with.first().is_some_and(String::is_empty) {
+                if h.to < n && words[h.to - 1].joined {
+                    e = self.toks[h.to].start;
+                } else if h.from > 0 && words[h.from - 1].joined {
+                    s = self.toks[h.from - 1].end;
                 }
-                "it's" if self.next_is(i, "own") => {
-                    self.confusion(i, "its", "Did you mean \"its\" (belonging to it)?");
-                }
-                "your" if next_lower
-                    && (self.next_in(i, YOURE_NEXT)
-                        || (self.next_is(i, "going") && self.next_is(i + 1, "to"))
-                        || (self.next_is(i, "welcome") && self.ends_clause(i + 1))) =>
-                {
-                    self.confusion(i, "you're", "Did you mean \"you're\" (you are)?");
-                }
-                "you're" if self.next_is(i, "own") => {
-                    self.confusion(i, "your", "Did you mean \"your\" (belonging to you)?");
-                }
-                "their" if next_lower && self.next_in(i, &["is", "are", "was", "were"]) => {
-                    self.confusion(i, "there", "Did you mean \"there\"?");
-                }
-                "their" if next_lower && self.next_is(i, "going") && self.next_is(i + 1, "to") => {
-                    self.confusion(i, "they're", "Did you mean \"they're\" (they are)?");
-                }
-                "there" | "they're" if self.next_is(i, "own") => {
-                    self.confusion(i, "their", "Did you mean \"their\" (belonging to them)?");
-                }
-                "they're" if self.next_in(i, &["is", "are"]) => {
-                    self.confusion(i, "there", "Did you mean \"there\"?");
-                }
-                "then" if i > 0
-                    && self.adj(i - 1)
-                    && COMPARATIVES.contains(&self.w(i - 1))
-                    && self.adj(i)
-                    && self.toks[i + 1..].first().is_some_and(|t| t.lower.starts_with(|c: char| c.is_alphanumeric())) =>
-                {
-                    self.confusion(i, "than", "Use \"than\" in comparisons.");
-                }
-                "of" if i > 0
-                    && self.adj(i - 1)
-                    && matches!(self.w(i - 1), "could" | "should" | "would")
-                    && !self.next_is(i, "course") =>
-                {
-                    self.confusion(i, "have", "Use \"have\" after could, should or would.");
-                }
-                "alot" => {
-                    self.confusion(i, "a lot", "Write \"a lot\" as two words.");
-                }
-                "loose" if i > 0 && self.adj(i - 1) && self.w(i - 1) == "to" && self.is_lowercase_tok(i) => {
-                    self.confusion(i, "lose", "Did you mean \"lose\" (not win, misplace)?");
-                }
-                "affect" | "affects"
-                    if (i > 0 && self.adj(i - 1) && self.w(i - 1) == "side")
-                        || (i > 0
-                            && self.adj(i - 1)
-                            && matches!(self.w(i - 1), "a" | "an" | "the" | "no" | "any")
-                            && self.next_in(i, &["on", "of", "upon"])) =>
-                {
-                    let repl = if w == "affects" { "effects" } else { "effect" };
-                    self.confusion(i, repl, "Did you mean \"effect\" (the result)?");
-                }
-                _ => {}
+            }
+            if with.first().is_some_and(|w| self.text[s..e] != **w) {
+                out.push(Raw { start: s, end: e, rule: h.rule, message: h.message.to_string(), suggestions: with });
             }
         }
-    }
-
-    fn agreement(&mut self) {
-        const TAG: &[&str] = &["you", "i", "we", "they", "he", "she", "it"];
-        for i in 0..self.toks.len().saturating_sub(1) {
-            if !self.adj(i) {
-                continue;
-            }
-            let subj = self.w(i).to_string();
-            let verb = self.w(i + 1).to_string();
-            let j = i + 1;
-            let repl = match (subj.as_str(), verb.as_str()) {
-                ("he" | "she" | "it", "don't") if !self.next_in(j, TAG) => Some("doesn't"),
-                ("we" | "they", "doesn't") if !self.next_in(j, TAG) => Some("don't"),
-                ("i", "doesn't") if self.orig(i) == "I" && !self.next_in(j, TAG) => Some("don't"),
-                ("we" | "they", "was") => Some("were"),
-                ("he" | "she" | "it", "have") => {
-                    let blocked = i > 0 && HAVE_OK_BEFORE.contains(&self.w(i - 1));
-                    let follows = self.next_in(j, DETERMINERS) || self.next_in(j, PARTICIPLES);
-                    (!blocked && follows).then_some("has")
-                }
-                _ => None,
-            };
-            if let Some(r) = repl {
-                let orig = self.orig(j).to_string();
-                let fixed = self.with_apos(j, &match_case(&orig, r));
-                let (s, e) = (self.toks[j].start, self.toks[j].end);
-                self.push(s, e, "agreement", "The verb does not agree with the subject.", vec![fixed]);
-            }
-        }
+        // "a advice": the rule on "advice" has the better answer.
+        self.out.retain(|r| r.rule != "a_an" || !out.iter().any(|h| h.start < r.end && r.start < h.end));
+        self.out.extend(out);
     }
 
     fn wordy(&mut self) {
@@ -1065,7 +1066,9 @@ pub(super) fn expected_an(word: &str, after: Option<char>) -> Option<bool> {
     let all_upper = word.chars().all(|c| c.is_ascii_uppercase());
     if all_upper {
         // Initialism: the article follows the name of the first letter ("an FBI agent", "a URL").
-        if word.len() > 4 || WORD_ACRONYMS.contains(&word) {
+        // "SWOT" and "SCUBA" are read as words.
+        let read = word.len() == 4 && word[1..3].contains(['A', 'E', 'I', 'O', 'U']);
+        if word.len() > 4 || read || WORD_ACRONYMS.contains(&word) {
             return None;
         }
         return Some("AEFHILMNORSX".contains(first));

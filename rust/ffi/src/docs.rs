@@ -78,6 +78,26 @@ pub fn grammar_check(text: String, language: String) -> Vec<GrammarIssue> {
         .collect()
 }
 
+/// A problem of [`grammar_check_document`], with the number of its paragraph.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocumentGrammarIssue {
+    pub paragraph: u32,
+    pub issue: GrammarIssue,
+}
+
+/// Grammar and typing checks for all paragraphs of a document in one call. The text of a paragraph says its language;
+/// `language` (that of the app) counts only when the text is too short to tell.
+#[uniffi::export]
+pub fn grammar_check_document(texts: Vec<String>, language: String) -> Vec<DocumentGrammarIssue> {
+    grammar::check_document(&texts, &language)
+        .into_iter()
+        .map(|(p, i)| DocumentGrammarIssue {
+            paragraph: p as u32,
+            issue: GrammarIssue { start: i.start, end: i.end, rule: i.rule, message: i.message, suggestions: i.suggestions },
+        })
+        .collect()
+}
+
 /// A point of a stroked equation path.
 #[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
 pub struct EquationPoint {
@@ -204,6 +224,8 @@ mod tests {
     #[test]
     fn grammar_and_equations() {
         assert!(grammar_check("This is a apple.".into(), "en".into()).iter().any(|i| i.rule == "a_an"));
+        let d = grammar_check_document(vec!["All is well.".into(), "He go home.".into()], "en".into());
+        assert_eq!((d.len(), d[0].paragraph, d[0].issue.suggestions[0].as_str()), (1, 1, "goes"));
         assert_eq!(equation_text("x^2+y^2".into()), "x² + y²");
         let latex = r"\frac{a}{b}".to_string();
         assert_eq!(equation_from_omml(equation_to_omml(latex.clone())), r"\frac{a}{b}");
