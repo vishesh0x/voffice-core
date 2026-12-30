@@ -281,6 +281,7 @@ impl Reader<'_> {
                 space_before: para_space("a:spcBef"),
                 space_after: para_space("a:spcAft"),
                 para: Some(Box::new(para)),
+                at: para_idx.min(usize::from(u16::MAX)) as u16,
             });
         }
         lines

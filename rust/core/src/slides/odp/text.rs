@@ -203,7 +203,7 @@ impl Reader<'_> {
     pub(super) fn text_lines(&self, root: &Node, path: &Option<Vec<usize>>, from: &TextFrom) -> Vec<SLine> {
         let mut lines: Vec<SLine> = Vec::new();
         let mut counters = [0i32; 10];
-        for para in paragraphs(root, path) {
+        for (at, para) in paragraphs(root, path).into_iter().enumerate() {
             let p_style = para.node.attr("text:style-name");
             let mut chain = self.chain(p_style, "paragraph");
             chain.extend(self.chain(from.text_style, "paragraph"));
@@ -337,6 +337,7 @@ impl Reader<'_> {
                     space_before: pt(p_attr("fo:margin-top")).map_or(0.0, |v| v.clamp(0.0, 1000.0)),
                     space_after: pt(p_attr("fo:margin-bottom")).map_or(0.0, |v| v.clamp(0.0, 1000.0)),
                     para: Some(Box::new(p)),
+                    at: at.min(usize::from(u16::MAX)) as u16,
                 });
             }
         }

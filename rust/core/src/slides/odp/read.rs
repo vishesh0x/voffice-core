@@ -880,13 +880,26 @@ pub(super) fn odf_anims(page: &Node) -> Vec<Anim> {
         return Vec::new();
     }
     let xml = format!("<draw:page>{}</draw:page>", parts.iter().map(|p| mixed_xml(p)).collect::<String>());
-    let ids: HashMap<String, u32> = page
-        .children
-        .iter()
-        .enumerate()
-        .filter_map(|(k, n)| n.attr("xml:id").or_else(|| n.attr("draw:id")).map(|id| (id.to_string(), k as u32)))
-        .collect();
-    fx::timing_from_odf(xml.as_bytes(), |id| ids.get(id).copied())
+    let ids = anim_ids(page);
+    fx::timing_from_odf_text(xml.as_bytes(), |id| ids.get(id).copied())
+}
+
+/// The node of an object that its paragraphs stand in.
+pub(super) fn text_node(n: &Node) -> &Node {
+    n.child("draw:text-box").unwrap_or(n)
+}
+
+/// What an animation of the page can name: its objects, and the paragraphs of their text.
+pub(super) fn anim_ids(page: &Node) -> HashMap<String, (u32, Option<u16>)> {
+    let mut ids = HashMap::new();
+    let id_of = |n: &Node| n.attr("xml:id").or_else(|| n.attr("draw:id")).or_else(|| n.attr("text:id")).map(str::to_string);
+    for (k, n) in page.children.iter().enumerate().filter(|(_, n)| n.name.starts_with("draw:")) {
+        ids.extend(id_of(n).map(|id| (id, (k as u32, None))));
+        for (i, p) in paragraphs(text_node(n), &None).iter().enumerate().take(usize::from(u16::MAX)) {
+            ids.extend(id_of(&p.node).map(|id| (id, (k as u32, Some(i as u16)))));
+        }
+    }
+    ids
 }
 
 pub(super) struct Para {

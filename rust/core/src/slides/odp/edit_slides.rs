@@ -524,6 +524,29 @@ impl OdpDoc {
                 }
             }
         }
+        // The paragraphs that come in on their own need an id too.
+        for a in fx::one_by_one(&live) {
+            let Some((at, _)) = a.paras.filter(|p| *p != fx::NO_PART) else { continue };
+            let Some(path) = self.page(slide).and_then(|p| p.children.get(a.key as usize)).and_then(|n| {
+                let base = n.children.iter().position(|c| c.name == "draw:text-box").map_or(Vec::new(), |i| vec![i]);
+                let p = paragraphs(text_node(n), &Some(base)).into_iter().nth(usize::from(at))?;
+                (p.node.attr("xml:id").is_none() && p.node.attr("text:id").is_none()).then_some(p.path).flatten()
+            }) else {
+                continue;
+            };
+            while taken.contains(&format!("vo-anim{next}")) {
+                next += 1;
+            }
+            let id = format!("vo-anim{next}");
+            taken.insert(id.clone());
+            let mut node = self.page_mut(slide).and_then(|p| p.children.get_mut(a.key as usize));
+            for i in path {
+                node = node.and_then(|n| n.children.get_mut(i));
+            }
+            if let Some(n) = node {
+                n.set_attr("xml:id", Some(&id));
+            }
+        }
         // Out with the old main sequence; transitions stay where they are.
         if let Some(page) = self.page_mut(slide) {
             for tr in page.children.iter_mut().filter(|c| c.name == "anim:par") {
@@ -531,17 +554,8 @@ impl OdpDoc {
             }
             remove_children(page, false, |c| c.name == "anim:par" && c.children.is_empty());
         }
-        let ids: HashMap<u32, String> = self
-            .page(slide)
-            .map(|page| {
-                page.children
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(k, n)| n.attr("xml:id").or_else(|| n.attr("draw:id")).map(|id| (k as u32, id.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let xml = fx::timing_odf_xml(&live, |key| ids.get(&key).cloned().unwrap_or_default());
+        let ids: HashMap<(u32, Option<u16>), String> = self.page(slide).map(|page| anim_ids(page).into_iter().map(|(id, at)| (at, id)).collect()).unwrap_or_default();
+        let xml = fx::timing_odf_xml_for(&live, |key, para| ids.get(&(key, para)).or_else(|| ids.get(&(key, None))).cloned().unwrap_or_default());
         let seq = if xml.is_empty() {
             None
         } else {

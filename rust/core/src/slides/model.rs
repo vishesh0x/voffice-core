@@ -178,6 +178,8 @@ pub struct SLine {
     pub list: i32,
     /// The measures of the file. None: the app places the line by its level.
     pub para: Option<Box<SPara>>,
+    /// Which paragraph of its text this is, in the file, with the empty ones counted: `Anim::paras` names it.
+    pub at: u16,
 }
 
 impl Default for SLine {
@@ -202,6 +204,7 @@ impl Default for SLine {
             runs: Vec::new(),
             list: 0,
             para: None,
+            at: 0,
         }
     }
 }

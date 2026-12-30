@@ -238,7 +238,8 @@ pub fn transition_from_pptx(slide_xml: &[u8]) -> Option<Transition> {
             ac.child("mc:Choice").and_then(|c| c.child("p:transition")).or_else(|| ac.child("mc:Fallback").and_then(|c| c.child("p:transition")))
         })
         .or_else(|| find_all(&root, "p:transition").into_iter().next())?;
-    let (kind, direction) = match node.children.first() {
+    // The sound of a transition (p:sndAc) stands beside its kind, or alone.
+    let (kind, direction) = match node.children.iter().find(|c| !matches!(local(&c.name), "sndAc" | "extLst")) {
         None => (TransitionKind::None, Dir::Left),
         Some(c) => {
             let dir = Dir::from_ooxml(c.attr("dir"));
@@ -619,12 +620,55 @@ pub struct Anim {
     /// The route of a motion-path animation ([`EffectClass::Motion`]); None uses the preset's own path
     /// ([`MotionPath::preset`]). Ignored by the other classes.
     pub path: Option<MotionPath>,
+    /// The first and the last paragraph of the shape's text that the effect is for (0-based, as `SLine::at` counts them). None: the
+    /// whole shape. [`NO_PART`] stands for a part of the shape that is not drawn on its own, such as one series of a chart.
+    pub paras: Option<(u16, u16)>,
+    /// PowerPoint's presetSubtype: the side that a shape comes from or goes to ([`side`]), or how a split opens. 0 = the effect's own.
+    pub sub: u16,
+    /// How much an emphasis effect does: the size at the end of Grow/Shrink (1.5 = half as big again), the turn of Spin in degrees,
+    /// the opacity of Transparency. 0 = the effect's own.
+    pub amount: f32,
+    /// How often it plays, in thousandths (2000 = two times). 0 = once, [`FOREVER`] = until the slide goes.
+    pub repeat: u32,
+    /// Each time, it plays backwards too.
+    pub reverse: bool,
+}
+
+/// [`Anim::repeat`] of an effect that has no end.
+pub const FOREVER: u32 = u32::MAX;
+/// [`Anim::paras`] of a part of a shape that is no paragraph (a series of a chart).
+pub const NO_PART: (u16, u16) = (u16::MAX, u16::MAX);
+/// Most paragraphs that one effect can be for.
+const MAX_PARAS: u16 = 1000;
+
+/// The bits of [`Anim::sub`] for the side of an effect, as PowerPoint adds them (3 = the top right corner).
+pub mod side {
+    pub const TOP: u16 = 1;
+    pub const RIGHT: u16 = 2;
+    pub const BOTTOM: u16 = 4;
+    pub const LEFT: u16 = 8;
 }
 
 impl Anim {
-    /// An animation with no motion path of its own.
+    /// An animation of a whole shape, that plays once, with the effect's own side, amount and path.
     pub fn new(key: u32, class: EffectClass, effect: u16, trigger: Trigger, delay_ms: u32, duration_ms: u32) -> Self {
-        Anim { key, class, effect, trigger, delay_ms, duration_ms, path: None }
+        Anim { key, class, effect, trigger, delay_ms, duration_ms, path: None, paras: None, sub: 0, amount: 0.0, repeat: 0, reverse: false }
+    }
+
+    /// The side or the way of the split, the effect's own when the file names none.
+    pub fn sub_or_default(&self) -> u16 {
+        if self.sub == 0 { def(self.class, self.effect).sub } else { self.sub }
+    }
+
+    /// How much an emphasis effect does (see [`Anim::amount`]).
+    pub fn amount_or_default(&self) -> f32 {
+        if self.amount != 0.0 { self.amount } else { default_amount(self.class, self.effect) }
+    }
+
+    /// The paragraphs that the effect is for; none when it is for the whole shape.
+    fn each_para(&self) -> impl Iterator<Item = u16> {
+        let (a, b) = self.paras.filter(|p| *p != NO_PART).map_or((1, 0), |(a, b)| (a, b.min(a.saturating_add(MAX_PARAS))));
+        a..=b
     }
 
     /// The path this animation travels (its own, or its preset's), for motion animations.
@@ -703,6 +747,22 @@ fn def(class: EffectClass, effect: u16) -> &'static Def {
     let t = defs(class);
     t.get(effect as usize).unwrap_or(&t[0])
 }
+
+fn default_amount(class: EffectClass, effect: u16) -> f32 {
+    match (class, effect) {
+        (EffectClass::Emphasis, emphasis::GROW_SHRINK) => 1.5,
+        (EffectClass::Emphasis, emphasis::SPIN) => 360.0,
+        (EffectClass::Emphasis, emphasis::TRANSPARENCY) => 0.5,
+        _ => 0.0,
+    }
+}
+
+/// The sub-type names of LibreOffice and the numbers that PowerPoint has for them.
+const SUBS: [(&str, u16); 14] = [
+    ("from-top", 1), ("from-right", 2), ("from-bottom", 4), ("from-left", 8), ("from-top-right", 3), ("from-bottom-right", 6),
+    ("from-top-left", 9), ("from-bottom-left", 12), ("vertical-in", 21), ("horizontal-in", 26), ("vertical-out", 37), ("horizontal-out", 42),
+    ("in", 16), ("out", 32),
+];
 
 /// Number of effects in a class (ids are 0..count).
 pub fn effect_count(class: EffectClass) -> u16 {
@@ -832,6 +892,19 @@ fn eff_ms(a: &Anim) -> u32 {
     if a.duration_ms == 0 { default_duration_ms(a.class, a.effect) } else { a.duration_ms }
 }
 
+/// One time of the effect, with its way back.
+fn once_ms(a: &Anim) -> u32 {
+    eff_ms(a).saturating_mul(1 + u32::from(a.reverse))
+}
+
+/// All the times of the effect. One with no end counts as one time, so that what comes after it does not wait for ever.
+fn all_ms(a: &Anim) -> u32 {
+    match a.repeat {
+        0 | FOREVER => once_ms(a),
+        n => (u64::from(once_ms(a)) * u64::from(n) / 1000).min(u64::from(u32::MAX / 4)) as u32,
+    }
+}
+
 fn instant(a: &Anim) -> bool {
     (a.class == EffectClass::Entrance && a.effect == entrance::APPEAR) || (a.class == EffectClass::Exit && a.effect == exit::DISAPPEAR)
 }
@@ -866,8 +939,8 @@ fn schedule(anims: &[Anim]) -> Vec<Slot> {
                 }
                 _ => {}
             }
-            let start = sub_start + a.delay_ms;
-            let end = start + if instant(a) { 0 } else { eff_ms(a) };
+            let start = sub_start.saturating_add(a.delay_ms);
+            let end = start.saturating_add(if instant(a) { 0 } else { all_ms(a) });
             group_end = group_end.max(end);
             Slot { click, sub, sub_start, start, end }
         })
@@ -910,9 +983,74 @@ fn nest(
     out
 }
 
+/// A number with at most three decimals and no zeros at its end.
+fn short(v: f32) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Where a shape comes from or goes to: -1 left or top, 1 right or bottom, 0 neither.
+#[derive(Clone, Copy)]
+struct Side {
+    x: i8,
+    y: i8,
+}
+
+impl Side {
+    fn of(a: &Anim) -> Side {
+        let sub = if a.sub & 15 == 0 { def(a.class, a.effect).sub } else { a.sub };
+        let on = |b: u16| i8::from(sub & b != 0);
+        Side { x: on(side::RIGHT) - on(side::LEFT), y: on(side::BOTTOM) - on(side::TOP) }
+    }
+
+    fn off_x(self) -> &'static str {
+        ["0-#ppt_w/2", "#ppt_x", "1+#ppt_w/2"][(self.x + 1) as usize]
+    }
+
+    fn off_y(self) -> &'static str {
+        ["0-#ppt_h/2", "#ppt_y", "1+#ppt_h/2"][(self.y + 1) as usize]
+    }
+
+    fn name(self) -> &'static str {
+        match (self.x, self.y) {
+            (1, _) => "right",
+            (0, -1) => "up",
+            (0, 1) => "down",
+            _ => "left",
+        }
+    }
+
+    /// The part of the shape that is seen when a share `e` of it is uncovered from this side.
+    fn part(self, e: f32) -> (f32, f32, f32, f32) {
+        match (self.x, self.y) {
+            (1, _) => (1.0 - e, 0.0, 1.0, 1.0),
+            (0, -1) => (0.0, 0.0, 1.0, e),
+            (0, 1) => (0.0, 1.0 - e, 1.0, 1.0),
+            _ => (0.0, 0.0, e, 1.0),
+        }
+    }
+}
+
+/// How a split opens: upright halves (else one above the other), and from the middle out (else from the edges in).
+fn split_of(a: &Anim) -> (bool, bool) {
+    let sub = a.sub_or_default();
+    (sub & 5 == 5, sub & 32 != 0)
+}
+
+fn split_name(a: &Anim) -> &'static str {
+    match split_of(a) {
+        (true, true) => "outVertical",
+        (true, false) => "inVertical",
+        (false, true) => "outHorizontal",
+        (false, false) => "inHorizontal",
+    }
+}
+
 /// Builds `.pptx` timing behaviours with unique cTn ids.
 struct PptxW {
     id: u32,
+    /// The p:tgtEl of the effect that is written now.
+    target: String,
 }
 
 impl PptxW {
@@ -921,8 +1059,12 @@ impl PptxW {
         self.id
     }
 
-    fn tgt(key: u32) -> String {
-        format!("<p:tgtEl><p:spTgt spid=\"{key}\"/></p:tgtEl>")
+    /// Takes the shape, or the paragraphs of its text, as the target of the behaviours that follow.
+    fn aim(&mut self, a: &Anim) {
+        self.target = match a.paras.filter(|p| *p != NO_PART) {
+            None => format!("<p:tgtEl><p:spTgt spid=\"{}\"/></p:tgtEl>", a.key),
+            Some((st, end)) => format!("<p:tgtEl><p:spTgt spid=\"{}\"><p:txEl><p:pRg st=\"{st}\" end=\"{end}\"/></p:txEl></p:spTgt></p:tgtEl>", a.key),
+        };
     }
 
     fn names(attr: &str) -> String {
@@ -938,93 +1080,98 @@ impl PptxW {
         }
     }
 
-    fn set(&mut self, key: u32, attr: &str, val: &str, delay: u32, dur: u32, hold: bool) -> String {
+    fn set(&mut self, attr: &str, val: &str, delay: u32, dur: u32, hold: bool) -> String {
         let id = self.next();
         let fill = if hold { " fill=\"hold\"" } else { "" };
         format!(
             "<p:set><p:cBhvr><p:cTn id=\"{id}\" dur=\"{dur}\"{fill}><p:stCondLst><p:cond delay=\"{delay}\"/></p:stCondLst></p:cTn>{}{}</p:cBhvr>\
              <p:to><p:strVal val=\"{val}\"/></p:to></p:set>",
-            Self::tgt(key),
+            self.target,
             Self::names(attr)
         )
     }
 
-    fn anim(&mut self, key: u32, attr: &str, from: &str, to: &str, dur: u32) -> String {
+    fn anim(&mut self, attr: &str, from: &str, to: &str, dur: u32) -> String {
         let c = self.ctn(dur, 0, " fill=\"hold\"");
         format!(
             "<p:anim calcmode=\"lin\" valueType=\"num\"><p:cBhvr additive=\"base\">{c}{}{}</p:cBhvr><p:tavLst>\
              <p:tav tm=\"0\"><p:val><p:strVal val=\"{from}\"/></p:val></p:tav><p:tav tm=\"100000\"><p:val><p:strVal val=\"{to}\"/></p:val></p:tav></p:tavLst></p:anim>",
-            Self::tgt(key),
+            self.target,
             Self::names(attr)
         )
     }
 
-    fn filter(&mut self, key: u32, dir: &str, filter: &str, dur: u32, extra: &str) -> String {
+    fn filter(&mut self, dir: &str, filter: &str, dur: u32, extra: &str) -> String {
         let c = self.ctn(dur, 0, "");
-        format!("<p:animEffect transition=\"{dir}\" filter=\"{filter}\"{extra}><p:cBhvr>{c}{}</p:cBhvr></p:animEffect>", Self::tgt(key))
+        format!("<p:animEffect transition=\"{dir}\" filter=\"{filter}\"{extra}><p:cBhvr>{c}{}</p:cBhvr></p:animEffect>", self.target)
     }
 
-    fn scale(&mut self, key: u32, by: u32, dur: u32, auto_rev: bool) -> String {
+    fn scale(&mut self, by: u32, dur: u32, auto_rev: bool) -> String {
         let c = self.ctn(dur, 0, if auto_rev { " autoRev=\"1\" fill=\"hold\"" } else { " fill=\"hold\"" });
-        format!("<p:animScale><p:cBhvr>{c}{}</p:cBhvr><p:by x=\"{by}\" y=\"{by}\"/></p:animScale>", Self::tgt(key))
+        format!("<p:animScale><p:cBhvr>{c}{}</p:cBhvr><p:by x=\"{by}\" y=\"{by}\"/></p:animScale>", self.target)
     }
 
-    fn rot(&mut self, key: u32, by_deg: i32, dur: u32, delay: u32) -> String {
+    fn rot(&mut self, by_deg: f32, dur: u32, delay: u32) -> String {
         let c = self.ctn(dur, delay, " fill=\"hold\"");
-        format!("<p:animRot by=\"{}\"><p:cBhvr>{c}{}{}</p:cBhvr></p:animRot>", by_deg * 60000, Self::tgt(key), Self::names("r"))
+        format!("<p:animRot by=\"{}\"><p:cBhvr>{c}{}{}</p:cBhvr></p:animRot>", (by_deg * 60_000.0).round() as i64, self.target, Self::names("r"))
     }
 
     /// The behaviours of one effect, as PowerPoint writes its presets (simplified where PowerPoint uses formulas).
     fn behaviours(&mut self, a: &Anim) -> String {
-        let (k, ms) = (a.key, eff_ms(a));
+        let ms = eff_ms(a);
+        let from = Side::of(a);
+        let amount = a.amount_or_default();
         match a.class {
             EffectClass::Entrance => {
-                let show = self.set(k, "style.visibility", "visible", 0, 1, true);
+                let show = self.set("style.visibility", "visible", 0, 1, true);
                 show + &match a.effect {
                     entrance::APPEAR => String::new(),
-                    entrance::FLY_IN => self.anim(k, "ppt_x", "#ppt_x", "#ppt_x", ms) + &self.anim(k, "ppt_y", "1+#ppt_h/2", "#ppt_y", ms),
+                    entrance::FLY_IN => self.anim("ppt_x", from.off_x(), "#ppt_x", ms) + &self.anim("ppt_y", from.off_y(), "#ppt_y", ms),
                     entrance::ZOOM => {
-                        self.anim(k, "ppt_w", "0", "#ppt_w", ms) + &self.anim(k, "ppt_h", "0", "#ppt_h", ms) + &self.filter(k, "in", "fade", ms, "")
+                        self.anim("ppt_w", "0", "#ppt_w", ms) + &self.anim("ppt_h", "0", "#ppt_h", ms) + &self.filter("in", "fade", ms, "")
                     }
-                    entrance::WIPE => self.filter(k, "in", "wipe(left)", ms, ""),
+                    entrance::WIPE => self.filter("in", &format!("wipe({})", from.name()), ms, ""),
                     entrance::FLOAT_IN => {
-                        self.filter(k, "in", "fade", ms, "") + &self.anim(k, "ppt_x", "#ppt_x", "#ppt_x", ms) + &self.anim(k, "ppt_y", "#ppt_y+.1", "#ppt_y", ms)
+                        self.filter("in", "fade", ms, "") + &self.anim("ppt_x", "#ppt_x", "#ppt_x", ms) + &self.anim("ppt_y", "#ppt_y+.1", "#ppt_y", ms)
                     }
-                    entrance::SPLIT => self.filter(k, "in", "barn(outVertical)", ms, ""),
-                    entrance::WHEEL => self.filter(k, "in", "wheel(1)", ms, ""),
+                    entrance::SPLIT => self.filter("in", &format!("barn({})", split_name(a)), ms, ""),
+                    entrance::WHEEL => self.filter("in", "wheel(1)", ms, ""),
                     entrance::GROW_AND_TURN => {
-                        self.anim(k, "ppt_w", "0", "#ppt_w", ms)
-                            + &self.anim(k, "ppt_h", "0", "#ppt_h", ms)
-                            + &self.anim(k, "style.rotation", "90", "0", ms)
-                            + &self.filter(k, "in", "fade", ms, "")
+                        self.anim("ppt_w", "0", "#ppt_w", ms)
+                            + &self.anim("ppt_h", "0", "#ppt_h", ms)
+                            + &self.anim("style.rotation", "90", "0", ms)
+                            + &self.filter("in", "fade", ms, "")
                     }
-                    entrance::BOUNCE => self.anim(k, "ppt_y", "#ppt_y-0.25", "#ppt_y", ms) + &self.filter(k, "in", "fade", ms / 4, ""),
-                    _ => self.filter(k, "in", "fade", ms, ""),
+                    entrance::BOUNCE => self.anim("ppt_y", "#ppt_y-0.25", "#ppt_y", ms) + &self.filter("in", "fade", ms / 4, ""),
+                    _ => self.filter("in", "fade", ms, ""),
                 }
             }
             EffectClass::Emphasis => match a.effect {
-                emphasis::GROW_SHRINK => self.scale(k, 150000, ms, false),
-                emphasis::SPIN => self.rot(k, 360, ms, 0),
-                emphasis::TRANSPARENCY => self.set(k, "style.opacity", "0.5", 0, ms, true) + &self.filter(k, "in", "image", ms, " prLst=\"opacity: 0.5\""),
+                emphasis::GROW_SHRINK => self.scale((amount * 100_000.0).round() as u32, ms, false),
+                emphasis::SPIN => self.rot(amount, ms, 0),
+                emphasis::TRANSPARENCY => {
+                    let o = short(amount);
+                    self.set("style.opacity", &o, 0, ms, true) + &self.filter("in", "image", ms, &format!(" prLst=\"opacity: {o}\""))
+                }
                 emphasis::COLOR_PULSE => {
                     let c = self.ctn(ms / 2, 0, " autoRev=\"1\" fill=\"hold\"");
                     format!(
                         "<p:animClr clrSpc=\"hsl\" dir=\"cw\"><p:cBhvr override=\"childStyle\">{c}{}{}</p:cBhvr><p:to><a:srgbClr val=\"FFC000\"/></p:to></p:animClr>",
-                        Self::tgt(k),
+                        self.target,
                         Self::names("fillcolor")
                     )
                 }
                 emphasis::TEETER => {
                     let q = |i: u32| ms * i / 4;
                     let mut s = String::new();
-                    for (i, deg) in [4, -8, 8, -4].into_iter().enumerate() {
+                    for (i, deg) in [4.0, -8.0, 8.0, -4.0].into_iter().enumerate() {
                         let i = i as u32;
-                        s += &self.rot(k, deg, q(i + 1) - q(i), q(i));
+                        s += &self.rot(deg, q(i + 1) - q(i), q(i));
                     }
                     s
                 }
-                emphasis::BOLD_FLASH => self.set(k, "style.fontWeight", "bold", 0, ms, false),
-                _ => self.scale(k, 105000, ms / 2, true),
+                emphasis::BOLD_FLASH => self.set("style.fontWeight", "bold", 0, ms, false),
+                _ => self.scale(105000, ms / 2, true),
             },
             EffectClass::Motion => {
                 let path = a.motion_path();
@@ -1035,7 +1182,7 @@ impl PptxW {
                      <p:attrName>ppt_x</p:attrName><p:attrName>ppt_y</p:attrName></p:attrNameLst></p:cBhvr>\
                      <p:by x=\"{}\" y=\"{}\"/></p:animMotion>",
                     path.to_pptx_path(),
-                    Self::tgt(k),
+                    self.target,
                     (ex * 100000.0).round() as i64,
                     (ey * 100000.0).round() as i64
                 )
@@ -1043,25 +1190,25 @@ impl PptxW {
             EffectClass::Exit => {
                 let moves = match a.effect {
                     exit::DISAPPEAR => String::new(),
-                    exit::FLY_OUT => self.anim(k, "ppt_x", "#ppt_x", "#ppt_x", ms) + &self.anim(k, "ppt_y", "#ppt_y", "1+#ppt_h/2", ms),
+                    exit::FLY_OUT => self.anim("ppt_x", "#ppt_x", from.off_x(), ms) + &self.anim("ppt_y", "#ppt_y", from.off_y(), ms),
                     exit::ZOOM => {
-                        self.anim(k, "ppt_w", "#ppt_w", "0", ms) + &self.anim(k, "ppt_h", "#ppt_h", "0", ms) + &self.filter(k, "out", "fade", ms, "")
+                        self.anim("ppt_w", "#ppt_w", "0", ms) + &self.anim("ppt_h", "#ppt_h", "0", ms) + &self.filter("out", "fade", ms, "")
                     }
-                    exit::WIPE => self.filter(k, "out", "wipe(left)", ms, ""),
+                    exit::WIPE => self.filter("out", &format!("wipe({})", from.name()), ms, ""),
                     exit::FLOAT_OUT => {
-                        self.filter(k, "out", "fade", ms, "") + &self.anim(k, "ppt_x", "#ppt_x", "#ppt_x", ms) + &self.anim(k, "ppt_y", "#ppt_y", "#ppt_y-.1", ms)
+                        self.filter("out", "fade", ms, "") + &self.anim("ppt_x", "#ppt_x", "#ppt_x", ms) + &self.anim("ppt_y", "#ppt_y", "#ppt_y-.1", ms)
                     }
-                    exit::SPLIT => self.filter(k, "out", "barn(inVertical)", ms, ""),
+                    exit::SPLIT => self.filter("out", &format!("barn({})", split_name(a)), ms, ""),
                     exit::SHRINK_AND_TURN => {
-                        self.anim(k, "ppt_w", "#ppt_w", "0", ms)
-                            + &self.anim(k, "ppt_h", "#ppt_h", "0", ms)
-                            + &self.anim(k, "style.rotation", "0", "90", ms)
-                            + &self.filter(k, "out", "fade", ms, "")
+                        self.anim("ppt_w", "#ppt_w", "0", ms)
+                            + &self.anim("ppt_h", "#ppt_h", "0", ms)
+                            + &self.anim("style.rotation", "0", "90", ms)
+                            + &self.filter("out", "fade", ms, "")
                     }
-                    _ => self.filter(k, "out", "fade", ms, ""),
+                    _ => self.filter("out", "fade", ms, ""),
                 };
                 let at = if a.effect == exit::DISAPPEAR { 0 } else { ms.saturating_sub(1) };
-                moves + &self.set(k, "style.visibility", "hidden", at, 1, true)
+                moves + &self.set("style.visibility", "hidden", at, 1, true)
             }
         }
     }
@@ -1079,7 +1226,7 @@ pub fn timing_pptx_xml_for(anims: &[Anim], build: impl Fn(u32) -> bool) -> Strin
     if anims.is_empty() {
         return String::new();
     }
-    let w = std::cell::RefCell::new(PptxW { id: 2 });
+    let w = std::cell::RefCell::new(PptxW { id: 2, target: String::new() });
     let close = "</p:childTnLst></p:cTn></p:par>";
     let clicks = nest(
         anims,
@@ -1096,14 +1243,24 @@ pub fn timing_pptx_xml_for(anims: &[Anim], build: impl Fn(u32) -> bool) -> Strin
         |a| {
             let mut w = w.borrow_mut();
             let id = w.next();
-            let (class, preset, sub) = pptx_preset(a.class, a.effect);
+            w.aim(a);
+            let (class, preset, _) = pptx_preset(a.class, a.effect);
+            let sub = a.sub_or_default();
+            let mut more = match a.repeat {
+                0 => String::new(),
+                FOREVER => " repeatCount=\"indefinite\"".into(),
+                n => format!(" repeatCount=\"{n}\""),
+            };
+            if a.reverse {
+                more += " autoRev=\"1\"";
+            }
             let node = match a.trigger {
                 Trigger::OnClick => "clickEffect",
                 Trigger::WithPrevious => "withEffect",
                 Trigger::AfterPrevious => "afterEffect",
             };
             format!(
-                "<p:par><p:cTn id=\"{id}\" presetID=\"{preset}\" presetClass=\"{class}\" presetSubtype=\"{sub}\" fill=\"hold\" grpId=\"0\" nodeType=\"{node}\">\
+                "<p:par><p:cTn id=\"{id}\" presetID=\"{preset}\" presetClass=\"{class}\" presetSubtype=\"{sub}\"{more} fill=\"hold\" grpId=\"0\" nodeType=\"{node}\">\
                  <p:stCondLst><p:cond delay=\"{}\"/></p:stCondLst><p:childTnLst>{}{close}",
                 a.delay_ms,
                 w.behaviours(a)
@@ -1116,7 +1273,8 @@ pub fn timing_pptx_xml_for(anims: &[Anim], build: impl Fn(u32) -> bool) -> Strin
             keys.push(a.key);
         }
     }
-    let bld: String = keys.iter().map(|k| format!("<p:bldP spid=\"{k}\" grpId=\"0\" animBg=\"1\"/>")).collect();
+    let by_para = |k: &u32| anims.iter().any(|a| a.key == *k && a.paras.is_some());
+    let bld: String = keys.iter().map(|k| format!("<p:bldP spid=\"{k}\" grpId=\"0\"{} animBg=\"1\"/>", if by_para(k) { " build=\"p\"" } else { "" })).collect();
     let bld = if bld.is_empty() { bld } else { format!("<p:bldLst>{bld}</p:bldLst>") };
     format!(
         "<p:timing xmlns:p=\"{NS_P}\" xmlns:a=\"{NS_A}\"><p:tnLst><p:par><p:cTn id=\"1\" dur=\"indefinite\" restart=\"never\" nodeType=\"tmRoot\"><p:childTnLst>\
@@ -1127,9 +1285,53 @@ pub fn timing_pptx_xml_for(anims: &[Anim], build: impl Fn(u32) -> bool) -> Strin
     )
 }
 
+/// Longest effect or delay that is read: one day.
+const MAX_MS: u32 = 86_400_000;
+
+/// The effects that a side or a way to open belongs to.
+fn sided(class: EffectClass, effect: u16) -> bool {
+    match class {
+        EffectClass::Entrance => matches!(effect, entrance::FLY_IN | entrance::WIPE | entrance::SPLIT),
+        EffectClass::Exit => matches!(effect, exit::FLY_OUT | exit::WIPE | exit::SPLIT),
+        _ => false,
+    }
+}
+
+/// Keeps an amount only when it is not the effect's own.
+fn read_amount(class: EffectClass, effect: u16, v: Option<f32>) -> f32 {
+    v.filter(|v| v.is_finite() && *v != 0.0 && (*v - default_amount(class, effect)).abs() > 0.0005).unwrap_or(0.0)
+}
+
+/// How much an emphasis effect does: the size of p:animScale, the turn of p:animRot, or the opacity.
+fn amount_from_pptx(eff: &Node, class: EffectClass, effect: u16) -> f32 {
+    let num = |n: Option<&Node>, a: &str, unit: f32| n.and_then(|n| n.attr(a)).and_then(|v| v.parse::<f32>().ok()).map(|v| v / unit);
+    let v = match (class, effect) {
+        (EffectClass::Emphasis, emphasis::GROW_SHRINK) => eff.all("p:animScale").first().and_then(|s| num(s.child("p:by").or_else(|| s.child("p:to")), "x", 100_000.0)),
+        (EffectClass::Emphasis, emphasis::SPIN) => num(eff.all("p:animRot").first().copied(), "by", 60_000.0),
+        (EffectClass::Emphasis, emphasis::TRANSPARENCY) => {
+            let set = eff.all("p:set").into_iter().find(|s| s.all("p:attrName").iter().any(|n| n.text.trim() == "style.opacity"));
+            num(set.and_then(|s| s.all("p:strVal").first().copied()), "val", 1.0).filter(|v| (0.0..=1.0).contains(v))
+        }
+        _ => None,
+    };
+    read_amount(class, effect, v)
+}
+
+/// What part of its shape an effect is for: paragraphs, a part of a chart, or all of it (None).
+fn paras_from_pptx(eff: &Node) -> Option<(u16, u16)> {
+    let t = eff.all("p:spTgt").into_iter().next()?;
+    if t.child("p:graphicEl").is_some() || t.child("p:oleChartEl").is_some() || t.child("p:subSp").is_some() {
+        return Some(NO_PART);
+    }
+    let r = t.child("p:txEl")?.child("p:pRg")?;
+    let n = |a: &str| r.attr(a).and_then(|v| v.parse::<u16>().ok()).map(|v| v.min(u16::MAX - 1));
+    let st = n("st")?;
+    Some((st, n("end").unwrap_or(st).max(st)))
+}
+
 /// First numeric `delay` of a cTn's start conditions.
 fn ctn_delay(ctn: &Node) -> u32 {
-    ctn.child("p:stCondLst").and_then(|l| l.kids("p:cond").find_map(|c| c.attr("delay").and_then(|d| d.parse().ok()))).unwrap_or(0)
+    ctn.child("p:stCondLst").and_then(|l| l.kids("p:cond").find_map(|c| c.attr("delay").and_then(|d| d.parse::<u32>().ok()))).unwrap_or(0).min(MAX_MS)
 }
 
 /// Keeps a read duration only when it differs from the effect's default (0 stands for the default).
@@ -1160,6 +1362,17 @@ pub fn timing_from_pptx(slide_xml: &[u8]) -> Vec<Anim> {
             Some("afterEffect") => Trigger::AfterPrevious,
             _ => Trigger::OnClick,
         };
+        let paras = paras_from_pptx(eff);
+        // The parts of a chart come in one after another: the first one brings the chart, and the others are only clicks.
+        let paras = if paras == Some(NO_PART) && !out.iter().any(|a: &Anim| a.key == key) { None } else { paras };
+        let sub = eff.attr("presetSubtype").and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+        let sub = if sided(class, effect) && sub != def(class, effect).sub { sub } else { 0 };
+        let repeat = match eff.attr("repeatCount") {
+            Some("indefinite") => FOREVER,
+            v => v.and_then(|v| v.parse::<u32>().ok()).filter(|n| *n != 1000).unwrap_or(0),
+        };
+        let reverse = matches!(eff.attr("autoRev"), Some("1" | "true"));
+        let amount = amount_from_pptx(eff, class, effect);
         let mut end = 0u32;
         for b in eff.child("p:childTnLst").map(|l| l.children.as_slice()).unwrap_or_default() {
             let Some(bh) = b.child("p:cBhvr") else { continue };
@@ -1170,7 +1383,7 @@ pub fn timing_from_pptx(slide_xml: &[u8]) -> Vec<Anim> {
             let Some(dur) = c.attr("dur").and_then(|v| v.parse::<u32>().ok()) else { continue };
             let rev = if matches!(c.attr("autoRev"), Some("1" | "true")) { 2 } else { 1 };
             let rep = c.attr("repeatCount").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1000).max(1);
-            end = end.max(ctn_delay(c) + dur * rev * rep / 1000);
+            end = end.max((u64::from(ctn_delay(c)) + u64::from(dur) * rev * u64::from(rep) / 1000).min(u64::from(MAX_MS)) as u32);
         }
         let path = if class == EffectClass::Motion {
             eff.all("p:animMotion").first().and_then(|m| m.attr("path")).and_then(MotionPath::from_path)
@@ -1178,7 +1391,7 @@ pub fn timing_from_pptx(slide_xml: &[u8]) -> Vec<Anim> {
             None
         };
         let effect = path.and_then(|p| p.preset_id()).unwrap_or(effect);
-        out.push(read_duration(Anim { key, class, effect, trigger, delay_ms: ctn_delay(eff), duration_ms: 0, path }, end));
+        out.push(read_duration(Anim { key, class, effect, trigger, delay_ms: ctn_delay(eff), duration_ms: 0, path, paras, sub, amount, repeat, reverse }, end));
     }
     out
 }
@@ -1186,15 +1399,38 @@ pub fn timing_from_pptx(slide_xml: &[u8]) -> Vec<Anim> {
 /// The page's `<anim:par presentation:node-type="timing-root">` with its main sequence, as LibreOffice writes it.
 /// `shape_id(key)` gives the `xml:id`/`draw:id` the behaviours target. "" for none.
 pub fn timing_odf_xml(anims: &[Anim], shape_id: impl Fn(u32) -> String) -> String {
+    let whole: Vec<Anim> = anims.iter().map(|a| Anim { paras: None, ..*a }).collect();
+    timing_odf_xml_for(&whole, |key, _| shape_id(key))
+}
+
+/// One effect for each paragraph, as LibreOffice has them: those of one effect start together.
+pub fn one_by_one(anims: &[Anim]) -> Vec<Anim> {
+    let mut out = Vec::new();
+    for a in anims {
+        let first = out.len();
+        for p in a.each_para() {
+            let trigger = if out.len() == first { a.trigger } else { Trigger::WithPrevious };
+            out.push(Anim { paras: Some((p, p)), trigger, ..*a });
+        }
+        if out.len() == first {
+            out.push(*a);
+        }
+    }
+    out
+}
+
+/// Like [`timing_odf_xml`]; `id(key, paragraph)` names a shape or one paragraph of its text.
+pub fn timing_odf_xml_for(anims: &[Anim], id: impl Fn(u32, Option<u16>) -> String) -> String {
     if anims.is_empty() {
         return String::new();
     }
+    let anims = &one_by_one(anims);
     let body = nest(
         anims,
         |auto| format!("<anim:par smil:begin=\"{}\">", if auto { "0s" } else { "next" }),
         |start| format!("<anim:par smil:begin=\"{}\">", secs(start)),
         "</anim:par>",
-        |a| odf_effect(a, &esc(&shape_id(a.key))),
+        |a| odf_effect(a, &esc(&id(a.key, a.each_para().next()))),
     );
     format!(
         "<anim:par xmlns:anim=\"{NS_ANIM}\" xmlns:smil=\"{NS_SMIL}\" xmlns:presentation=\"{NS_PRES}\" xmlns:svg=\"{NS_SVG}\" presentation:node-type=\"timing-root\">\
@@ -1205,13 +1441,28 @@ pub fn timing_odf_xml(anims: &[Anim], shape_id: impl Fn(u32) -> String) -> Strin
 /// One effect's `<anim:par>` with its behaviours targeting `id` (already escaped).
 fn odf_effect(a: &Anim, id: &str) -> String {
     let ms = eff_ms(a);
-    let (preset, sub) = odf_preset(a.class, a.effect);
+    let (preset, own_sub) = odf_preset(a.class, a.effect);
+    let sub = SUBS.iter().find(|(_, n)| sided(a.class, a.effect) && *n == a.sub).map(|(name, _)| *name).or(own_sub);
+    let from = Side::of(a);
+    let amount = short(a.amount_or_default());
+    let part = if a.each_para().next().is_some() { " anim:sub-item=\"text\"" } else { "" };
     let node = match a.trigger {
         Trigger::OnClick => "on-click",
         Trigger::WithPrevious => "with-previous",
         Trigger::AfterPrevious => "after-previous",
     };
-    let tg = format!("smil:targetElement=\"{id}\"");
+    let tg = format!("smil:targetElement=\"{id}\"{part}");
+    let off_x = ["0-width/2", "x", "1+width/2"][(from.x + 1) as usize];
+    let off_y = ["0-height/2", "y", "1+height/2"][(from.y + 1) as usize];
+    let (bar, bar_back) = match from.name() {
+        "right" => ("leftToRight", true),
+        "up" => ("topToBottom", false),
+        "down" => ("topToBottom", true),
+        _ => ("leftToRight", false),
+    };
+    let (upright, outwards) = split_of(a);
+    let door = if upright { "vertical" } else { "horizontal" };
+    let back = |on: bool| if on { " smil:direction=\"reverse\"" } else { "" };
     let set = |at: u32, attr: &str, to: &str| {
         format!("<anim:set smil:begin=\"{}\" smil:dur=\"0.001s\" smil:fill=\"hold\" {tg} smil:attributeName=\"{attr}\" smil:to=\"{to}\"/>", secs(at))
     };
@@ -1229,11 +1480,11 @@ fn odf_effect(a: &Anim, id: &str) -> String {
             set(0, "visibility", "visible")
                 + &match a.effect {
                     entrance::APPEAR => String::new(),
-                    entrance::FLY_IN => animate("x", "x;x") + &animate("y", "1+height/2;y"),
+                    entrance::FLY_IN => animate("x", &format!("{off_x};x")) + &animate("y", &format!("{off_y};y")),
                     entrance::ZOOM => animate("width", "0;width") + &animate("height", "0;height"),
-                    entrance::WIPE => filt("barWipe", "leftToRight", ""),
+                    entrance::WIPE => filt("barWipe", bar, back(bar_back)),
                     entrance::FLOAT_IN => filt("fade", "crossfade", "") + &animate("y", "y+0.1;y"),
-                    entrance::SPLIT => filt("barnDoorWipe", "vertical", ""),
+                    entrance::SPLIT => filt("barnDoorWipe", door, back(!outwards)),
                     entrance::WHEEL => filt("clockWipe", "clockwiseTwelve", ""),
                     entrance::GROW_AND_TURN => {
                         animate("width", "0;width")
@@ -1246,9 +1497,9 @@ fn odf_effect(a: &Anim, id: &str) -> String {
                 }
         }
         EffectClass::Emphasis => match a.effect {
-            emphasis::GROW_SHRINK => transform("scale", ms, " smil:to=\"1.5,1.5\""),
-            emphasis::SPIN => transform("rotate", ms, " smil:by=\"360\""),
-            emphasis::TRANSPARENCY => format!("<anim:set smil:dur=\"{}\" smil:fill=\"hold\" {tg} smil:attributeName=\"opacity\" smil:to=\"0.5\"/>", secs(ms)),
+            emphasis::GROW_SHRINK => transform("scale", ms, &format!(" smil:to=\"{amount},{amount}\"")),
+            emphasis::SPIN => transform("rotate", ms, &format!(" smil:by=\"{amount}\"")),
+            emphasis::TRANSPARENCY => format!("<anim:set smil:dur=\"{}\" smil:fill=\"hold\" {tg} smil:attributeName=\"opacity\" smil:to=\"{amount}\"/>", secs(ms)),
             emphasis::COLOR_PULSE => format!(
                 "<anim:animateColor smil:dur=\"{}\" smil:autoReverse=\"true\" smil:fill=\"hold\" {tg} smil:attributeName=\"fill-color\" smil:to=\"#ffc000\" \
                  anim:color-interpolation=\"rgb\" anim:color-interpolation-direction=\"clockwise\"/>",
@@ -1266,11 +1517,11 @@ fn odf_effect(a: &Anim, id: &str) -> String {
         EffectClass::Exit => {
             let moves = match a.effect {
                 exit::DISAPPEAR => String::new(),
-                exit::FLY_OUT => animate("x", "x;x") + &animate("y", "y;1+height/2"),
+                exit::FLY_OUT => animate("x", &format!("x;{off_x}")) + &animate("y", &format!("y;{off_y}")),
                 exit::ZOOM => animate("width", "width;0") + &animate("height", "height;0"),
-                exit::WIPE => filt("barWipe", "leftToRight", OUT),
+                exit::WIPE => filt("barWipe", bar, &format!("{}{OUT}", back(bar_back))),
                 exit::FLOAT_OUT => filt("fade", "crossfade", OUT) + &animate("y", "y;y-0.1"),
-                exit::SPLIT => filt("barnDoorWipe", "vertical", " smil:direction=\"reverse\" smil:mode=\"out\""),
+                exit::SPLIT => filt("barnDoorWipe", door, &format!("{}{OUT}", back(!outwards))),
                 exit::SHRINK_AND_TURN => {
                     animate("width", "width;0")
                         + &animate("height", "height;0")
@@ -1283,22 +1534,61 @@ fn odf_effect(a: &Anim, id: &str) -> String {
         }
     };
     let sub = sub.map(|s| format!(" presentation:preset-sub-type=\"{s}\"")).unwrap_or_default();
+    let mut more = match a.repeat {
+        0 => String::new(),
+        FOREVER => " smil:repeatCount=\"indefinite\"".into(),
+        n => format!(" smil:repeatCount=\"{}\"", short(n as f32 / 1000.0)),
+    };
+    if a.reverse {
+        more += " smil:autoReverse=\"true\"";
+    }
     format!(
-        "<anim:par smil:begin=\"{}\" smil:fill=\"hold\" presentation:node-type=\"{node}\" presentation:preset-class=\"{}\" presentation:preset-id=\"{preset}\"{sub}>{b}</anim:par>",
+        "<anim:par smil:begin=\"{}\" smil:fill=\"hold\" presentation:node-type=\"{node}\" presentation:preset-class=\"{}\" presentation:preset-id=\"{preset}\"{sub}{more}>{b}</anim:par>",
         secs(a.delay_ms),
         class_odf(a.class)
     )
 }
 
+/// How much an emphasis effect does: the scale or the turn of its anim:animateTransform, or the opacity.
+fn amount_from_odf(eff: &Node, class: EffectClass, effect: u16) -> f32 {
+    let first = |v: &str| v.split([',', ' ']).next().and_then(|v| v.trim().parse::<f32>().ok());
+    let transform = |ty: &str| eff.all("anim:animateTransform").into_iter().find(|t| t.attr("svg:type") == Some(ty));
+    let v = match (class, effect) {
+        (EffectClass::Emphasis, emphasis::GROW_SHRINK) => transform("scale").and_then(|t| t.attr("smil:to").or_else(|| t.attr("smil:by"))).and_then(first),
+        (EffectClass::Emphasis, emphasis::SPIN) => transform("rotate").and_then(|t| t.attr("smil:by")).and_then(first),
+        (EffectClass::Emphasis, emphasis::TRANSPARENCY) => {
+            eff.all("anim:set").into_iter().find(|s| s.attr("smil:attributeName") == Some("opacity")).and_then(|s| s.attr("smil:to")).and_then(first)
+        }
+        _ => None,
+    };
+    read_amount(class, effect, v)
+}
+
 /// Reads the main sequence from a `draw:page` (or any fragment holding it). `key_of(id)` maps a `smil:targetElement`
 /// to a shape key; effects whose target it does not know, and other classes (media), are skipped.
 pub fn timing_from_odf(page_xml: &[u8], key_of: impl Fn(&str) -> Option<u32>) -> Vec<Anim> {
+    timing_from_odf_text(page_xml, |id| key_of(id).map(|k| (k, None)))
+}
+
+/// Like [`timing_from_odf`]; `find(id)` gives the shape, and the paragraph when the id is that of a paragraph of its text.
+pub fn timing_from_odf_text(page_xml: &[u8], find: impl Fn(&str) -> Option<(u32, Option<u16>)>) -> Vec<Anim> {
     let Ok(root) = xml::parse(page_xml) else { return Vec::new() };
     let Some(main) = find_all(&root, "anim:seq").into_iter().find(|s| s.attr("presentation:node-type") == Some("main-sequence")) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for eff in main.all("anim:par") {
+    fn effects<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+        for c in &n.children {
+            // Text that comes in by word or by letter has an anim:iterate in place of the anim:par.
+            if matches!(c.name.as_str(), "anim:par" | "anim:iterate") {
+                out.push(c);
+            }
+            effects(c, out);
+        }
+    }
+    let mut all = Vec::new();
+    effects(main, &mut all);
+    for eff in all {
         let class = match eff.attr("presentation:preset-class") {
             Some("entrance") => EffectClass::Entrance,
             Some("emphasis") => EffectClass::Emphasis,
@@ -1306,8 +1596,18 @@ pub fn timing_from_odf(page_xml: &[u8], key_of: impl Fn(&str) -> Option<u32>) ->
             Some("motion-path") | Some("motion") => EffectClass::Motion,
             _ => continue,
         };
-        let Some(key) = eff.children.iter().find_map(|c| first_attr(c, "smil:targetElement")).and_then(&key_of) else { continue };
+        let id = eff.children.iter().find_map(|c| first_attr(c, "smil:targetElement")).or_else(|| eff.attr("smil:targetElement"));
+        let Some((key, para)) = id.and_then(&find) else { continue };
+        let paras = para.map(|p| (p, p));
         let effect = effect_from_odf(class, eff.attr("presentation:preset-id").unwrap_or(""));
+        let sub = eff.attr("presentation:preset-sub-type").and_then(|s| SUBS.iter().find(|(name, _)| *name == s)).map_or(0, |x| x.1);
+        let sub = if sided(class, effect) && sub != def(class, effect).sub { sub } else { 0 };
+        let repeat = match eff.attr("smil:repeatCount") {
+            Some("indefinite") => FOREVER,
+            v => v.and_then(|v| v.parse::<f32>().ok()).filter(|n| *n > 0.0 && *n != 1.0).map_or(0, |n| (n * 1000.0).round().min(1e9) as u32),
+        };
+        let reverse = eff.attr("smil:autoReverse") == Some("true");
+        let amount = amount_from_odf(eff, class, effect);
         let trigger = match eff.attr("presentation:node-type") {
             Some("with-previous") => Trigger::WithPrevious,
             Some("after-previous") => Trigger::AfterPrevious,
@@ -1321,36 +1621,67 @@ pub fn timing_from_odf(page_xml: &[u8], key_of: impl Fn(&str) -> Option<u32>) ->
             let Some(dur) = b.attr("smil:dur").and_then(parse_clock_ms) else { continue };
             let begin = b.attr("smil:begin").and_then(parse_clock_ms).unwrap_or(0);
             let rev = if b.attr("smil:autoReverse") == Some("true") { 2 } else { 1 };
-            end = end.max(begin + dur * rev);
+            end = end.max((u64::from(begin) + u64::from(dur) * rev).min(u64::from(MAX_MS)) as u32);
         }
-        let delay_ms = eff.attr("smil:begin").and_then(parse_clock_ms).unwrap_or(0);
+        let delay_ms = eff.attr("smil:begin").and_then(parse_clock_ms).unwrap_or(0).min(MAX_MS);
         let path = if class == EffectClass::Motion {
             eff.all("anim:animateMotion").first().and_then(|m| m.attr("svg:path")).and_then(MotionPath::from_path)
         } else {
             None
         };
-        out.push(read_duration(Anim { key, class, effect, trigger, delay_ms, duration_ms: 0, path }, end));
+        out.push(read_duration(Anim { key, class, effect, trigger, delay_ms, duration_ms: 0, path, paras, sub, amount, repeat, reverse }, end));
     }
     out
 }
 
-/// A shape's look at one moment of the slide show. Offsets are fractions of the slide; scale is about the shape's centre.
+/// The look of a shape, or of one paragraph of its text, at one moment of the slide show. Offsets are fractions of the slide; scale
+/// and rotation are about the middle of the shape (of the paragraph).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShapeState {
     pub key: u32,
+    /// The paragraph that this is the look of (`SLine::at`), with all that the shape does already in it. None: the shape and the
+    /// paragraphs that have no effect of their own.
+    pub para: Option<u16>,
     pub visible: bool,
     pub opacity: f32,
     pub dx: f32,
     pub dy: f32,
     pub scale: f32,
     pub rotation_deg: f32,
+    /// The part that is seen, as (left, top, right, bottom) fractions of the box (Wipe, Split).
+    pub clip: (f32, f32, f32, f32),
+    /// The share of a full turn that is seen, clockwise from the top (Wheel); 1 = all.
+    pub wedge: f32,
+}
+
+impl ShapeState {
+    /// In its place, as the slide has it.
+    pub fn still(key: u32, para: Option<u16>) -> Self {
+        ShapeState { key, para, visible: true, opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, rotation_deg: 0.0, clip: (0.0, 0.0, 1.0, 1.0), wedge: 1.0 }
+    }
+
+    /// This look with what `b` does on top of it.
+    fn and(self, b: &ShapeState) -> ShapeState {
+        ShapeState {
+            visible: self.visible && b.visible,
+            opacity: self.opacity * b.opacity,
+            dx: self.dx + b.dx,
+            dy: self.dy + b.dy,
+            scale: self.scale * b.scale,
+            rotation_deg: self.rotation_deg + b.rotation_deg,
+            clip: (self.clip.0.max(b.clip.0), self.clip.1.max(b.clip.1), self.clip.2.min(b.clip.2), self.clip.3.min(b.clip.3)),
+            wedge: self.wedge.min(b.wedge),
+            ..self
+        }
+    }
 }
 
 /// The animations of one slide laid out in time, for playback.
 #[derive(Debug, Clone)]
 pub struct Timeline {
     items: Vec<(Anim, Slot)>,
-    keys: Vec<u32>,
+    /// The shapes, and after them the paragraphs that have an effect of their own.
+    parts: Vec<(u32, Option<u16>)>,
     clicks: u32,
 }
 
@@ -1359,14 +1690,14 @@ impl Timeline {
     /// missing from it are added at the end.
     pub fn new(anims: &[Anim], all_keys: &[u32]) -> Self {
         let slots = schedule(anims);
-        let mut keys = all_keys.to_vec();
+        let mut parts: Vec<(u32, Option<u16>)> = all_keys.iter().map(|k| (*k, None)).collect();
+        let mut seen: std::collections::HashSet<(u32, Option<u16>)> = parts.iter().copied().collect();
+        parts.extend(anims.iter().map(|a| (a.key, None)).filter(|p| seen.insert(*p)).collect::<Vec<_>>());
         for a in anims {
-            if !keys.contains(&a.key) {
-                keys.push(a.key);
-            }
+            parts.extend(a.each_para().map(|p| (a.key, Some(p))).filter(|p| seen.insert(*p)));
         }
         let clicks = slots.last().map_or(0, |s| s.click);
-        Timeline { items: anims.iter().copied().zip(slots).collect(), keys, clicks }
+        Timeline { items: anims.iter().copied().zip(slots).collect(), parts, clicks }
     }
 
     /// Clicks before the next slide (one per on-click animation).
@@ -1379,24 +1710,60 @@ impl Timeline {
         self.items.first().is_some_and(|(_, s)| s.click == 0)
     }
 
-    /// How long the animations of `click` (0 = those that play when the slide opens) run, in ms.
+    /// How long the animations of `click` (0 = those that play when the slide opens) run, in ms. One with no end counts as one time;
+    /// see [`Timeline::runs_on`].
     pub fn click_duration_ms(&self, click: u32) -> u32 {
         self.items.iter().filter(|(_, s)| s.click == click).map(|(_, s)| s.end).max().unwrap_or(0)
     }
 
-    /// Every shape's state after `click` clicks, `t_ms` after the last one (`u32::MAX` = all of that click finished).
-    /// Shapes whose first animation is an entrance are hidden until it starts.
+    /// True when an effect of `click` or of a click before it has no end: the slide has to be drawn for as long as it is shown.
+    pub fn runs_on(&self, click: u32) -> bool {
+        self.items.iter().any(|(a, s)| s.click <= click && a.repeat == FOREVER && once_ms(a) > 0)
+    }
+
+    /// Every shape's look after `click` clicks, `t_ms` after the last one (`u32::MAX` = all of that click finished), and after them
+    /// the look of each paragraph with an effect of its own. What starts with an entrance is hidden until it starts.
     pub fn state_at(&self, click: u32, t_ms: u32) -> Vec<ShapeState> {
-        let mut st: Vec<ShapeState> = self
-            .keys
-            .iter()
-            .map(|&key| {
-                let hidden = self.items.iter().find(|(a, _)| a.key == key).is_some_and(|(a, _)| a.class == EffectClass::Entrance);
-                ShapeState { key, visible: !hidden, opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, rotation_deg: 0.0 }
-            })
-            .collect();
-        for (a, s) in &self.items {
+        self.states(Some((click, t_ms)))
+    }
+
+    /// The look before any effect has started: while the slide itself still comes in.
+    pub fn state_before(&self) -> Vec<ShapeState> {
+        self.states(None)
+    }
+
+    fn states(&self, at: Option<(u32, u32)>) -> Vec<ShapeState> {
+        let mut out: Vec<ShapeState> = self.parts.iter().map(|&(key, para)| self.part_at(key, para, at)).collect();
+        for i in 0..out.len() {
+            if out[i].para.is_some() {
+                if let Some(whole) = out.iter().find(|s| s.key == out[i].key && s.para.is_none()).copied() {
+                    out[i] = out[i].and(&whole);
+                }
+            }
+        }
+        out
+    }
+
+    fn part_at(&self, key: u32, para: Option<u16>, at: Option<(u32, u32)>) -> ShapeState {
+        let mine = |a: &Anim| {
+            a.key == key
+                && match (a.paras, para) {
+                    (None, None) => true,
+                    (Some(NO_PART), _) => false,
+                    (Some((st, end)), Some(p)) => (st..=end).contains(&p),
+                    _ => false,
+                }
+        };
+        // How the shape comes and goes, and what emphasis and paths did to it. They are kept apart: a shape that has moved
+        // along a path also leaves from there.
+        let mut flow = ShapeState::still(key, para);
+        let mut base = flow;
+        flow.visible = !self.items.iter().find(|(a, _)| mine(a)).is_some_and(|(a, _)| a.class == EffectClass::Entrance);
+        let Some((click, t_ms)) = at else { return flow };
+        for (a, s) in self.items.iter().filter(|(a, _)| mine(a)) {
+            let endless = a.repeat == FOREVER && t_ms != u32::MAX;
             let now = match s.click.cmp(&click) {
+                std::cmp::Ordering::Less if endless => s.end.saturating_add(t_ms),
                 std::cmp::Ordering::Less => u32::MAX,
                 std::cmp::Ordering::Equal => t_ms,
                 std::cmp::Ordering::Greater => continue,
@@ -1404,65 +1771,107 @@ impl Timeline {
             if now < s.start {
                 continue;
             }
-            let len = s.end - s.start;
-            let p = if len == 0 || now >= s.end { 1.0 } else { (now - s.start) as f32 / len as f32 };
-            if let Some(x) = st.iter_mut().find(|x| x.key == a.key) {
-                apply(x, a, p);
-            }
+            apply(&mut flow, &mut base, a, progress(a, s, now, endless));
         }
-        st
+        flow.and(&base)
     }
 }
 
-/// Sets every look field of a shape state.
-fn put(x: &mut ShapeState, visible: bool, opacity: f32, dx: f32, dy: f32, scale: f32, rotation_deg: f32) {
-    *x = ShapeState { key: x.key, visible, opacity, dx, dy, scale, rotation_deg };
+/// The same animations with fades in place of movement, for a person who has turned animations off on the device: what comes in or
+/// goes out fades, and what moves, grows or turns is at its end at once. The clicks stay the same.
+pub fn calm(anims: &[Anim]) -> Vec<Anim> {
+    anims
+        .iter()
+        .map(|a| match a.class {
+            EffectClass::Entrance if a.effect != entrance::APPEAR => Anim { effect: entrance::FADE, sub: 0, repeat: 0, reverse: false, duration_ms: eff_ms(a).min(500), ..*a },
+            EffectClass::Exit if a.effect != exit::DISAPPEAR => Anim { effect: exit::FADE, sub: 0, repeat: 0, reverse: false, duration_ms: eff_ms(a).min(500), ..*a },
+            EffectClass::Emphasis | EffectClass::Motion => Anim { duration_ms: 1, repeat: 0, ..*a },
+            _ => *a,
+        })
+        .collect()
 }
 
-/// Applies one animation at progress `p` (0..1) to a shape's state. Entrances and exits set the look; emphasis
-/// effects change it (grow/shrink and transparency hold their end state, spin ends where it started).
-fn apply(x: &mut ShapeState, a: &Anim, p: f32) {
+/// How far an effect is (0..1) at `now`, with its times and its way back.
+fn progress(a: &Anim, s: &Slot, now: u32, endless: bool) -> f32 {
+    let one = eff_ms(a);
+    if instant(a) || one == 0 || (now >= s.end && !endless) {
+        // An effect that plays backwards too ends where it started; what has come in or gone out stays so.
+        let back = a.reverse && matches!(a.class, EffectClass::Emphasis | EffectClass::Motion);
+        // A part of a time at the end (2.5 times) stops on the way.
+        let rest = if a.repeat == FOREVER { 0 } else { a.repeat % 1000 };
+        return match (back, rest) {
+            (false, 0) => 1.0,
+            (true, 0) => 0.0,
+            (_, rest) if matches!(a.class, EffectClass::Emphasis | EffectClass::Motion) => there_and_back(a, rest as f32 / 1000.0 * once_ms(a) as f32 / one as f32),
+            _ => 1.0,
+        };
+    }
+    there_and_back(a, ((now - s.start) % once_ms(a)) as f32 / one as f32)
+}
+
+/// `x` counts the ways: 0..1 is the way there, and 1..2 the way back.
+fn there_and_back(a: &Anim, x: f32) -> f32 {
+    if a.reverse && x > 1.0 { (2.0 - x).clamp(0.0, 1.0) } else { x.clamp(0.0, 1.0) }
+}
+
+/// Applies one animation at progress `p` (0..1). Entrances and exits set `flow`, the look of a shape that comes or goes. Emphasis
+/// effects and paths change `base`, which stays (grow/shrink, transparency and a turn hold their end).
+fn apply(flow: &mut ShapeState, base: &mut ShapeState, a: &Anim, p: f32) {
     use std::f32::consts::PI;
     let e = ease(p);
     let bump = (PI * p).sin();
+    let still = ShapeState::still(flow.key, flow.para);
+    let from = Side::of(a);
+    // The band of a split. A look has one rectangle, so an entrance from the edges in also shows as a band that grows.
+    let band = |shown: f32| {
+        let h = shown / 2.0;
+        if split_of(a).0 { (0.5 - h, 0.0, 0.5 + h, 1.0) } else { (0.0, 0.5 - h, 1.0, 0.5 + h) }
+    };
     match a.class {
-        EffectClass::Entrance => match a.effect {
-            entrance::APPEAR => put(x, true, 1.0, 0.0, 0.0, 1.0, 0.0),
-            entrance::FLY_IN => put(x, true, 1.0, 0.0, 1.0 - e, 1.0, 0.0),
-            entrance::ZOOM => put(x, true, e, 0.0, 0.0, e, 0.0),
-            entrance::FLOAT_IN => put(x, true, e, 0.0, 0.1 * (1.0 - e), 1.0, 0.0),
-            entrance::GROW_AND_TURN => put(x, true, e, 0.0, 0.0, e, 90.0 * (1.0 - e)),
-            entrance::BOUNCE => {
-                let dy = if p >= 1.0 { 0.0 } else { -0.25 * (1.0 - p) * (p * 2.5 * PI).cos().abs() };
-                put(x, true, (p * 4.0).min(1.0), 0.0, dy, 1.0, 0.0)
+        EffectClass::Entrance => {
+            *flow = match a.effect {
+                entrance::APPEAR => still,
+                entrance::FLY_IN => ShapeState { dx: f32::from(from.x) * (1.0 - e), dy: f32::from(from.y) * (1.0 - e), ..still },
+                entrance::ZOOM => ShapeState { opacity: e, scale: e, ..still },
+                entrance::WIPE => ShapeState { clip: from.part(e), ..still },
+                entrance::FLOAT_IN => ShapeState { opacity: e, dy: 0.1 * (1.0 - e), ..still },
+                entrance::SPLIT => ShapeState { clip: band(e), ..still },
+                entrance::WHEEL => ShapeState { wedge: e, ..still },
+                entrance::GROW_AND_TURN => ShapeState { opacity: e, scale: e, rotation_deg: 90.0 * (1.0 - e), ..still },
+                entrance::BOUNCE => {
+                    let dy = if p >= 1.0 { 0.0 } else { -0.25 * (1.0 - p) * (p * 2.5 * PI).cos().abs() };
+                    ShapeState { opacity: (p * 4.0).min(1.0), dy, ..still }
+                }
+                _ => ShapeState { opacity: e, ..still },
             }
-            // Fade, and the wipes (a shape state has no clip): fade in.
-            _ => put(x, true, e, 0.0, 0.0, 1.0, 0.0),
-        },
-        EffectClass::Exit => match a.effect {
-            _ if p >= 1.0 => put(x, false, 1.0, 0.0, 0.0, 1.0, 0.0),
-            exit::DISAPPEAR => put(x, false, 1.0, 0.0, 0.0, 1.0, 0.0),
-            exit::FLY_OUT => put(x, true, 1.0, 0.0, e, 1.0, 0.0),
-            exit::ZOOM => put(x, true, 1.0 - e, 0.0, 0.0, 1.0 - e, 0.0),
-            exit::FLOAT_OUT => put(x, true, 1.0 - e, 0.0, -0.1 * e, 1.0, 0.0),
-            exit::SHRINK_AND_TURN => put(x, true, 1.0 - e, 0.0, 0.0, 1.0 - e, 90.0 * e),
-            _ => put(x, true, 1.0 - e, 0.0, 0.0, 1.0, 0.0),
-        },
-        EffectClass::Motion => {
-            let (dx, dy) = a.motion_path().sample(e);
-            x.visible = true;
-            x.dx = dx;
-            x.dy = dy;
         }
-        EffectClass::Emphasis => match a.effect {
-            emphasis::GROW_SHRINK => x.scale *= 1.0 + 0.5 * e,
-            emphasis::SPIN => x.rotation_deg += if p >= 1.0 { 0.0 } else { 360.0 * e },
-            emphasis::TRANSPARENCY => x.opacity *= 1.0 - 0.5 * e,
-            emphasis::COLOR_PULSE => x.opacity *= 1.0 - 0.4 * bump,
-            emphasis::TEETER => x.rotation_deg += 4.0 * (4.0 * PI * p).sin() * (1.0 - p),
-            emphasis::BOLD_FLASH => x.scale *= 1.0 + 0.03 * bump,
-            _ => x.scale *= 1.0 + 0.05 * bump,
-        },
+        EffectClass::Exit => {
+            *flow = match a.effect {
+                _ if p >= 1.0 => ShapeState { visible: false, ..still },
+                exit::DISAPPEAR => ShapeState { visible: false, ..still },
+                exit::FLY_OUT => ShapeState { dx: f32::from(from.x) * e, dy: f32::from(from.y) * e, ..still },
+                exit::ZOOM => ShapeState { opacity: 1.0 - e, scale: 1.0 - e, ..still },
+                exit::WIPE => ShapeState { clip: Side { x: -from.x, y: -from.y }.part(1.0 - e), ..still },
+                exit::FLOAT_OUT => ShapeState { opacity: 1.0 - e, dy: -0.1 * e, ..still },
+                exit::SPLIT => ShapeState { clip: band(1.0 - e), ..still },
+                exit::SHRINK_AND_TURN => ShapeState { opacity: 1.0 - e, scale: 1.0 - e, rotation_deg: 90.0 * e, ..still },
+                _ => ShapeState { opacity: 1.0 - e, ..still },
+            }
+        }
+        EffectClass::Motion => (base.dx, base.dy) = a.motion_path().sample(e),
+        EffectClass::Emphasis => {
+            let amount = a.amount_or_default();
+            match a.effect {
+                emphasis::GROW_SHRINK => base.scale *= 1.0 + (amount - 1.0) * e,
+                // A full turn ends where it started.
+                emphasis::SPIN => base.rotation_deg += if p >= 1.0 { amount % 360.0 } else { amount * e },
+                emphasis::TRANSPARENCY => base.opacity *= 1.0 + (amount - 1.0) * e,
+                emphasis::COLOR_PULSE => base.opacity *= 1.0 - 0.4 * bump,
+                emphasis::TEETER => base.rotation_deg += 4.0 * (4.0 * PI * p).sin() * (1.0 - p),
+                emphasis::BOLD_FLASH => base.scale *= 1.0 + 0.03 * bump,
+                _ => base.scale *= 1.0 + 0.05 * bump,
+            }
+        }
     }
 }
 
@@ -1668,7 +2077,7 @@ mod tests {
     }
 
     fn a(key: u32, class: EffectClass, effect: u16, trigger: Trigger, delay_ms: u32, duration_ms: u32) -> Anim {
-        Anim { key, class, effect, trigger, delay_ms, duration_ms, path: None }
+        Anim::new(key, class, effect, trigger, delay_ms, duration_ms)
     }
 
     fn mix() -> Vec<Anim> {

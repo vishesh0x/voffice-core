@@ -58,6 +58,9 @@ pub struct DeckLine {
     /// 0 no list, 1 bullets, 2 numbers; an empty list item shows no bullet but has a kind here.
     #[uniffi(default = 0)]
     pub list: i32,
+    /// Which paragraph of its text this is, with the empty ones counted: the animations of paragraphs name it.
+    #[uniffi(default = 0)]
+    pub at: i32,
     /// The measures of the paragraph as the file has them. None: the app places the line by its level.
     #[uniffi(default = None)]
     pub para: Option<DeckPara>,
@@ -357,6 +360,7 @@ fn line_out(l: m::SLine) -> DeckLine {
         runs,
         para,
         list: l.list,
+        at: i32::from(l.at),
         text: l.text,
         size_pt: l.size_pt,
         bold: l.bold,
@@ -413,6 +417,7 @@ fn line_in(l: &DeckLine) -> m::SLine {
         runs,
         para,
         list: l.list,
+        at: l.at.clamp(0, i32::from(u16::MAX)) as u16,
         text: l.text.clone(),
         size_pt: l.size_pt,
         bold: l.bold,
