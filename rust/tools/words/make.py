@@ -14,8 +14,8 @@ It writes core/src/docs/words/:
   classes.txt     the words that people write often, each with what it can be: n noun, v verb, a adjective, r adverb. A capital
                   letter says that it is seldom that. For docs/english.rs.
 
-Left out: names, words with digits, and groups that are marked as an insult, as vulgar or as a word of the past, or that
-are about sex.
+Left out: names, words with digits, the words of BAD_WORDS, and groups that are marked as an insult, as vulgar or as a word of
+the past, that are an insult with no mark, or that are about sex.
 """
 import collections, glob, multiprocessing, os, re, struct, sys, zlib
 import yaml
@@ -24,7 +24,16 @@ SRC, COUNTS, OUT = sys.argv[1], sys.argv[2], "core/src/docs/words"
 IN_WORDS, IN_GROUPS = 400, 256      # how many lines a part has
 BAD_MARK = {"disparagement", "obscenity", "ethnic_slur", "vulgarism", "archaism"}
 BAD_TEXT = re.compile(r"offensive (term|name|word|terms|names|words)|disparag|ethnic slur|obscene|vulgar|sexual|prostitut|genital|promiscu|"
-                      r"stupid person|homosexual|lesbian|\bcoit|copulat|excrement|feces|defecat|urinat|\banus\b|buttocks|penis|vagina", re.I)
+                      r"stupid person|homosexual|lesbian|\bcoit|copulat|excrement|feces|defecat|urinat|\banus\b|buttocks|penis|vagina|"
+                      # An insult without the mark of one.
+                      r"terms for a \(young\) woman|mentally retarded|mental age|rich in melanin|poor White|childish or unassertive|feminine qualities|"
+                      r"Romanism|acknowledge your god|acknowledging the God|elderly unmarried|unmarried woman|disabled in the feet|markedly small$|"
+                      r"bowel movement|resembles a Romani|half-breed|limited mental", re.I)
+# Words that are never a suggestion. The other words of their groups stay.
+BAD_WORDS = set("commie bolshy tit boob titty knocker crap crapper piss pissed pissing ca-ca shit shitty turd fart arse asshole gimpy negro negroid darky wench "
+                "pantywaist gipsy gypsy romish popish papist papistic papistical faggot fagot midget retarded retard imbecile imbecilic cretin cripple "
+                "bastard bitch bitchy whore slut harlot strumpet spastic half-breed half-caste mulatto goy shiksa oriental squaw redskin nigger kaffir coolie "
+                "fuck fucking fucker screw-up cunt cock-up bugger buggery sod wanker prick".split())
 
 groups, field = {}, {}
 SHORT = {"n": "n", "v": "v", "a": "a", "s": "a", "r": "r"}
@@ -71,7 +80,7 @@ def bad(key):
 
 
 def fit(w):
-    return re.fullmatch(r"[a-z][a-z' .-]*", w) and not w.endswith(".") and len(w) < 32
+    return re.fullmatch(r"[a-z][a-z' .-]*", w) and not w.endswith(".") and len(w) < 32 and not BAD_WORDS & set(w.split())
 
 
 def by_use(key):

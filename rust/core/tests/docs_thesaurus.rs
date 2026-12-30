@@ -228,3 +228,56 @@ fn it_is_quick_and_takes_any_text() {
         }
     }
 }
+
+/// Words of everyday letters and school texts. The list of WordNet gave "walk" only "take the air", and "door" only parts of a door.
+#[test]
+fn everyday_words_have_a_choice_of_everyday_words() {
+    has("walk", &["stroll", "march"]);
+    has("walked", &["strolled", "marched", "went on foot"]);
+    has("walking", &["strolling"]);
+    has("money", &["cash", "funds"]);
+    has("eat", &["consume", "dine"]);
+    has("cried", &["wept", "sobbed"]);
+    has("streets", &["roads", "avenues"]);
+    has("scary", &["frightening"]);
+    has("however", &["nevertheless"]);
+    has("teachers", &["instructors", "tutors"]);
+    let poor: Vec<_> = "walk go come eat laugh cry like put pretty scary woman job money food drink sleep read hear hold play fight jump sit stand \
+        cut break cook drive fly swim throw catch pull shout whisper scream hungry slow cool loud soft short tall thick heavy light early enemy \
+        question story road city town home party gift book letter quickly never usually however teacher writer explanation history theory"
+        .split_whitespace()
+        .filter(|w| synonyms(w).len() < 3)
+        .collect();
+    assert!(poor.is_empty(), "{poor:?}");
+}
+
+/// The words are of the kind that the heading says.
+#[test]
+fn the_first_words_have_the_correct_kind() {
+    for (w, k) in [("walk", Kind::Verb), ("cry", Kind::Verb), ("cook", Kind::Verb), ("question", Kind::Noun), ("never", Kind::Adverb),
+        ("light", Kind::Adjective), ("slow", Kind::Adjective), ("play", Kind::Verb), ("break", Kind::Verb), ("cut", Kind::Verb), ("drink", Kind::Verb),
+        ("sleep", Kind::Verb), ("experiment", Kind::Noun), ("finance", Kind::Verb), ("reply", Kind::Verb), ("smile", Kind::Verb), ("stand", Kind::Verb),
+        ("pretty", Kind::Adjective), ("drug", Kind::Noun), ("ship", Kind::Noun), ("cool", Kind::Adjective), ("book", Kind::Noun), ("land", Kind::Noun), ("early", Kind::Adjective),
+        ("here", Kind::Adverb), ("citizen", Kind::Noun), ("nod", Kind::Verb), ("improvement", Kind::Noun), ("agreement", Kind::Noun), ("naturally", Kind::Adverb), ("try", Kind::Verb), ("valley", Kind::Noun)] {
+        assert_eq!(lookup(w)[0].kind, k, "{w}: {:?}", lookup(w)[0]);
+    }
+}
+
+/// An insult for a group of people, or a word for the toilet or the body that a person does not write in a letter, is never a suggestion.
+#[test]
+fn no_word_gives_an_insult() {
+    let insults = ["negro", "commie", "retarded", "mentally retarded", "imbecile", "gimpy", "old maid", "redneck", "tit", "boob", "titty", "knocker",
+        "crap", "piss", "ca-ca", "wench", "pantywaist", "pansy", "sissy", "cissy", "sissified", "popish", "romish", "papist", "goy", "heathen",
+        "infidel", "midget", "gipsy", "gypsy", "faggot", "fagot", "shit", "half-breed", "bitch", "whore", "bastard", "cripple", "moron", "darky"];
+    for w in ["black", "communist", "simple", "slow", "breast", "stool", "make", "relieve oneself", "woman", "bird", "doll", "chick", "effeminate", "timid", "coward",
+        "catholic", "gentile", "pagan", "unbeliever", "lame", "disabled", "unfit", "idiotic", "small", "tiny", "itinerant", "traveler", "rooster", "bundle", "unmarried",
+        "fool", "stupid", "cigarette", "cracker", "dark", "white", "spinster", "bosom", "urinate", "defecate", "wet"].iter().chain(&insults) {
+        for s in lookup(w) {
+            assert!(!s.words.iter().any(|x| insults.contains(&x.as_str())), "{w}: {s:?}");
+        }
+    }
+    has_not("chick", &["skirt", "dame", "doll"]);
+    assert!(!lookup("black").iter().any(|s| s.meaning.contains("skin")), "{:?}", lookup("black"));
+    // "cracker" is a thing to eat, not a form of "crack".
+    assert!(lookup("cracker").iter().all(|s| !s.words.iter().any(|w| w.starts_with("more "))), "{:?}", lookup("cracker"));
+}
