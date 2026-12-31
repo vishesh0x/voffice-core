@@ -35,7 +35,8 @@ use place::{Cells, Counting, List, ListItem, LEVELS};
 const NS: &str = "xmlns:ooow=\"http://openoffice.org/2004/writer\" xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
 xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
 xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
-xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"";
+xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+xmlns:form=\"urn:oasis:names:tc:opendocument:xmlns:form:1.0\" xmlns:script=\"urn:oasis:names:tc:opendocument:xmlns:script:1.0\" xmlns:ooo=\"http://openoffice.org/2004/office\" office:version=\"1.2\"";
 const HDR: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 const CUSTOM_PREFIX: &str = "VofficeCustom:"; // DocModel.CUSTOM_PREFIX
 const CAPTION_ID: &str = "Caption"; // DocModel.CAPTION_ID
@@ -210,7 +211,7 @@ fn decls_of(body: &Node) -> String {
 fn is_shape(name: &str) -> bool {
     matches!(
         name,
-        "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:circle" | "draw:line" | "draw:custom-shape" | "draw:polygon" | "draw:polyline" | "draw:path" | "draw:regular-polygon" | "draw:connector" | "draw:caption" | "draw:measure"
+        "draw:frame" | "draw:rect" | "draw:ellipse" | "draw:circle" | "draw:line" | "draw:custom-shape" | "draw:polygon" | "draw:polyline" | "draw:path" | "draw:regular-polygon" | "draw:connector" | "draw:caption" | "draw:measure" | "draw:control"
     )
 }
 
@@ -604,6 +605,8 @@ struct OdtLooks {
     faces: HashMap<String, String>,
     by_name: HashMap<String, Node>,
     order: Vec<String>,
+    /// The styles with a name of their own; the others are automatic.
+    named: HashSet<String>,
     base: Look,
     /// Tables start at the right unless they say something else.
     page_rtl: bool,
@@ -643,7 +646,8 @@ impl OdtLooks {
                 }
             }
         }
-        let mut looks = OdtLooks { faces, by_name, order, base: Look::default(), page: PageSetup::default(), page_rtl: false, masters: HashMap::new(), tab: 0.0, relative_tabs, cache: Default::default() };
+        let named = roots.iter().flat_map(|r| if r.name == "office:styles" { vec![*r] } else { r.all("office:styles") }).flat_map(|s| s.all("style:style")).filter_map(|s| s.attr("style:name")).map(str::to_string).collect();
+        let mut looks = OdtLooks { faces, by_name, order, named, base: Look::default(), page: PageSetup::default(), page_rtl: false, masters: HashMap::new(), tab: 0.0, relative_tabs, cache: Default::default() };
         let default_style = roots.iter().find_map(|r| r.all("style:default-style").into_iter().find(|s| s.attr("style:family") == Some("paragraph")));
         looks.base = looks.apply(Look { font: "Liberation Serif".into(), size_pt: 12.0, after: 0.0, line: 1.0, ..Look::default() }, default_style);
         looks.tab = pt(default_style.and_then(|s| s.child("style:paragraph-properties")).and_then(|p| p.attr("style:tab-stop-distance"))).filter(|v| *v > 1.0).unwrap_or(0.0);
@@ -824,6 +828,10 @@ impl OdtLooks {
         }
         let mut l = self.base.clone();
         for st in chain {
+            if let Some(n) = st.attr("style:name").filter(|n| self.named.contains(*n)) {
+                // Not 0 for any name.
+                l.kin = n.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) | 1;
+            }
             l = self.apply(l, Some(st));
         }
         if let Some(g) = &mut l.geo {
@@ -1105,6 +1113,7 @@ struct Reader<'a> {
     floats: Vec<super::geo::Float>,
     /// Pictures and shapes show in their place, and not as paragraphs of their own.
     drawings: Option<drawing::Drawings<'a>>,
+    forms: std::rc::Rc<HashMap<String, drawing::Formed>>,
     /// The header has a text box with text, which only the plain text shows.
     boxed: bool,
     looks: OdtLooks,
@@ -1505,6 +1514,7 @@ impl<'a> Reader<'a> {
             floats: Vec::new(),
             boxed: false,
             drawings: None,
+            forms: Default::default(),
             looks: OdtLooks::new(roots, relative_tabs),
             paras: Vec::new(),
             notes: Vec::new(),
@@ -2213,6 +2223,8 @@ fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, 
     let has = |n: Option<&Node>| objects && n.is_some_and(drawing::any);
     let entries: Vec<(String, Vec<u8>)> = if has(Some(&root)) || has(styles_root.as_ref()) { z.iter().map(|(k, v)| (k.clone(), v.clone())).collect() } else { Vec::new() };
     reader.drawings = objects.then(|| drawing::Drawings::new(&entries, &root));
+    reader.forms = std::rc::Rc::new(root.all("office:text").first().map(|b| drawing::forms(b)).unwrap_or_default());
+    let forms = reader.forms.clone();
     let style_roots: Vec<&Node> = [Some(&root), styles_root.as_ref()].into_iter().flatten().collect();
     if let Some(body) = root.all("office:text").first() {
         reader.block(body, None, true);
@@ -2399,6 +2411,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, 
     hf.in_header = true;
     let bare = Node::default();
     hf.drawings = objects.then(|| drawing::Drawings::new(&entries, &bare));
+    hf.forms = forms;
     let mut bodies = Vec::new();
     for (m, tag, footer, kind, section, text) in wanted {
         let Some(h) = m.and_then(|m| m.child(tag)).filter(|h| h.attr("style:display") != Some("false")) else { continue };
@@ -2472,6 +2485,8 @@ struct Writer {
     /// How many drawings are written, and the styles of their shapes.
     drawings: usize,
     drawn_styles: String,
+    /// The controls that are written, by the start of their form.
+    forms: Vec<(String, String)>,
     tables: Vec<(usize, Vec<f32>)>, // column count and fractions, for the automatic table styles
     table_masters: Vec<String>,
     /// The width of the text at each table.
@@ -2498,6 +2513,8 @@ struct Writer {
     /// Which of keep with next, keep together and widow control some style of the document turns on: a style that has
     /// one of those off then writes it off, so it does not take it from its parent.
     keeps_used: [bool; 3],
+    /// Numbered paragraphs have a named style of their own (else they share that of the bulleted ones).
+    numbers_apart: bool,
     /// The regions of recorded changes, and the insertion that is open.
     regions: Vec<String>,
     inserting: Option<(String, RevBy)>,
@@ -2612,7 +2629,7 @@ impl Writer {
                 if p.style_id.as_deref() == Some(CAPTION_ID) {
                     CAPTION_ID.to_string()
                 } else {
-                    std_name(p.style).to_string()
+                    self.std_name(p.style).to_string()
                 }
             });
         let master = para_index.and_then(|i| self.section_start.get(&i)).map(|s| format!("VofficeSection{}", s + 1)).unwrap_or_default();
@@ -2773,7 +2790,7 @@ impl Writer {
         let mut after_space = true;
         // The ruby text that is open: its base text goes on over the runs that have the same one.
         let mut ruby: Option<&std::sync::Arc<super::Code>> = None;
-        for r in runs.iter().filter(|r| r.object.is_none()) {
+        for r in runs.iter().filter(|r| r.object.is_none() || r.art.is_some()) {
             let own = r.code.as_ref().filter(|c| c.ruby_text().is_some());
             if own.map(std::sync::Arc::as_ptr) != ruby.map(std::sync::Arc::as_ptr) {
                 if let Some(t) = ruby.and_then(|c| c.ruby_text()) {
@@ -2965,6 +2982,21 @@ fn look_keeps(l: &Look, used: [bool; 3]) -> [Option<bool>; 3] {
     [say(l.keep_next, used[0]), say(l.keep_lines, used[1]), say(l.widow, used[2])]
 }
 
+impl Writer {
+    fn std_name(&self, s: PStyle) -> &'static str {
+        if self.numbers_apart && s == PStyle::Number { "List_20_Number" } else { std_name(s) }
+    }
+}
+
+/// Whether the file shows a space between a bulleted and a numbered list that two paragraphs of one style would not have.
+fn numbers_apart(m: &Doc) -> bool {
+    m.paras.windows(2).any(|w| {
+        let list = |p: &Para| matches!(p.style, PStyle::Bullet | PStyle::Number);
+        let (a, b) = (m.looks.of(&w[0]), m.looks.of(&w[1]));
+        list(&w[0]) && list(&w[1]) && w[0].style != w[1].style && (a.contextual || b.contextual) && !crate::edit::place::one_style(&w[0], &a, &w[1], &m.looks)
+    })
+}
+
 fn std_name(s: PStyle) -> &'static str {
     match s {
         PStyle::Body => "Standard",
@@ -2996,6 +3028,7 @@ fn display_name(name: &str) -> &str {
         "Preformatted_20_Text" => "Preformatted Text",
         "Quotations" => "Quotations",
         "List_20_Paragraph" => "List Paragraph",
+        "List_20_Number" => "List Number",
         other => other,
     }
 }
@@ -3069,7 +3102,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let pages = m.section_pages();
-    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), now: crate::doc::docx::now_iso(), ..Writer::default() };
+    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), numbers_apart: numbers_apart(&m), now: crate::doc::docx::now_iso(), ..Writer::default() };
     for l in lk.by_style.iter().map(|(_, l)| l).chain(lk.by_id.iter().map(|(_, l)| l)) {
         w.keeps_used = [w.keeps_used[0] || l.keep_next, w.keeps_used[1] || l.keep_lines, w.keeps_used[2] || l.widow];
     }
@@ -3115,7 +3148,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     ];
     let mut seen_names: Vec<&str> = Vec::new();
     for st in std_order {
-        let name = std_name(st);
+        let name = w.std_name(st);
         if seen_names.contains(&name) {
             continue;
         }
@@ -3336,7 +3369,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     };
     let body_of = |footer: bool, kind: u8, section: usize, text: &str| super::geo::hf_body(&m.hf_bodies, footer, kind, section, text);
     // The headers and footers are written by a writer of their own, because their styles go into the other part.
-    let mut hw = Writer { depth: -1, prefix: "M", page: pages[0].clone(), used: w.used, keeps_used: w.keeps_used, custom_name: w.custom_name.clone(), ..Writer::default() };
+    let mut hw = Writer { depth: -1, prefix: "M", page: pages[0].clone(), used: w.used, keeps_used: w.keeps_used, numbers_apart: w.numbers_apart, custom_name: w.custom_name.clone(), ..Writer::default() };
     // The first-page and left-page (even pages) parts have to follow their plain one, so a blank header is still written when
     // only the first or the even pages have one.
     let mut hf_part = |footer: bool, section: usize| -> String {
@@ -3437,7 +3470,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         w.text_props(Some(Script::default()), Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
     );
     let xml = format!(
-        "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}{}</office:text></office:body></office:document-content>",
+        "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}{}{}</office:text></office:body></office:document-content>",
+        shapes::forms_xml(w.forms.iter().chain(&hw.forms)),
         if w.regions.is_empty() { String::new() } else { format!("<text:tracked-changes>{}</text:tracked-changes>", w.regions.concat()) },
         m.field_decls,
         w.body

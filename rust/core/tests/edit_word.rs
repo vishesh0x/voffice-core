@@ -354,3 +354,61 @@ fn a_paragraph_stands_on_the_side_that_was_asked_for() {
     while e.undo() {}
     assert_eq!((e.is_right_to_left(), e.side()), (false, 0));
 }
+
+#[test]
+fn an_equation_is_one_thing_for_the_caret() {
+    let mut e = doc(&["Area  here", ""]);
+    e.select(at(0, 5), at(0, 5));
+    e.insert_equation("\\frac{a}{b}+x^2");
+    let text = e.doc.paras[0].text();
+    let end = text.len() - " here".len();
+    assert_eq!(e.head, at(0, end));
+    // A spell check sees no words in it.
+    assert_eq!(e.words_at(&at(0, 0).at).split_whitespace().collect::<Vec<_>>(), ["Area", "here"]);
+    assert_eq!(e.words_at(&at(0, 0).at).len(), text.len());
+    // Left and Right go over it, a click inside goes to an edge, and Backspace takes all of it.
+    assert_eq!(e.step(at(0, end), false, false), at(0, 5));
+    assert_eq!(e.step(at(0, 5), true, true), at(0, end));
+    e.select(at(0, 6), at(0, 6));
+    assert_eq!(e.head, at(0, 5));
+    let (a, b, src) = e.equation().unwrap();
+    assert_eq!((a, b), (at(0, 5), at(0, end)));
+    // The same equation after a change by its source, and after a save.
+    e.select(a, b);
+    e.insert_equation(&src);
+    assert_eq!(e.doc.paras[0].text(), text);
+    let back = documents_core::doc::docx::read(&documents_core::doc::docx::write(&e.doc), false, true).unwrap();
+    assert_eq!(back.paras[0].runs.iter().filter_map(|r| r.math.clone()).collect::<Vec<_>>(), e.doc.paras[0].runs.iter().filter_map(|r| r.math.clone()).collect::<Vec<_>>());
+    e.select(at(0, end), at(0, end));
+    e.erase(false, false);
+    assert_eq!(e.doc.paras[0].text(), "Area  here");
+    // Alone in a paragraph it is an equation of its own.
+    e.select(at(1, 0), at(1, 0));
+    e.insert_equation("x=1");
+    assert!(e.doc.paras[1].runs[0].math.as_ref().unwrap().xml.starts_with("<m:oMathPara"));
+}
+
+/// A bulleted list and a numbered one of two styles keep the space between them in a saved .odt file, and the lines of one
+/// list stay together also when one of them has a look of its own.
+#[test]
+fn the_space_between_two_lists_stays_in_an_odt_save() {
+    use documents_core::edit::place::spaces;
+    let read = |b: &[u8]| documents_core::doc::odt::read(b, false).unwrap();
+    let gaps = |d: &documents_core::doc::Doc| -> Vec<(i32, i32)> {
+        let from = d.paras.iter().position(|p| p.text() == "First bullet").unwrap();
+        (from..from + 4)
+            .map(|i| {
+                let (a, b) = spaces(&d.paras, i, &d.looks.of(&d.paras[i]), &d.looks);
+                (a.round() as i32, b.round() as i32)
+            })
+            .collect()
+    };
+    let d = read(include_bytes!("fixtures/corpus/report.odt"));
+    let want = vec![(0, 0), (0, 10), (0, 0), (0, 10)];
+    assert_eq!(gaps(&d), want);
+    let mut once = read(&documents_core::doc::odt::write(&d));
+    assert_eq!(gaps(&once), want);
+    let i = once.paras.iter().position(|p| p.text() == "Second bullet").unwrap();
+    once.paras[i].align = 1;
+    assert_eq!(gaps(&read(&documents_core::doc::odt::write(&once))), want);
+}

@@ -14,6 +14,12 @@ pub fn template_doc(id: String) -> DocData {
     doc_out(om::template_doc(&id))
 }
 
+/// A document template with the dates of the given day (today).
+#[uniffi::export]
+pub fn template_doc_on(id: String, year: i32, month: u32, day: u32) -> DocData {
+    doc_out(om::template_doc_on(&id, om::Day { year, month, day }))
+}
+
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct CellTextRec {
     pub row: i32,
@@ -57,7 +63,16 @@ pub struct SheetTemplateRec {
 
 #[uniffi::export]
 pub fn template_sheet(id: String) -> SheetTemplateRec {
-    let s = om::template_sheet(&id);
+    sheet_template_out(om::template_sheet(&id))
+}
+
+/// A sheet template with sample dates near the given day (today).
+#[uniffi::export]
+pub fn template_sheet_on(id: String, year: i32, month: u32, day: u32) -> SheetTemplateRec {
+    sheet_template_out(om::template_sheet_on(&id, om::Day { year, month, day }))
+}
+
+fn sheet_template_out(s: om::SheetTemplate) -> SheetTemplateRec {
     SheetTemplateRec {
         name: s.name,
         cells: s.cells.into_iter().map(CellTextRec::from).collect(),

@@ -861,6 +861,87 @@ pub struct SlideAnim {
     pub duration_ms: u32,
     /// A motion path of its own, as a PowerPoint path string ("M 0 0 L .. E"); null travels the preset's path.
     pub path: Option<String>,
+    /// The first and the last paragraph that it is for (`DeckLine.at`); -1: the whole shape. 65535: a part of the shape that is not
+    /// drawn on its own (a series of a chart).
+    #[uniffi(default = -1)]
+    pub para_from: i32,
+    #[uniffi(default = -1)]
+    pub para_to: i32,
+    /// PowerPoint's presetSubtype: the side it comes from (1 top, 2 right, 4 bottom, 8 left), or how a split opens. 0: its own.
+    #[uniffi(default = 0)]
+    pub sub: u16,
+    /// Size, turn in degrees or opacity at the end of an emphasis effect. 0: its own.
+    #[uniffi(default = 0.0)]
+    pub amount: f32,
+    /// How often it plays, in thousandths. 0: once, 4294967295: until the slide goes.
+    #[uniffi(default = 0)]
+    pub repeat: u32,
+    /// It plays backwards too, each time.
+    #[uniffi(default = false)]
+    pub reverse: bool,
+    /// Its text goes piece by piece: 0 no, 1 word by word, 2 letter by letter, each one `gap_ms` after the one before it.
+    #[uniffi(default = 0)]
+    pub by: u8,
+    #[uniffi(default = 0)]
+    pub gap_ms: u32,
+    /// The shape that starts it with a tap; null: it belongs to the clicks of the slide.
+    #[uniffi(default = None)]
+    pub on: Option<u32>,
+}
+
+/// A paragraph of a shape, for the effects that go by word or by letter.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct SlideText {
+    pub key: u32,
+    /// `DeckLine.at`
+    pub para: i32,
+    /// As it is drawn, with its list number `prefix` first.
+    pub text: String,
+    #[uniffi(default = "")]
+    pub prefix: String,
+}
+
+/// A tap on a shape that starts effects. The caller keeps the time: it fills in `t_ms`, found again by `id`.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+pub struct SlideTap {
+    pub on: u32,
+    /// Which group of the shape's effects it started, from 1.
+    pub click: u32,
+    /// The clicks of the slide before it.
+    pub after: u32,
+    /// The time since the tap; 4294967295: its effects are over.
+    pub t_ms: u32,
+    pub id: u32,
+}
+
+/// A part of a paragraph that looks the same, from `from` to `to` (UTF-16). `state` comes on top of the look of the paragraph.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+pub struct SlideRun {
+    pub from: u32,
+    pub to: u32,
+    pub state: SlideShapeState,
+}
+
+/// The look of a paragraph whose text goes by word or by letter.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct SlideTextState {
+    pub key: u32,
+    pub para: i32,
+    pub runs: Vec<SlideRun>,
+}
+
+/// The box of a shape, in fractions of the slide, and its turn in degrees.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+pub struct SlideBox {
+    pub key: u32,
+    pub rect: SlideRect,
+    pub rotation_deg: f32,
+}
+
+/// The fields that most animations do not use, for a caller that names only what it sets.
+#[cfg(test)]
+fn plain_anim(key: u32, class: u8, effect: u16, trigger: u8, delay_ms: u32, duration_ms: u32) -> SlideAnim {
+    SlideAnim { key, class, effect, trigger, delay_ms, duration_ms, path: None, para_from: -1, para_to: -1, sub: 0, amount: 0.0, repeat: 0, reverse: false, by: 0, gap_ms: 0, on: None }
 }
 
 fn class_in(c: u8) -> fx::EffectClass {
@@ -893,6 +974,18 @@ pub(crate) fn anim_in(a: &SlideAnim) -> fx::Anim {
         delay_ms: a.delay_ms,
         duration_ms: a.duration_ms,
         path: a.path.as_deref().and_then(motion::MotionPath::from_path),
+        paras: u16::try_from(a.para_from).ok().map(|st| (st, u16::try_from(a.para_to).unwrap_or(st).max(st))),
+        sub: a.sub,
+        amount: a.amount,
+        repeat: a.repeat,
+        reverse: a.reverse,
+        by: match a.by {
+            1 => Some(fx::By::Word),
+            2 => Some(fx::By::Letter),
+            _ => None,
+        },
+        gap_ms: a.gap_ms,
+        on: a.on,
     }
 }
 pub(crate) fn anim_out(a: fx::Anim) -> SlideAnim {
@@ -908,6 +1001,19 @@ pub(crate) fn anim_out(a: fx::Anim) -> SlideAnim {
         delay_ms: a.delay_ms,
         duration_ms: a.duration_ms,
         path: a.path.as_ref().map(|p| p.to_pptx_path()),
+        para_from: a.paras.map_or(-1, |p| i32::from(p.0)),
+        para_to: a.paras.map_or(-1, |p| i32::from(p.1)),
+        sub: a.sub,
+        amount: a.amount,
+        repeat: a.repeat,
+        reverse: a.reverse,
+        by: match a.by {
+            None => 0,
+            Some(fx::By::Word) => 1,
+            Some(fx::By::Letter) => 2,
+        },
+        gap_ms: a.gap_ms,
+        on: a.on,
     }
 }
 
@@ -1001,16 +1107,26 @@ pub fn slide_timing_from_odf(page_xml: String, ids: Vec<SlideKeyId>) -> Vec<Slid
         .collect()
 }
 
-/// A shape's look at one moment of the show; offsets are fractions of the slide, scale is about the shape's centre.
+/// The look of a shape, or of one paragraph of its text, at one moment of the show; offsets are fractions of the slide, scale and
+/// rotation are about the middle of the shape (of the paragraph).
 #[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
 pub struct SlideShapeState {
     pub key: u32,
+    /// The paragraph (`DeckLine.at`), with all that the shape does already in it; -1: the shape and its other paragraphs.
+    pub para: i32,
     pub visible: bool,
     pub opacity: f32,
     pub dx: f32,
     pub dy: f32,
     pub scale: f32,
     pub rotation_deg: f32,
+    /// The part of the box that is seen, as fractions of it.
+    pub clip_l: f32,
+    pub clip_t: f32,
+    pub clip_r: f32,
+    pub clip_b: f32,
+    /// The share of a full turn that is seen, clockwise from the top; 1: all.
+    pub wedge: f32,
 }
 
 /// The animations of one slide laid out in time, for the slide show.
@@ -1028,6 +1144,27 @@ impl SlideTimeline {
         Arc::new(SlideTimeline { inner: fx::Timeline::new(&a, &all_keys) })
     }
 
+    /// With the text of the shapes, for the effects that go by word or by letter; without it, these play as a whole.
+    #[uniffi::constructor]
+    pub fn with_text(anims: Vec<SlideAnim>, all_keys: Vec<u32>, texts: Vec<SlideText>) -> Arc<Self> {
+        let a: Vec<fx::Anim> = anims.iter().map(anim_in).collect();
+        let texts: Vec<fx::Text> = texts
+            .into_iter()
+            .filter_map(|t| {
+                let prefix = if t.text.starts_with(&t.prefix) { t.prefix.len() } else { 0 };
+                Some(fx::Text { key: t.key, para: u16::try_from(t.para).ok()?, text: t.text, prefix })
+            })
+            .collect();
+        Arc::new(SlideTimeline { inner: fx::Timeline::with_text(&a, &all_keys, &texts) })
+    }
+
+    /// The same with fades in place of movement, for a person who has turned animations off.
+    #[uniffi::constructor]
+    pub fn calm(anims: Vec<SlideAnim>, all_keys: Vec<u32>) -> Arc<Self> {
+        let a: Vec<fx::Anim> = anims.iter().map(anim_in).collect();
+        Arc::new(SlideTimeline { inner: fx::Timeline::new(&fx::calm(&a), &all_keys) })
+    }
+
     /// How many clicks the slide's animations take.
     pub fn clicks(&self) -> u32 {
         self.inner.clicks()
@@ -1038,26 +1175,91 @@ impl SlideTimeline {
         self.inner.plays_on_open()
     }
 
-    /// How long the animations of a click run (click 0 = on open).
+    /// True when an effect of this click or of one before it has no end: the slide is drawn for as long as it is shown.
+    pub fn runs_on(&self, click: u32) -> bool {
+        self.inner.runs_on(click)
+    }
+
+    /// How long the animations of a click run (click 0 = on open). One with no end counts as one time.
     pub fn click_duration_ms(&self, click: u32) -> u32 {
         self.inner.click_duration_ms(click)
     }
 
-    /// Every shape's look `t_ms` after click `click` started (click 0 = the slide opened).
+    /// Every shape's look `t_ms` after click `click` started (click 0 = the slide opened), and after them the look of each paragraph
+    /// that has an effect of its own. 4294967295 ms: all of the click is done.
     pub fn state_at(&self, click: u32, t_ms: u32) -> Vec<SlideShapeState> {
-        self.inner
-            .state_at(click, t_ms)
-            .into_iter()
-            .map(|s| SlideShapeState {
-                key: s.key,
-                visible: s.visible,
-                opacity: s.opacity,
-                dx: s.dx,
-                dy: s.dy,
-                scale: s.scale,
-                rotation_deg: s.rotation_deg,
-            })
-            .collect()
+        self.inner.state_at(click, t_ms).into_iter().map(state_out).collect()
+    }
+
+    /// The look before any effect has started, while the slide itself still comes in.
+    pub fn state_before(&self) -> Vec<SlideShapeState> {
+        self.inner.state_before().into_iter().map(state_out).collect()
+    }
+
+    /// Like `state_at`, with the taps on shapes so far.
+    pub fn look(&self, click: u32, t_ms: u32, taps: Vec<SlideTap>) -> Vec<SlideShapeState> {
+        self.inner.look(click, t_ms, &taps_in(&taps)).into_iter().map(state_out).collect()
+    }
+
+    /// The paragraphs whose text goes by word or by letter, at the moment of `look`.
+    pub fn text_at(&self, click: u32, t_ms: u32, taps: Vec<SlideTap>) -> Vec<SlideTextState> {
+        self.inner.text_at(click, t_ms, &taps_in(&taps)).into_iter().map(text_out).collect()
+    }
+
+    /// Like `text_at`, before any effect has started.
+    pub fn text_before(&self) -> Vec<SlideTextState> {
+        self.inner.text_before().into_iter().map(text_out).collect()
+    }
+
+    /// `taps` with one more, on the shape `on` after `click` clicks; null when a tap on this shape starts nothing.
+    pub fn tap(&self, taps: Vec<SlideTap>, on: u32, click: u32) -> Option<Vec<SlideTap>> {
+        let all = self.inner.tap(&taps_in(&taps), on, click)?;
+        Some(all.into_iter().map(|t| SlideTap { on: t.on, click: t.click, after: t.after, t_ms: t.t_ms, id: t.id }).collect())
+    }
+
+    /// How long the effects of a tap run (`SlideTap.click`); one with no end counts as one time.
+    pub fn tap_ms(&self, on: u32, click: u32) -> u32 {
+        self.inner.tap_ms(on, click)
+    }
+
+    /// True when an effect of a tap has no end.
+    pub fn tap_runs_on(&self, on: u32, click: u32) -> bool {
+        self.inner.tap_runs_on(on, click)
+    }
+
+    /// The shape that a tap at a point of the slide starts effects with, null when there is none. `boxes`: the shapes in drawing order;
+    /// `aspect`: the width of the slide / its height.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tapped(&self, x: f32, y: f32, aspect: f32, boxes: Vec<SlideBox>, click: u32, t_ms: u32, taps: Vec<SlideTap>) -> Option<u32> {
+        let boxes: Vec<(u32, (f32, f32, f32, f32), f32)> = boxes.iter().map(|b| (b.key, (b.rect.x, b.rect.y, b.rect.w, b.rect.h), b.rotation_deg)).collect();
+        self.inner.tapped(x, y, aspect, &boxes, click, t_ms, &taps_in(&taps))
+    }
+}
+
+fn taps_in(taps: &[SlideTap]) -> Vec<fx::Tap> {
+    taps.iter().map(|t| fx::Tap { on: t.on, click: t.click, after: t.after, t_ms: t.t_ms, id: t.id }).collect()
+}
+
+fn text_out(t: fx::TextState) -> SlideTextState {
+    let runs = t.runs.into_iter().map(|r| SlideRun { from: r.from, to: r.to, state: state_out(r.state) }).collect();
+    SlideTextState { key: t.key, para: i32::from(t.para), runs }
+}
+
+fn state_out(s: fx::ShapeState) -> SlideShapeState {
+    SlideShapeState {
+        key: s.key,
+        para: s.para.map_or(-1, i32::from),
+        visible: s.visible,
+        opacity: s.opacity,
+        dx: s.dx,
+        dy: s.dy,
+        scale: s.scale,
+        rotation_deg: s.rotation_deg,
+        clip_l: s.clip.0,
+        clip_t: s.clip.1,
+        clip_r: s.clip.2,
+        clip_b: s.clip.3,
+        wedge: s.wedge,
     }
 }
 
@@ -1198,10 +1400,10 @@ mod tests {
         assert_eq!((back.kind, back.duration_ms), (6, 1500));
 
         let anims = vec![
-            SlideAnim { key: 2, class: 0, effect: 2, trigger: 0, delay_ms: 0, duration_ms: 0, path: None },
-            SlideAnim { key: 3, class: 1, effect: 2, trigger: 2, delay_ms: 0, duration_ms: 0, path: None },
-            SlideAnim { key: 2, class: 2, effect: 0, trigger: 0, delay_ms: 0, duration_ms: 0, path: None },
-            SlideAnim { key: 3, class: 3, effect: 2, trigger: 0, delay_ms: 0, duration_ms: 0, path: None },
+            plain_anim(2, 0, 2, 0, 0, 0),
+            plain_anim(3, 1, 2, 2, 0, 0),
+            plain_anim(2, 2, 0, 0, 0, 0),
+            plain_anim(3, 3, 2, 0, 0, 0),
         ];
         let timing = slide_timing_pptx_xml(anims.clone());
         let back = slide_timing_from_pptx(format!("<p:sld xmlns:p=\"p\">{timing}</p:sld>"));
@@ -1224,7 +1426,7 @@ mod tests {
         assert!((slide_motion_path_length(2, 0.0, 0.0, 0.0, vec![0.0, 0.0, 0.3, 0.0, 0.3, 0.1]) - 0.4).abs() < 1e-6);
         assert_eq!(slide_motion_path_pptx(0, 0.25, 0.0, 0.0, vec![]), "M 0 0 L 0.25 0 E");
         // A motion animation plays along its preset in the timeline.
-        let tl = SlideTimeline::new(vec![SlideAnim { key: 1, class: 3, effect: 1, trigger: 0, delay_ms: 0, duration_ms: 1000, path: None }], vec![1]);
+        let tl = SlideTimeline::new(vec![plain_anim(1, 3, 1, 0, 0, 1000)], vec![1]);
         let end = tl.state_at(1, u32::MAX)[0].clone();
         assert!(end.visible && end.dx.abs() < 1e-6 && (end.dy - 0.25).abs() < 1e-6, "{end:?}");
     }

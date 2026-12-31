@@ -4,7 +4,7 @@ use super::Problem;
 use crate::slides::model::{Deck, DeckEditor, SlideM};
 use crate::slides::odp::{self, OdpDoc};
 use crate::slides::pptx::{self, PptxDoc};
-use crate::slides::{layout, theme};
+use crate::slides::{layout, places, theme};
 use crate::{legacy, office_logic, office_more};
 
 pub struct DeckFile {
@@ -102,8 +102,8 @@ impl DeckFile {
     pub fn write(&mut self, name: &str) -> Result<Vec<u8>, Problem> {
         let odp = office_logic::format_ext(name) == "odp";
         Ok(match (odp, self.package == "odp") {
-            (true, false) => odp::write_deck(&self.editor.deck()),
-            (false, true) => pptx::write_deck(&self.editor.deck()),
+            (true, false) => odp::write_deck(&places::without(self.editor.deck())),
+            (false, true) => pptx::write_deck(&places::without(self.editor.deck())),
             _ => self.editor.write(),
         })
     }

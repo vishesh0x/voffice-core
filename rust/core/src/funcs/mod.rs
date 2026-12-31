@@ -4,7 +4,7 @@
 
 pub(crate) mod base;
 mod help;
-mod date;
+pub(crate) mod date;
 mod extra;
 mod fin;
 mod info;
@@ -15,7 +15,7 @@ mod stat;
 pub(crate) mod text;
 mod libre;
 pub(crate) mod search;
-mod text_regex;
+pub(crate) mod text_regex;
 
 pub(crate) use date::ymd;
 
@@ -98,6 +98,19 @@ pub(crate) fn elementwise(name: &str) -> bool {
 const LISTS: &[&[&str]] = &[libre::ELEMENTWISE, math::ELEMENTWISE, stat::ELEMENTWISE, text::ELEMENTWISE, date::ELEMENTWISE, fin::ELEMENTWISE, lookup::ELEMENTWISE, info::ELEMENTWISE, extra::ELEMENTWISE];
 
 pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> R<Val> {
+    // The empty rows and columns behind the data of a whole column or row count too.
+    if let ("ROWS" | "COLUMNS" | "COUNTBLANK", Some(a)) = (name, cx.area(0)) {
+        let (rows, cols) = (f64::from(a.r2 - a.r1 + 1), f64::from(a.c2 - a.c1 + 1));
+        let more = (f64::from(a.beyond.0), f64::from(a.beyond.1));
+        match name {
+            "ROWS" | "COLUMNS" => {
+                cx.area_sheet(a)?;
+                return Ok(Val::Num(if name == "ROWS" { rows + more.0 } else { cols + more.1 }));
+            }
+            _ if more != (0.0, 0.0) => return Ok(Val::Num(Parser::num(&one_call(name, args, cx)?)? + more.0 * cols + more.1 * rows)),
+            _ => {}
+        }
+    }
     if elementwise(name) && args.iter().any(|a| matches!(a, Val::Grid(g) if g.rows * g.cols > 1)) {
         let refs: Vec<&Val> = args.iter().collect();
         let (rows, cols) = crate::parser::spread_size(&refs).unwrap_or((1, 1));

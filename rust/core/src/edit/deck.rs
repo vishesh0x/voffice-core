@@ -6,9 +6,9 @@
 use super::text;
 use crate::file::deck::DeckFile;
 use crate::slides::arrange::{self, Align, Point, Rect};
-use crate::slides::model::{Deck, DeckEditor, Entries, ImageInput, LineFmt, ObjClip, ParaEdit, SLine, SObject, SShape, SlideM};
+use crate::slides::model::{Deck, DeckEditor, ImageInput, LineFmt, Moment, ObjClip, OwnLayout, ParaEdit, SLine, SObject, SShape, SlideM};
 use crate::slides::style::ShapeStyle;
-use std::sync::Arc;
+use crate::slides::{places, textbox};
 
 /// The caret or selection in the text of a shape. Paragraph numbers are lines of the shape, places are bytes of
 /// [`SLine::words`].
@@ -34,12 +34,6 @@ struct Place {
     slide: usize,
     objects: Vec<i32>,
     text: Option<TextSel>,
-}
-
-/// The package at one moment. Parts that did not change since the moment before are shared with it.
-struct Moment {
-    light: Box<dyn DeckEditor + Send>,
-    parts: Vec<(String, Arc<Vec<u8>>)>,
 }
 
 struct Step {
@@ -151,26 +145,8 @@ impl DeckEdit {
     }
 
     fn moment(&mut self) -> Moment {
-        let e = self.file.editor();
-        let all: Entries = std::mem::take(e.parts());
-        let light = e.copy();
-        let last = self.undo.last().or(self.redo.last()).map(|s| &s.moment.parts);
-        let parts = all
-            .iter()
-            .enumerate()
-            .map(|(i, (n, b))| {
-                let same = last.and_then(|l| l.get(i).filter(|p| p.0 == *n).or_else(|| l.iter().find(|p| p.0 == *n))).filter(|p| *p.1 == *b);
-                (n.clone(), same.map_or_else(|| Arc::new(b.clone()), |p| p.1.clone()))
-            })
-            .collect();
-        *self.file.editor().parts() = all;
-        Moment { light, parts }
-    }
-
-    fn restore(&mut self, m: &Moment) {
-        let mut e = m.light.copy();
-        *e.parts() = m.parts.iter().map(|(n, b)| (n.clone(), b.as_ref().clone())).collect();
-        self.file.set_editor(e);
+        let last = self.undo.last().or(self.redo.last()).map(|s| &s.moment);
+        Moment::of(self.file.editor(), last)
     }
 
     fn place(&self) -> Place {
@@ -209,7 +185,7 @@ impl DeckEdit {
     fn swap(&mut self, back: bool) -> bool {
         let Some(s) = (if back { self.undo.pop() } else { self.redo.pop() }) else { return false };
         let now = Step { moment: self.moment(), place: self.place(), rev: self.rev, live: s.live };
-        self.restore(&s.moment);
+        self.file.set_editor(s.moment.editor());
         self.rev = s.rev;
         self.live = 0;
         if back { self.redo.push(now) } else { self.undo.push(now) }
@@ -234,6 +210,37 @@ impl DeckEdit {
         let texts = vec![String::new(); 7];
         self.step(0, Touch::All, |e, i| e.add_slide(i as i32, layout as i32, &texts));
         self.go(self.slide + 1);
+    }
+
+    /// The layouts of the file itself. An app offers these first: a slide made with one looks like the others of the file.
+    pub fn own_layouts(&mut self) -> Vec<OwnLayout> {
+        self.file.editor().own_layouts()
+    }
+
+    /// Adds a slide with a layout of the file after the current one.
+    pub fn add_slide_of(&mut self, part: &str) {
+        let part = part.to_string();
+        if self.step(0, Touch::All, |e, i| e.add_slide_of(i as i32, &part)) {
+            self.go(self.slide + 1);
+        }
+    }
+
+    /// Adds a slide after the current one as the button "New slide" does it: with the layout of the current slide, or after a
+    /// cover with the first one for a title and a text. A file with no layouts of its own gets the usual title and text.
+    pub fn add_next_slide(&mut self) {
+        let i = self.slide as i32;
+        match self.file.editor().layout_for_next(i) {
+            Some(part) => self.add_slide_of(&part),
+            None => self.add_slide(1),
+        }
+    }
+
+    /// Gives the current slide another layout of the file.
+    pub fn set_layout_of(&mut self, part: &str) {
+        let part = part.to_string();
+        self.step(0, Touch::All, |e, i| e.set_layout_of(i as i32, &part));
+        self.selected.clear();
+        self.text = None;
     }
 
     pub fn duplicate_slide(&mut self) {
@@ -410,16 +417,32 @@ impl DeckEdit {
         Some(id)
     }
 
+    /// The empty place of the layout that a new object of this kind goes into: the selected one, or with nothing selected the
+    /// first one of the slide that is for it. `kind` is the type of the place: "pic", "tbl", "chart" or "media".
+    pub fn place_for(&mut self, kind: &str) -> Option<i32> {
+        let (i, sel) = (self.slide as i32, self.selected.clone());
+        places::place_for(self.file.editor(), i, kind, &sel)
+    }
+
+    /// Like `add`, for an object that fills an empty place of the layout when there is one for it.
+    fn add_to_place(&mut self, kind: &str, f: impl FnOnce(&mut dyn DeckEditor, i32)) -> Option<i32> {
+        let sel = self.selected.clone();
+        let id = self.step(0, Touch::Slide, |e, i| places::add(e, i as i32, kind, &sel, |e| f(e, i as i32)));
+        self.text = None;
+        self.selected = id.into_iter().collect();
+        id
+    }
+
     pub fn add_picture(&mut self, img: &ImageInput) -> Option<i32> {
-        self.add(None, |e, i| _ = e.add_picture(i, img))
+        self.add_to_place("pic", |e, i| _ = e.add_picture(i, img))
     }
 
     pub fn add_table(&mut self, rows: usize, cols: usize) -> Option<i32> {
-        self.add(None, |e, i| _ = e.add_table(i, rows as i32, cols as i32))
+        self.add_to_place("tbl", |e, i| _ = e.add_table(i, rows as i32, cols as i32))
     }
 
     pub fn add_chart(&mut self, kind: i32, cats: &[String], series: &[(String, Vec<f64>)], title: &str) -> Option<i32> {
-        self.add(None, |e, i| _ = e.add_chart(i, kind, cats, series, title))
+        self.add_to_place("chart", |e, i| _ = e.add_chart(i, kind, cats, series, title))
     }
 
     /// Runs `f` for each selected object, in one step.
@@ -549,15 +572,21 @@ impl DeckEdit {
 
     /// Puts the caret into an object, at the end of its text. False for one that holds no text.
     pub fn start_text(&mut self, id: i32) -> bool {
+        self.start_text_at(id, None)
+    }
+
+    /// The same for a click at a point of the slide (0 to 1): a group has more than one text, and this takes the one there.
+    pub fn start_text_at(&mut self, id: i32, at: Option<(f32, f32)>) -> bool {
         let shapes = self.shapes_of(id);
-        let ready = |e: &DeckEdit, k: &usize| e.this().shapes[*k].lines.first().is_some_and(|l| l.ref_id.is_some());
-        let mut shape = shapes.iter().copied().find(|k| ready(self, k));
-        if shape.is_none() && self.object(id).is_some_and(|o| !matches!(o.kind.as_str(), "group" | "picture" | "image" | "table" | "chart" | "media" | "line" | "connector")) {
+        let mut shape = textbox::pick(&self.this().shapes, &shapes, at);
+        let words = shapes.iter().all(|k| textbox::takes_text(&self.this().shapes[*k]));
+        if shape.is_none() && words && self.object(id).is_some_and(|o| textbox::holds_text(&o.kind)) {
             let i = self.slide as i32;
             // A place for text changes nothing that anyone sees, so it is no step of its own.
             if self.file.editor().ensure_text(i, id) {
                 self.read(Touch::Slide);
-                shape = self.shapes_of(id).into_iter().find(|k| ready(self, k));
+                let shapes = self.shapes_of(id);
+                shape = textbox::pick(&self.this().shapes, &shapes, at);
             }
         }
         let Some(shape) = shape else { return false };

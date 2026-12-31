@@ -1,0 +1,365 @@
+# Correct sentences. Not one of them may give a warning. Written before the code (30 December 2026).
+# agreement that looks wrong and is right
+Does she go to school every day?
+I saw her go to school.
+Let him go home.
+They made him leave early.
+I suggest that he take the train.
+It is important that she be on time.
+If I were you, I would wait.
+I wish he were here.
+Neither of them is ready.
+Each of the rooms has a window.
+The list of items is on the table.
+One of my friends lives in Indore.
+The number of people has grown.
+A number of people have come.
+The news is good.
+Mathematics is hard for me.
+The police are here.
+The data shows a clear trend.
+The data show a clear trend.
+What he and she have is rare.
+The people he works with are kind.
+The boxes that he has are heavy.
+You and he have a lot of work.
+Ravi and he are brothers.
+There is a pen and two books on the desk.
+There are many reasons for this.
+There were three people in the room.
+Is there anything I can do?
+Here are the files you asked for.
+Everyone but the two girls has left.
+Who has the key?
+The books on the shelf are mine.
+The man in the blue shirts is my uncle.
+Does everyone have a copy?
+Did everybody know the answer?
+Can someone help me?
+Nobody wants to leave early.
+The team are playing well today.
+The staff have been told.
+Not only he but also she wants to go.
+The students, not the teacher, have the list.
+Why does he always make us wait?
+How do these work?
+I heard somebody say that.
+Should he need help, call me.
+Had he known, he would have come.
+He will have a car by then.
+May she rest in peace.
+God save the King.
+You are right, and I am wrong.
+The children were playing outside.
+What matters is that they come.
+What do you think he wants?
+I know you like it.
+All I want is a cup of tea.
+All of it was gone.
+Some of the water has gone.
+Ten years is a long time.
+Two and two is four.
+The United States is large.
+# forms of verbs
+I have gone to the office.
+He had left before we came.
+She has to go now.
+He used to live in Delhi.
+Did he use to live here?
+I am used to driving at night.
+He is supposed to call me.
+I suppose we should start.
+We suppose that he knows.
+I look forward to the meeting.
+We look forward to hearing from you.
+He did not go to the party.
+He has read the book.
+They have put it back.
+The cost has cut into our profit.
+The letter was written by hand.
+The dog was shot last week.
+I was going to call you.
+I am going to the market.
+He is able to do it.
+He can do it.
+They must be tired.
+We will have finished by then.
+She has been working here since 2019.
+He is to be told at once.
+They were to meet at noon.
+What have you done?
+I have done nothing wrong.
+He has never seen snow.
+Have you ever been there?
+The work has not yet begun.
+We should have asked you first.
+It could have been worse.
+He might have gone home.
+Let us go now.
+Let's go now.
+He lets go of the rope.
+Having seen the film, she left.
+The men seen here are guards.
+The work done by the team is good.
+I saw what he had done.
+He went and got the car.
+I want to be able to go.
+The task is complete.
+We have complete trust in you.
+She has complete control.
+He has set rules for us.
+They have open minds.
+We need to discuss it tomorrow.
+# words that are easy to confuse
+It's a nice day.
+The company changed its name.
+Its name is Rex.
+The tree lost its leaves.
+Is it its turn or mine?
+You're going to be late.
+Your going to that shop was a mistake.
+Is this your book?
+Your right hand is stronger.
+Turn to your right and walk.
+They're going to the office.
+Their going away party was fun.
+There goes my bus.
+Their car is outside.
+Put it over there.
+Is there going to be a test?
+Is there still time to eat?
+This is better than that.
+We ate and then we slept.
+If it rains, then we stay.
+Things were better then.
+There are too many people here.
+He gave the book to many people.
+It is too late now.
+The shop is open from early to late in the week.
+I want to come too.
+Whom did you give it to?
+This is the place we want to go to.
+It is something to look forward to.
+You can stay if you want to.
+The weather will be fine.
+I don't know whether he will come.
+Whose bag is this?
+Who's going to pay?
+We were at home yesterday.
+Where are you going?
+This is where we were.
+He passed the exam.
+He walked past the school.
+It is ten past nine.
+In the past the road was bad.
+Please be quiet.
+It was quite good.
+Everyone came except Ravi.
+I accept your offer.
+She gave me good advice.
+I advise you to wait.
+Take a deep breath.
+I can't breathe in here.
+This will affect the result.
+The effect was small.
+We need to effect a change in the law.
+The bolt is loose.
+I don't want to lose my job.
+The dogs are on the loose.
+It was nice of you to come.
+He could, of course, be right.
+You must of course sign the form.
+A piece of paper lay on the floor.
+We all want peace.
+Can you hear me?
+Come here now.
+No, the answer is not here.
+There is no answer.
+I know the answer.
+He led the team last year.
+They lead the market today.
+Lead is a heavy metal.
+The principal called us.
+It is a matter of principle.
+The main principle is simple.
+The car was stationary.
+Some things are hard to say.
+Can I ask you something?
+Maybe he will come.
+There may be a delay.
+It may be that he is ill.
+I go there every day.
+These are everyday problems.
+He wears his everyday clothes.
+In case it rains, take an umbrella.
+I will come as well.
+He plays as well as she does.
+The cat brought in a mouse.
+Buy it by Friday.
+We bought new shoes.
+Do you know the new man?
+He knew it was new.
+# articles, number and quantity
+An hour is enough.
+She is an honest person.
+It is a unique chance.
+He has an MBA.
+She is a European citizen.
+We need a one-time password.
+It takes an 8-hour shift.
+Give me some advice.
+Please send me the information.
+We need much more information.
+There are fewer people today.
+It costs less than ten rupees.
+It takes less than five minutes.
+There are fewer than ten seats.
+Less is more.
+I have less time now.
+How much is it?
+How many are there?
+We need three chairs.
+It is a three year plan.
+He is six feet tall.
+Two hundred people came.
+It costs five hundred rupees.
+We saw five sheep and two deer.
+I have two series to watch.
+Three quarters of the land is dry.
+Many a man has tried.
+Two men and three women came.
+There were four aircraft in the sky.
+The children's toys are here.
+Page three is blank.
+The two big red buses are full.
+Chapter two explains it.
+One of the best days of my life was in June.
+One of us has to go.
+One of them is broken.
+One of his more famous books is out of print.
+He researches old coins.
+It evidences a clear plan.
+She works in the People's Bank.
+Many work from home.
+Many hands make light work.
+These two are mine.
+These days are long.
+This is one of those cases.
+All this work is for you.
+I like this. These are better.
+That is all.
+Those who wait will win.
+He said that dogs bark.
+I think that people know.
+Is this what you want?
+# comparison and negation
+This is better than before.
+It was the most difficult question.
+He is a much better player.
+The more the better.
+We need more better-trained staff.
+Most older people agree.
+I like tea more than coffee.
+I prefer tea to coffee.
+I don't have any money.
+I don't know nobody's name but hers.
+No, I don't.
+He can hardly walk.
+Not only that, there is no way back.
+It is not nothing.
+I would rather stay than go.
+# prepositions
+We discussed the budget.
+We had a discussion about the budget.
+We discussed it about an hour ago.
+Please return the form.
+I came back to return the book.
+Please reply soon.
+In spite of the rain, we went out.
+She is married to a doctor.
+I have lived here for five years.
+I have lived here since 2010.
+Since five of us are here, let us start.
+It has been a long time since three people won.
+The meeting is on Monday.
+The meeting is in the Monday slot.
+He explained the problem to me.
+Let me explain me and my work.
+I like to listen to music.
+I like listening to the radio.
+It depends on the price.
+We reached the station at nine.
+He reached for the phone.
+He reached out to the team.
+He entered the room.
+He entered into an agreement with the bank.
+I am waiting for you.
+I waited an hour.
+As per your request, please find the report attached.
+Kindly revert at the earliest.
+I will do the needful.
+# pronouns
+This is between you and me.
+Ravi and I went home.
+He gave it to Ravi and me.
+You and I should talk.
+I know that you and I agree.
+She and her sister came.
+He saw me and Ravi went home.
+The teacher helped him and his wife came too.
+He did it himself.
+It was me.
+# apostrophes
+I don't know the answer.
+The dogs' bowls are empty.
+It's John's book.
+He was born in the '90s.
+The 1990s were good years.
+Rock 'n' roll will never die.
+She said, 'I am fine.'
+The cat's asleep.
+Well, we are here.
+We were ill last week.
+He sat on the shed roof.
+I like the id of the item.
+He wont to say so was old speech.
+Lets you and me agree is not good, but rental lets are.
+# capital letters, names and signs
+We met on Monday, 5 January.
+He speaks English and Hindi.
+You may march with us in May or March.
+We sat in the sun on Sun Street.
+I need to polish the table.
+Do you have any china plates?
+The turkey was cooked for five hours.
+Dr. Rao and Mrs. Iyer met at 5 p.m. in Bhopal.
+He works for ABC Pvt. Ltd. in Mumbai.
+The total is Rs. 5,000/- only.
+Please pay ₹1,25,000 by 31/03/2027.
+My email is ravi.k@example.com and my site is www.example.com.
+See section 4.2.1 of the agreement.
+The file is named report_final.v2.docx.
+The ratio is 3:1 in favour.
+It opens at 9:30 a.m. and closes at 6 p.m.
+He said, "I will come tomorrow."
+"Are you ready?" she asked.
+However much it costs, we need it.
+However you do it, do it well.
+However, we did not agree.
+He is late; however, he will come.
+Wait... what was that?
+Really?! I can't believe it.
+Yes, I will come.
+The plan (see page 4) is good.
+Dear Sir or Madam,
+Yours faithfully,
+Thank you for your letter of 3 March.
+The meeting is adjourned.
+To whom it may concern,
+Name: Anita Sharma
+1. Open the file.
+a) First item
+Use the A4 size.
+C++ and C# are languages.
+Vitamin C and vitamin D are good for you.
+Class 10 A won the match.

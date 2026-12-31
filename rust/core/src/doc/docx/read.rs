@@ -1300,7 +1300,10 @@ impl<'a> Reader<'a> {
                         if text.chars().all(|ch| "☐☑☒□■✓✔✗ ".contains(ch)) {
                             out.push(Item::Text(glyph.to_string(), link.clone(), rev, self.inline.borrow().clone()));
                         } else {
-                            out.push(Item::Text(glyph.to_string(), link.clone(), rev, self.inline.borrow().clone()));
+                            // A sign of the file's own gets a box before it, unless a save here has put one there.
+                            if !text.starts_with(['☐', '☑']) {
+                                out.push(Item::Text(glyph.to_string(), link.clone(), rev, self.inline.borrow().clone()));
+                            }
                             if let Some(content) = content {
                                 self.linked(content, link, rev, out, depth + 1);
                             }

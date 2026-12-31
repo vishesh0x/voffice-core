@@ -15,6 +15,9 @@ and file handling.
   - `file`: opens and saves a file from its bytes (format, password, template, what a save drops). The app does the disk work.
   - `edit`: the editors of documents and workbooks with undo, find, tables, formats and the clipboard, and no user interface.
   - `sheet_grid`: sizes of rows and columns, the cell at a point, printed pages and conditional formats.
+  - `docs/thesaurus`, `docs/english`, `docs/grammar`: other words by meaning, forms of English words, and the grammar check. The
+    words come from [Open English WordNet](https://en-word.net) (CC BY 4.0, derived from Princeton WordNet); see
+    `rust/core/src/docs/words/LICENSE.txt`, and `rust/tools/words/make.py` to make the files again.
 - `rust/ffi` (`documents-ffi`): thin UniFFI wrapper; builds the `.so` / `.a` and generates Kotlin/Swift bindings.
 - `rust/build-android.sh`, `rust/build-host.sh`: build the native libraries + generate bindings (callers pass the
   output directories; defaults land in `rust/build/`).

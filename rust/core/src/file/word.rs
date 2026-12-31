@@ -76,7 +76,7 @@ pub fn write(doc: &Doc, format: &str, form: i32, name: &str) -> Result<Vec<u8>, 
     })
 }
 
-/// A new document from one of the core's templates ("blank", "letter", ...).
+/// A new document from one of the core's templates ("blank", "letter", ...), with the date of today.
 pub fn template(id: &str) -> Doc {
-    office_more::template_doc(id)
+    office_more::template_doc_on(id, office_more::Day::today())
 }

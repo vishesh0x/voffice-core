@@ -303,10 +303,10 @@ fn cell(args: &[Val], cx: &Ctx) -> R<Val> {
     let kind = Parser::text(arg(args, 0)?)?.to_lowercase();
     let own = args.len() < 2;
     let area = if own {
-        Area { sheet: None, r1: cx.row(), c1: cx.col(), r2: cx.row(), c2: cx.col() }
+        Area { sheet: None, r1: cx.row(), c1: cx.col(), r2: cx.row(), c2: cx.col(), beyond: (0, 0) }
     } else {
         match cx.area(1) {
-            Some(a) => Area { r2: a.r1, c2: a.c1, ..a.clone() },
+            Some(a) => Area { r2: a.r1, c2: a.c1, beyond: (0, 0), ..a.clone() },
             None => {
                 return match &args[1] {
                     Val::Err(c) => Err(c.clone()),
@@ -409,6 +409,8 @@ fn database(name: &str, args: &[Val]) -> R<Val> {
     let field = match scalar(&args[1]) {
         Val::Err(c) => return Err(c),
         Val::Blank if counting => None,
+        // LibreOffice takes 0 as no field too.
+        Val::Num(n) if counting && n == 0.0 => None,
         Val::Num(n) => {
             let k = n.trunc();
             if k < 1.0 || k > db.cols as f64 {

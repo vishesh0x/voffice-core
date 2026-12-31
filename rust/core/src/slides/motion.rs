@@ -1,13 +1,15 @@
 //! Motion paths: the route a shape travels during a motion-path animation ([`super::fx::EffectClass::Motion`]).
 //!
 //! A path is a list of points in slide fractions relative to where the shape starts (the first point is the start,
-//! usually `0,0`), joined by straight segments or, for an arc, by one quadratic Bézier. Sampling is by arc length, so
+//! usually `0,0`), joined by straight segments, by one quadratic Bézier (an arc), or by cubic Béziers. Sampling is by arc length, so
 //! a shape moves at a steady speed whatever the path's shape. Paths read and write in PowerPoint's `p:animMotion`
 //! syntax (`M 0 0 L 0.25 0 E`, coordinates in slide fractions); the same string is what ODF keeps in `svg:path`
 //! (without the trailing `E`).
 
-/// Most points a freeform path keeps (fixed size, so an animation stays `Copy`).
-pub const MAX_POINTS: usize = 8;
+/// Most points a path keeps (fixed size, so an animation stays `Copy`): 16 cubic curves.
+pub const MAX_POINTS: usize = 49;
+/// Points of the circle preset.
+const LOOP_POINTS: usize = 8;
 
 /// Motion-path preset ids (the `effect` of a motion animation).
 pub mod preset {
@@ -32,6 +34,8 @@ pub enum Join {
     Straight,
     /// One quadratic Bézier through points 0, 1 (control) and 2.
     Arc,
+    /// Cubic Béziers: after the start, each three points are two controls and an end.
+    Curves,
 }
 
 /// A motion path: up to [`MAX_POINTS`] points relative to the shape's start, in slide fractions.
@@ -71,12 +75,13 @@ impl MotionPath {
 
     /// A circle of radius `r` (slide fractions), starting at the shape and returning to it.
     pub fn loop_path(r: f32) -> Self {
-        let mut pts = [(0.0, 0.0); MAX_POINTS];
-        for (i, p) in pts.iter_mut().enumerate() {
-            let a = std::f32::consts::TAU * i as f32 / (MAX_POINTS - 1) as f32;
-            *p = (r * a.sin(), -r * (1.0 - a.cos()));
-        }
-        MotionPath { points: pts, len: MAX_POINTS as u8, join: Join::Straight }
+        let pts: Vec<(f32, f32)> = (0..LOOP_POINTS)
+            .map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / (LOOP_POINTS - 1) as f32;
+                (r * a.sin(), -r * (1.0 - a.cos()))
+            })
+            .collect();
+        Self::from_points(&pts, Join::Straight)
     }
 
     /// The path of preset `effect` (unknown ids give [`preset::LINE_RIGHT`]).
@@ -119,6 +124,14 @@ impl MotionPath {
                     (a * p0.0 + b * c.0 + d * p1.0, a * p0.1 + b * c.1 + d * p1.1)
                 })
                 .collect();
+        }
+        if self.join == Join::Curves {
+            let mut out = vec![pts[0]];
+            for c in pts[1..].chunks_exact(3) {
+                let p0 = out[out.len() - 1];
+                out.extend((1..=16).map(|i| cubic(p0, c[0], c[1], c[2], i as f32 / 16.0)));
+            }
+            return out;
         }
         pts.to_vec()
     }
@@ -176,12 +189,17 @@ impl MotionPath {
         })
     }
 
-    /// PowerPoint's `p:animMotion/@path`: `M x y L x y … E` (an arc writes its Bézier as `Q cx cy x y`).
+    /// PowerPoint's `p:animMotion/@path`: `M x y L x y … E`. PowerPoint has no quadratic curves, so an arc is the same curve as a `C`.
     pub fn to_pptx_path(&self) -> String {
         let pts = self.points();
         let mut s = format!("M {} {}", num(pts[0].0), num(pts[0].1));
         if self.join == Join::Arc && pts.len() >= 3 {
-            s += &format!(" Q {} {} {} {}", num(pts[1].0), num(pts[1].1), num(pts[2].0), num(pts[2].1));
+            let c = raise(pts[0], pts[1], pts[2]);
+            s += &format!(" C {} {} {} {} {} {}", num(c[0].0), num(c[0].1), num(c[1].0), num(c[1].1), num(c[2].0), num(c[2].1));
+        } else if self.join == Join::Curves {
+            for c in pts[1..].chunks_exact(3) {
+                s += &format!(" C {} {} {} {} {} {}", num(c[0].0), num(c[0].1), num(c[1].0), num(c[1].1), num(c[2].0), num(c[2].1));
+            }
         } else {
             for p in &pts[1..] {
                 s += &format!(" L {} {}", num(p.0), num(p.1));
@@ -195,66 +213,160 @@ impl MotionPath {
         self.to_pptx_path().trim_end_matches(" E").to_string()
     }
 
-    /// Reads a PowerPoint or ODF motion path (`M`/`L`/`Q`/`C`/`Z`/`E`; a cubic becomes its end point, an arc's
-    /// control point is kept). Relative commands (`m`/`l`/`q`/`c`) are taken relative to the previous point.
-    /// None when there is no move or no second point.
+    /// Reads a PowerPoint or ODF motion path (`M`/`L`/`H`/`V`/`Q`/`C`/`Z`/`E`). Relative commands (small letters) are taken relative to
+    /// the previous point. A path that starts away from 0,0 starts there, as in PowerPoint: a second path goes on where the first one
+    /// ended. None when there is no move or no second point.
     pub fn from_path(s: &str) -> Option<Self> {
-        let mut toks = s.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty());
-        let mut pts: Vec<(f32, f32)> = Vec::new();
-        let mut arc = false;
+        let words = split_path(s);
+        let mut toks = words.iter().map(String::as_str).peekable();
+        // Each piece is a straight line or a cubic curve with its two controls.
+        enum Piece {
+            Line((f32, f32)),
+            Curve([(f32, f32); 3]),
+        }
+        let mut start: Option<(f32, f32)> = None;
+        let mut pieces: Vec<Piece> = Vec::new();
         let mut cur = (0.0f32, 0.0f32);
-        while let Some(tok) = toks.next() {
-            let rel = tok.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-            match tok.to_ascii_uppercase().as_str() {
-                "M" | "L" => {
-                    let (x, y) = (next_num(&mut toks)?, next_num(&mut toks)?);
-                    cur = if rel && !pts.is_empty() { (cur.0 + x, cur.1 + y) } else { (x, y) };
-                    pts.push(cur);
+        let mut quad: Option<(f32, f32)> = None;
+        let mut last = "M".to_string();
+        while let Some(&tok) = toks.peek() {
+            // Numbers with no letter before them repeat the last command (after a move: a line).
+            if tok.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                last = tok.to_string();
+                toks.next();
+            } else if last.eq_ignore_ascii_case("m") {
+                last = if last == "m" { "l".into() } else { "L".into() };
+            }
+            let rel = last.starts_with(|c: char| c.is_ascii_lowercase());
+            let from = cur;
+            let mut point = || -> Option<(f32, f32)> {
+                let (x, y) = (next_num(&mut toks)?, next_num(&mut toks)?);
+                Some(if rel { (from.0 + x, from.1 + y) } else { (x, y) })
+            };
+            match last.to_ascii_uppercase().as_str() {
+                "M" => {
+                    cur = point()?;
+                    if start.is_none() {
+                        start = Some(cur);
+                    } else {
+                        pieces.push(Piece::Line(cur));
+                    }
+                }
+                "L" => {
+                    cur = point()?;
+                    pieces.push(Piece::Line(cur));
+                }
+                "H" | "V" => {
+                    let v = next_num(&mut toks)?;
+                    let across = last.eq_ignore_ascii_case("h");
+                    let base = if !rel { 0.0 } else if across { cur.0 } else { cur.1 };
+                    if across { cur.0 = base + v } else { cur.1 = base + v }
+                    pieces.push(Piece::Line(cur));
                 }
                 "Q" => {
-                    let (cx, cy) = (next_num(&mut toks)?, next_num(&mut toks)?);
-                    let (x, y) = (next_num(&mut toks)?, next_num(&mut toks)?);
-                    let c = if rel { (cur.0 + cx, cur.1 + cy) } else { (cx, cy) };
-                    cur = if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
-                    if pts.len() == 1 {
-                        pts.push(c);
-                        arc = true;
-                    }
-                    pts.push(cur);
+                    let (c, end) = (point()?, point()?);
+                    quad = pieces.is_empty().then_some(c);
+                    pieces.push(Piece::Curve(raise(cur, c, end)));
+                    cur = end;
                 }
                 "C" => {
-                    let _ = (next_num(&mut toks)?, next_num(&mut toks)?, next_num(&mut toks)?, next_num(&mut toks)?);
-                    let (x, y) = (next_num(&mut toks)?, next_num(&mut toks)?);
-                    cur = if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
-                    pts.push(cur);
+                    let c = [point()?, point()?, point()?];
+                    // A cubic made from a quadratic curve (an arc of this app) is that curve again.
+                    let q = |a: (f32, f32), b: (f32, f32)| ((3.0 * a.0 - b.0) / 2.0, (3.0 * a.1 - b.1) / 2.0);
+                    let (a, b) = (q(c[0], cur), q(c[1], c[2]));
+                    quad = (pieces.is_empty() && dist(a, b) < 1e-4).then_some(a);
+                    pieces.push(Piece::Curve(c));
+                    cur = c[2];
                 }
                 "Z" => {
-                    if let Some(first) = pts.first().copied() {
-                        pts.push(first);
+                    if let Some(first) = start.filter(|f| dist(*f, cur) > 1e-6) {
+                        pieces.push(Piece::Line(first));
                         cur = first;
+                    }
+                    last = "Z".into();
+                    if toks.peek().is_some_and(|t| !t.starts_with(|c: char| c.is_ascii_alphabetic())) {
+                        return None;
                     }
                 }
                 "E" => break,
                 _ => return None,
             }
         }
-        if pts.len() < 2 {
+        let start = start?;
+        if pieces.is_empty() {
             return None;
         }
-        // Paths are relative to where the shape starts: shift so the first point is the origin the sampler expects
-        // only when PowerPoint wrote it away from 0,0 (it normally writes M 0 0).
-        let start = pts[0];
-        if start != (0.0, 0.0) {
-            for p in &mut pts {
-                *p = (p.0 - start.0, p.1 - start.1);
+        if let (Some(c), [Piece::Curve(e)]) = (quad, pieces.as_slice()) {
+            return Some(Self::from_points(&[start, c, e[2]], Join::Arc));
+        }
+        if pieces.iter().all(|p| matches!(p, Piece::Line(_))) {
+            let pts: Vec<(f32, f32)> = std::iter::once(start).chain(pieces.iter().map(|p| if let Piece::Line(e) = p { *e } else { start })).collect();
+            return Some(Self::freeform(&pts));
+        }
+        let mut pts = vec![start];
+        for p in &pieces {
+            let from = pts[pts.len() - 1];
+            match p {
+                Piece::Curve(c) => pts.extend(c),
+                Piece::Line(e) => pts.extend([(from.0 + (e.0 - from.0) / 3.0, from.1 + (e.1 - from.1) / 3.0), (from.0 + (e.0 - from.0) * 2.0 / 3.0, from.1 + (e.1 - from.1) * 2.0 / 3.0), *e]),
             }
         }
-        Some(if arc && pts.len() == 3 { Self::from_points(&pts, Join::Arc) } else { Self::freeform(&pts) })
+        if pts.len() <= MAX_POINTS {
+            return Some(Self::from_points(&pts, Join::Curves));
+        }
+        // Too many curves to keep: even steps along them.
+        let mut line = vec![start];
+        for c in pts[1..].chunks_exact(3) {
+            let p0 = line[line.len() - 1];
+            line.extend((1..=8).map(|i| cubic(p0, c[0], c[1], c[2], i as f32 / 8.0)));
+        }
+        let n = line.len() - 1;
+        let even: Vec<(f32, f32)> = (0..MAX_POINTS).map(|i| line[(i * n + (MAX_POINTS - 1) / 2) / (MAX_POINTS - 1)]).collect();
+        Some(Self::from_points(&even, Join::Straight))
     }
 }
 
+/// The commands and the numbers of a path, also when nothing stands between them ("M0,0C.1-.2").
+fn split_path(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut word = String::new();
+    for c in s.chars() {
+        let exponent = matches!(c, 'e' | 'E') && word.chars().last().is_some_and(|l| l.is_ascii_digit() || l == '.');
+        let after_exponent = word.ends_with(['e', 'E']);
+        let ends = c.is_whitespace() || c == ',' || (c.is_ascii_alphabetic() && !exponent) || (matches!(c, '-' | '+') && !after_exponent) || (c == '.' && word.contains('.'));
+        if ends && !word.is_empty() {
+            out.push(std::mem::take(&mut word));
+        }
+        if c.is_ascii_alphabetic() && !exponent {
+            out.push(c.to_string());
+        } else if !c.is_whitespace() && c != ',' {
+            word.push(c);
+        }
+    }
+    if !word.is_empty() {
+        // "…0.25E": the end sign of PowerPoint right after a number.
+        let end = word.ends_with('E').then(|| word.pop()).flatten();
+        out.push(word);
+        out.extend(end.map(String::from));
+    }
+    out
+}
+
+/// The point at `t` of a cubic curve.
+fn cubic(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32), t: f32) -> (f32, f32) {
+    let u = 1.0 - t;
+    let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    (k[0] * a.0 + k[1] * b.0 + k[2] * c.0 + k[3] * d.0, k[0] * a.1 + k[1] * b.1 + k[2] * c.1 + k[3] * d.1)
+}
+
+/// A quadratic curve as a cubic one: its two controls and its end.
+fn raise(a: (f32, f32), c: (f32, f32), b: (f32, f32)) -> [(f32, f32); 3] {
+    let to = |p: (f32, f32)| (p.0 + (c.0 - p.0) * 2.0 / 3.0, p.1 + (c.1 - p.1) * 2.0 / 3.0);
+    [to(a), to(b), b]
+}
+
 fn next_num<'a>(toks: &mut impl Iterator<Item = &'a str>) -> Option<f32> {
-    toks.next().and_then(|t| t.parse::<f32>().ok())
+    toks.next().and_then(|t| t.parse::<f32>().ok()).filter(|v| v.is_finite())
 }
 
 fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -297,10 +409,10 @@ mod tests {
         assert!(near(p.end(), (0.3, 0.1)));
         assert_eq!(p.samples(4).len(), 5);
         // Too many points: the end is kept.
-        let many: Vec<(f32, f32)> = (0..20).map(|i| (i as f32 / 20.0, 0.0)).collect();
+        let many: Vec<(f32, f32)> = (0..60).map(|i| (i as f32 / 60.0, 0.0)).collect();
         let p = MotionPath::freeform(&many);
         assert_eq!(p.points().len(), MAX_POINTS);
-        assert!(near(p.end(), (0.95, 0.0)));
+        assert!(near(p.end(), (59.0 / 60.0, 0.0)));
     }
 
     #[test]
@@ -353,7 +465,12 @@ mod tests {
         assert_eq!(MotionPath::line(0.25, 0.0).to_pptx_path(), "M 0 0 L 0.25 0 E");
         // PowerPoint also writes relative moves and cubics; both read.
         let p = MotionPath::from_path("M 0.1 0.1 l 0.2 0 E").unwrap();
-        assert!(near(p.end(), (0.2, 0.0)), "shifted to the start: {:?}", p.end());
+        assert!(near(p.sample(0.0), (0.1, 0.1)) && near(p.end(), (0.3, 0.1)), "it starts where the file says: {:?}", p.end());
+        // No space between a sign and the number before it, and one letter for more than one point.
+        let p = MotionPath::from_path("M0,0L.1-.2.3.1 1E-1 0E").unwrap();
+        assert_eq!(p.points(), [(0.0, 0.0), (0.1, -0.2), (0.3, 0.1), (0.1, 0.0)]);
+        let p = MotionPath::from_path("M 0 0 h 0.2 v 0.1 C 0.3 0.1 0.3 0.3 0.2 0.3 Z").unwrap();
+        assert!(p.join == Join::Curves && near(p.end(), (0.0, 0.0)) && near(p.sample(1.0), (0.0, 0.0)));
         let p = MotionPath::from_path("M 0 0 C 0.1 -0.1 0.2 -0.1 0.3 0 E").unwrap();
         assert!(near(p.end(), (0.3, 0.0)));
         assert!(MotionPath::from_path("").is_none());

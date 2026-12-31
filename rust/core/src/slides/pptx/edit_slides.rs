@@ -93,9 +93,17 @@ fn renamed(n: &Node, name: &str) -> Node {
 }
 
 fn set_words(p: &mut Node, text: &str) {
-    let old = pieces_of(p);
+    let mut old = pieces_of(p);
     let mut fresh = Node::new("a:r", &[]);
-    fresh.add(p.child("a:endParaRPr").map_or_else(|| Node::new("a:rPr", &[("lang", "en-US")]), |e| renamed(e, "a:rPr")));
+    if let Some(end) = p.child("a:endParaRPr") {
+        // An empty run does not say how the first letter looks: the end of the paragraph does.
+        if old.iter().all(|q| q.text.is_empty()) {
+            old.retain(|q| q.atom);
+        }
+        fresh.add(renamed(end, "a:rPr"));
+    } else {
+        fresh.add(Node::new("a:rPr", &[("lang", "en-US")]));
+    }
     let look = old.iter().rev().find(|q| !q.atom).and_then(|q| q.data.child("a:rPr")).map(|r| renamed(r, "a:endParaRPr"));
     let new = retext(old, text, fresh, |r| {
         let mut br = Node::new("a:br", &[]);
@@ -156,6 +164,11 @@ impl PptxDoc {
             put_pieces(p, new);
             if let (true, Some(end)) = (all, p.child_mut("a:endParaRPr")) {
                 format_props(end, f);
+            } else if has_letters(f) && !p.children.iter().any(|c| c.name != "a:pPr") {
+                // An empty paragraph keeps the look for the words to come.
+                let mut end = Node::new("a:endParaRPr", &[("lang", "en-US")]);
+                format_props(&mut end, f);
+                p.add(end);
             }
         });
         if let Some((slide, _)) = done {
@@ -166,14 +179,16 @@ impl PptxDoc {
     pub(super) fn ensure_text_impl(&mut self, slide: i32, id: i32) -> bool {
         let slide = slide as usize;
         let Some(n) = self.node_of_mut(slide, id).filter(|n| n.name == "p:sp") else { return false };
+        // A place of the layout takes all from there.
+        let place = ph_of(n).is_some();
         if n.child("p:txBody").is_none() {
             // Text in a drawn shape is in its middle, as PowerPoint does it.
-            let body = parse_frag("<p:txBody><a:bodyPr rtlCol=\"0\" anchor=\"ctr\"/><a:lstStyle/></p:txBody>");
+            let body = parse_frag(if place { "<p:txBody><a:bodyPr/><a:lstStyle/></p:txBody>" } else { "<p:txBody><a:bodyPr rtlCol=\"0\" anchor=\"ctr\"/><a:lstStyle/></p:txBody>" });
             let at = n.children.iter().position(|c| c.name == "p:extLst").unwrap_or(n.children.len());
             n.insert(at, body);
         }
         if let Some(b) = n.child_mut("p:txBody").filter(|b| b.child("a:p").is_none()) {
-            b.add(parse_frag("<a:p><a:pPr algn=\"ctr\"/><a:endParaRPr lang=\"en-US\"/></a:p>"));
+            b.add(parse_frag(if place { "<a:p/>" } else { "<a:p><a:pPr algn=\"ctr\"/><a:endParaRPr lang=\"en-US\"/></a:p>" }));
             self.touch(Some(slide));
         }
         true
@@ -248,33 +263,9 @@ impl PptxDoc {
         d
     }
 
+    /// New words for one paragraph, also for an empty one. Words that stay keep their look.
     pub(super) fn set_text_impl(&mut self, ref_id: i64, text: &str) {
-        let text = text.to_string();
-        let done = self.with_para(ref_id, |p| {
-            if !p.children.iter().any(|c| c.name == "a:r") {
-                return false;
-            }
-            let mut first = true;
-            p.retain_children(|c| {
-                if c.name == "a:r" {
-                    if first {
-                        first = false;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                }
-            });
-            if let Some(run) = p.children.iter_mut().find(|c| c.name == "a:r") {
-                if let Some(t) = run.child_mut("a:t") {
-                    set_node_text(t, &text);
-                }
-            }
-            true
-        });
-        if let Some((slide, true)) = done {
+        if let Some((slide, _)) = self.with_para(ref_id, |p| set_words(p, text)) {
             self.touch(Some(slide));
         }
     }

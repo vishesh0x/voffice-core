@@ -29,6 +29,8 @@ cbc = { version = "0.2", default-features = false }
 # decoders from Firefox, and Firefox's detector that picks the code page of a file with no byte-order mark.
 encoding_rs = "0.8"
 chardetng = "1"
+# Spell check with Hunspell dictionaries (spell.rs): the reader and the rules of their .aff and .dic files.
+spellbook = "0.4"
 # Letters as a reader sees them, for the caret and Backspace (edit/text.rs).
 unicode-segmentation = "1"
 # Raw deflate/inflate for ODF package encryption (odf_crypto.rs); already in the tree through zip.

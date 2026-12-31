@@ -1124,7 +1124,7 @@ pub fn annotate(bytes: &[u8], marks: &BTreeMap<usize, PageMarks>) -> Result<Vec<
     save(doc)
 }
 
-pub use crate::pdf_redact::replace_pages_with_jpegs;
+pub use crate::pdf_redact::{redact_pages, replace_pages_with_jpegs, Gray, RedactedPage};
 
 // ------------------------------------------------------------------ scanned pages
 
@@ -1262,6 +1262,46 @@ impl Default for ScanPdf {
     }
 }
 
+/// A font for text that is not drawn, in any script: each character is 1 em wide, the font is not in the file, and a ToUnicode map
+/// ([`unseen_font_map`]) says what the codes mean.
+pub(crate) fn unseen_font(doc: &mut Document) -> ObjectId {
+    let desc = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor", "FontName" => "DocumentsOCR", "Flags" => 4,
+        "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+        "ItalicAngle" => 0, "Ascent" => 800, "Descent" => -200, "CapHeight" => 700, "StemV" => 80,
+    });
+    let cid = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "DocumentsOCR",
+        "CIDSystemInfo" => dictionary! { "Registry" => Object::string_literal("Adobe"), "Ordering" => Object::string_literal("Identity"), "Supplement" => 0 },
+        "FontDescriptor" => desc, "DW" => 1000, "CIDToGIDMap" => "Identity",
+    });
+    doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "DocumentsOCR", "Encoding" => "Identity-H", "DescendantFonts" => vec![Object::Reference(cid)],
+    })
+}
+
+/// The ToUnicode map of [`unseen_font`]: `codes` gives the code of each character.
+pub(crate) fn unseen_font_map(codes: &BTreeMap<u32, u32>) -> String {
+    let mut sb = String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");
+    let mut entries: Vec<(u32, u32)> =
+        codes.iter().map(|(&cp, &code)| (code, cp)).collect();
+    entries.sort();
+    for chunk in entries.chunks(100) {
+        sb += &format!("{} beginbfchar\n", chunk.len());
+        for &(code, cp) in chunk {
+            let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+            let utf16: String = ch
+                .encode_utf16(&mut [0; 2])
+                .iter()
+                .map(|u| format!("{u:04X}"))
+                .collect();
+            sb += &format!("<{code:04X}> <{utf16}>\n");
+        }
+        sb += "endbfchar\n";
+    }
+    sb + "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+}
+
 impl ScanPdf {
     pub fn new() -> Self {
         let mut doc = Document::with_version("1.5");
@@ -1291,19 +1331,7 @@ impl ScanPdf {
         if let Some((f, _)) = self.unicode_font {
             return f;
         }
-        let desc = self.doc.add_object(dictionary! {
-            "Type" => "FontDescriptor", "FontName" => "DocumentsOCR", "Flags" => 4,
-            "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
-            "ItalicAngle" => 0, "Ascent" => 800, "Descent" => -200, "CapHeight" => 700, "StemV" => 80,
-        });
-        let cid = self.doc.add_object(dictionary! {
-            "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "DocumentsOCR",
-            "CIDSystemInfo" => dictionary! { "Registry" => Object::string_literal("Adobe"), "Ordering" => Object::string_literal("Identity"), "Supplement" => 0 },
-            "FontDescriptor" => desc, "DW" => 1000, "CIDToGIDMap" => "Identity",
-        });
-        let font = self.doc.add_object(dictionary! {
-            "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "DocumentsOCR", "Encoding" => "Identity-H", "DescendantFonts" => vec![Object::Reference(cid)],
-        });
+        let font = unseen_font(&mut self.doc);
         let tou = self.doc.new_object_id();
         self.unicode_font = Some((font, tou));
         font
@@ -1447,32 +1475,10 @@ impl ScanPdf {
         Ok(())
     }
 
-    /// ToUnicode CMap for every character used so far (shared by all pages).
-    fn cmap(&self) -> String {
-        let mut sb = String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");
-        let mut entries: Vec<(u32, u32)> =
-            self.codes.iter().map(|(&cp, &code)| (code, cp)).collect();
-        entries.sort();
-        for chunk in entries.chunks(100) {
-            sb += &format!("{} beginbfchar\n", chunk.len());
-            for &(code, cp) in chunk {
-                let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
-                let utf16: String = ch
-                    .encode_utf16(&mut [0; 2])
-                    .iter()
-                    .map(|u| format!("{u:04X}"))
-                    .collect();
-                sb += &format!("<{code:04X}> <{utf16}>\n");
-            }
-            sb += "endbfchar\n";
-        }
-        sb + "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
-    }
-
     /// Finishes the document and returns the PDF bytes.
     pub fn finish(mut self) -> Result<Vec<u8>, String> {
         if let Some((font, tou)) = self.unicode_font {
-            let stream = Stream::new(Dictionary::new(), self.cmap().into_bytes());
+            let stream = Stream::new(Dictionary::new(), unseen_font_map(&self.codes).into_bytes());
             self.doc.objects.insert(tou, Object::Stream(stream));
             if let Ok(Object::Dictionary(f)) = self.doc.get_object_mut(font) {
                 f.set("ToUnicode", Object::Reference(tou));

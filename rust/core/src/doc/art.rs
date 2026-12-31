@@ -22,6 +22,20 @@ pub struct Drawing {
     pub parts: Vec<Part>,
     /// The words for a screen reader.
     pub alt: String,
+    /// The control of a form that these shapes stand for.
+    pub control: Option<Arc<FormControl>>,
+}
+
+/// A control in a form of an OpenDocument text: a save writes it back, with its events.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FormControl {
+    /// Its element, without its own number.
+    pub xml: String,
+    /// The start tag and the properties of the form that holds it.
+    pub form: String,
+    pub press: Option<crate::macros::press::Press>,
+    /// The name that macros know it by.
+    pub name: String,
 }
 
 /// One shape of a drawing. Its box is a share (0 to 1) of the box of the drawing.
@@ -131,6 +145,26 @@ impl Float {
         self.room.iter().for_each(|v| v.to_bits().hash(h));
         self.art.hash_into(h);
     }
+}
+
+/// The shapes that show a control of a form, `w` by `h` points.
+pub(crate) fn of_control(c: &crate::sheet_controls::Control, w: f32, h: f32) -> Drawing {
+    let size = |v: f32| (f64::from(v) * 12_700.0) as i64;
+    let place = crate::sheet::Place { cx: size(w), cy: size(h), ..Default::default() };
+    let align = |a: i32| match a { 1 => 1, 2 => 2, _ => 0 };
+    let parts = crate::sheet_objects::control(c, place).into_iter().map(|mut shape| {
+        let lines = std::mem::take(&mut shape.lines);
+        let text = lines.iter().filter(|l| !l.text.is_empty()).map(|l| Para {
+            align: align(l.align),
+            before: Some(0.0),
+            after: Some(0.0),
+            line: Some(1.0),
+            runs: vec![super::Run { text: l.text.clone(), size: l.size_pt, color: l.color.unwrap_or(0xFF00_0000_u32 as i32), b: l.bold, i: l.italic, font: Some(l.font.clone().unwrap_or_else(|| "Arial".into())), ..Default::default() }],
+            ..Default::default()
+        });
+        Part { text: text.collect(), insets: <[f32; 4]>::try_from(shape.insets.as_slice()).unwrap_or([2.0, 0.0, 2.0, 0.0]), anchor: shape.anchor.clamp(0, 2), shape, ..Default::default() }
+    });
+    Drawing { parts: parts.collect(), alt: c.text.clone(), control: None }
 }
 
 /// Runs whose [`PIC`] letters stand for these objects in turn, each in a run of its own.

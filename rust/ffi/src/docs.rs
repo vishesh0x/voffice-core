@@ -78,6 +78,46 @@ pub fn grammar_check(text: String, language: String) -> Vec<GrammarIssue> {
         .collect()
 }
 
+/// A problem of [`grammar_check_document`], with the number of its paragraph and what a screen shows for it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocumentGrammarIssue {
+    pub paragraph: u32,
+    pub issue: GrammarIssue,
+    /// The words before the problem, the problem itself, and the words after it.
+    pub before: String,
+    pub fault: String,
+    pub after: String,
+    /// The words for the button of each suggestion.
+    pub labels: Vec<String>,
+}
+
+/// Text of a paragraph that Track Changes marked deleted and that the document still shows. UTF-16 offsets.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+pub struct DeletedText {
+    pub paragraph: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Grammar and typing checks for all paragraphs of a document in one call. The text of a paragraph says its language;
+/// `language` (that of the app) counts only when the text is too short to tell. `deleted` is the text that Track Changes marked
+/// deleted: it is not checked.
+#[uniffi::export]
+pub fn grammar_check_document(texts: Vec<String>, deleted: Vec<DeletedText>, language: String) -> Vec<DocumentGrammarIssue> {
+    let deleted: Vec<_> = deleted.iter().map(|d| grammar::Deleted { paragraph: d.paragraph, start: d.start, end: d.end }).collect();
+    grammar::check_tracked(&texts, &deleted, &language)
+        .into_iter()
+        .map(|(p, i, s)| DocumentGrammarIssue {
+            paragraph: p as u32,
+            issue: GrammarIssue { start: i.start, end: i.end, rule: i.rule, message: i.message, suggestions: i.suggestions },
+            before: s.before,
+            fault: s.fault,
+            after: s.after,
+            labels: s.labels,
+        })
+        .collect()
+}
+
 /// A point of a stroked equation path.
 #[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
 pub struct EquationPoint {
@@ -194,8 +234,19 @@ mod tests {
     }
 
     #[test]
+    fn thesaurus_by_meaning() {
+        let l = thesaurus_lookup("Bought".into());
+        assert!(l.iter().any(|s| s.kind == 1 && s.words.contains(&"Purchased".to_string())));
+        assert_eq!(thesaurus_word_at("a big day".into(), 3, 3), vec![2, 5]);
+        assert_eq!(thesaurus_replace("a big day".into(), 2, 5, "enormous".into()), TextChange { start: 0, end: 5, text: "an enormous".into() });
+    }
+
+    #[test]
     fn grammar_and_equations() {
         assert!(grammar_check("This is a apple.".into(), "en".into()).iter().any(|i| i.rule == "a_an"));
+        let d = grammar_check_document(vec!["All is well.".into(), "He go home.".into()], vec![], "en".into());
+        assert_eq!((d.len(), d[0].paragraph, d[0].issue.suggestions[0].as_str()), (1, 1, "goes"));
+        assert_eq!((d[0].before.as_str(), d[0].fault.as_str(), d[0].after.as_str()), ("He ", "go", " home."));
         assert_eq!(equation_text("x^2+y^2".into()), "x² + y²");
         let latex = r"\frac{a}{b}".to_string();
         assert_eq!(equation_from_omml(equation_to_omml(latex.clone())), r"\frac{a}{b}");
@@ -205,8 +256,48 @@ mod tests {
     }
 }
 
-/// Offline thesaurus: synonyms for one word, in the case pattern of the input. Empty when the word is not known.
+/// Offline thesaurus: words with the same meaning in one list, for a small menu. [`thesaurus_lookup`] gives them by meaning.
 #[uniffi::export]
 pub fn synonyms(word: String) -> Vec<String> {
     thesaurus::synonyms(&word)
+}
+
+/// Words for one meaning of a word.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct ThesaurusSense {
+    /// 0 noun, 1 verb, 2 adjective, 3 adverb.
+    pub kind: u8,
+    /// The meaning in a few words, or empty.
+    pub meaning: String,
+    pub words: Vec<String>,
+}
+
+/// The words for each meaning of `word`, the most common meaning first, with the ending and the capital letters of `word`:
+/// "Bought" gives "Purchased". Empty when the word is not known.
+#[uniffi::export]
+pub fn thesaurus_lookup(word: String) -> Vec<ThesaurusSense> {
+    thesaurus::lookup(&word).into_iter().map(|s| ThesaurusSense { kind: s.kind as u8, meaning: s.meaning, words: s.words }).collect()
+}
+
+/// The start and the end of the word that a person asks about: the selection without the spaces and signs at its ends, or
+/// the word at the caret. All places are UTF-16 units.
+#[uniffi::export]
+pub fn thesaurus_word_at(text: String, start: u32, end: u32) -> Vec<u32> {
+    let (a, b) = thesaurus::word_at(&text, start, end);
+    vec![a, b]
+}
+
+/// A change in a text: put `text` in the place from `start` to `end` (UTF-16 units).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct TextChange {
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+}
+
+/// The change that puts `with` in the place of a word. "a" or "an" before the word changes too, when it must.
+#[uniffi::export]
+pub fn thesaurus_replace(text: String, start: u32, end: u32, with: String) -> TextChange {
+    let c = thesaurus::replace(&text, start, end, &with);
+    TextChange { start: c.start, end: c.end, text: c.text }
 }

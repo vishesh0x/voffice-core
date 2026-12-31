@@ -53,6 +53,13 @@ pub(crate) fn deep() -> bool {
     hit
 }
 
+/// Whether most of the stack budget of this evaluation is used up. A chain of cells then goes on from a new start
+/// (see `Sheet::eval_in`), which needs no bigger stack.
+pub(crate) fn tight() -> bool {
+    let top = TOP.with(Cell::get);
+    top != 0 && top.saturating_sub(here()) > BUDGET.with(Cell::get) / 4 * 3
+}
+
 /// Runs `f` on `target`. When an evaluation inside it ran out of the caller's budget, calls `forget` (the memoised errors are not
 /// the real values) and runs `f` again on a helper thread with a big stack. If the helper cannot start, the first result stays.
 pub(crate) fn deep_run<S: Send, T: Send>(target: &mut S, forget: impl Fn(&S), f: impl Fn(&mut S) -> T + Sync) -> T {

@@ -73,6 +73,8 @@ fn kt_blank(s: &str) -> bool {
 
 struct Ent {
     name: String,
+    /// The folders that hold it and its name ("Macros/VBA/dir").
+    path: String,
     kind: i8,
     start: i32,
     size: i32,
@@ -163,11 +165,22 @@ impl Cfb {
             let nl = u16_at(&dir, e + 0x40).unwrap_or(0).clamp(0, 64) as usize;
             let name = utf16le(&dir[e..e + nl.saturating_sub(2)]);
             let di = |x: usize| i32_at(&dir, e + x).unwrap_or(0);
-            cfb.ents.push(Ent { name, kind: dir[e + 0x42] as i8, start: di(0x74), size: di(0x78) });
+            cfb.ents.push(Ent { name, path: String::new(), kind: dir[e + 0x42] as i8, start: di(0x74), size: di(0x78) });
             next.push([di(0x44), di(0x48), di(0x4C)]);
         }
         // The streams of the document itself come first: a document in it has streams with the same names.
         if let Some(root) = cfb.ents.iter().position(|e| e.kind == 5) {
+            let mut seen = vec![false; next.len()];
+            let mut todo = vec![(next[root][2], String::new())];
+            while let Some((k, folder)) = todo.pop() {
+                let Some(k) = usize::try_from(k).ok().filter(|k| seen.get(*k) == Some(&false)) else { continue };
+                seen[k] = true;
+                cfb.ents[k].path = format!("{folder}{}", cfb.ents[k].name);
+                if folder.len() < 2_000 {
+                    todo.push((next[k][2], format!("{}/", cfb.ents[k].path)));
+                }
+                todo.extend([(next[k][0], folder.clone()), (next[k][1], folder)]);
+            }
             let mut own = vec![false; next.len()];
             let mut todo = vec![next[root][2]];
             while let Some(k) = todo.pop().and_then(|k| usize::try_from(k).ok()) {
@@ -354,7 +367,20 @@ impl Cfb {
 
     /// The stream called `name` (without case), or `None` when the file has no such stream.
     pub fn open(&self, name: &str) -> Option<Vec<u8>> {
-        let e = self.ents.iter().find(|e| e.kind == 2 && e.name.to_lowercase() == name.to_lowercase())?;
+        self.stream(self.ents.iter().find(|e| e.kind == 2 && e.name.to_lowercase() == name.to_lowercase())?)
+    }
+
+    /// The names of all streams with their folders ("Macros/VBA/dir").
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.ents.iter().filter(|e| e.kind == 2).map(|e| e.path.as_str())
+    }
+
+    /// A stream by its name with its folders.
+    pub fn open_path(&self, path: &str) -> Option<Vec<u8>> {
+        self.stream(self.ents.iter().find(|e| e.kind == 2 && e.path.eq_ignore_ascii_case(path))?)
+    }
+
+    fn stream(&self, e: &Ent) -> Option<Vec<u8>> {
         if e.size < 0 {
             return None;
         }
@@ -1121,12 +1147,16 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
             return Ok(sheets);
         }
     }
-    let cfb = Cfb::new(bytes.to_vec())?;
-    let wbs = cfb.open("Workbook").or_else(|| cfb.open("Book")).ok_or("Not an Excel workbook")?;
+    // Very old programs, and some new ones, write the records without the package around them.
+    let wbs = if crate::xls_old::is_bare(bytes) {
+        bytes.to_vec()
+    } else {
+        let cfb = Cfb::new(bytes.to_vec())?;
+        cfb.open("Workbook").or_else(|| cfb.open("Book")).ok_or("Not an Excel workbook")?
+    };
+    // Excel 2 to 5 and 95 have other forms of the records.
+    let wbs = crate::xls_old::modern(&wbs).unwrap_or(wbs);
     let broken = || "Broken Excel workbook".to_string();
-    // Excel 5 and 95 (BIFF5) store strings with no flags byte, in the Windows code page; Excel 97 and later (BIFF8)
-    // store them with a flags byte, as Latin-1 or UTF-16.
-    let biff5 = u16_at(&wbs, 0) == Some(0x0809) && u16_at(&wbs, 4).is_some_and(|v| v < 0x0600);
     // Sheets from BOUNDSHEET: offset of their BOF, name, hidden, kind (0 worksheet, 1 macro sheet, 2 chart, 6 VB module).
     let mut very_hidden: Vec<usize> = Vec::new();
     let mut bounds: Vec<(usize, String, bool, u8)> = Vec::new();
@@ -1154,15 +1184,13 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     // Fonts, number formats and cell styles, and the cells with their style: (sheet, row, column, style, has a value).
     let mut looks = crate::xls_look::Looks::default();
     let mut styled: Vec<(usize, u32, u32, u16, bool)> = Vec::new();
+    // Whole rows (true) and columns with a look: (sheet, row, first, last, style).
+    let mut lines: Vec<(usize, bool, u32, u32, u16)> = Vec::new();
 
     // A BIFF8 string at `o` (u16 count, flags byte, then the characters); reads may run past the record, as the
     // Kotlin reader's did, but not past the stream.
     let str8 = |o: usize| -> Result<String, String> {
         let cch = u16_at(&wbs, o).ok_or_else(broken)? as usize;
-        if biff5 {
-            let bytes = wbs.get(o + 2..o + 2 + cch).ok_or_else(broken)?;
-            return Ok(bytes.iter().map(|b| crate::office_logic::cp1252(*b)).collect());
-        }
         let fl = *wbs.get(o + 2).ok_or_else(broken)?;
         let from = o + 3;
         let len = if fl & 1 != 0 { cch * 2 } else { cch };
@@ -1186,7 +1214,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
         let in_sheet = cur.is_some() && stack.last() == Some(&0x0010);
         // The current sheet; only read in arms guarded by `in_sheet`, where `cur` is set.
         let ci = cur.unwrap_or(0);
-        if !biff5 && (in_sheet || stack.len() == 1 || stack == [0x0010, 0x0020]) {
+        if in_sheet || stack.len() == 1 || stack == [0x0010, 0x0020] {
             if in_sheet || stack.len() == 1 {
                 drawings.record(cur.filter(|_| in_sheet), op, &wbs[d..d + len]);
             }
@@ -1205,12 +1233,12 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
             0x0809 => {
                 let t = u16_at(&wbs, d + 2).ok_or_else(broken)?;
                 stack.push(t);
-                if t == 0x0020 && !biff5 {
+                if t == 0x0020 {
                     if let Some(s) = cur {
                         drawings.chart(s, true);
                     }
                 }
-                let alone = t == 0x0020 && !biff5 && stack.len() == 1;
+                let alone = t == 0x0020 && stack.len() == 1;
                 if t == 0x0010 || alone {
                     // The BOUNDSHEET that points at this BOF names the sheet; else the next worksheet in the list.
                     // Chart and macro sheets have their own BOUNDSHEET, so counting all of them would shift the names.
@@ -1255,9 +1283,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let hidden = wbs.get(d + 4).ok_or_else(broken)? & 3 != 0;
                 let kind = *wbs.get(d + 5).ok_or_else(broken)?;
                 let cch = *wbs.get(d + 6).ok_or_else(broken)? as usize;
-                let name = if biff5 {
-                    wbs.get(d + 7..d + 7 + cch).ok_or_else(broken)?.iter().map(|b| crate::office_logic::cp1252(*b)).collect()
-                } else {
+                let name = {
                     let fl = *wbs.get(d + 7).ok_or_else(broken)?;
                     let from = d + 8;
                     let n = if fl & 1 != 0 { cch * 2 } else { cch };
@@ -1274,6 +1300,11 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
             0x002F if cur.is_none() => return Err(PASSWORD.to_string()),
             // DATEMODE: 1 when dates count from 1904-01-01 (old Mac Excel).
             0x0022 if cur.is_none() => date1904 = u16_at(&wbs, d) == Some(1),
+            // A note of an old file (see `xls_old`).
+            crate::xls_old::NOTE if in_sheet && len > 4 => {
+                let (r, c) = (u16_at(&wbs, d).unwrap_or(0) as u32, u16_at(&wbs, d + 2).unwrap_or(0) as u32);
+                sheets[ci].comments.insert((r, c), String::from_utf8_lossy(&wbs[d + 4..d + len]).into_owned());
+            }
             // MERGEDCELLS: ranges of (first row, last row, first column, last column).
             0x00E5 if in_sheet => {
                 let n = u16_at(&wbs, d).unwrap_or(0) as usize;
@@ -1295,6 +1326,10 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let width = u16_at(&wbs, d + 4).unwrap_or(0) as f32 / 256.0;
                 let flags = u16_at(&wbs, d + 8).unwrap_or(0);
                 let sh = &mut sheets[ci];
+                if a <= b.min(16_383) {
+                    // The last column of these files is 255; a look up to there is that of all the columns behind it too.
+                    lines.push((ci, false, a, if b >= 255 { 16_383 } else { b }, u16_at(&wbs, d + 6).unwrap_or(0) as u16));
+                }
                 for c in a..=b.min(16_383) {
                     if width > 0.0 {
                         sh.set_col_width(c, Some(width.min(255.0)));
@@ -1314,6 +1349,9 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 let height = u16_at(&wbs, d + 6).unwrap_or(0) & 0x7FFF;
                 let flags = u16_at(&wbs, d + 12).unwrap_or(0);
                 let sh = &mut sheets[ci];
+                if flags & 0x80 != 0 {
+                    lines.push((ci, true, r, r, (u16_at(&wbs, d + 14).unwrap_or(0) & 0x0FFF) as u16));
+                }
                 if flags & 0x20 != 0 {
                     sh.hidden_rows.insert(r);
                 }
@@ -1358,21 +1396,17 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 continue;
             }
             0x041E => {
-                if biff5 && len >= 3 {
-                    let cch = *wbs.get(d + 2).ok_or_else(broken)? as usize;
-                    let code: String = wbs.get(d + 3..d + 3 + cch).ok_or_else(broken)?.iter().map(|b| crate::office_logic::cp1252(*b)).collect();
-                    looks.formats.insert(u16_at(&wbs, d).ok_or_else(broken)?, code);
-                } else if len >= 5 {
+                if len >= 5 {
                     looks.formats.insert(u16_at(&wbs, d).ok_or_else(broken)?, str8(d + 2)?);
                 }
             }
             0x00E0 => {
                 if len >= 4 {
-                    looks.xf(&wbs[d..d + len], biff5);
+                    looks.xf(&wbs[d..d + len]);
                 }
             }
             0x003D if stack.len() == 1 => more.window(&wbs[d..d + len]),
-            0x0018 => pages.name(&wbs[d..d + len], biff5),
+            0x0018 => pages.name(&wbs[d..d + len]),
             // DEFCOLWIDTH and STANDARDWIDTH: characters, and 1/256 of a character. DEFAULTROWHEIGHT: twips.
             0x0055 if in_sheet && len >= 2 && sheets[ci].usual_col.is_none() => {
                 let w = u16_at(&wbs, d).unwrap_or(8);
@@ -1392,7 +1426,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                     sheets[ci].usual_row = Some(h);
                 }
             }
-            0x0031 | 0x0231 if len >= 6 => looks.font(&wbs[d..d + len], biff5),
+            0x0031 | 0x0231 if len >= 6 => looks.font(&wbs[d..d + len]),
             0x0092 if len >= 2 => looks.palette(&wbs[d..d + len]),
             // BLANK and MULBLANK: cells with a look and no value.
             0x0201 if in_sheet && len >= 6 => {
@@ -1456,10 +1490,9 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
             0x0006 if in_sheet => {
                 let (r, c) = (u16_at(&wbs, d).ok_or_else(broken)? as u32, u16_at(&wbs, d + 2).ok_or_else(broken)? as u32);
                 let cce = if len >= 22 { u16_at(&wbs, d + 20).ok_or_else(broken)? } else { 0 };
-                // BIFF5 formula tokens are laid out in another way: their saved results are shown instead.
                 let cce = usize::try_from(cce).unwrap_or(0);
                 let mut array = None;
-                let ftxt = if biff5 || cce == 0 || 22 + cce > len {
+                let ftxt = if cce == 0 || 22 + cce > len {
                     None
                 } else if let (1, 5, Some(r1), Some(c1)) = (wbs[d + 22], cce, u16_at(&wbs, d + 23), u16_at(&wbs, d + 25)) {
                     // The formula is with the first cell: SHRFMLA or ARRAY, after the FORMULA record.
@@ -1503,7 +1536,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                         Some([r1, c1, r2, c2]) if (r, c) == (r1, c1) => sh.set_array_formula(r, c, &format!("={ftxt}"), r2.saturating_sub(r1) + 1, c2.saturating_sub(c1) + 1),
                         // The other cells of an array have only their value.
                         Some(_) => {}
-                        None => sh.set_plain_formula(r, c, &format!("={ftxt}")),
+                        None => sh.set_plain_formula(r, c, &format!("={ftxt}"), false),
                     }
                     if let Some(v) = result {
                         sh.saved_values.insert((r, c), v);
@@ -1533,11 +1566,13 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 }
                 pending = None;
             }
-            _ if in_sheet || !biff5 && stack == [0x0020] => pages.record(if in_sheet { ci } else { sheets.len() - 1 }, op, &wbs[d..d + len], biff5, || {
+            // The name that the macros have for the sheet.
+            0x01BA if in_sheet => sheets[ci].code_name = str8(d).unwrap_or_default(),
+            _ if in_sheet || stack == [0x0020] => pages.record(if in_sheet { ci } else { sheets.len() - 1 }, op, &wbs[d..d + len], || {
                 if len == 0 {
                     return None;
                 }
-                if biff5 { wbs.get(d + 1..d + 1 + usize::from(wbs[d])).map(|b| b.iter().map(|b| crate::office_logic::cp1252(*b)).collect()) } else { str8(d).ok() }
+                str8(d).ok()
             }),
             _ => {}
         }
@@ -1549,8 +1584,21 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     let read = looks;
     let (looks, usual) = read.resolve();
     sheets.iter_mut().for_each(|s| s.usual_look = usual);
+    for (sheet, row, a, b, xf) in lines {
+        if let Some((fmt, custom)) = looks.get(usize::from(xf)).filter(|l| !l.0.is_plain() || l.1.is_some()) {
+            sheets[sheet].bands.add(row, a, b, *fmt, custom.clone());
+        }
+    }
     for (sheet, r, c, xf, filled) in styled {
         let Some((fmt, custom)) = looks.get(usize::from(xf)) else { continue };
+        // In a row or column with a look, a plain cell says that it has none.
+        if sheets[sheet].bands.covers(r, c) {
+            sheets[sheet].set_fmt(r, c, *fmt);
+            if let Some(code) = custom {
+                sheets[sheet].num_fmt_text.insert((r, c), code.clone());
+            }
+            continue;
+        }
         // An empty cell keeps only a look that shows.
         if fmt.is_plain() || (!filled && fmt.fill == 0 && fmt.border == CellFmt::default().border) {
             continue;
@@ -1569,7 +1617,7 @@ pub fn read_xls(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
         sheets[sheet].extras.entry((r, c)).or_default().rich = Some(k);
     }
     more.put(&mut sheets, &bound_of, &links, &read);
-    drawings.put(&mut sheets, &read);
+    drawings.put(&mut sheets, &read, &links, &|| crate::macros::read(bytes));
     let chart_lies = std::mem::take(&mut pages.lies);
     pages.put(&mut sheets, &bound_of);
     for (i, c) in chart_sheets {

@@ -788,7 +788,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, String> {
                     let at = ((r + k) as u32, *cc as u32);
                     match arrays.iter().find(|a| (a[0], a[1]) == at) {
                         Some(a) if v.starts_with('=') => sh.set_array_formula(at.0, at.1, v, a[2] - a[0] + 1, a[3] - a[1] + 1),
-                        None if v.starts_with('=') => sh.set_plain_formula(at.0, at.1, v),
+                        None if v.starts_with('=') => sh.set_plain_formula(at.0, at.1, v, true),
                         _ => sh.set(at.0, at.1, v),
                     }
                     if let Some(saved) = saved.clone().filter(|_| v.starts_with('=')) {
@@ -911,12 +911,14 @@ fn read_names(nodes: &[&Node]) -> Vec<(String, String)> {
             let abs = |r: u32, c: u32| format!("${}${}", crate::refs::col_name(c), r + 1);
             // A part without "$" is a distance from the base cell.
             let cells = addr.replace(|c| c == '$' || c == '.', "") != addr.replace('.', "") && addr.rsplit('.').next().is_some_and(|c| c.matches('$').count() == 2);
+            let on = if sheet.is_empty() { String::new() } else { format!("{}!", crate::refs::sheet_ref_name(&sheet)) };
             let text = if !cells {
                 crate::refs::unbased(from_odf_formula(&format!("of:=[{addr}]")).trim_start_matches('='), r0, c0)
             } else if addr.contains(':') {
-                format!("{}!{}:{}", crate::refs::sheet_ref_name(&sheet), abs(r1, c1), abs(r2, c2))
+                format!("{on}{}:{}", abs(r1, c1), abs(r2, c2))
             } else {
-                format!("{}!{}", crate::refs::sheet_ref_name(&sheet), abs(r1, c1))
+                // Without a sheet it is the cell of the sheet that has the formula.
+                format!("{on}{}", abs(r1, c1))
             };
             push(name, text);
         } else {
@@ -1854,7 +1856,7 @@ fn cell_xml(s: &Sheet, book: &[Sheet], r: u32, c: u32, style_of: &HashMap<FmtKey
         };
     }
     let formula = if raw.starts_with('=') {
-        let (text, size) = match s.stored(r, c, &raw, Some(book)) {
+        let (text, size) = match s.stored(r, c, &raw, Some(book), true) {
             crate::sheet::Stored::Plain(p) => (p, None),
             crate::sheet::Stored::Array(size) | crate::sheet::Stored::Spill(size) => (raw.clone(), Some(size)),
         };

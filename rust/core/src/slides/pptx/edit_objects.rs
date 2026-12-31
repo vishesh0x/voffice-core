@@ -18,6 +18,8 @@ impl PptxDoc {
             });
             let drawn: Vec<SShape> = if needs_drawn {
                 let mut reader = Reader::new(entries, w_e, h_e, imgs, None);
+                // An empty place of the layout is an object too, although a show does not draw it.
+                reader.exact = true;
                 reader.slide(&s.key, &s.root).shapes
             } else {
                 Vec::new()
@@ -500,6 +502,7 @@ impl PptxDoc {
         let cy = if node.name == "p:pic" { cx / old.aspect } else { h.clamp(0.01, 1.0) * self.h_e };
         let px = (x.clamp(-0.5, 1.0) * self.w_e) as i64;
         let py = (y.clamp(-0.5, 1.0) * self.h_e) as i64;
+        let (w_e, h_e) = (self.w_e, self.h_e);
         let Some(n) = self.node_of_mut(slide, id) else { return };
         let Some(xf) = xfrm_of_mut(n) else { return };
         // A group keeps its children's own coordinate space (chOff / chExt), so they move and scale with it.
@@ -523,6 +526,10 @@ impl PptxDoc {
         xf.add(Node::new("a:ext", &[("cx", &(cx as i64).to_string()), ("cy", &(cy as i64).to_string())]));
         for c in ch {
             xf.add(c);
+        }
+        // The columns and rows of a table say its size, not its frame: without them a table stays as large as it was.
+        if let Some(tbl) = first_all_mut(n, "a:tbl") {
+            scale_table(tbl, cx, cy, old.w * w_e, old.h * h_e);
         }
         if let Some(color) = color {
             if let Some(n) = self.node_of_mut(slide, id) {
@@ -584,8 +591,8 @@ impl PptxDoc {
         }
         // An animation of a shape that is gone makes PowerPoint offer to repair the file: drop it.
         let anims = pptx_anims(&self.slides[slide].root);
-        if anims.iter().any(|a| a.key as i32 == id) {
-            let rest: Vec<Anim> = anims.into_iter().filter(|a| a.key as i32 != id).collect();
+        if anims.iter().any(|a| a.key as i32 == id || a.on == Some(id as u32)) {
+            let rest: Vec<Anim> = anims.into_iter().filter(|a| a.key as i32 != id && a.on != Some(id as u32)).collect();
             self.set_anims(slide_i, &rest);
         }
     }
@@ -906,6 +913,86 @@ impl PptxDoc {
         }
         self.reroute_connector(slide, id);
         self.touch(Some(slide));
+        true
+    }
+}
+
+/// Makes the columns and rows of a table fit a frame of `cx` x `cy` that was `ow` x `oh`. A side that stays is not touched.
+fn scale_table(tbl: &mut Node, cx: f32, cy: f32, ow: f32, oh: f32) {
+    let scale = |nodes: Vec<&mut Node>, attr: &str, new: f32, old: f32| {
+        if (new - old).abs() < 1000.0 {
+            return;
+        }
+        let sum: f32 = nodes.iter().filter_map(|n| attr_f(n, attr)).sum();
+        if sum > 0.0 {
+            for n in nodes {
+                let v = attr_f(n, attr).unwrap_or(0.0) * new / sum;
+                n.set_attr(attr, Some(&(v.max(1.0) as i64).to_string()));
+            }
+        }
+    };
+    if let Some(g) = tbl.child_mut("a:tblGrid") {
+        scale(g.children.iter_mut().filter(|c| c.name == "a:gridCol").collect(), "w", cx, ow);
+    }
+    scale(tbl.children.iter_mut().filter(|c| c.name == "a:tr").collect(), "h", cy, oh);
+}
+
+impl PptxDoc {
+    /// See `DeckEditor::take_place`.
+    pub(super) fn take_place_impl(&mut self, slide: i32, id: i32, new: i32) -> bool {
+        let i = slide as usize;
+        let Some(place) = self.node_of(i, id).cloned() else { return false };
+        let Some(ph) = place.child("p:nvSpPr").and_then(|p| p.child("p:nvPr")).and_then(|p| p.child("p:ph")).cloned() else { return false };
+        // Words that a person typed do not go away.
+        if id == new || place.all("a:t").iter().any(|t| !t.text.trim().is_empty()) {
+            return false;
+        }
+        let Some(b) = self.objects(slide).into_iter().find(|o| o.id == id) else { return false };
+        let Some(node) = self.node_of(i, new) else { return false };
+        let picture = node.name == "p:pic";
+        let holder = match node.name.as_str() {
+            "p:pic" => "p:nvPicPr",
+            "p:graphicFrame" => "p:nvGraphicFramePr",
+            _ => return false,
+        };
+        let table = !node.all("a:tbl").is_empty();
+        if !picture {
+            // A table keeps the height of its rows when they fit.
+            let h = self.objects(slide).into_iter().find(|o| o.id == new).map_or(b.h, |o| if table { o.h.min(b.h) } else { b.h });
+            self.update_object(slide, new, b.x, b.y, b.w, h, None);
+        }
+        // How much of the picture the box shows.
+        let crop = picture.then(|| self.objects(slide).into_iter().find(|o| o.id == new)).flatten().map(|o| {
+            let (pic, frame) = (o.aspect, if b.h > 0.0 { b.w * self.w_e / (b.h * self.h_e) } else { o.aspect });
+            let (x, y) = if pic > frame { ((1.0 - frame / pic) / 2.0, 0.0) } else { (0.0, (1.0 - pic / frame) / 2.0) };
+            SCrop { left: x, top: y, right: x, bottom: y }
+        });
+        let Some(mut n) = self.node_of(i, new).cloned() else { return false };
+        if let Some(pr) = n.child_mut(holder).and_then(|h| h.child_mut("p:nvPr")) {
+            pr.retain_children(|c| c.name != "p:ph");
+            pr.insert(0, ph);
+        }
+        if let Some(c) = first_all_mut(&mut n, "p:cNvPr") {
+            c.set_attr("id", Some(&id.to_string()));
+        }
+        if picture {
+            // The box and the outline come from the layout, or from the place itself when it was moved.
+            let own = place.child("p:spPr").cloned().unwrap_or_else(|| Node::new("p:spPr", &[]));
+            n.retain_children(|c| c.name != "p:spPr");
+            let at = n.children.iter().position(|c| c.name == "p:blipFill").map_or(n.children.len(), |k| k + 1);
+            n.insert(at, own);
+            if let Some(l) = first_all_mut(&mut n, "a:picLocks") {
+                l.set_attr("noGrp", Some("1"));
+            }
+        }
+        let Some(tree) = self.tree_of_mut(i) else { return false };
+        tree.retain_children(|c| !(editable(c) && id_of(c) == Some(new)));
+        let Some(slot) = tree.children.iter_mut().find(|c| editable(c) && id_of(c) == Some(id)) else { return false };
+        *slot = n;
+        if let Some(c) = crop.filter(|c| !c.is_empty()) {
+            self.set_crop_impl(slide, id, Some(c));
+        }
+        self.touch(Some(i));
         true
     }
 }

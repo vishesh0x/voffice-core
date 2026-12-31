@@ -878,7 +878,7 @@ fn keep_xlsx_print_setup(original: &Entries, saved: &mut Entries, kept: &mut Vec
 }
 
 /// Inserts `add` into a part before the first of `marks` that it holds, else before `close`.
-fn insert_in_part(e: &mut Entries, part: &str, marks: &[&str], close: &str, add: &str) -> bool {
+pub(crate) fn insert_in_part(e: &mut Entries, part: &str, marks: &[&str], close: &str, add: &str) -> bool {
     let Some(cur) = get(e, part).map(|b| text(b).into_owned()) else {
         return false;
     };
@@ -1081,6 +1081,17 @@ fn keep_docx_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'sta
     }
 }
 
+/// The entry of a library of macros that has a password, as the manifest of the file has it: it says how the part is encrypted.
+fn locked_entry(original: &Entries, name: &str) -> Option<String> {
+    let m = text(get(original, "META-INF/manifest.xml")?).into_owned();
+    let at = m.find(&format!("manifest:full-path=\"{}\"", xml::esc(name)))?;
+    let from = m[..at].rfind("<manifest:file-entry")?;
+    let part = &m[from..];
+    let end = part.find("</manifest:file-entry>").map(|e| e + "</manifest:file-entry>".len())?;
+    let e = &part[..end];
+    (e.contains("<manifest:encryption-data") && e.matches("<manifest:file-entry").count() == 1).then(|| e.to_string())
+}
+
 /// Macros (Basic/, Scripts/, Dialogs/) and the document properties (meta.xml) of an OpenDocument package, with their
 /// manifest entries.
 fn keep_odf_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'static str>) {
@@ -1109,6 +1120,11 @@ fn keep_odf_parts(original: &Entries, saved: &mut Entries, kept: &mut Vec<&'stat
             "application/binary"
         };
         if !manifest.contains(&format!("manifest:full-path=\"{}\"", xml::esc(n))) {
+            if let Some(e) = locked_entry(original, n) {
+                add.push_str(&e);
+                took_macros |= is_macro;
+                continue;
+            }
             add.push_str(&format!(
                 "<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{mime}\"/>",
                 xml::esc(n)
@@ -1691,6 +1707,23 @@ mod tests {
             m.contains("Basic/Standard/Module1.xml") && m.contains("meta.xml"),
             "{m}"
         );
+    }
+
+    #[test]
+    fn a_library_of_macros_with_a_password_stays_encrypted() {
+        let head = "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/>";
+        let entry = "<manifest:file-entry manifest:full-path=\"Basic/Mine/Module1.xml\" manifest:media-type=\"text/xml\" manifest:size=\"5\"><manifest:encryption-data manifest:checksum=\"abc\"><manifest:algorithm manifest:algorithm-name=\"http://www.w3.org/2001/04/xmlenc#aes256-cbc\"/></manifest:encryption-data></manifest:file-entry>";
+        let man = format!("{head}{entry}</manifest:manifest>");
+        let orig = zip(&[("mimetype", "application/vnd.oasis.opendocument.text"), ("content.xml", "<office:document-content/>"), ("Basic/Mine/Module1.xml", "\u{1}\u{2}"), ("META-INF/manifest.xml", &man)]);
+        // The document itself opens without a password.
+        assert!(!crate::odf_crypto::is_encrypted(&orig));
+        let plain = format!("{head}</manifest:manifest>");
+        let saved = zip(&[("mimetype", "application/vnd.oasis.opendocument.text"), ("content.xml", "<office:document-content/>"), ("META-INF/manifest.xml", &plain)]);
+        let out = zip_read(&report("a.odt", &orig, saved).bytes).unwrap_or_default();
+        assert!(text(get(&out, "META-INF/manifest.xml").map(|b| b.as_slice()).unwrap_or_default()).contains(entry));
+        assert!(!crate::odf_crypto::is_encrypted(&zip(&[("mimetype", "x"), ("META-INF/manifest.xml", &man)])));
+        let whole = man.replace("Basic/Mine/Module1.xml", "content.xml");
+        assert!(crate::odf_crypto::is_encrypted(&zip(&[("mimetype", "x"), ("META-INF/manifest.xml", &whole)])));
     }
 
     #[test]

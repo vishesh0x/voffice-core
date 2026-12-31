@@ -157,8 +157,12 @@ pub fn odf_spaces(n: &mut Node) {
                     let Some(c) = n.children.get_mut(*i) else { continue };
                     match c.name.as_str() {
                         // These have paragraphs of their own, or are no text.
-                        "text:note" | "office:annotation" | "text:ruby-text" | "svg:title" | "svg:desc" => odf_spaces(c),
-                        name if name.starts_with("draw:") => odf_spaces(c),
+                        "office:annotation" | "text:ruby-text" | "svg:title" | "svg:desc" => odf_spaces(c),
+                        // A space after a picture or a note is not the second one after the space before it.
+                        name if name == "text:note" || name.starts_with("draw:") => {
+                            odf_spaces(c);
+                            *after_space = false;
+                        }
                         "text:s" | "text:tab" | "text:line-break" => *after_space = false,
                         _ => text(c, after_space),
                     }
@@ -187,8 +191,8 @@ fn element(e: &BytesStart) -> Node {
 }
 
 /// Parses a document and returns its root element.
-/// XML written in UTF-16 (a byte-order mark, or "<" with a zero byte beside it), or declared as Windows-1252 or Latin-1 and
-/// not valid UTF-8, as UTF-8, which the parser reads. The XML standard allows these and the old Kotlin readers opened them;
+/// XML written in UTF-16 (a byte-order mark, or "<" with a zero byte beside it), or declared in another
+/// code page and not valid UTF-8, as UTF-8, which the parser reads. The XML standard allows these and the old Kotlin readers opened them;
 /// None for UTF-8 text.
 fn to_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
     let (le, body) = match bytes {
@@ -197,13 +201,17 @@ fn to_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
         [b'<', 0, ..] => (true, bytes),
         [0, b'<', ..] => (false, bytes),
         _ => {
-            if std::str::from_utf8(bytes).is_ok() {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).to_ascii_lowercase();
+            let decl = head.split("?>").next().unwrap_or("").split("encoding").nth(1).unwrap_or("");
+            let label: String = decl.trim_start_matches([' ', '=', '"', '\'']).chars().take_while(|c| !matches!(c, '"' | '\'' | ' ')).collect();
+            let coded = encoding_rs::Encoding::for_label(label.as_bytes()).filter(|e| *e != encoding_rs::UTF_8);
+            // Japanese text can have only the letters of plain text.
+            if coded != Some(encoding_rs::ISO_2022_JP) && std::str::from_utf8(bytes).is_ok() {
                 return None;
             }
-            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).to_ascii_lowercase();
-            let decl = head.split("?>").next().unwrap_or("");
-            if !["windows-1252", "iso-8859-1", "latin1", "us-ascii", "cp1252"].iter().any(|e| decl.contains(e)) {
-                return None;
+            let coded = coded?;
+            if coded != encoding_rs::WINDOWS_1252 {
+                return Some(coded.decode_without_bom_handling(bytes).0.into_owned().into_bytes());
             }
             return Some(bytes.iter().map(|b| crate::office_logic::cp1252(*b)).collect::<String>().into_bytes());
         }

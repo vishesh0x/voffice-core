@@ -15,6 +15,16 @@ pub struct Workbook {
 }
 
 impl Workbook {
+    /// Lets the formulas use the functions of the macros in the file (`macros::cells::Functions`). None takes them away: the
+    /// cells show the values that the file has for them.
+    pub fn use_functions(&mut self, f: Option<crate::macros::cells::Functions>) {
+        let f = f.map(std::sync::Arc::new);
+        for s in &mut self.book.sheets {
+            s.functions = f.clone();
+        }
+        self.book.changed();
+    }
+
     pub fn from_sheets(mut sheets: Vec<Sheet>) -> Workbook {
         if sheets.is_empty() {
             sheets.push(Sheet::new());
@@ -55,9 +65,9 @@ impl Workbook {
         Ok(Workbook { fonts, form, ..Workbook::from_sheets(sheets) })
     }
 
-    /// A new workbook from one of the core's templates ("blank", "budget", ...).
+    /// A new workbook from one of the core's templates ("blank", "budget", ...); the sample dates are near today.
     pub fn template(id: &str) -> Workbook {
-        let t = office_more::template_sheet(id);
+        let t = office_more::template_sheet_on(id, office_more::Day::today());
         let mut s = Sheet::named(&t.name);
         for c in &t.cells {
             s.set(c.row.max(0) as u32, c.col.max(0) as u32, &c.value);

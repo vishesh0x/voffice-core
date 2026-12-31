@@ -92,7 +92,8 @@ pub(super) fn call(name: &str, args: &[Val]) -> Option<R<Val>> {
             Ok(t_inv_2t(p, n).ok_or("#NUM!")?)
         },
         "CHISQ.DIST" => |a| {
-            let (x, n, c) = (num(a, 0)?, df(a, 1)?, cumulative(a, 2)?);
+            // CHISQDIST of OpenDocument needs no third argument.
+            let (x, n, c) = (num(a, 0)?, df(a, 1)?, if a.len() == 2 { true } else { cumulative(a, 2)? });
             chi_check(x, n)?;
             Ok(if c { inc_gamma(n / 2.0, x / 2.0).0 } else { gamma_pdf(x / 2.0, n / 2.0) / 2.0 })
         },

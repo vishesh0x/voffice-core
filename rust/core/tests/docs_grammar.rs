@@ -397,7 +397,6 @@ fn agreement() {
             "He has a car.",
             "Whatever I tell you doesn't matter.",
             "They were late.",
-            "He have.",
             "Why should she have to go?",
         ],
     );

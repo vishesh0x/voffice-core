@@ -522,10 +522,19 @@ fn is_subtotal(raw: &str) -> bool {
     up.contains("SUBTOTAL(") || up.contains("AGGREGATE(")
 }
 
-/// The cells of argument `k` (Blank for an empty one), without the rows the sheet's filter hides (when `hidden`) and the cells whose
-/// formula holds SUBTOTAL or AGGREGATE (when `nested`). An argument that is no reference gives its values. Rows hidden by hand are
-/// not known to the engine, so only the filter's rows count as hidden.
-fn ref_cells(args: &[Val], cx: &Ctx, k: usize, hidden: bool, nested: bool) -> R<Vec<Val>> {
+/// Which rows a function leaves out.
+#[derive(Clone, Copy, PartialEq)]
+enum Rows {
+    All,
+    /// Not those that the filter hides.
+    Filtered,
+    /// Only the rows that show.
+    Shown,
+}
+
+/// The cells of argument `k` (Blank for an empty one), without the rows that `rows` leaves out and the cells whose formula holds
+/// SUBTOTAL or AGGREGATE (when `nested`). An argument that is no reference gives its values.
+fn ref_cells(args: &[Val], cx: &Ctx, k: usize, rows: Rows, nested: bool) -> R<Vec<Val>> {
     let v = arg(args, k)?;
     let g = grid(v)?;
     let mut out = Vec::with_capacity(g.cells.len());
@@ -537,7 +546,7 @@ fn ref_cells(args: &[Val], cx: &Ctx, k: usize, hidden: bool, nested: bool) -> R<
     let on = cx.area_sheet(a)?;
     for r in 0..g.rows {
         let row = a.r1 + r as u32;
-        if hidden && !on.row_visible(row) {
+        if rows == Rows::Shown && !on.row_visible(row) || rows == Rows::Filtered && on.filter_hides(row) {
             continue;
         }
         for c in 0..g.cols {
@@ -596,21 +605,21 @@ fn agg(f: u32, vals: &[Val], skip_err: bool) -> R<f64> {
     })
 }
 
-/// SUBTOTAL(function_num, ref1, ...): 1-11 or 101-111 (the same here: see `ref_cells`). Rows the filter hides and cells that hold
-/// SUBTOTAL or AGGREGATE are left out.
+/// SUBTOTAL(function_num, ref1, ...): 1-11 count rows that are hidden by hand or in a closed group, 101-111 do not. Rows the filter
+/// hides and cells that hold SUBTOTAL or AGGREGATE are left out.
 fn subtotal(args: &[Val], cx: &Ctx) -> R<Val> {
     if args.len() < 2 {
         return err("#ERR!");
     }
-    let mut cells = Vec::new();
-    for k in 1..args.len() {
-        cells.extend(ref_cells(args, cx, k, true, true)?);
-    }
     each(args, 0, |f| {
         let f = Parser::num(f)?.trunc();
-        let f = if (101.0..=111.0).contains(&f) { f - 100.0 } else { f };
+        let (f, rows) = if (101.0..=111.0).contains(&f) { (f - 100.0, Rows::Shown) } else { (f, Rows::Filtered) };
         if !(1.0..=11.0).contains(&f) {
             return err("#VALUE!");
+        }
+        let mut cells = Vec::new();
+        for k in 1..args.len() {
+            cells.extend(ref_cells(args, cx, k, rows, true)?);
         }
         agg(f as u32, &cells, false)
     })
@@ -630,7 +639,7 @@ fn aggregate(args: &[Val], cx: &Ctx) -> R<Val> {
     }
     let (f, opt) = (f as u32, opt as u32);
     let nested = opt <= 3;
-    let hidden = opt % 2 == 1;
+    let hidden = if opt % 2 == 1 { Rows::Shown } else { Rows::All };
     let skip_err = matches!(opt, 2 | 3 | 6 | 7);
     if f <= 13 {
         let mut cells = Vec::new();

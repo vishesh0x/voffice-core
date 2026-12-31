@@ -949,6 +949,9 @@ pub struct Look {
     pub align: i32,
     pub rule_below: i32,
     pub contextual: bool,
+    /// The named style behind an automatic style of an OpenDocument file, as a number; 0 where the style has its own name.
+    /// `contextual` counts by this one.
+    pub kin: u32,
     /// Pagination of the style: keep with the next paragraph, keep the lines together, widow and orphan control.
     pub keep_next: bool,
     pub keep_lines: bool,
@@ -973,6 +976,7 @@ impl Default for Look {
             align: -1,
             rule_below: 0,
             contextual: false,
+            kin: 0,
             keep_next: false,
             keep_lines: false,
             widow: false,

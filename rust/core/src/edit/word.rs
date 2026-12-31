@@ -51,6 +51,10 @@ pub struct WordEdit {
     redo: Vec<Step>,
     rev: u64,
     count: u64,
+    /// Steps that become one step in the end must all stay (see `as_one`).
+    whole: bool,
+    /// A macro works: its changes are no steps, and the whole run is one (see `one_step`).
+    quiet: bool,
 }
 
 const MAX_STEPS: usize = 500;
@@ -80,7 +84,7 @@ pub fn slice_runs(l: &[Run], from: usize, to: usize) -> Vec<Run> {
 }
 
 /// The format of the letter before a place (or after it, at the start).
-fn format_at(l: &[Run], at: usize) -> Run {
+pub(crate) fn format_at(l: &[Run], at: usize) -> Run {
     let mut o = 0;
     for r in l {
         o += r.text.len();
@@ -89,6 +93,25 @@ fn format_at(l: &[Run], at: usize) -> Run {
         }
     }
     l.last().map(|r| Run { text: String::new(), ..r.clone() }).unwrap_or_default()
+}
+
+/// Whether the run shows as an equation: nobody changed its text.
+fn is_equation(r: &Run) -> bool {
+    r.math.as_ref().is_some_and(|m| m.text == r.text) && !r.text.is_empty()
+}
+
+/// A place inside an equation goes to its end (`Some(true)`), its start (`Some(false)`) or the nearest of the two: an equation
+/// is one thing for a person, as a picture is.
+fn over_equation(p: &Para, off: usize, forward: Option<bool>) -> usize {
+    let mut at = 0;
+    for r in &p.runs {
+        let end = at + r.text.len();
+        if at < off && off < end && is_equation(r) {
+            return if forward.unwrap_or(off - at > end - off) { end } else { at };
+        }
+        at = end;
+    }
+    off
 }
 
 fn same_place(p: &Pos) -> (usize, usize, usize) {
@@ -113,6 +136,8 @@ impl WordEdit {
             redo: Vec::new(),
             rev: 0,
             count: 0,
+            whole: false,
+            quiet: false,
         };
         e.head = e.start_of(0);
         e.anchor = e.head;
@@ -149,7 +174,7 @@ impl WordEdit {
     }
 
     /// Text length, or 1 for a picture, a table or a text box: before it is 0 and after it is 1.
-    fn len_of(p: &Para) -> usize {
+    pub(crate) fn len_of(p: &Para) -> usize {
         if p.is_block() { 1 } else { p.runs.iter().map(|r| r.text.len()).sum() }
     }
 
@@ -173,14 +198,14 @@ impl WordEdit {
                     let c = c.min(t.col_count().saturating_sub(1));
                     let ps = cell_paras(t, r, c);
                     let sub = p.at.sub.min(ps.len() - 1);
-                    let off = if ps[sub].is_block() { p.off.min(1) } else { text::fit(&ps[sub].text(), p.off) };
+                    let off = if ps[sub].is_block() { p.off.min(1) } else { over_equation(&ps[sub], text::fit(&ps[sub].text(), p.off), None) };
                     return Pos::new(Addr::cell(p.at.para, r, c, sub), off);
                 }
                 _ => p.at = Addr::body(p.at.para),
             }
         }
         p.at.sub = 0;
-        p.off = if body.is_block() { p.off.min(1) } else { text::fit(&body.text(), p.off) };
+        p.off = if body.is_block() { p.off.min(1) } else { over_equation(body, text::fit(&body.text(), p.off), None) };
         p
     }
 
@@ -273,14 +298,14 @@ impl WordEdit {
                 return stay(1);
             }
             let t = para.text();
-            return stay(self.before_hidden(para, p.off, if word { text::next_word(&t, p.off) } else { text::next(&t, p.off) }));
+            return stay(over_equation(para, self.before_hidden(para, p.off, if word { text::next_word(&t, p.off) } else { text::next(&t, p.off) }), Some(true)));
         }
         if !forward && p.off > 0 {
             if para.is_block() {
                 return stay(0);
             }
             let t = para.text();
-            return stay(self.before_hidden(para, p.off, if word { text::prev_word(&t, p.off) } else { text::prev(&t, p.off) }));
+            return stay(over_equation(para, self.before_hidden(para, p.off, if word { text::prev_word(&t, p.off) } else { text::prev(&t, p.off) }), Some(false)));
         }
         let to = if forward { (i + 1 < story.len()).then_some(i + 1) } else { i.checked_sub(1) };
         if let Some(k) = to {
@@ -374,6 +399,9 @@ impl WordEdit {
         self.count += 1;
         let old = std::mem::replace(&mut self.rev, self.count);
         s.revs = (old, self.rev);
+        if self.quiet {
+            return;
+        }
         self.redo.clear();
         if let Some(last) = self.undo.last_mut() {
             let close = s.when.duration_since(last.when) < Duration::from_secs(3) || matches!(s.kind, Kind::Live(_));
@@ -388,7 +416,7 @@ impl WordEdit {
             }
         }
         self.undo.push(s);
-        if self.undo.len() > MAX_STEPS {
+        if self.undo.len() > MAX_STEPS && !self.whole {
             self.undo.remove(0);
         }
     }
@@ -462,8 +490,10 @@ impl WordEdit {
         if let Some(s) = self.undo.last_mut() {
             s.kind = Kind::Other;
         }
+        let whole = std::mem::replace(&mut self.whole, true);
         let out = f(self);
-        if self.undo.len() <= n + 1 {
+        self.whole = whole;
+        if self.quiet || self.undo.len() <= n + 1 {
             return out;
         }
         // One step with every changed paragraph.
@@ -502,7 +532,49 @@ impl WordEdit {
             kind: Kind::Other,
             when,
         });
+        if self.undo.len() > MAX_STEPS && !self.whole {
+            self.undo.remove(0);
+        }
         out
+    }
+
+    /// A second editor with the same document and selection, without the steps of this one. It can work on another thread, and
+    /// `one_step(|_| Some(twin))` takes over what it did.
+    pub fn twin(&self) -> WordEdit {
+        let mut e = WordEdit::new(self.doc.clone());
+        (e.anchor, e.head, e.track, e.author, e.show_hidden) = (self.anchor, self.head, self.track, self.author.clone(), self.show_hidden);
+        e
+    }
+
+    /// Lets `f` work with the document, and makes one step of all that it changes. None: the work is lost, and the document is as
+    /// it was.
+    pub fn one_step(&mut self, f: impl FnOnce(WordEdit) -> Option<WordEdit>) -> bool {
+        let before = (self.anchor, self.head);
+        let old = self.doc.clone();
+        let mut e = WordEdit::new(std::mem::replace(&mut self.doc, Doc::new(Vec::new(), Default::default())));
+        (e.anchor, e.head, e.track, e.author, e.show_hidden, e.quiet) = (before.0, before.1, self.track, self.author.clone(), self.show_hidden, true);
+        let Some(e) = f(e) else {
+            self.doc = old;
+            return false;
+        };
+        self.doc = e.doc;
+        self.track = e.track;
+        self.anchor = self.fit(e.anchor);
+        self.head = self.fit(e.head);
+        self.pending = None;
+        if self.doc == old {
+            return true;
+        }
+        let head = old.paras.iter().zip(&self.doc.paras).take_while(|(a, b)| a == b).count();
+        let tail = old.paras[head..].iter().rev().zip(self.doc.paras[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let (n, m) = (old.paras.len(), self.doc.paras.len());
+        let mut rest = old;
+        let gone = std::mem::take(&mut rest.paras);
+        let new = self.doc.paras[head..m - tail].to_vec();
+        let after = (self.anchor, self.head);
+        let now = Box::new(self.rest());
+        self.push(Step { at: head, old: gone[head..n - tail].to_vec(), new, marks: None, rest: Some((Box::new(rest), now)), before, after, revs: (0, 0), kind: Kind::Other, when: Instant::now() });
+        true
     }
 
     pub fn undo(&mut self) -> bool {
@@ -1898,7 +1970,80 @@ impl WordEdit {
         self.doc.has_revisions()
     }
 
+    // ---------------------------------------------------------------- equations
+
+    /// The equation at a place, or the one that is selected: its start, its end and its source as [`crate::docs::math::parse`]
+    /// reads it.
+    pub fn equation(&self) -> Option<(Pos, Pos, String)> {
+        let (a, b) = self.range();
+        let p = self.para(&a.at).filter(|p| !p.is_block() && a.at == b.at)?;
+        let mut at = 0;
+        for r in &p.runs {
+            let end = at + r.text.len();
+            let here = if a == b { at <= a.off && a.off <= end } else { at <= a.off && b.off <= end };
+            if here && is_equation(r) {
+                let src = crate::docs::math::from_omml(&r.math.as_ref()?.xml);
+                return (!src.trim().is_empty()).then(|| (Pos::new(a.at, at), Pos::new(a.at, end), src));
+            }
+            at = end;
+        }
+        None
+    }
+
+    /// Puts an equation in place of the selection. In an empty paragraph it stands alone, in the middle of the line.
+    pub fn insert_equation(&mut self, src: &str) {
+        use crate::docs::math;
+        let node = math::parse(src);
+        let (a, b) = self.range();
+        let alone = a.at == b.at && self.para(&a.at).is_some_and(|p| !p.is_block() && a.off == 0 && b.off == Self::len_of(&p));
+        let xml = if alone { math::to_omml_para(&node) } else { math::to_omml(&node) };
+        // The same text as after a save.
+        let text = crate::xml::parse(xml.as_bytes()).map(|n| crate::doc::docx::math_text(&n)).unwrap_or_default();
+        if text.trim().is_empty() {
+            return;
+        }
+        let mut f = self.typing_format();
+        (f.rev, f.by) = self.tracked();
+        let run = Run { text: text.clone(), math: Some(std::sync::Arc::new(crate::doc::Equation { text, xml })), link: None, control: None, ..f };
+        self.insert_paras(vec![Para { runs: vec![run], ..Para::default() }], Kind::Other);
+    }
+
     // ---------------------------------------------------------------- find
+
+    /// The text of a paragraph for a check of its words: each letter keeps its place, and spaces stand for equations, objects and
+    /// letters that are marked as deleted.
+    pub fn words_at(&self, at: &Addr) -> String {
+        self.para(at).map(|p| Self::checked(&p)).unwrap_or_default()
+    }
+
+    fn checked(p: &Para) -> String {
+        let mut out = String::new();
+        for r in &p.runs {
+            if is_equation(r) || r.is_object() || r.rev == 2 {
+                out.extend(std::iter::repeat_n(' ', r.text.len()));
+            } else {
+                out += &r.text;
+            }
+        }
+        out
+    }
+
+    /// The text of each paragraph for a check of its words, also of those in cells, in reading order.
+    pub fn texts(&self) -> Vec<(Addr, String)> {
+        let mut out = Vec::new();
+        for (i, p) in self.doc.paras.iter().enumerate() {
+            if let Some(t) = &p.table {
+                for r in 0..t.rows.len() {
+                    for c in (0..t.rows[r].len()).filter(|c| !t.rows[r][*c].is_empty()) {
+                        out.extend(cell_paras(t, r, c).iter().enumerate().map(|(s, q)| (Addr::cell(i, r, c, s), Self::checked(q))));
+                    }
+                }
+            } else if !p.is_block() {
+                out.push((Addr::body(i), Self::checked(p)));
+            }
+        }
+        out
+    }
 
     /// Every match, in reading order.
     pub fn find(&self, what: &str, case: bool, whole: bool) -> Vec<(Pos, Pos)> {

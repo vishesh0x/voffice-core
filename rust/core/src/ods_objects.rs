@@ -282,6 +282,9 @@ struct Found {
     cell: Option<(u32, u32)>,
     from: (i64, i64),
     place: Place,
+    press: Option<crate::macros::press::Press>,
+    screen_only: bool,
+    own_name: String,
     kind: Kind,
 }
 
@@ -350,9 +353,15 @@ pub(crate) fn read(bytes: &[u8], content: &Node, styles: Option<&Node>, tables: 
     let entries = crate::slides::model::read_entries(bytes).unwrap_or_default();
     let mut m = Maker::new(&entries, content, styles);
     let mut found: Vec<Found> = Vec::new();
+    // The controls by their names, with the number of the sheet.
+    let mut forms: HashMap<&str, &Node> = HashMap::new();
+    for t in tables {
+        crate::sheet_controls::by_name(t, &mut forms);
+    }
+    let control = |n: &Node| n.attr("draw:control").and_then(|id| forms.get(id)).copied();
     for (sheet, ((t, held), sh)) in tables.iter().zip(held).zip(sheets.iter()).enumerate() {
         if let Some(f) = t.child("office:forms").filter(|f| !f.children.is_empty()) {
-            found.push(Found { sheet, xml: m.element(f), cell: None, from: (0, 0), place: Place::default(), kind: Kind::Forms });
+            found.push(Found { sheet, xml: m.element(f), cell: None, from: (0, 0), place: Place::default(), press: None, screen_only: false, own_name: String::new(), kind: Kind::Forms });
         }
         let mut over = (0, 0);
         for (cell, n) in held {
@@ -380,7 +389,8 @@ pub(crate) fn read(bytes: &[u8], content: &Node, styles: Option<&Node>, tables: 
                 let name = if n.attr_local("display") == Some("none") { String::new() } else { name };
                 Kind::Other(name, Vec::new(), over)
             };
-            found.push(Found { sheet, xml: m.element(n), cell, from: (b.0, b.1), place, kind });
+            let press = crate::sheet_controls::pressed(n, control(n));
+            found.push(Found { sheet, xml: m.element(n), cell, from: (b.0, b.1), place, press, screen_only: false, own_name: n.attr("draw:name").unwrap_or("").to_string(), kind });
         }
     }
     // How the other objects look, made by the reader of slides.
@@ -403,6 +413,16 @@ pub(crate) fn read(bytes: &[u8], content: &Node, styles: Option<&Node>, tables: 
             }
         }
     }
+    // The look of a control is in the forms and not at its place.
+    for ((n, _), f) in others.iter().zip(found.iter_mut().filter(|f| !matches!(f.kind, Kind::Forms))) {
+        let Some(c) = control(n) else { continue };
+        f.screen_only = c.attr("form:printable") == Some("false");
+        f.own_name = c.attr("form:name").unwrap_or("").to_string();
+        let Kind::Other(name, s, _) = &mut f.kind else { continue };
+        let Some(look) = crate::sheet_controls::of_odf(c, sheets.get(f.sheet)).filter(|_| n.attr_local("display") != Some("none")) else { continue };
+        *name = Some(&look.text).filter(|t| !t.is_empty()).cloned().or_else(|| c.attr("form:name").map(str::to_string)).unwrap_or_default();
+        *s = crate::sheet_objects::control(&look, f.place);
+    }
     let pool = Arc::new(m.pool);
     let mut kept: Vec<Kept> = vec![Kept::default(); sheets.len()];
     for f in found {
@@ -420,10 +440,14 @@ pub(crate) fn read(bytes: &[u8], content: &Node, styles: Option<&Node>, tables: 
                 sh.kept_charts.push(*c);
             }
             Kind::Picture(data, ext) => {
-                let file = Some(Arc::new(crate::sheet_objects::PictureFile::of_odf(raw)));
+                let file = Some(Arc::new(crate::sheet_objects::PictureFile::of_odf(raw, f.press)));
                 sh.pictures.push(SheetPic { row: p.row, col: p.col, dx: p.dx, dy: p.dy, cx: p.cx, cy: p.cy, data, ext, file });
             }
-            Kind::Other(name, shapes, over) => sh.objects.push(SheetObject::of_odf(p, name, shapes, over, raw)),
+            Kind::Other(name, shapes, over) => {
+                let mut o = SheetObject::of_odf(p, name, shapes, over, raw);
+                (o.press, o.screen_only, o.own_name) = (f.press, f.screen_only, f.own_name);
+                sh.objects.push(o);
+            }
         }
     }
     for (sh, k) in sheets.iter_mut().zip(kept) {

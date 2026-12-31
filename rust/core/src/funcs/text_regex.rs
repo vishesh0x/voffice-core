@@ -709,6 +709,20 @@ impl Regex {
         }
         Ok(out)
     }
+
+    /// The text with every match replaced. "$1" in the new text is the first group.
+    pub(crate) fn replaced(&self, text: &[char], with: &str) -> Result<String, ()> {
+        let with: Vec<char> = with.chars().collect();
+        let (mut out, mut last) = (String::new(), 0);
+        for c in self.find_all(text)? {
+            let (a, b) = c[0].unwrap_or((last, last));
+            out.extend(&text[last..a]);
+            expand(self, &with, text, &c, &mut out).ok_or(())?;
+            last = b;
+        }
+        out.extend(&text[last..]);
+        Ok(out)
+    }
 }
 
 /// A backtrack point: go on at (pc, pos), or put a slot's old value back.

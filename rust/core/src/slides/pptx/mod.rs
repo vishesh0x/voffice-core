@@ -23,7 +23,7 @@ use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::layout::{self, LayoutBox, Role};
 use super::model::{sanitize, sanitize_objects, MAX_GROUP_DEPTH, 
     connectors, effects, media, read_entries, set_entry, write_entries, Caps, Deck, DeckEditor,
-    Entries, ImageInput, LineFmt, ObjClip, ParaEdit, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SRun, SShape, SlideM,
+    Entries, ImageInput, LineFmt, ObjClip, OwnLayout, ParaEdit, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SRun, SShape, SlideM,
 };
 use super::size::{self, Fit};
 use super::style::{self, Fill, Line as StyleLine, ShapeStyle};
@@ -1287,6 +1287,30 @@ impl DeckEditor for PptxDoc {
         self.ensure_text_impl(slide, id)
     }
 
+    fn take_place(&mut self, slide: i32, id: i32, new: i32) -> Option<i32> {
+        self.take_place_impl(slide, id, new).then_some(id)
+    }
+
+    fn size(&self) -> (f32, f32) {
+        (self.w_pt(), self.h_pt())
+    }
+
+    fn own_layouts(&mut self) -> Vec<OwnLayout> {
+        self.own_layouts_impl()
+    }
+
+    fn add_slide_of(&mut self, after: i32, part: &str) -> bool {
+        self.add_slide_of_impl(after, part)
+    }
+
+    fn layout_for_next(&mut self, after: i32) -> Option<String> {
+        self.layout_for_next_impl(after)
+    }
+
+    fn set_layout_of(&mut self, slide: i32, part: &str) -> bool {
+        self.set_layout_of_impl(slide, part)
+    }
+
     fn copy_object(&mut self, slide: i32, id: i32) -> Option<ObjClip> {
         self.copy_object_impl(slide, id)
     }
@@ -1612,6 +1636,7 @@ impl DeckEditor for PptxDoc {
 
 mod art;
 mod clip;
+mod edit_layouts;
 mod edit_objects;
 mod edit_slides;
 mod edit_tables;

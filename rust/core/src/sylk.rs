@@ -210,7 +210,7 @@ fn sylk(bytes: &[u8]) -> Sheet {
                     if matrix && from_r >= r && from_c >= c {
                         sh.set_array_formula(at_r, at_c, &a1, from_r.min(MAX_ROWS) - r + 1, from_c.min(MAX_COLS) - c + 1);
                     } else {
-                        sh.set_plain_formula(at_r, at_c, &a1);
+                        sh.set_plain_formula(at_r, at_c, &a1, false);
                     }
                 } else if let Some(v) = own {
                     sh.set(at_r, at_c, &v);

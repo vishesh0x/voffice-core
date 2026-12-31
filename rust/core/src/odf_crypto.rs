@@ -90,7 +90,8 @@ fn manifest_of(entries: &[(String, Vec<u8>)]) -> Option<crate::xml::Node> {
     crate::xml::parse(&m.1).ok()
 }
 
-/// True when `bytes` is an OpenDocument package with encrypted files.
+/// True when `bytes` is an OpenDocument package with encrypted files. A library of macros with a password of its own does not
+/// count: the document opens without it.
 pub fn is_encrypted(bytes: &[u8]) -> bool {
     if !bytes.starts_with(b"PK") {
         return false;
@@ -108,7 +109,8 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
     if f.read_to_end(&mut data).is_err() {
         return false;
     }
-    crate::xml::parse(&data).is_ok_and(|m| !m.all_local("encryption-data").is_empty())
+    let of_macros = |p: &str| ["Basic/", "Dialogs/", "Scripts/"].iter().any(|d| p.starts_with(d));
+    crate::xml::parse(&data).is_ok_and(|m| m.all_local("file-entry").iter().any(|e| !e.all_local("encryption-data").is_empty() && !of_macros(e.attr_local("full-path").unwrap_or(""))))
 }
 
 /// PBKDF2 with HMAC-SHA1 (RFC 2898, RFC 2104), as ODF key derivation asks. The two pads of the key are hashed one time,

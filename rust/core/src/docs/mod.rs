@@ -5,8 +5,10 @@ pub mod html;
 pub mod epub;
 pub mod epub_read;
 pub mod grammar;
+mod grammar_rules;
 pub mod compare;
 pub mod math;
+pub mod english;
 pub mod thesaurus;
 
 pub use model::*;

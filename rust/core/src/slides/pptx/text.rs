@@ -38,7 +38,7 @@ fn percent(n: &Node, a: &str) -> Option<f32> {
     attr_f(n, a).map(|v| v / 100_000.0)
 }
 
-fn on(v: Option<&str>) -> Option<bool> {
+pub(super) fn on(v: Option<&str>) -> Option<bool> {
     v.map(|v| matches!(v, "1" | "true"))
 }
 
@@ -84,7 +84,11 @@ impl Reader<'_> {
             let shape_chain_len = p_chain.len();
             p_chain.extend(c.styles.iter().filter_map(|t| t.child(&lp)));
             p_chain.extend(c.styles.iter().filter_map(|t| t.child("a:defPPr")));
-            let r_pr = runs.first().map_or_else(|| p.child("a:endParaRPr"), |r| r.child("a:rPr"));
+            let mut r_pr = runs.first().and_then(|r| r.child("a:rPr"));
+            if text.is_empty() {
+                // PowerPoint leaves out empty runs, so the end of the paragraph says how an empty one looks.
+                r_pr = p.child("a:endParaRPr").or(r_pr);
+            }
             let defs: Vec<&Node> = p_chain.iter().filter_map(|n| n.child("a:defRPr")).collect();
             let shape_defs: Vec<&Node> = p_chain[..shape_chain_len].iter().filter_map(|n| n.child("a:defRPr")).collect();
             let attr_of = |r_pr: Option<&Node>, a: &str| -> Option<String> {
@@ -281,6 +285,7 @@ impl Reader<'_> {
                 space_before: para_space("a:spcBef"),
                 space_after: para_space("a:spcAft"),
                 para: Some(Box::new(para)),
+                at: para_idx.min(usize::from(u16::MAX)) as u16,
             });
         }
         lines

@@ -41,13 +41,10 @@ impl PptxDoc {
     /// Drops the click animations of shapes that are about to be grouped or ungrouped (PowerPoint repairs
     /// a file whose timing names a shape inside a group).
     pub(super) fn drop_builds(&mut self, slide: usize, ids: &[i32]) {
-        let builds = click_builds(&self.slides[slide].root);
-        if ids.iter().any(|id| builds.contains_key(id)) {
-            let mut rest: Vec<(i32, (i32, i32))> = builds.into_iter().filter(|(k, _)| !ids.contains(k)).collect();
-            rest.sort_by_key(|(_, v)| v.0);
-            let keys: Vec<i32> = rest.iter().map(|(k, _)| *k).collect();
-            let effects: Vec<i32> = rest.iter().map(|(_, v)| v.1).collect();
-            self.set_builds(slide as i32, &keys, &effects);
+        let anims = pptx_anims(&self.slides[slide].root);
+        let rest: Vec<Anim> = anims.iter().copied().filter(|a| ![Some(a.key), a.on].into_iter().flatten().any(|k| ids.contains(&(k as i32)))).collect();
+        if rest.len() < anims.len() {
+            self.set_anims(slide as i32, &rest);
         }
     }
 
@@ -335,7 +332,10 @@ impl PptxDoc {
     /// Replaces the timing of a slide part. A p:bldP is kept only for shapes with a text body, as
     /// PowerPoint writes them.
     pub(super) fn set_pptx_anims(&mut self, slide: usize, anims: &[Anim]) {
-        let live: Vec<Anim> = anims.iter().copied().filter(|a| self.node_of(slide, a.key as i32).is_some()).collect();
+        let there = |k: u32| self.node_of(slide, k as i32).is_some();
+        let live: Vec<Anim> = anims.iter().copied().filter(|a| there(a.key) && a.on.is_none_or(there)).collect();
+        // The time of what comes after text by word or by letter needs the number of words or letters.
+        let texts = if live.iter().any(|a| a.by.is_some()) { self.deck().slides.get(slide).map(|s| fx::texts_of(&s.shapes)).unwrap_or_default() } else { Vec::new() };
         let build_ids: HashSet<u32> = live
             .iter()
             .map(|a| a.key)
@@ -346,7 +346,7 @@ impl PptxDoc {
             .collect();
         let root = &mut self.slides[slide].root;
         root.retain_children(|c| !is_timing(c));
-        let xml_text = fx::timing_pptx_xml_for(&live, |k| build_ids.contains(&k));
+        let xml_text = fx::timing_pptx_xml_for(&live, &texts, |k| build_ids.contains(&k));
         if xml_text.is_empty() {
             return;
         }

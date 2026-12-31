@@ -87,7 +87,9 @@ fn templates_save_and_open() {
         let mut d = documents_core::file::deck::DeckFile::template(&id).unwrap();
         assert_eq!(d.deck().slides.len(), t::template_deck(&id).0.len(), "{id}");
         let first = &d.deck().slides[0];
-        assert!(first.shapes.iter().any(|s| s.lines.iter().any(|l| !l.text.is_empty())), "{id}: the first slide has no text");
+        let words = first.shapes.iter().any(|s| s.lines.iter().any(|l| !l.text.is_empty()));
+        assert_eq!(words, id != "blank", "{id}: only a blank presentation starts with no text");
+        assert!(first.shapes.iter().filter(|s| s.key.is_some()).count() >= 2, "{id}: the title and the subtitle have a box");
         let b = prepare(&mut Content::Slides(d), &Origin::new_file("pptx"), "a.pptx").unwrap().bytes;
         assert!(open_bytes("a.pptx", b, None).is_ok(), "{id}");
     }
@@ -136,4 +138,46 @@ fn a_protected_open_document_file_says_that_it_needs_a_password() {
             assert!(kind.open(&locked, "secret").unwrap().starts_with(b"PK"), "{name}");
         }
     }
+}
+
+/// A cut download opens as far as it goes. It must say so and ask for a new name, or a save would throw the rest away.
+#[test]
+fn a_cut_package_says_that_it_is_damaged() {
+    let mut files = Vec::new();
+    all(&fixtures(), &mut files);
+    let mut cut_ones = 0;
+    for p in files {
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&p).unwrap();
+        if !bytes.starts_with(b"PK\x03\x04") || bytes.len() > 400_000 {
+            continue;
+        }
+        if let Ok((_, o)) = open_bytes(&name, bytes.clone(), None) {
+            assert_eq!(o.damaged, name.starts_with("cut"), "{name}");
+        }
+        for part in [9, 7] {
+            if let Ok((_, o)) = open_bytes(&name, bytes[..bytes.len() * part / 10].to_vec(), None) {
+                assert!(o.damaged && o.as_copy, "{name}, {part} parts of 10");
+                cut_ones += 1;
+            }
+        }
+    }
+    assert!(cut_ones > 10, "{cut_ones}");
+}
+
+/// A new letter of the desktop apps said 2 December 2026 on every day.
+#[test]
+fn a_new_file_has_the_date_of_today() {
+    use documents_core::office_more::Day;
+    let before = Day::today();
+    let texts = |id: &str| documents_core::file::word::template(id).paras.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n");
+    let (letter, tasks) = (texts("letter"), documents_core::file::workbook::Workbook::template("tasks"));
+    // At midnight the day can change between the two.
+    let years = [before.year, Day::today().year];
+    assert!(years.iter().any(|y| letter.contains(&y.to_string())), "{letter}");
+    if before == Day::today() && (before.year, before.month, before.day) != (2026, 12, 2) {
+        assert!(!letter.contains("2 December 2026") || before.day == 12 || before.day == 22, "{letter}");
+        assert!(letter.lines().any(|l| l.starts_with(&format!("{} ", before.day)) && l.ends_with(&before.year.to_string())), "{letter}");
+    }
+    assert!(!tasks.book.sheets.is_empty());
 }

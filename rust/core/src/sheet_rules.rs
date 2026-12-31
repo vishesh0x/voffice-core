@@ -272,6 +272,38 @@ impl Validation {
         (yes(n, "showInputMessage") && !(a.is_empty() && b.is_empty())).then_some((a, b))
     }
 
+    /// What the file says about the rule besides the checks, such as "prompt" or "errorStyle".
+    pub fn said(&self, k: &str) -> Option<&str> {
+        self.as_read().and_then(|o| o.main.as_ref().or(o.ext.as_ref())).and_then(|n| n.attr(k))
+    }
+
+    /// Changes the texts of the rule: "promptTitle", "prompt", "errorTitle", "error", "errorStyle", "allowBlank",
+    /// "showInputMessage", "showErrorMessage" and "showDropDown". An empty value takes it away.
+    pub fn say(&mut self, k: &str, v: &str) {
+        const KEPT: [&str; 7] = ["promptTitle", "prompt", "errorStyle", "showInputMessage", "showErrorMessage", "showDropDown", "imeMode"];
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1 << 31);
+        let old: Vec<(&str, Option<String>)> = KEPT.iter().map(|k| (*k, self.said(k).map(str::to_string))).collect();
+        let read = self.as_read().is_some();
+        match k {
+            "error" => self.error = v.into(),
+            "errorTitle" => self.error_title = v.into(),
+            "allowBlank" => self.allow_blank = !v.is_empty(),
+            _ => {}
+        }
+        let Ok(mut n) = crate::xml::parse(check_text(self).as_bytes()) else { return };
+        if read {
+            old.iter().for_each(|(k, v)| n.set_attr(k, v.as_deref()));
+        }
+        if KEPT.contains(&k) {
+            n.set_attr(k, Some(v).filter(|v| !v.is_empty()));
+        }
+        n.set_attr("sqref", None);
+        self.own = RuleFile::default();
+        let check = Some(self.clone());
+        let group = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.own = RuleFile(Some(Arc::new(Own { group, main: Some(n), check, ..Default::default() })));
+    }
+
     /// Whether a value that breaks the rule may go into the cell after a question.
     pub fn only_warns(&self) -> bool {
         self.as_read().and_then(|o| o.main.as_ref().or(o.ext.as_ref())).is_some_and(|n| !yes(n, "showErrorMessage") || matches!(n.attr("errorStyle"), Some("warning" | "information")))

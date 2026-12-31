@@ -95,6 +95,51 @@ fn rows_of(lines: &[OcrLine]) -> Vec<Row> {
     rows
 }
 
+/// The lines of text in the table that Tesseract writes (`tesseract picture stdout tsv`).
+pub fn tesseract_lines(tsv: &str) -> Vec<OcrLine> {
+    let mut out: Vec<OcrLine> = Vec::new();
+    let mut now = None;
+    for l in tsv.lines().skip(1) {
+        // level, page, block, paragraph, line, word, left, top, width, height, confidence, text
+        let f: Vec<&str> = l.splitn(12, '\t').collect();
+        let n = |i: usize| f.get(i).and_then(|v| v.parse::<i32>().ok());
+        let (Some(5), Some(left), Some(top), Some(w), Some(h), Some(text)) = (n(0), n(6), n(7), n(8), n(9), f.get(11)) else { continue };
+        let sure = f[10].parse::<f32>().unwrap_or(0.0);
+        // Below this, dirt and lines on the paper become letters.
+        if text.trim().is_empty() || sure < 20.0 {
+            continue;
+        }
+        let line = (n(1), n(2), n(3), n(4));
+        let (right, low) = (left.saturating_add(w), top.saturating_add(h));
+        match out.last_mut().filter(|_| now == Some(line)) {
+            Some(o) => {
+                o.text.push(' ');
+                o.text += text.trim();
+                (o.l, o.t, o.r, o.b) = (o.l.min(left), o.t.min(top), o.r.max(right), o.b.max(low));
+            }
+            None => out.push(OcrLine { text: text.trim().to_string(), l: left, t: top, r: right, b: low }),
+        }
+        now = Some(line);
+    }
+    out
+}
+
+/// The first settings for a photo of paper: its edges, and the filter that suits it. A photo of something else stays as it is.
+pub fn first_edit(rgba: &[u8], w: usize, h: usize) -> crate::imaging::EditParams {
+    use crate::imaging::{detect_quad, scan_kind, EditParams, ScanFilter, ScanKind};
+    let corners = detect_quad(rgba, w, h);
+    let filter = match scan_kind(rgba, w, h) {
+        ScanKind::Text => ScanFilter::CleanPaper,
+        ScanKind::Colour => ScanFilter::MagicColor,
+        ScanKind::Photo => ScanFilter::Original,
+    };
+    let base = EditParams { filter, max_side: 3508, ..Default::default() };
+    match corners {
+        Some(corners) => EditParams { corners, deskew: true, ..base },
+        None => base,
+    }
+}
+
 /// Puts the lines in rows: lines whose boxes overlap vertically by more than half the smaller height form one row. Rows run
 /// top to bottom, the lines of a row left to right. Lines with no text are left out.
 pub fn reading_order(lines: &[OcrLine]) -> Vec<Vec<OcrLine>> {
@@ -1843,6 +1888,16 @@ mod tests {
         let wb = xlsx::read(&receipt_xlsx(&[]).unwrap()).unwrap();
         assert_eq!(wb.sheets[0].raw(9, 0), "Sum of items");
         assert_eq!(wb.sheets[0].value(9, 2), crate::Value::Number(0.0));
+    }
+
+    #[test]
+    fn the_table_of_tesseract_gives_lines() {
+        let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\
+            1\t1\t0\t0\t0\t0\t0\t0\t900\t900\t-1\t\n5\t1\t1\t1\t1\t1\t10\t20\t50\t12\t96.1\tDear\n5\t1\t1\t1\t1\t2\t70\t18\t40\t14\t95\tAda,\n\
+            5\t1\t1\t1\t2\t1\t10\t60\t30\t12\t4\t~|\n5\t1\t1\t1\t2\t2\t50\t60\t30\t12\t90\tyes\nbroken";
+        let l = tesseract_lines(tsv);
+        assert_eq!(l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Dear Ada,", "yes"]);
+        assert_eq!((l[0].l, l[0].t, l[0].r, l[0].b), (10, 18, 110, 32));
     }
 
     /// Writes sample files for a manual check with LibreOffice: `SCAN_EXPORT_SAMPLES=/tmp/dir cargo test ... samples`.

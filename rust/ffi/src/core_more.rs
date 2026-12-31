@@ -544,13 +544,19 @@ pub fn find_cells_plan(
     raws: Vec<String>,
     showns: Vec<String>,
     q: String,
+    case: bool,
+    whole: bool,
     limit: i64,
 ) -> Vec<i64> {
-    cm::find_cells_plan(&keys, &raws, &showns, &q, limit)
+    cm::find_cells_plan(&keys, &raws, &showns, &q, case, whole, limit)
 }
 #[uniffi::export]
-pub fn replace_cells_plan(raws: Vec<String>, q: String, with: String) -> Vec<String> {
-    cm::replace_cells_plan(&raws, &q, &with)
+pub fn next_cell(hits: Vec<i64>, row: i32, col: i32, step: i32) -> i32 {
+    cm::next_cell(&hits, row, col, step)
+}
+#[uniffi::export]
+pub fn replace_cells_plan(raws: Vec<String>, q: String, with: String, case: bool, whole: bool) -> Vec<String> {
+    cm::replace_cells_plan(&raws, &q, &with, case, whole)
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]

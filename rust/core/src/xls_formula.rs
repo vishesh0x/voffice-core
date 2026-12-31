@@ -490,10 +490,11 @@ fn cell(row: u32, col: u16, shared: bool, at: (u32, u32), wide: bool) -> String 
 fn area(rows: [u32; 2], cols: [u16; 2], shared: bool, at: (u32, u32), wide: bool) -> String {
     let (last_row, last_col) = if wide { (0xF_FFFF, 0x3FFF) } else { (0xFFFF, 0xFF) };
     let (a, b) = (place(rows[0], cols[0], shared, at, wide), place(rows[1], cols[1], shared, at, wide));
-    if rows == [0, last_row] {
+    // A shared formula can name a row before its cell as the last one, and that reads as the last row only by mistake.
+    if (a.0, b.0) == (0, last_row) {
         return format!("{}{}:{}{}", dollar(a.3), col_name(a.2), dollar(b.3), col_name(b.2));
     }
-    if cols[0] & last_col == 0 && cols[1] & last_col == last_col {
+    if (a.2, b.2) == (0, last_col) {
         return format!("{}{}:{}{}", dollar(a.1), a.0 + 1, dollar(b.1), b.0 + 1);
     }
     format!("{}:{}", cell(rows[0], cols[0], shared, at, wide), cell(rows[1], cols[1], shared, at, wide))

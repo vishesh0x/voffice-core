@@ -11,6 +11,18 @@ const MAX_ENTRIES: usize = 20_000;
 const MAX_ENTRY: u64 = 64_000_000;
 const MAX_TOTAL: u64 = 256_000_000;
 
+/// True when the list of parts is broken, or when the bytes of an XML part are: then only a part of the file was read, and a
+/// save over it would throw the rest away.
+pub fn is_damaged(data: &[u8]) -> bool {
+    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(data)) else { return true };
+    let xml: Vec<usize> = (0..zip.len()).filter(|i| zip.name_for_index(*i).and_then(Result::ok).is_some_and(|n| n.ends_with(".xml") || n.ends_with(".rels"))).collect();
+    xml.into_iter().any(|i| match zip.by_index(i) {
+        // The reader compares the checksum at the end of the part.
+        Ok(e) => std::io::copy(&mut e.take(MAX_ENTRY), &mut std::io::sink()).is_err(),
+        Err(_) => true,
+    })
+}
+
 /// The parts of a package read from their own headers, in order (a later part with the same name replaces the earlier).
 /// A part whose bytes are damaged is left out; reading stops at the limits. Empty when nothing could be read.
 pub fn salvage(data: &[u8]) -> Vec<(String, Vec<u8>)> {

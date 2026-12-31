@@ -108,6 +108,8 @@ pub(crate) fn call(name: &str, args: &[Val], cx: &Ctx) -> Option<R<Val>> {
         "MULTIPLE.OPERATIONS" => crate::sheet_whatif::operations,
         "INDIRECT" => indirect,
         "AREAS" => areas,
+        "SINGLE" => at_sign,
+        "ANCHORARRAY" => anchor_array,
         "FORMULATEXT" => |a, cx| formula_info(a, cx, true),
         "ISFORMULA" => |a, cx| formula_info(a, cx, false),
         "HYPERLINK" => hyperlink,
@@ -430,9 +432,24 @@ fn offset(args: &[Val], cx: &Ctx) -> R<Val> {
     if r1 < 0 || c1 < 0 || r2 >= MAX_ROW || c2 >= MAX_COL {
         return err("#REF!");
     }
-    let to = Area { sheet: a.sheet, r1: r1 as u32, c1: c1 as u32, r2: r2 as u32, c2: c2 as u32 };
+    let to = Area { sheet: a.sheet, r1: r1 as u32, c1: c1 as u32, r2: r2 as u32, c2: c2 as u32, beyond: (0, 0) };
     cx.gives(to.clone());
     cx.area_val(&to)
+}
+
+/// SINGLE(reference) is @reference: its cell in the row or column of the formula, or the first value of an array.
+fn at_sign(args: &[Val], cx: &Ctx) -> R<Val> {
+    match (arg(args, 0)?, cx.area(0)) {
+        (Val::Grid(_), Some(a)) => cx.p.crossing(a),
+        (Val::Grid(g), None) => Ok(g.get(0, 0)),
+        (v, _) => Ok(v.clone()),
+    }
+}
+
+/// ANCHORARRAY(A1) is A1#: the whole array of the formula in A1.
+fn anchor_array(args: &[Val], cx: &Ctx) -> R<Val> {
+    let a = reference(args, cx, 0)?;
+    Ok(cx.area_sheet(a)?.spill_of(a.r1, a.c1, cx.p.book))
 }
 
 /// AREAS(reference): the number of areas, as in AREAS((A1:A3,C1)).
@@ -452,7 +469,7 @@ fn formula_info(args: &[Val], cx: &Ctx, text: bool) -> R<Val> {
     let one = |r: u32, c: u32| -> Val {
         // Each cell of an array has the formula of it, in braces.
         let start = on.array_start(r, c);
-        let raw = start.map_or_else(|| on.raw(r, c), |(r, c)| on.raw(r, c));
+        let raw = start.or_else(|| on.spill_start(r, c).filter(|_| text)).map_or_else(|| on.raw(r, c), |(r, c)| on.raw(r, c));
         match (text, raw.starts_with('=')) {
             (true, true) if start.is_some() => Val::Text(format!("{{{raw}}}")),
             (true, true) => Val::Text(raw),
@@ -487,12 +504,15 @@ fn indirect(args: &[Val], cx: &Ctx) -> R<Val> {
     let a1 = opt_bool(args, 1, true)?;
     // "Sales.B2" is a cell of a sheet in an OpenDocument file.
     let t = if super::search::rules().odf && a1 && t.contains('.') && !t.contains('!') { crate::formula_text::odf_reference(t.trim()).unwrap_or(t) } else { t };
-    let area = match ref_area(&t, a1, cx) {
+    // A part of a table: Sales[Amount].
+    let table = |t: &str| t.contains('[').then(|| Parser::at(t, cx.sheet(), cx.p.book, cx.row(), cx.col()).reference()).flatten();
+    let area = match ref_area(&t, a1, cx).filter(|_| !cx.sheet().named_like_cell(&t)).or_else(|| table(&t)) {
         Some(a) => a,
         None => {
             // A workbook name: its formula text, when that is a reference (in A1 style).
             let Some(f) = cx.sheet().name_for(&t, cx.row(), cx.col()) else { return err("#REF!") };
-            ref_area(f.strip_prefix('=').unwrap_or(&f).trim(), true, cx).ok_or_else(|| "#REF!".to_string())?
+            let f = f.strip_prefix('=').unwrap_or(&f).trim();
+            ref_area(f, true, cx).or_else(|| table(f)).ok_or_else(|| "#REF!".to_string())?
         }
     };
     cx.gives(area.clone());
@@ -558,7 +578,7 @@ fn ref_area(t: &str, a1: bool, cx: &Ctx) -> Option<Area> {
         if [r1, r2, c1, c2].iter().any(|&x| x < 0) {
             return None;
         }
-        Area { sheet: None, r1: r1.min(r2) as u32, c1: c1.min(c2) as u32, r2: r1.max(r2) as u32, c2: c1.max(c2) as u32 }
+        Area { sheet: None, r1: r1.min(r2) as u32, c1: c1.min(c2) as u32, r2: r1.max(r2) as u32, c2: c1.max(c2) as u32, beyond: (0, 0) }
     };
     if area.r2 as i64 >= MAX_ROW || area.c2 as i64 >= MAX_COL {
         return None;
@@ -628,20 +648,21 @@ fn index(args: &[Val], cx: &Ctx) -> R<Val> {
         Some(a) => int(a)?,
         None => 1,
     };
-    let one;
     let area = match cx.areas(0) {
-        Some(all) => {
-            let a = usize::try_from(which - 1).ok().and_then(|k| all.get(k)).ok_or("#REF!")?;
-            one = cx.area_val(a)?;
-            Some(a)
-        }
+        Some(all) => Some(usize::try_from(which - 1).ok().and_then(|k| all.get(k)).ok_or("#REF!")?),
         None if which != 1 => return err("#REF!"),
-        None => {
-            one = arg(args, 0)?.clone();
-            cx.area(0)
-        }
+        None => cx.area(0),
     };
-    let g = grid(&one)?;
+    // Of a reference only the part that counts is calculated.
+    let g = match area {
+        Some(_) => None,
+        None => Some(grid(arg(args, 0)?)?),
+    };
+    let (rows, cols) = match (area, &g) {
+        (Some(a), _) => ((a.r2 - a.r1 + 1) as usize, (a.c2 - a.c1 + 1) as usize),
+        (None, Some(g)) => (g.rows, g.cols),
+        (None, None) => return err("#VALUE!"),
+    };
     let rv = arg(args, 1)?;
     let two = args.len() < 3;
     let blank = Val::Blank;
@@ -649,9 +670,9 @@ fn index(args: &[Val], cx: &Ctx) -> R<Val> {
     let pick = |rv: &Val, cv: &Val| -> R<Val> {
         let (r, c) = if two {
             let k = int(rv)?;
-            if g.rows == 1 {
+            if rows == 1 {
                 (1, k)
-            } else if g.cols == 1 {
+            } else if cols == 1 {
                 (k, 1)
             } else {
                 (k, 0)
@@ -662,14 +683,20 @@ fn index(args: &[Val], cx: &Ctx) -> R<Val> {
         if r < 0 || c < 0 {
             return err("#VALUE!");
         }
-        if r as usize > g.rows || c as usize > g.cols {
-            return err("#REF!");
+        if r as usize > rows || c as usize > cols {
+            // An empty cell of a whole column or row.
+            let more = area.map_or((0, 0), |a| a.beyond);
+            return if r as usize <= rows + more.0 as usize && c as usize <= cols + more.1 as usize && r > 0 && c > 0 { Ok(Val::Blank) } else { err("#REF!") };
         }
         if let Some(a) = area {
             let part = |k: i64, lo: u32, hi: u32| if k == 0 { (lo, hi) } else { (lo + k as u32 - 1, lo + k as u32 - 1) };
             let ((r1, r2), (c1, c2)) = (part(r, a.r1, a.r2), part(c, a.c1, a.c2));
-            cx.gives(Area { sheet: a.sheet.clone(), r1, c1, r2, c2 });
+            let part = Area { sheet: a.sheet.clone(), r1, c1, r2, c2, beyond: (0, 0) };
+            let v = cx.area_val(&part);
+            cx.gives(part);
+            return v;
         }
+        let Some(g) = &g else { return err("#VALUE!") };
         let (r, c) = (r as usize, c as usize);
         Ok(match (r, c) {
             (0, 0) => out(g.clone()),
@@ -1518,7 +1545,7 @@ fn current_region(sheet: &crate::sheet::Sheet, a: &Area) -> Area {
             break;
         }
     }
-    Area { sheet: a.sheet.clone(), r1, c1, r2, c2 }
+    Area { sheet: a.sheet.clone(), r1, c1, r2, c2, beyond: (0, 0) }
 }
 
 /// GETPIVOTDATA(data_field, pivot_table, [field1, item1], ...): the engine has no pivot model, so the value is read from the

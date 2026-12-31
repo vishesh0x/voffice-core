@@ -22,6 +22,8 @@ fn part(file: &[u8], name: &str) -> String {
     t
 }
 
+const HEAD: &str = r#"<w:p><w:r><w:t>Left</w:t></w:r><w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r><w:hyperlink r:id="rId1"><w:r><w:t>Right</w:t></w:r></w:hyperlink></w:p>"#;
+
 /// Paragraphs and a table with things that the model does not know.
 const PARTS: [&str; 6] = [
     r#"<w:p w:rsidR="00AA11BB"><w:pPr><w:pStyle w:val="Fancy"/></w:pPr><w:proofErr w:type="spellStart"/><w:r w:rsidRPr="00CC22DD"><w:rPr><w:lang w:val="de-DE"/></w:rPr><w:t>Erster</w:t></w:r><w:proofErr w:type="spellEnd"/><w:r><w:t xml:space="preserve"> Satz</w:t></w:r></w:p>"#,
@@ -35,13 +37,16 @@ const PARTS: [&str; 6] = [
 fn file() -> Vec<u8> {
     let rel = |l: &str| format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{l}</Relationships>"#);
     package(&[
-        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#),
+        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#),
         ("_rels/.rels", &rel(&format!(r#"<Relationship Id="rId1" Type="{R}/officeDocument" Target="word/document.xml"/>"#))),
-        ("word/_rels/document.xml.rels", &rel(&format!(r#"<Relationship Id="rId1" Type="{R}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{R}/numbering" Target="numbering.xml"/><Relationship Id="rId3" Type="{R}/settings" Target="settings.xml"/><Relationship Id="rId9" Type="{R}/hyperlink" Target="https://example.org/" TargetMode="External"/>"#))),
+        ("word/_rels/document.xml.rels", &rel(&format!(r#"<Relationship Id="rId1" Type="{R}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{R}/numbering" Target="numbering.xml"/><Relationship Id="rId3" Type="{R}/settings" Target="settings.xml"/><Relationship Id="rId4" Type="{R}/header" Target="header1.xml"/><Relationship Id="rId5" Type="{R}/header" Target="header2.xml"/><Relationship Id="rId9" Type="{R}/hyperlink" Target="https://example.org/" TargetMode="External"/>"#))),
         ("word/styles.xml", &format!(r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:sz w:val="21"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Standard"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Fancy"><w:name w:val="Fancy"/><w:basedOn w:val="Standard"/><w:rPr><w:caps/><w:color w:val="AA0000"/></w:rPr></w:style><w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0000FF"/><w:u w:val="single"/></w:rPr></w:style><w:style w:type="table" w:customStyle="1" w:styleId="Stripes"><w:name w:val="Stripes"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="8" w:color="00AA00"/></w:tblBorders></w:tblPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Unused"><w:name w:val="Unused"/><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style></w:styles>"#)),
+        ("word/header1.xml", &format!(r#"<w:hdr xmlns:w="{W}" xmlns:r="{R}">{HEAD}</w:hdr>"#)),
+        ("word/header2.xml", &format!(r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:t>Even pages</w:t></w:r></w:p></w:hdr>"#)),
+        ("word/_rels/header1.xml.rels", &rel(&format!(r#"<Relationship Id="rId1" Type="{R}/hyperlink" Target="https://example.org/head" TargetMode="External"/>"#))),
         ("word/settings.xml", &format!(r#"<w:settings xmlns:w="{W}"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#)),
         ("word/numbering.xml", &format!(r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="3"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1)"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="4"><w:abstractNumId w:val="3"/></w:num></w:numbering>"#)),
-        ("word/document.xml", &format!(r#"<w:document xmlns:w="{W}" xmlns:r="{R}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:body>{}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>"#, PARTS.concat())),
+        ("word/document.xml", &format!(r#"<w:document xmlns:w="{W}" xmlns:r="{R}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:body>{}<w:sectPr><w:headerReference w:type="even" r:id="rId5"/><w:headerReference w:type="default" r:id="rId4"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>"#, PARTS.concat())),
     ])
 }
 
@@ -87,6 +92,28 @@ fn paragraphs_that_nobody_changed_stay_as_they_were() {
     }
     let id = styles.split("<w:numId w:val=\"").nth(1).unwrap().split('"').next().unwrap();
     assert!(part(&out, "word/numbering.xml").contains(&format!("<w:num w:numId=\"{id}\"")), "{id}");
+}
+
+#[test]
+fn headers_stay_and_a_changed_one_is_new() {
+    let target = |out: &[u8], kind: &str| {
+        let x = part(out, "word/document.xml");
+        let id = x.split(&format!("<w:headerReference w:type=\"{kind}\" r:id=\"")).nth(1).unwrap().split('"').next().unwrap().to_string();
+        let r = part(out, "word/_rels/document.xml.rels");
+        let one = r.split("<Relationship ").find(|l| l.contains(&format!("Id=\"{id}\""))).unwrap();
+        one.split("Target=\"").nth(1).unwrap().split('"').next().unwrap().to_string()
+    };
+    let (out, _) = saved(&file(), |d| d.paras.last_mut().unwrap().runs[0].text = "Another end".into());
+    let first = target(&out, "default");
+    assert!(part(&out, &format!("word/{first}")).contains(HEAD));
+    assert!(part(&out, &format!("word/_rels/{first}.rels")).contains("https://example.org/head"));
+    // The header of even pages is off now, and a person can turn it on in Word.
+    assert!(part(&out, &format!("word/{}", target(&out, "even"))).contains("Even pages"));
+    let (out, _) = saved(&file(), |d| {
+        d.header = "Changed".into();
+        d.hf_bodies.clear();
+    });
+    assert!(docx::read_whole(&out, false, true).unwrap().header.contains("Changed"));
 }
 
 #[test]

@@ -1,0 +1,883 @@
+'=== insert
+t = oDoc.Text
+c = t.createTextCursor()
+t.insertString(c, "Hello", False)
+t.insertString(c, " world", False)
+P c.String & "|" & c.isCollapsed()
+t.insertControlCharacter(c, com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK, False)
+t.insertString(c, "Second" & Chr(13) & "Third" & Chr(10) & "line", False)
+P t.String
+c.gotoStart(False)
+P c.goRight(5, True) & "|" & c.String
+c.String = "Bye"
+P c.String & "|" & t.String
+c.setString("Good" & Chr(10) & "bye")
+P c.String
+t.insertString(t.End, "END", False)
+t.insertString(t.Start, "START", False)
+P t.getString()
+P t.Start.String & "|" & t.End.String
+'---
+|True
+Hello world
+Second
+Third
+line
+True|Hello
+Bye|Bye world
+Second
+Third
+line
+Good
+bye
+STARTGood
+bye world
+Second
+Third
+lineEND
+|
+'=== absorb
+t = oDoc.Text
+t.String = "one two three"
+c = t.createTextCursor()
+c.goRight(3, True)
+t.insertString(c, "ONE", False)
+P t.String & "|" & c.String
+t.insertString(c, "1", True)
+P t.String & "|" & c.String
+c.gotoEnd(False)
+c.goLeft(5, True)
+P c.String
+t.insertControlCharacter(c, 4, True)
+P t.String & "|" & c.String
+c.collapseToEnd()
+t.insertControlCharacter(c, 5, False)
+t.insertString(c, "app", False)
+P t.String
+'---
+ONEone two three|one
+ONE1 two three|1
+three
+ONE1 two  | 
+ONE1 two  
+app
+'=== moves
+t = oDoc.Text
+t.String = "The quick, brown fox. It's a dog!  And more" & Chr(13) & "Next one here." & Chr(13) & Chr(13) & "Last"
+c = t.createTextCursor()
+P c.gotoNextWord(False) & c.gotoEndOfWord(True) & c.String
+P c.gotoNextWord(False) & c.gotoEndOfWord(True) & c.String
+P c.gotoNextWord(False) & c.gotoEndOfWord(True) & c.String
+P c.isStartOfWord() & c.isEndOfWord() & c.isStartOfSentence()
+P c.gotoNextSentence(False) & c.gotoEndOfSentence(True) & c.String
+P c.gotoStartOfSentence(False) & c.isStartOfSentence()
+P c.gotoPreviousSentence(False) & c.goRight(3, True) & c.String
+P c.gotoEndOfParagraph(False) & c.isEndOfParagraph() & c.isStartOfParagraph()
+P c.gotoNextParagraph(False) & c.gotoEndOfParagraph(True) & c.String
+P c.gotoNextParagraph(False) & c.gotoNextParagraph(False) & c.gotoNextParagraph(False)
+P c.gotoPreviousParagraph(False) & c.isStartOfParagraph() & c.isEndOfParagraph()
+P c.gotoPreviousWord(False) & c.goRight(4, True) & c.String
+c.gotoEnd(False)
+P c.goRight(1, False) & c.goLeft(100, False)
+c.gotoStart(False)
+P c.goLeft(1, False)
+c.gotoEndOfWord(False)
+c.gotoStartOfWord(True)
+P c.String
+c.collapseToStart()
+c.gotoRange(t.End, True)
+P Len(c.String)
+'---
+TrueTruequick
+TrueTruebrown
+TrueTruefox.
+FalseTrueFalse
+TrueTrueIt's a dog!
+TrueTrue
+TrueTrueThe
+TrueTrueFalse
+TrueTrueNext one here.
+TrueTrueFalse
+TrueTrueTrue
+TrueTrue
+
+La
+FalseFalse
+False
+The
+64
+'=== words
+t = oDoc.Text
+t.String = "alpha  beta gamma"
+c = t.createTextCursor()
+n = 0
+Do
+  c.gotoEndOfWord(True)
+  P "[" & c.String & "]"
+  n = n + 1
+Loop While c.gotoNextWord(False) And n < 10
+'---
+[alpha]
+[beta]
+[gamma]
+'=== charprops
+t = oDoc.Text
+t.String = "plain bold end"
+c = t.createTextCursor()
+c.goRight(6, False)
+c.goRight(4, True)
+P c.CharWeight & "|" & c.CharPosture & "|" & c.CharUnderline & "|" & c.CharColor & "|" & c.CharBackColor & "|" & c.CharHeight & "|" & c.CharEscapement
+c.CharWeight = com.sun.star.awt.FontWeight.BOLD
+c.CharPosture = com.sun.star.awt.FontSlant.ITALIC
+c.CharUnderline = com.sun.star.awt.FontUnderline.SINGLE
+c.CharStrikeout = 2
+c.CharColor = RGB(255, 0, 16)
+c.CharBackColor = RGB(1, 2, 3)
+c.CharHeight = 14.5
+c.CharFontName = "Arial"
+c.CharCaseMap = 4
+c.CharKerning = 100
+P c.CharWeight & "|" & c.CharPosture & "|" & c.CharUnderline & "|" & c.CharStrikeout & "|" & c.CharColor & "|" & c.CharBackColor & "|" & c.CharHeight & "|" & c.CharFontName & "|" & c.CharCaseMap & "|" & c.CharKerning
+P c.getPropertyState("CharWeight") & c.getPropertyState("CharHidden") & c.getPropertyState("CharColor")
+c.gotoStart(True)
+P IsEmpty(c.CharWeight) & "|" & c.getPropertyState("CharWeight")
+c.gotoStart(False)
+c.gotoEnd(True)
+c.setPropertyToDefault("CharWeight")
+P c.CharWeight & "|" & c.getPropertyState("CharWeight")
+c.setAllPropertiesToDefault()
+P c.CharPosture & "|" & c.CharColor
+c.setPropertyValue("CharEscapement", 33)
+P c.getPropertyValue("CharEscapement") & "|" & c.CharEscapementHeight
+c.CharEscapement = -20
+P c.CharEscapement
+'---
+100|0|0|-1|-1|11|0
+150|2|1|2|16711696|66051|14.5|Arial|4|101
+010
+False|1
+100|1
+0|-1
+33|58
+-33
+'=== typing
+t = oDoc.Text
+c = t.createTextCursor()
+c.CharWeight = 150
+t.insertString(c, "bold", False)
+c.CharWeight = 100
+t.insertString(c, "plain", False)
+e = t.createEnumeration().nextElement().createEnumeration()
+Do While e.hasMoreElements()
+  x = e.nextElement()
+  P x.TextPortionType & "|" & x.String & "|" & x.CharWeight
+Loop
+'---
+Text|bold|150
+Text|plain|100
+'=== paraprops
+t = oDoc.Text
+t.String = "a" & Chr(13) & "b" & Chr(13) & "c"
+c = t.createTextCursor()
+c.gotoNextParagraph(False)
+P c.ParaAdjust & "|" & c.ParaLeftMargin & "|" & c.ParaTopMargin & "|" & c.ParaBottomMargin & "|" & c.ParaStyleName & "|" & c.BreakType & "|" & c.ParaKeepTogether & "|" & c.ParaSplit & "|" & c.ParaWidows
+c.ParaAdjust = com.sun.star.style.ParagraphAdjust.CENTER
+c.ParaLeftMargin = 1000
+c.ParaRightMargin = 500
+c.ParaFirstLineIndent = -250
+c.ParaTopMargin = 200
+c.ParaBottomMargin = 300
+Dim s As New com.sun.star.style.LineSpacing
+s.Mode = 0
+s.Height = 150
+c.ParaLineSpacing = s
+c.ParaBackColor = RGB(200, 100, 50)
+P c.ParaAdjust & "|" & c.ParaLeftMargin & "|" & c.ParaRightMargin & "|" & c.ParaFirstLineIndent & "|" & c.ParaTopMargin & "|" & c.ParaBottomMargin & "|" & c.ParaLineSpacing.Height & "|" & c.ParaBackColor
+c.BreakType = com.sun.star.style.BreakType.PAGE_BEFORE
+P c.BreakType
+c.ParaStyleName = "Heading 1"
+P c.ParaStyleName & "|" & c.OutlineLevel
+e = t.createEnumeration()
+While e.hasMoreElements()
+  x = e.nextElement()
+  P x.ParaStyleName & "|" & x.ParaAdjust & "|" & x.String & "|" & x.supportsService("com.sun.star.text.Paragraph")
+Wend
+c.gotoStart(False)
+c.gotoEnd(True)
+P IsEmpty(c.ParaAdjust) & "|" & c.ParaStyleName
+c.ParaStyleName = "Text body"
+P c.ParaStyleName
+'---
+0|0|0|282|Standard|0|False|True|0
+3|1000|499|-250|199|300|150|13132850
+4
+Heading 1|1
+Standard|0|a|True
+Heading 1|0|b|True
+Standard|0|c|True
+False|
+Standard
+'=== tables
+t = oDoc.Text
+t.String = "before"
+c = t.createTextCursor()
+c.gotoEnd(False)
+x = oDoc.createInstance("com.sun.star.text.TextTable")
+x.initialize(3, 2)
+t.insertTextContent(c, x, False)
+P x.Name & "|" & x.Rows.Count & "|" & x.Columns.Count & "|" & oDoc.TextTables.Count
+x.getCellByName("A1").String = "a1"
+x.getCellByPosition(1, 0).setString("b1")
+x.getCellByName("B3").Value = 12.5
+P x.getCellByName("B3").String & "|" & x.getCellByName("B3").Value & "|" & x.getCellByName("A1").Value
+P Join(x.getCellNames(), ",")
+P t.String
+x.Rows.insertByIndex(1, 2)
+P x.Rows.Count & "|" & x.getCellByName("B5").String
+x.Rows.removeByIndex(1, 1)
+x.Columns.insertByIndex(2, 1)
+P x.Rows.Count & "|" & x.Columns.Count & "|" & Join(x.CellNames, ",")
+x.Columns.removeByIndex(0, 1)
+P x.getCellByName("A1").String
+x.setName("Mine")
+P oDoc.TextTables.getByName("Mine").Rows.Count & oDoc.TextTables.hasByName("Table1") & Join(oDoc.TextTables.ElementNames, ",")
+P IsNull(x.getCellByName("Z9"))
+d = x.DataArray
+P UBound(d) & "|" & UBound(d(0)) & "|" & TypeName(d(0)(0)) & "|" & TypeName(d(3)(0))
+x.setDataArray(Array(Array(1, "q"), Array("w", 2), Array(3, 4), Array("", "z")))
+P x.getCellByName("A1").String & x.getCellByName("B1").String & x.getCellByName("B4").String
+P x.getCellRangeByName("A1:B2").getDataArray()(1)(0)
+e = t.createEnumeration()
+While e.hasMoreElements()
+  y = e.nextElement()
+  P y.supportsService("com.sun.star.text.TextTable")
+Wend
+x.dispose()
+P oDoc.TextTables.Count & "|" & t.String
+'---
+Table1|3|2|1
+12.5|12.5|0
+A1,B1,A2,B2,A3,B3
+before
+a1
+b1
+
+
+
+12.5
+
+5|12.5
+4|3|A1,B1,C1,A2,B2,C2,A3,B3,C3,A4,B4,C4
+b1
+4FalseMine
+True
+3|1|String|Double
+1qz
+w
+False
+True
+False
+0|before
+'=== tablecursor
+t = oDoc.Text
+x = oDoc.createInstance("com.sun.star.text.TextTable")
+x.initialize(4, 3)
+t.insertTextContent(t.createTextCursor(), x, False)
+k = x.createCursorByCellName("A1")
+P k.goRight(1, False) & k.RangeName
+P k.goDown(2, True) & k.RangeName
+P k.goRight(5, False) & k.RangeName
+P k.goRight(50, False) & k.RangeName
+k.gotoStart(False)
+P k.RangeName
+k.gotoEnd(True)
+P k.RangeName
+P k.gotoCellByName("B2", False) & k.RangeName
+k.goDown(1, True)
+P k.mergeRange() & "|" & k.RangeName
+P Join(x.CellNames, ",")
+k.gotoCellByName("A1", False)
+k.goRight(1, True)
+P k.mergeRange() & "|" & k.RangeName
+P Join(x.CellNames, ",")
+'---
+TrueB1
+TrueB1:B3
+FalseC4
+FalseC4
+A1
+A1:C4
+TrueB2
+True|B2
+A1,B1,C1,A2,B2,C2,A3,C3,A4,B4,C4
+True|A1
+A1,B1,A2,B2,C2,A3,C3,A4,B4,C4
+'=== celltext
+t = oDoc.Text
+x = oDoc.createInstance("com.sun.star.text.TextTable")
+x.initialize(2, 2)
+t.insertTextContent(t.End, x, False)
+a = x.getCellByName("A1")
+c = a.createTextCursor()
+a.insertString(c, "one", False)
+a.insertControlCharacter(c, 0, False)
+a.insertString(c, "two", False)
+P a.String & "|" & a.Text.String & "|" & a.CellName
+c.gotoStart(False)
+c.gotoEnd(True)
+P c.String & "|" & c.Cell.CellName & "|" & c.TextTable.Name
+c.CharWeight = 150
+a.BackColor = RGB(1, 2, 3)
+P a.BackColor & "|" & x.getCellByName("B2").BackColor & "|" & a.VertOrient
+a.VertOrient = 2
+P a.VertOrient
+P c.goRight(1, False) & c.String
+P x.RepeatHeadline & "|" & x.HoriOrient & "|" & x.Width & "|" & x.TableColumnRelativeSum
+z = x.TableColumnSeparators
+P UBound(z) & "|" & z(0).Position
+z(0).Position = 3000
+x.TableColumnSeparators = z
+P x.TableColumnSeparators(0).Position
+x.HoriOrient = 0
+x.Width = 8000
+P x.Width & "|" & x.HoriOrient
+P t.String
+'---
+one
+two|one
+two|A1
+one
+two|A1|Table1
+66051|-1|0
+2
+False
+False|6|15921|10000
+0|5000
+3000
+8000|0
+'=== search
+t = oDoc.Text
+t.String = "Cat cat concat CAT" & Chr(13) & "a cat."
+d = oDoc.createSearchDescriptor()
+d.SearchString = "cat"
+f = oDoc.findAll(d)
+P f.Count
+d.SearchCaseSensitive = True
+P oDoc.findAll(d).Count
+d.SearchWords = True
+P oDoc.findAll(d).Count
+h = oDoc.findFirst(d)
+n = 0
+Do While Not IsNull(h)
+  P h.String & "|" & h.supportsService("com.sun.star.text.TextRange")
+  h.CharWeight = 150
+  h = oDoc.findNext(h.End, d)
+Loop
+d.SearchString = "dog"
+P IsNull(oDoc.findFirst(d)) & oDoc.findAll(d).Count
+r = oDoc.createReplaceDescriptor()
+r.SearchString = "cat"
+r.ReplaceString = "dog"
+P oDoc.replaceAll(r) & "|" & t.String
+'---
+5
+3
+2
+cat|True
+cat|True
+True0
+5|dog dog condog dog
+a dog.
+'=== regex
+t = oDoc.Text
+t.String = "x1 y22 z333" & Chr(13) & Chr(13) & "foo bar" & Chr(13) & Chr(13) & "end"
+r = oDoc.createReplaceDescriptor()
+r.SearchRegularExpression = True
+r.SearchString = "([a-z])([0-9]+)"
+r.ReplaceString = "$2-$1"
+P oDoc.replaceAll(r) & "|" & t.String
+r.SearchString = "^$"
+r.ReplaceString = ""
+P oDoc.replaceAll(r) & "|" & t.String
+r.SearchString = "bar"
+r.ReplaceString = "[&]\t\n!"
+P oDoc.replaceAll(r) & "|" & t.String
+r.SearchString = "^."
+r.ReplaceString = "*"
+P oDoc.replaceAll(r) & "|" & t.String
+r.SearchString = "$"
+r.ReplaceString = ""
+P oDoc.replaceAll(r) & "|" & t.String
+'---
+3|1-x 22-y 333-z
+
+foo bar
+
+end
+2|1-x 22-y 333-z
+foo bar
+end
+1|1-x 22-y 333-z
+foo [bar]	
+!
+end
+4|*-x 22-y 333-z
+*oo [bar]	
+*
+*nd
+3|*-x 22-y 333-z*oo [bar]	**nd
+'=== lookreplace
+t = oDoc.Text
+t.String = "one two one"
+r = oDoc.createReplaceDescriptor()
+r.SearchString = "one"
+r.ReplaceString = "ONE"
+Dim q(0) As New com.sun.star.beans.PropertyValue
+q(0).Name = "CharWeight"
+q(0).Value = 150
+r.setReplaceAttributes(q())
+P oDoc.replaceAll(r) & "|" & t.String
+c = t.createTextCursor()
+c.goRight(2, True)
+P c.CharWeight
+s = oDoc.createSearchDescriptor()
+s.setSearchAttributes(q())
+s.SearchString = ""
+P oDoc.findAll(s).Count
+'---
+2|ONE two ONE
+150
+2
+'=== bookmarks
+t = oDoc.Text
+t.String = "alpha beta gamma"
+c = t.createTextCursor()
+c.goRight(6, False)
+c.goRight(4, True)
+b = oDoc.createInstance("com.sun.star.text.Bookmark")
+b.Name = "bm"
+t.insertTextContent(c, b, True)
+P oDoc.Bookmarks.Count & oDoc.Bookmarks.hasByName("bm") & oDoc.Bookmarks.getByName("bm").Anchor.String
+P b.getName() & "|" & t.String
+oDoc.Bookmarks.getByName("bm").Anchor.String = "BETA2"
+P t.String & "|" & oDoc.Bookmarks.hasByName("bm")
+P Join(oDoc.Bookmarks.ElementNames, ",")
+oDoc.CurrentController.select(oDoc.Bookmarks.getByIndex(0).Anchor)
+P oDoc.CurrentController.Selection.getByIndex(0).String
+t.removeTextContent(oDoc.Bookmarks.getByIndex(0))
+P oDoc.Bookmarks.Count & t.String
+'---
+1Truebeta
+bm|alpha beta gamma
+alpha BETA2 gamma|True
+bm
+BETA2
+0alpha BETA2 gamma
+'=== notes
+t = oDoc.Text
+t.String = "text"
+f = oDoc.createInstance("com.sun.star.text.Footnote")
+t.insertTextContent(t.End, f, False)
+f.String = "note"
+P oDoc.Footnotes.Count & oDoc.Footnotes.getByIndex(0).String & f.Text.String
+f.insertString(f.End, " more", False)
+P f.String
+P oDoc.Endnotes.Count
+'---
+1notenote
+note more
+0
+'=== styles
+P oDoc.StyleFamilies.hasByName("ParagraphStyles")
+s = oDoc.StyleFamilies.getByName("ParagraphStyles").getByName("Heading 1")
+P s.Name & "|" & s.CharWeight & "|" & s.isInUse()
+s.CharHeight = 20
+s.CharColor = 255
+s.ParaTopMargin = 500
+t = oDoc.Text
+t.String = "head"
+c = t.createTextCursor()
+c.ParaStyleName = "Heading 1"
+P c.CharHeight & "|" & c.CharColor & "|" & c.ParaTopMargin & "|" & s.isInUse()
+P oDoc.StyleFamilies.getByName("ParagraphStyles").hasByName("Nope")
+z = oDoc.StyleFamilies.getByName("PageStyles").getByName("Standard")
+P z.HeaderIsOn & "|" & z.FooterIsOn & "|" & z.IsLandscape
+z.LeftMargin = 1500
+P z.LeftMargin
+z.FooterIsOn = True
+z.FooterText.String = "foot"
+P z.FooterText.String & "|" & z.FooterIsOn
+k = z.FooterText.createTextCursor()
+k.gotoEnd(False)
+z.FooterText.insertString(k, " page", False)
+P z.FooterText.String
+z.FooterIsOn = False
+'---
+True
+Heading 1|100|False
+20|255|499|True
+False
+False|False|False
+1499
+foot|True
+foot page
+'=== view
+t = oDoc.Text
+t.String = "first" & Chr(13) & "second"
+v = oDoc.CurrentController.getViewCursor()
+v.gotoStart(False)
+v.goRight(2, True)
+P v.String
+v.collapseToEnd()
+v.Text.insertString(v, "XX", False)
+P t.String
+v.gotoEnd(False)
+v.gotoStartOfLine(True)
+P v.String
+P oDoc.CurrentController.Selection.Count & oDoc.CurrentSelection.getByIndex(0).String
+'---
+fi
+fiXXrst
+second
+second
+1second
+'=== dispatch
+f = oDoc.CurrentController.Frame
+d = createUnoService("com.sun.star.frame.DispatchHelper")
+Dim a(0) As New com.sun.star.beans.PropertyValue
+a(0).Name = "Text"
+a(0).Value = "Hello big world"
+d.executeDispatch(f, ".uno:InsertText", "", 0, a())
+d.executeDispatch(f, ".uno:GoToStartOfLine", "", 0, Array())
+Dim b(1) As New com.sun.star.beans.PropertyValue
+b(0).Name = "Count"
+b(0).Value = 5
+b(1).Name = "Select"
+b(1).Value = True
+d.executeDispatch(f, ".uno:GoRight", "", 0, b())
+d.executeDispatch(f, ".uno:Bold", "", 0, Array())
+P oDoc.CurrentSelection.getByIndex(0).String & "|" & oDoc.CurrentSelection.getByIndex(0).CharWeight
+d.executeDispatch(f, ".uno:Bold", "", 0, Array())
+P oDoc.CurrentSelection.getByIndex(0).CharWeight
+d.executeDispatch(f, ".uno:GoToEndOfDoc", "", 0, Array())
+d.executeDispatch(f, ".uno:InsertPara", "", 0, Array())
+a(0).Value = "Two"
+d.executeDispatch(f, ".uno:InsertText", "", 0, a())
+d.executeDispatch(f, ".uno:CenterPara", "", 0, Array())
+P oDoc.Text.String
+d.executeDispatch(f, ".uno:WordLeftSel", "", 0, Array())
+P oDoc.CurrentSelection.getByIndex(0).String & "|" & oDoc.CurrentSelection.getByIndex(0).ParaAdjust
+d.executeDispatch(f, ".uno:Delete", "", 0, Array())
+P oDoc.Text.String
+d.executeDispatch(f, ".uno:SelectAll", "", 0, Array())
+P oDoc.CurrentSelection.getByIndex(0).String
+'---
+Hello|150
+100
+Hello big world
+Two
+Two|3
+Hello big world
+
+Hello big world
+'=== errors
+On Error Resume Next
+t = oDoc.Text
+t.insertControlCharacter(t.End, , False)
+P Err <> 0
+Err.Clear
+x = oDoc.TextTables.getByName("nope")
+P Err <> 0
+Err.Clear
+x = oDoc.TextTables.getByIndex(3)
+P Err <> 0
+Err.Clear
+x = t.nosuch
+P Err <> 0
+'---
+True
+True
+True
+True
+'=== counts
+t = oDoc.Text
+t.String = "one two three. four" & Chr(13) & "five"
+P oDoc.WordCount & "|" & oDoc.ParagraphCount & "|" & oDoc.CharacterCount
+P oDoc.supportsService("com.sun.star.text.TextDocument")
+'---
+5|2|23
+True
+'=== foreach
+t = oDoc.Text
+t.String = "a" & Chr(13) & "b"
+For Each p1 In t
+  P p1.String
+Next
+c = t.createTextCursor()
+c.gotoEnd(True)
+c.HyperLinkURL = "https://example.com/"
+P c.HyperLinkURL
+c.ParaIsNumberingRestart = False
+'---
+a
+b
+https://example.com/
+'=== lists
+t = oDoc.Text
+t.String = "a" & Chr(13) & "b"
+c = t.createTextCursor()
+c.gotoEnd(True)
+c.NumberingStyleName = "List 1"
+P c.NumberingStyleName & "|" & c.NumberingLevel & "|" & c.NumberingIsNumber
+c.NumberingLevel = 2
+P c.NumberingLevel
+c.NumberingStyleName = ""
+P c.NumberingStyleName & "|"
+'---
+List 1|0|True
+2
+|
+'=== style2
+t = oDoc.Text
+t.String = "aaa bbb"
+c = t.createTextCursor()
+c.goRight(3, True)
+c.CharWeight = 150
+c.gotoStart(False)
+c.gotoEnd(True)
+c.CharHeight = 30
+c.collapseToEnd()
+c.ParaAdjust = 3
+c.ParaLeftMargin = 700
+c.BreakType = 4
+c.ParaKeepTogether = True
+c.ParaBackColor = 255
+c.ParaStyleName = "Heading 2"
+P c.ParaAdjust & c.ParaLeftMargin & "|" & c.BreakType & c.ParaKeepTogether & c.ParaBackColor
+c.gotoStart(False)
+c.goRight(2, True)
+P c.CharWeight & "|" & c.CharHeight
+c.collapseToEnd()
+c.gotoEnd(False)
+c.goLeft(1, True)
+P c.CharWeight & "|" & c.CharHeight
+'---
+00|4False-1
+150|11
+100|11
+'=== enum
+t = oDoc.Text
+t.String = "before"
+c = t.createTextCursor()
+c.gotoEnd(False)
+x = oDoc.createInstance("com.sun.star.text.TextTable")
+x.initialize(2, 2)
+t.insertTextContent(c, x, False)
+P c.String & c.isEndOfParagraph() & c.isStartOfParagraph()
+t.insertString(c, "AFTER", False)
+e = t.createEnumeration()
+While e.hasMoreElements()
+  y = e.nextElement()
+  If y.supportsService("com.sun.star.text.TextTable") Then
+    P "table " & y.Name
+  Else
+    P "[" & y.String & "]"
+  End If
+Wend
+x = oDoc.createInstance("com.sun.star.text.TextTable")
+x.initialize(1, 1)
+c.gotoStart(False)
+c.goRight(2, False)
+t.insertTextContent(c, x, False)
+e = t.createEnumeration()
+While e.hasMoreElements()
+  y = e.nextElement()
+  If y.supportsService("com.sun.star.text.TextTable") Then
+    P "table " & y.Name
+  Else
+    P "[" & y.String & "]"
+  End If
+Wend
+x = oDoc.createInstance("com.sun.star.text.TextTable")
+x.initialize(1, 1)
+c.gotoStart(False)
+t.insertTextContent(c, x, False)
+e = t.createEnumeration()
+While e.hasMoreElements()
+  y = e.nextElement()
+  If y.supportsService("com.sun.star.text.TextTable") Then
+    P "table " & y.Name
+  Else
+    P "[" & y.String & "]"
+  End If
+Wend
+'---
+TrueTrue
+[before]
+table Table1
+[AFTER]
+[be]
+table Table2
+[fore]
+table Table1
+[AFTER]
+table Table3
+[be]
+table Table2
+[fore]
+table Table1
+[AFTER]
+'=== fields
+t = oDoc.Text
+t.String = "p "
+f = oDoc.createInstance("com.sun.star.text.TextField.PageNumber")
+f.NumberingType = 4
+t.insertTextContent(t.End, f, False)
+t.insertString(t.End, " of ", False)
+g = oDoc.createInstance("com.sun.star.text.TextField.PageCount")
+g.NumberingType = 4
+t.insertTextContent(t.End, g, False)
+P t.String
+e = oDoc.TextFields.createEnumeration()
+n = 0
+While e.hasMoreElements()
+  y = e.nextElement()
+  n = n + 1
+  If y.supportsService("com.sun.star.text.TextField.PageNumber") Then P "num " & y.Anchor.String
+  If y.supportsService("com.sun.star.text.TextField.PageCount") Then P "cnt"
+Wend
+P n
+a = oDoc.createInstance("com.sun.star.text.TextField.Annotation")
+a.Content = "remark"
+a.Author = "Me"
+c = t.createTextCursor()
+c.goRight(1, True)
+t.insertTextContent(c, a, False)
+P t.String
+e = oDoc.TextFields.createEnumeration()
+While e.hasMoreElements()
+  y = e.nextElement()
+  If y.supportsService("com.sun.star.text.textfield.Annotation") Then P y.Content & y.Author & y.Anchor.String
+Wend
+'---
+p 1 of 1
+num 1
+cnt
+2
+p 1 of 1
+remarkMep
+'=== merge
+x = oDoc.createInstance("com.sun.star.text.TextTable")
+x.initialize(3, 2)
+oDoc.Text.insertTextContent(oDoc.Text.End, x, False)
+x.getCellByName("A1").String = "1"
+x.getCellByName("A2").String = "2"
+k = x.createCursorByCellName("A1")
+k.goDown(1, True)
+k.mergeRange()
+P x.getCellByName("A1").String & "|" & IsNull(x.getCellByName("A2")) & "|" & Join(x.CellNames, ",") & "|" & k.RangeName
+P k.goDown(1, False) & k.RangeName
+P x.Rows.Count & x.Columns.Count
+d = x.getDataArray
+'---
+1
+2|False|A1,B1,B2,A3,B3|A1
+TrueA3
+32
+'=== emptymark
+t = oDoc.Text
+t.String = "Dear NAME, bye"
+c = t.createTextCursor()
+c.goRight(5, False)
+c.goRight(4, True)
+b = oDoc.createInstance("com.sun.star.text.Bookmark")
+b.setName("who")
+t.insertTextContent(c, b, True)
+a = oDoc.Bookmarks.getByName("who").getAnchor()
+a.setString("")
+P t.String
+a = oDoc.Bookmarks.getByName("who").getAnchor()
+a.setString("Ada")
+P t.String & "|" & a.String & "|" & oDoc.Bookmarks.getByName("who").Anchor.String
+c.gotoEnd(False)
+d = oDoc.createInstance("com.sun.star.text.Bookmark")
+d.setName("who")
+t.insertTextContent(c, d, False)
+P Join(oDoc.Bookmarks.ElementNames, ",")
+t.insertString(oDoc.Bookmarks.getByIndex(1).Anchor, "!", False)
+P t.String
+'---
+Dear , bye
+Dear Ada, bye|Ada|Ada
+who,who Copy 1
+Dear Ada, bye!
+'=== table2
+t = oDoc.Text
+t.String = "x"
+x = oDoc.createInstance("com.sun.star.text.TextTable")
+x.initialize(2, 3)
+t.insertTextContent(t.End, x, False)
+x.setData(Array(Array(1, 2, 3), Array(4, 5, 6.5)))
+s = 0
+For i = 0 To x.Rows.Count - 1
+  For j = 0 To x.Columns.Count - 1
+    s = s + x.getCellByPosition(j, i).Value
+  Next
+Next
+P s
+r = x.getCellRangeByName("B1:C2")
+P UBound(r.Data) & UBound(r.Data(0)) & "|" & r.Data(1)(1)
+r.CharWeight = 150
+P x.getCellByName("B2").createTextCursor().CharWeight
+For Each n In x.CellNames
+  z = z & n
+Next
+P z
+c = x.getCellByName("A1").createTextCursor()
+c.gotoEnd(True)
+c.ParaAdjust = 1
+P c.ParaAdjust & c.String
+b = x.TableBorder
+P b.IsTopLineValid & "|" & b.TopLine.OuterLineWidth
+w = x.getCellByName("A1").TopBorder
+w.OuterLineWidth = 100
+w.Color = 255
+x.getCellByName("A1").TopBorder = w
+P x.getCellByName("A1").TopBorder.Color
+x.Rows.getByIndex(0).IsAutoHeight = False
+x.Rows.getByIndex(0).Height = 2000
+P x.Rows.getByIndex(0).Height & x.Rows.getByIndex(0).IsAutoHeight
+'---
+21.5
+11|6.5
+150
+A1B1C1A2B2C2
+11
+True|18
+255
+2000False
+'=== pages
+z = oDoc.StyleFamilies.getByName("PageStyles").getByName("Standard")
+z.HeaderIsOn = True
+h = z.HeaderText
+c = h.createTextCursor()
+h.insertString(c, "Page ", False)
+f = oDoc.createInstance("com.sun.star.text.TextField.PageNumber")
+f.NumberingType = 4
+h.insertTextContent(c, f, False)
+h.insertString(c, " end", False)
+c.gotoStart(False)
+c.goRight(4, True)
+P c.String
+P Left(h.String, 5)
+z.IsLandscape = True
+w = z.Width
+z.Width = z.Height
+z.Height = w
+P z.Width > z.Height
+P z.IsLandscape
+'---
+Page
+Page 
+True
+True

@@ -47,12 +47,17 @@ pub fn cell_paras(t: &Table, r: usize, c: usize) -> Vec<Para> {
     s.split('\n').map(|l| Para::text_para(PStyle::Body, l)).collect()
 }
 
+/// Whether two paragraphs have one style, for the rule that leaves out the space between two of one style.
+pub fn one_style(p: &Para, look: &Look, o: &Para, looks: &Looks) -> bool {
+    !o.is_block() && (o.style_id == p.style_id && (o.style == p.style || p.style_id.is_some()) || look.kin != 0 && looks.of(o).kin == look.kin)
+}
+
 /// The space over and under a paragraph, with the rule of styles that leave it out between two of their own. Where the document
 /// counts only the larger of two spaces, the space over a paragraph is what it adds to that under the paragraph before it. A page break
 /// parts the two.
 pub fn spaces(ps: &[Para], i: usize, look: &Look, looks: &Looks) -> (f64, f64) {
     let p = &ps[i];
-    let same = |o: Option<&Para>| o.is_some_and(|o| !o.is_block() && o.style_id == p.style_id && (o.style == p.style || p.style_id.is_some()));
+    let same = |o: Option<&Para>| o.is_some_and(|o| one_style(p, look, o, looks));
     let before = if look.contextual && i > 0 && same(ps.get(i - 1)) { 0.0 } else { p.before.unwrap_or(look.before) };
     let after = if look.contextual && same(ps.get(i + 1)) { 0.0 } else { p.after.unwrap_or(look.after) };
     let last = |o: &Para| o.after.unwrap_or_else(|| looks.of(o).after);
