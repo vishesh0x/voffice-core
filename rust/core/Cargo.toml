@@ -37,7 +37,7 @@ unicode-segmentation = "1"
 miniz_oxide = "0.9"
 # Wholesome ODF encryption (LibreOffice 24.8+): Argon2id key derivation and AES-256-GCM.
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 
 [dev-dependencies]
 # Only for tests/pdf_sign.rs: an independent DER decoder checks the hand-written DER writer of pdf_sign.rs.
