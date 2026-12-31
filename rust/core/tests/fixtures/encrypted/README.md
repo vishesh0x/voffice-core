@@ -11,3 +11,6 @@ The `agile-*` and `standard-*` files open with the password `Voffice-pässword 1
 - `rc4-tika.doc` (password `tika`, RC4 with MD5), `rc4-hello.ppt` (password `hello`, RC4 with SHA-1) and `xor-abc.xls`
   (password `abc`, XOR): files of Office 97 to 2003 from the test data of Apache POI (Apache License 2.0,
   https://poi.apache.org).
+- `v252-*`: files that Voffice 2.5.2 (core d3ead7e) protected with the password `Voffice-pässword 1`, from corpus files. The Office
+  files have Agile Encryption, `v252-*.odt/.ods/.odp` have each file in the package encrypted, `v252-whole-*` have the form of
+  LibreOffice 24.8 (Argon2id and AES-256-GCM), and `v252-letter.pdf` has an open password. They must open in each later version.
