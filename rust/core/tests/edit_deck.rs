@@ -157,3 +157,19 @@ fn text_in_a_dark_shape_is_white() {
         }
     }
 }
+
+/// Replace all: a word that has its own look gives it to the new word, and the words around keep theirs.
+#[test]
+fn replace_all_keeps_the_looks() {
+    for (mut e, kind) in both() {
+        let red = 0xFFFF_0000u32 as i32;
+        e.replace_all("Title", "one Title two Title three", true, false);
+        let hits = e.find("Title", true, false);
+        assert_eq!(hits.len(), 2, "{kind}");
+        e.show(hits[0]);
+        e.format(0, &LineFmt { color: Some(red), ..Default::default() });
+        assert_eq!(e.replace_all("Title", "Word", true, false), 2, "{kind}");
+        let l = e.this().shapes.iter().flat_map(|s| &s.lines).find(|l| l.words() == "one Word two Word three here").unwrap().clone();
+        assert_eq!(l.runs.iter().map(|r| (r.end, r.color == Some(red))).collect::<Vec<_>>(), [(4, false), (8, true), (28, false)], "{kind}");
+    }
+}

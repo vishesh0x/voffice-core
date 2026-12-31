@@ -135,6 +135,51 @@ pub fn holds_text(kind: &str) -> bool {
         && !["straightConnector", "bentConnector", "curvedConnector"].iter().any(|k| kind.starts_with(k))
 }
 
+/// Puts `with` in the place of parts of the text of a drawn shape (bytes of [`flat`], in order). The new words look as the
+/// words that go. Says how many parts it replaced.
+pub fn replace(e: &mut dyn DeckEditor, slide: i32, shape: usize, hits: &[(usize, usize)], with: &str) -> usize {
+    let first = lines(e, slide, shape);
+    let (text, starts) = flat(&first);
+    let mut words: Vec<String> = first.iter().map(|l| l.words().to_string()).collect();
+    let mut set = |words: &[String], i: usize, text: String| {
+        // Each change makes a new paragraph in the file, so its name is read again.
+        let Some(r) = lines(e, slide, shape).iter().find_map(|l| l.ref_id) else { return false };
+        let new: Vec<ParaEdit> = words.iter().enumerate().map(|(from, t)| ParaEdit { from, text: if from == i { text.clone() } else { t.clone() } }).collect();
+        e.set_paras(r, &new)
+    };
+    let mut n = 0;
+    let mut end = text.len() + 1;
+    for &(a, b) in hits.iter().rev().filter(|h| h.0 < h.1) {
+        let (i, from) = place(&starts, a);
+        let to = from + (b - a);
+        if b > end || first.get(i).is_none_or(|l| l.ref_id.is_none()) || words[i].get(from..to).is_none() {
+            continue;
+        }
+        // One change for each part: then the words between two parts keep their look. The new words come after the old ones
+        // first, because new words take the look of the letter before them.
+        let (head, old, tail) = (&words[i][..from], &words[i][from..to], &words[i][to..]);
+        let both = format!("{head}{old}{with}{tail}");
+        let new = format!("{head}{with}{tail}");
+        if !set(&words, i, both) || !set(&words, i, new.clone()) {
+            continue;
+        }
+        words[i] = new;
+        end = a;
+        n += 1;
+    }
+    n
+}
+
+/// The match that an arrow of the Find bar goes to. Places are (slide, shape, letter), in order, and `me` is the last match, or
+/// (slide, -1, -1) for the start of a slide. Step 1 is the next one, -1 the one before, 0 the one here or else the next. It
+/// goes round at the ends.
+pub fn next_hit(hits: &[(i32, i32, i32)], me: (i32, i32, i32), step: i32) -> Option<usize> {
+    if step < 0 {
+        return hits.iter().rposition(|h| *h < me).or(hits.len().checked_sub(1));
+    }
+    hits.iter().position(|h| if step == 0 { *h >= me } else { *h > me }).or(if hits.is_empty() { None } else { Some(0) })
+}
+
 /// The lines of a drawn shape.
 pub fn lines(e: &mut dyn DeckEditor, slide: i32, shape: usize) -> Vec<SLine> {
     e.slide(slide).and_then(|s| s.shapes.into_iter().nth(shape)).map_or(Vec::new(), |s| s.lines)

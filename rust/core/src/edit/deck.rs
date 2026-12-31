@@ -806,33 +806,23 @@ impl DeckEdit {
         }
     }
 
-    /// Replaces a text everywhere and says how many times.
+    /// Replaces a text everywhere and says how many times. The new words look as the words that go.
     pub fn replace_all(&mut self, what: &str, with: &str, case: bool, whole: bool) -> usize {
-        let n = self.find(what, case, whole).len();
-        if n == 0 {
-            return 0;
-        }
-        let mut edits: Vec<(i64, Vec<ParaEdit>)> = Vec::new();
-        for sh in self.deck.slides.iter().flat_map(|s| &s.shapes) {
-            let Some(r) = sh.lines.iter().find_map(|l| l.ref_id) else { continue };
-            let new: Vec<ParaEdit> = sh
-                .lines
-                .iter()
-                .enumerate()
-                .map(|(from, l)| {
-                    let mut t = l.words().to_string();
-                    for (a, b) in text::find(l.words(), what, case, whole).into_iter().rev().filter(|_| l.ref_id.is_some()) {
-                        t.replace_range(a..b, with);
-                    }
-                    ParaEdit { from, text: t }
-                })
-                .collect();
-            if new.iter().zip(&sh.lines).any(|(e, l)| e.text != l.words()) {
-                edits.push((r, new));
+        // The places of the text in each shape, as places in the whole text of that shape.
+        let mut l: Vec<(usize, usize, Vec<(usize, usize)>)> = Vec::new();
+        for (i, k, p, a, b) in self.find(what, case, whole) {
+            let at = textbox::flat(&self.deck.slides[i].shapes[k].lines).1[p];
+            match l.last_mut().filter(|x| (x.0, x.1) == (i, k)) {
+                Some(x) => x.2.push((at + a, at + b)),
+                None => l.push((i, k, vec![(at + a, at + b)])),
             }
         }
+        if l.is_empty() {
+            return 0;
+        }
         self.text = None;
-        self.step(0, Touch::All, |e, _| edits.iter().for_each(|(r, p)| _ = e.set_paras(*r, p)));
+        let mut n = 0;
+        self.step(0, Touch::All, |e, _| l.iter().for_each(|(i, k, hits)| n += textbox::replace(e, *i as i32, *k, hits, with)));
         n
     }
 

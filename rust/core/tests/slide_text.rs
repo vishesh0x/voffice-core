@@ -162,3 +162,45 @@ fn objects_go_to_another_slide_and_another_deck() {
         check(other.editor(), 0);
     }
 }
+
+/// Find and replace: the new words look as the words that they take the place of, and all other words keep their look.
+#[test]
+fn a_replaced_word_keeps_its_look() {
+    use documents_core::slides::textbox;
+    let red = 0xFFFF_0000u32 as i32;
+    for (mut f, kind) in both() {
+        let e = f.editor();
+        e.set_exact(true);
+        let shape = e.slide(0).unwrap().shapes.iter().position(|s| !s.lines.is_empty()).unwrap();
+        set(e, &[(0, "one big, two big, three"), (1, "big end")]);
+        let r = lines(e)[0].ref_id.unwrap();
+        // The first "big" is red, the comma after it is bold, the second "big" is as the rest.
+        e.format_text(r, 4, 7, &LineFmt { color: Some(red), ..Default::default() });
+        e.format_text(r, 7, 8, &LineFmt { bold: Some(true), ..Default::default() });
+        // Places in the text of the whole shape: 24 letters and a line end come before the last one.
+        assert_eq!(textbox::replace(e, 0, shape, &[(4, 7), (13, 16), (24, 27)], "large"), 3, "{kind}");
+        assert_eq!(words(e), ["one large, two large, three", "large end"], "{kind}");
+        let runs: Vec<_> = lines(e)[0].runs.iter().map(|r| (r.end, r.color == Some(red), r.bold)).collect();
+        assert_eq!(runs, [(4, false, false), (9, true, false), (10, false, true), (27, false, false)], "{kind}");
+        assert!(lines(e)[1].bullet, "{kind}");
+        // Nothing in place of a word, letters of more than one byte, and places that are not there.
+        assert_eq!(textbox::replace(e, 0, shape, &[(4, 9)], ""), 1);
+        assert_eq!(textbox::replace(e, 0, shape, &[(0, 3)], "é😀"), 1);
+        assert_eq!(textbox::replace(e, 0, shape, &[(1, 2), (500, 503), (9, 4)], "x"), 0, "{kind}");
+        assert_eq!(words(e)[0], "é😀 , two large, three", "{kind}");
+        assert_eq!(textbox::replace(e, 7, 0, &[(0, 1)], "x") + textbox::replace(e, 0, 99, &[(0, 1)], "x"), 0);
+    }
+}
+
+/// The arrows of the Find bar: from the last match, or from the start of the slide that is open, and round at the ends.
+#[test]
+fn the_arrows_go_over_the_slides() {
+    use documents_core::slides::textbox::next_hit;
+    let hits = [(0, 1, 4), (0, 1, 13), (2, 0, 0), (2, 3, 1)];
+    assert_eq!(next_hit(&hits, (0, 1, 4), 1), Some(1));
+    assert_eq!(next_hit(&hits, (2, 3, 1), 1), Some(0));
+    assert_eq!(next_hit(&hits, (0, 1, 4), -1), Some(3));
+    // The user went to another slide.
+    assert_eq!((next_hit(&hits, (1, -1, -1), 1), next_hit(&hits, (1, -1, -1), -1), next_hit(&hits, (2, -1, -1), 0)), (Some(2), Some(1), Some(2)));
+    assert_eq!(next_hit(&[], (0, 0, 0), 1), None);
+}

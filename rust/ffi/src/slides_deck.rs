@@ -140,6 +140,22 @@ fn set_text_of(e: &mut (dyn m::DeckEditor + Send), slide: i32, shape: i32, text:
     textbox::set_lines(e, &lines, text, bytes(text, caret.max(0) as usize), was)
 }
 
+/// A match of the Find bar: the shape of a slide, and the letters in the text of that shape (UTF-16 units).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckHit {
+    pub slide: i32,
+    pub shape: i32,
+    pub from: i32,
+    pub to: i32,
+}
+
+/// The match that an arrow of the Find bar goes to (`textbox::next_hit`), as an index in `hits`, or -1.
+#[uniffi::export]
+pub fn deck_next_hit(hits: Vec<DeckHit>, slide: i32, shape: i32, from: i32, step: i32) -> i32 {
+    let l: Vec<(i32, i32, i32)> = hits.iter().map(|h| (h.slide, h.shape, h.from)).collect();
+    textbox::next_hit(&l, (slide, shape, from), step).map_or(-1, |i| i as i32)
+}
+
 /// A slide layout that the file has itself. `part` names it for the editor, `name` is for the user.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct DeckLayout {
@@ -856,6 +872,16 @@ impl DeckHandle {
         let at = bytes(&now, caret.max(0) as usize);
         let look = textbox::look(&s.lines, at, at).map(line_out);
         Some(DeckTyped { shape: shape_out(m::SShape { image: None, media: None, ..s }), look })
+    }
+    /// Puts `with` in the place of parts of the text of a shape: `from` and `to` are places in UTF-16 units, in order. The new
+    /// words look as the words that go. Says how many parts it replaced.
+    pub fn replace_text(&self, slide: i32, shape: i32, from: Vec<i32>, to: Vec<i32>, with: String) -> i32 {
+        let Ok(shape) = usize::try_from(shape) else { return 0 };
+        let mut e = self.editor();
+        let (text, _) = textbox::flat(&textbox::lines(e.as_mut(), slide, shape));
+        let at = |u: &i32| bytes(&text, (*u).max(0) as usize);
+        let hits: Vec<(usize, usize)> = from.iter().map(at).zip(to.iter().map(at)).collect();
+        textbox::replace(e.as_mut(), slide, shape, &hits, &with) as i32
     }
     /// Gives a part of the text of a shape a look, from one place to another in UTF-16 units. Alignment, lists, levels and line
     /// spacing are for whole paragraphs. With both places the same it is the word there.
