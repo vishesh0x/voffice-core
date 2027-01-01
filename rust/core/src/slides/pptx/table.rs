@@ -192,7 +192,10 @@ impl Reader<'_> {
         }
         let dark = th.scheme.get("dk1").copied().unwrap_or(0xFF00_0000u32 as i32);
         let line = cells.iter().flatten().flat_map(|c| &c.edges).flatten().find_map(|e| e.color).map(|c| c as i32);
-        let table = STable { cols, rows, cells, rtl: tbl.child("a:tblPr").and_then(|p| p.attr("rtl")).is_some_and(|v| v == "1" || v == "true"), back: style.back.clone() };
+        // The own fill of the table is behind its cells, in place of the one of the style.
+        let pr = tbl.child("a:tblPr");
+        let back = pr.and_then(|p| fill_of_holder(p, th)).or_else(|| style.back.clone());
+        let table = STable { cols, rows, cells, rtl: pr.and_then(|p| p.attr("rtl")).is_some_and(|v| v == "1" || v == "true"), back };
         Some(SShape {
             x: b[0],
             y: b[1],

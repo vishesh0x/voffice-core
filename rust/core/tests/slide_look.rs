@@ -261,3 +261,11 @@ fn a_shape_can_show_the_ground_of_the_slide() {
     let g = on("<p:bg><p:bgPr><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"000000\"/></a:gs><a:gs pos=\"75000\"><a:srgbClr val=\"960000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"960000\"/></a:gs></a:gsLst><a:lin ang=\"5400000\"/></a:gradFill></p:bgPr></p:bg>");
     assert_eq!(g, Fill::Linear { angle_deg: 90.0, stops: vec![(0.0, 0xFF64_0000), (0.5, 0xFF96_0000), (1.0, 0xFF96_0000)] });
 }
+
+#[test]
+fn a_table_can_have_its_own_fill_behind_its_cells() {
+    let t = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"7\" name=\"t\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"127000\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr><a:solidFill><a:srgbClr val=\"0070C0\"/></a:solidFill></a:tblPr><a:tblGrid><a:gridCol w=\"1270000\"/></a:tblGrid><a:tr h=\"127000\"><a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr><a:noFill/></a:tcPr></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>";
+    let d = deck(t, &[], &[]);
+    let g = shape(&d, 7).grid.as_ref().unwrap();
+    assert_eq!(g.back, Some(Fill::Solid(0xFF00_70C0)));
+}
