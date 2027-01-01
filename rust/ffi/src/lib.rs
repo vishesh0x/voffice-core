@@ -16,6 +16,7 @@ pub use edit::*;
 mod doc;
 mod doc_more;
 mod legacy;
+mod metafile;
 pub use legacy::*;
 mod logic;
 pub use logic::*;
