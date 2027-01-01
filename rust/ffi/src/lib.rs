@@ -1219,7 +1219,7 @@ fn flatten(q: [(f32, f32); 4]) -> Vec<f32> {
 
 pub(crate) fn check_rgba(rgba: &[u8], width: u32, height: u32) -> Result<(usize, usize), CoreError> {
     let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+    if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)).is_none_or(|n| rgba.len() < n) {
         return Err(CoreError::Invalid { message: "pixel buffer does not match the image size".into() });
     }
     Ok((w, h))

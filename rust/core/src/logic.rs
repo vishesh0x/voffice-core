@@ -25,10 +25,12 @@ pub fn batch_look(y: &[u8], w: i32, h: i32, row_stride: i32) -> Vec<f32> {
     let (w, h) = (w.max(0) as usize, h.max(0) as usize);
     let mut sum = vec![0f32; BATCH_GRID * BATCH_GRID];
     let mut n = vec![0usize; BATCH_GRID * BATCH_GRID];
-    if w == 0 || h == 0 {
+    // A frame that is not all there has no look.
+    if w == 0 || h == 0 || y.is_empty() {
         return sum;
     }
-    let step = (w.min(h) / 96).max(1);
+    let (w, h) = (w.min(1 << 16), h.min(1 << 16));
+    let step = (w.min(h) / 96).max(w.max(h) / 4096).max(1);
     let mut yy = 0;
     while yy < h {
         let cy = yy * BATCH_GRID / h;
@@ -358,7 +360,7 @@ pub fn business_card_parse(lines: &[OcrLine]) -> CardContact {
                 && !contains_word(&l.text, COMPANY_WORDS, &["co."])
                 && !contains_word(&l.text, JOB_WORDS, &["dr."])
         })
-        .max_by_key(|l| l.b - l.t)
+        .max_by_key(|l| i64::from(l.b) - i64::from(l.t))
         .map(|l| l.text.trim().to_string());
     let title = plain
         .iter()
@@ -508,11 +510,7 @@ pub fn page_chars_word_at(cps: &[i32], flat: &[f32], i: i32) -> Vec<i32> {
 pub fn page_chars_line_boxes(cps: &[i32], flat: &[f32], from: i32, to: i32) -> Vec<f32> {
     let mut out: Vec<f32> = Vec::new();
     let mut cur: Option<[f32; 4]> = None;
-    for i in from..=to {
-        if i < 0 || i as usize >= cps.len() {
-            continue;
-        }
-        let i = i as usize;
+    for i in from.max(0) as usize..cps.len().min((i64::from(to) + 1).max(0) as usize) {
         if cps[i] == '\n' as i32 {
             if let Some(c) = cur.take() {
                 out.extend(c);

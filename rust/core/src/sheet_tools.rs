@@ -249,6 +249,7 @@ pub fn fill_series(seeds: &[String], count: usize) -> Vec<String> {
 /// Like [`fill_series`], but `custom_lists` (user-defined lists such as `["Low", "Medium", "High"]`) are tried
 /// before the built-in weekday/month lists.
 pub fn fill_series_custom(seeds: &[String], count: usize, custom_lists: &[Vec<String>]) -> Vec<String> {
+    let count = count.min(1_048_576);   // no more than a sheet has rows
     if seeds.is_empty() || count == 0 {
         return vec![String::new(); count];
     }

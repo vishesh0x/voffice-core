@@ -305,8 +305,12 @@ pub fn offset_rows(formula: &str, d: i64) -> String {
 /// Moves every relative reference by `dr` rows and `dc` columns, as when a formula is copied; `$`-anchored parts stay, and a
 /// reference moved off the sheet becomes #REF!. Used for Excel's shared formulas.
 pub fn offset(formula: &str, dr: i64, dc: i64) -> String {
-    let mv = |abs: bool, v: u32, d: i64| -> Option<u32> { u32::try_from(if abs { i64::from(v) } else { i64::from(v) + d }).ok() };
-    let one = |a: &Found| match (mv(a.row_abs, a.row, dr), mv(a.col_abs, a.col, dc)) {
+    // (The sheet has 1,048,576 rows and 16,384 columns.)
+    let mv = |abs: bool, v: u32, d: i64, most: u32| -> Option<u32> {
+        if abs { Some(v) } else { u32::try_from(i64::from(v).saturating_add(d)).ok().filter(|n| *n < most) }
+    };
+    let (row, col) = (|abs, v| mv(abs, v, dr, 1_048_576), |abs, v| mv(abs, v, dc, 16_384));
+    let one = |a: &Found| match (row(a.row_abs, a.row), col(a.col_abs, a.col)) {
         (Some(r), Some(c)) => ref_text(a, r, c),
         _ => "#REF!".to_string(),
     };
@@ -314,11 +318,11 @@ pub fn offset(formula: &str, dr: i64, dc: i64) -> String {
         Some(match t {
             Token::Cells(a, None) => one(a),
             Token::Cells(a, Some(b)) => format!("{}:{}", one(a), one(b)),
-            Token::Cols(c) => match (mv(c[0].0, c[0].1, dc), mv(c[1].0, c[1].1, dc)) {
+            Token::Cols(c) => match (col(c[0].0, c[0].1), col(c[1].0, c[1].1)) {
                 (Some(a), Some(b)) => cols_text(*c, a, b),
                 _ => "#REF!".into(),
             },
-            Token::Rows(r) => match (mv(r[0].0, r[0].1, dr), mv(r[1].0, r[1].1, dr)) {
+            Token::Rows(r) => match (row(r[0].0, r[0].1), row(r[1].0, r[1].1)) {
                 (Some(a), Some(b)) => rows_text(*r, a, b),
                 _ => "#REF!".into(),
             },

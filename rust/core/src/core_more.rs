@@ -198,13 +198,8 @@ pub fn dedupe_name(name: &str, taken: &[String]) -> String {
 /// `PageChars.text`: the code points in [from]..=[to] (clamped to the page), trimmed.
 pub fn page_chars_text(cps: &[i32], from: i32, to: i32) -> String {
     let mut s = String::new();
-    for i in from..=to {
-        if i >= 0 && (i as usize) < cps.len() {
-            if let Some(c) = char::from_u32(cps[i as usize] as u32) {
-                s.push(c);
-            }
-        }
-    }
+    let end = cps.len().min((i64::from(to) + 1).max(0) as usize);
+    s.extend(cps.get(from.max(0) as usize..end).unwrap_or(&[]).iter().filter_map(|&c| char::from_u32(c as u32)));
     trim_java(&s).to_string()
 }
 
@@ -671,7 +666,7 @@ pub fn bookmark_clean(name: &str) -> String {
 
 /// `TableData.fractions`: each column's share of the table width (sums to 1).
 pub fn table_fractions(widths: &[f32], col_count: i32) -> Vec<f32> {
-    let n = col_count.max(0) as usize;
+    let n = col_count.clamp(0, 65_536) as usize;
     if widths.len() != n || n == 0 {
         return vec![1.0 / n.max(1) as f32; n];
     }
@@ -752,7 +747,7 @@ pub fn table_covered_by(keys: &[i32], spans: &[i32], r: i32, c: i32) -> Vec<i32>
             spans.get(i * 2).copied().unwrap_or(1),
             spans.get(i * 2 + 1).copied().unwrap_or(1),
         );
-        if (sr != r || sc != c) && r >= sr && r < sr + rs && c >= sc && c < sc + cs {
+        if (sr != r || sc != c) && r >= sr && i64::from(r) - i64::from(sr) < i64::from(rs) && c >= sc && i64::from(c) - i64::from(sc) < i64::from(cs) {
             return vec![sr, sc];
         }
     }
@@ -770,6 +765,9 @@ pub fn table_merge_plan(
 ) -> (i32, i32, Option<String>) {
     let row_count = cells.len() as i32;
     let col_count = cells.iter().map(|row| row.len()).max().unwrap_or(0) as i32;
+    if r < 0 || c < 0 || r >= row_count || c >= col_count {
+        return (1, 1, None);
+    }
     let rs = row_span.clamp(1, (row_count - r).max(1));
     let cs = col_span.clamp(1, (col_count - c).max(1));
     if rs == 1 && cs == 1 {
@@ -812,7 +810,7 @@ pub fn table_shift_keys(keys: &[i32], row: bool, at: i32, by: i32) -> Vec<i32> {
             if by < 0 && i == at {
                 -1
             } else if i >= at {
-                let (nr, nc) = if row { (r + by, c) } else { (r, c + by) };
+                let (nr, nc) = if row { (r.wrapping_add(by), c) } else { (r, c.wrapping_add(by)) };
                 (nr << 16) | (nc & 0xFFFF)
             } else {
                 k
@@ -1721,11 +1719,11 @@ pub fn doc_to_markdown_notes(paras: &[TextPara], footnotes: &[String], endnotes:
             PStyle::H6 => format!("###### {txt}"),
             PStyle::Subtitle => format!("*{txt}*"),
             PStyle::Bullet => {
-                let lead = "    ".repeat(p.level.max(0) as usize);
+                let lead = "    ".repeat(p.level.clamp(0, lists::MAX) as usize);
                 format!("{lead}- {}", txt.replace('\n', &format!("\n{lead}  ")))
             }
             PStyle::Number => {
-                let lead = "    ".repeat(p.level.max(0) as usize);
+                let lead = "    ".repeat(p.level.clamp(0, lists::MAX) as usize);
                 let marker = format!("{n}. ");
                 format!("{lead}{marker}{}", txt.replace('\n', &format!("\n{lead}{}", " ".repeat(marker.len()))))
             }
@@ -1962,10 +1960,10 @@ pub const UNDO_STEPS: usize = 100;
 /// `SheetSnap.trim`: how many oldest undo steps to drop (at most [UNDO_STEPS] steps and about
 /// 1,500,000 kept entries in all, always keeping the newest step).
 pub fn snap_trim_drop(sizes: &[i64]) -> i32 {
-    let mut total: i64 = sizes.iter().sum();
+    let mut total = sizes.iter().fold(0i64, |a, &b| a.saturating_add(b));
     let mut drop = 0usize;
     while sizes.len() - drop > 1 && (sizes.len() - drop > UNDO_STEPS || total > 1_500_000) {
-        total -= sizes[drop];
+        total = total.saturating_sub(sizes[drop]);
         drop += 1;
     }
     drop as i32
@@ -2238,23 +2236,25 @@ pub fn remove_duplicates_plan(
     c2: i32,
     header: bool,
 ) -> (i32, Vec<i32>) {
-    if r2 <= r1 {
+    if r2 <= r1 || shown_rows.is_empty() {
         return (0, Vec::new());
     }
     let overlaps = merges.chunks_exact(4).any(|m| m[0] <= r2 && r1 <= m[2] && m[1] <= c2 && c1 <= m[3]);
     if overlaps {
         return (-1, Vec::new());
     }
-    let start = r1 + if header { 1 } else { 0 };
+    let start = r1.saturating_add(i32::from(header));
     let mut seen: HashSet<Vec<String>> = HashSet::new();
     let mut keep: Vec<i32> = Vec::new();
+    // No more rows than came with it.
+    let r2 = r2.min(r1.saturating_add(i32::try_from(shown_rows.len()).unwrap_or(i32::MAX)).saturating_sub(1));
     for r in start..=r2 {
         let row = shown_rows.get((r - r1) as usize).cloned().unwrap_or_default();
         if seen.insert(row) {
             keep.push(r);
         }
     }
-    let removed = (r2 - start + 1) - keep.len() as i32;
+    let removed = (i64::from(r2) - i64::from(start) + 1).max(0) as i32 - keep.len() as i32;
     (removed, keep)
 }
 
@@ -2289,12 +2289,13 @@ pub fn sort_rows_order(
     if merges.chunks_exact(4).any(|m| m[2] >= start && m[0] <= end) {
         return Vec::new();
     }
+    // A row with no values has nothing to sort by.
+    let end = end.min(start.saturating_add(i32::try_from(values.len()).unwrap_or(i32::MAX)).saturating_sub(1));
     let mut order: Vec<i32> = (start..=end).collect();
     order.sort_by(|&a, &b| {
         let va = &values[(a - start) as usize];
         let vb = &values[(b - start) as usize];
-        for (i, &asc) in ascending.iter().enumerate() {
-            let (x, y) = (&va[i], &vb[i]);
+        for (&asc, (x, y)) in ascending.iter().zip(va.iter().zip(vb)) {
             if x.blank != y.blank {
                 return if x.blank {
                     std::cmp::Ordering::Greater
@@ -2398,7 +2399,8 @@ pub fn fill_series_exact(seeds: &[String], n: i32) -> Vec<String> {
     if seeds.is_empty() || n <= 0 {
         return Vec::new();
     }
-    let n = n as usize;
+    // No more than a sheet has rows.
+    let n = n.min(1_048_576) as usize;
     let first = &seeds[0];
     let nums: Vec<Option<f64>> = seeds.iter().map(|s| crate::value::parse_number(s)).collect();
     if nums.len() >= 2 {
@@ -2566,6 +2568,22 @@ pub fn clip_paste_plan(
     c: i32,
     mode: i32,
 ) -> (Vec<CellWrite>, i32, i32) {
+    let (writes, h, w) = clip_paste_all(text, own_text, own_raw, own_r0, own_c0, r, c, mode);
+    // Cells past the edge of the sheet have no place.
+    (writes.into_iter().filter(|w| (0..1_048_576).contains(&w.r) && (0..16_384).contains(&w.c)).collect(), h, w)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clip_paste_all(
+    text: &str,
+    own_text: Option<&str>,
+    own_raw: &[Vec<String>],
+    own_r0: i32,
+    own_c0: i32,
+    r: i32,
+    c: i32,
+    mode: i32,
+) -> (Vec<CellWrite>, i32, i32) {
     let own = own_text.is_some_and(|t| t == text);
     let mut writes = Vec::new();
     match mode {
@@ -2576,11 +2594,11 @@ pub fn clip_paste_plan(
                 for j in 0..w {
                     let v = own_raw[i as usize].get(j as usize).cloned().unwrap_or_default();
                     let nv = if v.starts_with('=') {
-                        crate::refs::offset(&v, ((r + j) - (own_r0 + i)) as i64, ((c + i) - (own_c0 + j)) as i64)
+                        crate::refs::offset(&v, i64::from(r) + i64::from(j) - i64::from(own_r0) - i64::from(i), i64::from(c) + i64::from(i) - i64::from(own_c0) - i64::from(j))
                     } else {
                         v
                     };
-                    writes.push(CellWrite { r: r + j, c: c + i, value: nv });
+                    writes.push(CellWrite { r: r.saturating_add(j), c: c.saturating_add(i), value: nv });
                 }
             }
             (writes, w, h)
@@ -2591,8 +2609,8 @@ pub fn clip_paste_plan(
             for (i, row) in cells.iter().enumerate() {
                 for j in 0..w {
                     writes.push(CellWrite {
-                        r: r + j,
-                        c: c + i as i32,
+                        r: r.saturating_add(j),
+                        c: c.saturating_add(i as i32),
                         value: row.get(j as usize).cloned().unwrap_or_default(),
                     });
                 }
@@ -2612,7 +2630,7 @@ pub fn clip_paste_plan(
                         row.iter()
                             .map(|v| {
                                 if v.starts_with('=') {
-                                    crate::refs::offset(v, (r - own_r0) as i64, (c - own_c0) as i64)
+                                    crate::refs::offset(v, i64::from(r) - i64::from(own_r0), i64::from(c) - i64::from(own_c0))
                                 } else {
                                     v.clone()
                                 }
@@ -2636,7 +2654,7 @@ fn paste_cells(
 ) -> (Vec<CellWrite>, i32, i32) {
     for (i, row) in cells.iter().enumerate() {
         for (j, v) in row.iter().enumerate() {
-            writes.push(CellWrite { r: r + i as i32, c: c + j as i32, value: v.clone() });
+            writes.push(CellWrite { r: r.saturating_add(i as i32), c: c.saturating_add(j as i32), value: v.clone() });
         }
     }
     let size = (
@@ -2906,14 +2924,10 @@ pub fn custom_style_names(ids: &[String]) -> Vec<String> {
 pub fn hidden_update(list: &[i32], a: i32, b: i32, hide: bool) -> Vec<i32> {
     let (lo, hi) = (a.min(b), a.max(b));
     if hide {
-        let mut out = list.to_vec();
-        for i in lo..=hi {
-            if !out.contains(&i) {
-                out.push(i);
-            }
-        }
-        out.sort_unstable();
-        out
+        // Inside the sheet; a set, because a look through the list for each of 100,000 rows took minutes.
+        let mut out: std::collections::BTreeSet<i32> = list.iter().copied().collect();
+        out.extend(lo.max(0)..=hi.min(1_048_575));
+        out.into_iter().collect()
     } else {
         list.iter().copied().filter(|i| *i < lo || *i > hi).collect()
     }
