@@ -1058,6 +1058,12 @@ impl PageSetup {
         (self.w - self.left - self.right).max(72.0)
     }
 
+    /// Where the section starts: 0 on a new page, 1 where the one before it ends, 2 on an even page, 3 on an odd one.
+    pub fn starts(&self) -> u8 {
+        let kind = self.more.as_deref().and_then(|m| m.split("<w:type").nth(1)).and_then(|t| t.split('>').next()).unwrap_or("");
+        if kind.contains("\"continuous\"") { 1 } else if kind.contains("\"evenPage\"") { 2 } else if kind.contains("\"oddPage\"") { 3 } else { 0 }
+    }
+
     /// The widest gap between `cols` text columns on `text` points: a third of the text, and the columns keep half of it (four
     /// columns with a gap of a third each had no width left).
     pub(crate) fn widest_gap(text: f32, cols: i32) -> f32 {

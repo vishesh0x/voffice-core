@@ -43,6 +43,8 @@ pub struct DocSheet {
     /// The space between the text and a header or a footer that is higher than the margin.
     pub head_gap: f32,
     pub foot_gap: f32,
+    /// Where the section starts: 0 on a new page, 1 where the one before it ends, 2 on an even page, 3 on an odd one.
+    pub starts: u8,
 }
 
 fn sheet_out(p: &d::PageSetup) -> DocSheet {
@@ -52,6 +54,7 @@ fn sheet_out(p: &d::PageSetup) -> DocSheet {
         foot_at: p.foot_at,
         head_gap: p.head_gap,
         foot_gap: p.foot_gap,
+        starts: p.starts(),
     }
 }
 
@@ -200,13 +203,14 @@ mod tests {
     fn each_section_has_its_page_its_headers_and_its_numbers() {
         let sect = |h: &str, w: u32, more: &str| format!("<w:sectPr><w:headerReference w:type=\"default\" r:id=\"{h}\"/><w:pgSz w:w=\"{w}\" w:h=\"16000\"/><w:pgMar w:left=\"1000\" w:right=\"1000\" w:top=\"1000\" w:bottom=\"1000\" w:header=\"400\" w:footer=\"300\"/>{more}</w:sectPr>");
         let d = docx(
-            &(p(&sect("h1", 20000, "<w:pgNumType w:fmt=\"lowerRoman\"/><w:cols w:num=\"2\" w:space=\"400\"/>"), &t("one")) + &p("", &t("two")) + &sect("h2", 12000, "<w:pgNumType w:start=\"1\"/>")),
+            &(p(&sect("h1", 20000, "<w:pgNumType w:fmt=\"lowerRoman\"/><w:cols w:num=\"2\" w:space=\"400\"/>"), &t("one")) + &p("", &t("two")) + &sect("h2", 12000, "<w:pgNumType w:start=\"1\"/>").replace("<w:pgSz", "<w:type w:val=\"continuous\"/><w:pgSz")),
             &[("h1", &p("", &t("First"))), ("h2", &p("", &t("Second")))],
         );
         let k = d.kept.as_ref().unwrap();
         let end = d.paras.iter().find(|p| p.section_break).unwrap().kept;
         let s = k.section_sheet(end).unwrap();
         assert_eq!((s.page.w, s.page.cols, s.page.col_gap, k.last_sheet().page.w), (1000.0, 2, 20.0, 600.0));
+        assert_eq!((s.starts, k.last_sheet().starts), (0, 1));
         assert!(k.section_sheet(0).is_none() && k.section_sheet(d.paras.last().unwrap().kept).is_none());
         assert_eq!(k.page_numbers(vec![0, 0, 1, 1]), ["i", "ii", "1", "2"]);
         let text = |page, section| k.head(heads(&d), false, page, section, false).text;
