@@ -104,6 +104,7 @@ fn a_chart_in_a_line_and_one_on_the_page_show() {
         let s = of(&d, 0);
         assert_eq!((s.len(), s[0].w, s[0].h, s[0].alt.as_str()), (1, 100.0, 50.0, "A thing"));
         assert_eq!(s[0].shapes[0].chart.as_ref().unwrap().categories, ["A", "B"]);
+        assert_eq!(s[0].at, line.then_some(6), "after the word before it");
         // The text stays as it was, and a save has the chart.
         assert_eq!(d.paras[0].runs.iter().filter(|r| !r.is_object()).map(|r| r.text.as_str()).collect::<String>(), "Beforeafter");
         let again = docx::read(&docx::write(&d), false, false).unwrap();

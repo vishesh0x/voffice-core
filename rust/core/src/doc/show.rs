@@ -20,6 +20,8 @@ pub struct Scene {
     pub alt: String,
     /// It stands in the text as a letter does: a paragraph with nothing else has no line of text.
     pub in_text: bool,
+    /// For one in the text: how many letters (as UTF-16 counts them) of its paragraph stand before it.
+    pub at: Option<usize>,
     /// For an object that the text does not see (in front of it or behind it): where it is. All others take room in the text.
     pub place: Option<Place>,
     /// For an object on the page that takes room: how far its left edge is from that of the sheet.
@@ -63,10 +65,17 @@ pub enum Sight {
 pub fn scenes(p: &Para, looks: &Looks) -> Vec<Scene> {
     let on_page = p.floats().iter().map(|f| on_page(f, looks));
     let held = p.objects.iter().filter(|h| h.shown == Shown::Not).filter_map(|h| h.object.sight.as_deref()).map(|s| seen(s, p, looks));
-    let in_text = p.runs.iter().filter_map(|r| match (&r.art, &r.object) {
-        (Some(i), _) => Some(in_line(i, p, looks)),
-        (None, Some(o)) => o.sight.as_deref().map(|s| seen(s, p, looks)),
-        _ => None,
+    let mut before = 0;
+    let in_text = p.runs.iter().filter_map(|r| {
+        let scene = match (&r.art, &r.object) {
+            (Some(i), _) => in_line(i, p, looks),
+            (None, Some(o)) => o.sight.as_deref().and_then(|s| seen(s, p, looks)),
+            _ => None,
+        };
+        if !r.is_object() {
+            before += r.text.encode_utf16().count();
+        }
+        scene.map(|s| Some(Scene { at: s.in_text.then_some(before), ..s }))
     });
     on_page.chain(held).chain(in_text).flatten().collect()
 }

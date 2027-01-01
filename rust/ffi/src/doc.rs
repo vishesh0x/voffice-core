@@ -199,6 +199,9 @@ pub struct DocDrawing {
     /// For an object on the page that takes room: where the text goes around it.
     #[uniffi(default = None)]
     pub around: Option<DocAround>,
+    /// For one in the text: how many letters of its paragraph stand before it.
+    #[uniffi(default = None)]
+    pub at: Option<u32>,
     /// The text in its shapes as the file has it: `head_body` and `head_tables` of `words` give that of shape `texts[i]` as body `i`.
     #[uniffi(default = None)]
     pub words: Option<std::sync::Arc<DocKept>>,
@@ -243,7 +246,7 @@ fn drawing_out(mut s: d::show::Scene, looks: &d::Looks) -> DocDrawing {
         doc.hf_bodies = words.into_iter().map(|(_, paras)| d::geo::HfBody { footer: false, kind: 0, section: 0, text: String::new(), paras }).collect();
         std::sync::Arc::new(DocKept { doc })
     });
-    DocDrawing { words, texts, shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
+    DocDrawing { at: s.at.map(|n| n as u32), words, texts, shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
