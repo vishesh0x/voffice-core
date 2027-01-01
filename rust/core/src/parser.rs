@@ -179,22 +179,40 @@ pub(crate) fn lift2(a: &Val, b: &Val, f: &dyn Fn(&Val, &Val) -> R<Val>) -> R<Val
             // Most cells of a whole column are empty, and next to one value they all give the same: that is calculated once.
             let (blank, na) = (Val::Blank, Val::Err("#N/A".into()));
             let single = |v: &Val| !matches!(v, Val::Grid(_));
-            let mut empty: Option<Val> = None;
-            Ok(Val::Grid(Grid::build(rows, cols, |r, c| {
+            let mut empty = Same::default();
+            let out = Grid::build(rows, cols, |r, c| {
                 let (x, y) = (spread_ref(a, r, c, &blank, &na), spread_ref(b, r, c, &blank, &na));
-                let plain = (matches!(x, Val::Blank) || single(a)) && (matches!(y, Val::Blank) || single(b));
-                match &empty {
-                    Some(v) if plain => v.clone(),
-                    _ => {
-                        let v = f(x, y).unwrap_or_else(Val::Err);
-                        if plain {
-                            empty = Some(v.clone());
-                        }
-                        v
-                    }
-                }
-            })))
+                let all = || f(x, y).unwrap_or_else(Val::Err);
+                if (matches!(x, Val::Blank) || single(a)) && (matches!(y, Val::Blank) || single(b)) { empty.get(rows * cols, all) } else { all() }
+            });
+            Ok(Val::Grid(empty.end(out)))
         }
+    }
+}
+
+/// The result that all empty cells of an array give: it is calculated once.
+#[derive(Default)]
+struct Same {
+    value: Option<Val>,
+    refused: bool,
+}
+
+impl Same {
+    fn get(&mut self, cells: usize, f: impl FnOnce() -> Val) -> Val {
+        if let Some(v) = &self.value {
+            return v.clone();
+        }
+        let v = f();
+        // A text or an error in each cell takes about three times the work of a number.
+        if matches!(&v, Val::Text(t) if !t.is_empty()) || matches!(v, Val::Err(_)) {
+            self.refused = !work_charge(cells as u64 * 2);
+        }
+        let v = if self.refused { Val::Blank } else { v };
+        self.value.insert(v).clone()
+    }
+
+    fn end(self, g: Grid) -> Grid {
+        if self.refused { Grid { rows: 1, cols: 1, cells: vec![Some(Val::Err("#CALC!".into()))].into() } } else { g }
     }
 }
 
@@ -218,12 +236,12 @@ fn spread_ref<'v>(v: &'v Val, r: usize, c: usize, blank: &'v Val, na: &'v Val) -
 pub(crate) fn lift1(a: &Val, f: &dyn Fn(&Val) -> R<Val>) -> R<Val> {
     match a {
         Val::Grid(g) => {
-            // As in [lift2]: all empty cells give the same.
-            let mut empty: Option<Val> = None;
-            Ok(Val::Grid(Grid::build(g.rows, g.cols, |r, c| match g.at(r, c) {
+            let mut empty = Same::default();
+            let out = Grid::build(g.rows, g.cols, |r, c| match g.at(r, c) {
                 Some(v) => f(v).unwrap_or_else(Val::Err),
-                None => empty.get_or_insert_with(|| f(&Val::Blank).unwrap_or_else(Val::Err)).clone(),
-            })))
+                None => empty.get(g.rows * g.cols, || f(&Val::Blank).unwrap_or_else(Val::Err)),
+            });
+            Ok(Val::Grid(empty.end(out)))
         }
         x => f(x),
     }
