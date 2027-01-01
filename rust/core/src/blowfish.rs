@@ -81,7 +81,7 @@ impl Blowfish {
 
 /// Decrypts in cipher feedback mode with whole blocks.
 pub(crate) fn cfb_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
-    if key.is_empty() || iv.len() < 8 {
+    if key.is_empty() || iv.len() != 8 {
         return None;
     }
     let cipher = Blowfish::new(key);

@@ -193,7 +193,12 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
         // A file protected with a certificate only has no password key.
         .ok_or_else(|| UNSUPPORTED.to_string())?;
     let (Some(hash), Some(data_hash)) = (enc.hash, key_data.hash) else { return Err(UNSUPPORTED.into()) };
-    if !enc.aes || !enc.cbc || !key_data.aes || !key_data.cbc || enc.spin > MAX_SPIN || enc.key_bits % 8 != 0 || enc.key_bits == 0 {
+    // Only AES key sizes: a hostile keyBits must not size an allocation before AES rejects it.
+    // Salts are 16 bytes in real files; cap them so a huge saltValue cannot force large hashing.
+    if !enc.aes || !enc.cbc || !key_data.aes || !key_data.cbc || enc.spin > MAX_SPIN
+        || !matches!(enc.key_bits, 128 | 192 | 256) || !matches!(key_data.key_bits, 128 | 192 | 256)
+        || enc.salt.is_empty() || enc.salt.len() > 64 || key_data.salt.is_empty() || key_data.salt.len() > 64
+    {
         return Err(UNSUPPORTED.into());
     }
 
@@ -678,6 +683,23 @@ mod tests {
         assert_eq!(crate::error::kind_of(WRONG_PASSWORD), crate::error::ErrorKind::WrongPassword);
         assert_eq!(crate::error::kind_of(PASSWORD_NEEDED), crate::error::ErrorKind::PasswordRequired);
         assert_eq!(crate::error::kind_of(UNSUPPORTED), crate::error::ErrorKind::Unsupported);
+    }
+
+
+    #[test]
+    fn agile_key_bits_must_be_an_aes_size() {
+        // 512 bits is not an AES key size: refuse before any key-sized allocation.
+        let mut f = fixture("agile-report.docx");
+        let needle = b"keyBits=\"256\"";
+        let mut replaced = 0;
+        for i in 0..f.len().saturating_sub(needle.len()) {
+            if &f[i..i + needle.len()] == needle {
+                f[i + 9..i + 12].copy_from_slice(b"512");
+                replaced += 1;
+            }
+        }
+        assert!(replaced > 0, "the fixture names its key size");
+        assert_eq!(decrypt(&f, PW).unwrap_err(), UNSUPPORTED);
     }
 
     #[test]

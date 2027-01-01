@@ -49,12 +49,16 @@ fn entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         if f.is_dir() {
             continue;
         }
-        total += f.size();
-        if total > MAX_PACKAGE {
+        // Declared sizes come from the file: add with a check, and cap the actual read too,
+        // so a lying size cannot wrap the total or expand past the package cap in memory.
+        let declared = f.size();
+        total = total.checked_add(declared).filter(|t| *t <= MAX_PACKAGE).ok_or_else(|| "The package is too large to open".to_string())?;
+        let remaining = MAX_PACKAGE - (total - declared);
+        let mut data = Vec::with_capacity(declared.min(64 * 1024 * 1024) as usize);
+        f.by_ref().take(remaining + 1).read_to_end(&mut data).map_err(|_| "This protected file is damaged".to_string())?;
+        if data.len() as u64 > remaining {
             return Err("The package is too large to open".into());
         }
-        let mut data = Vec::with_capacity(f.size().min(64 * 1024 * 1024) as usize);
-        f.read_to_end(&mut data).map_err(|_| "This protected file is damaged".to_string())?;
         let name = f.name().map(|n| n.to_string()).map_err(|_| "This protected file is damaged".to_string())?;
         out.push((name, data));
     }
@@ -87,6 +91,10 @@ fn package(entries: &[(String, Vec<u8>)], stored: &dyn Fn(&str) -> bool) -> Vec<
 
 fn manifest_of(entries: &[(String, Vec<u8>)]) -> Option<crate::xml::Node> {
     let m = entries.iter().find(|(n, _)| n == "META-INF/manifest.xml")?;
+    // A real manifest is small. Do not parse a hostile multi-megabyte one.
+    if m.1.len() > 8 * 1024 * 1024 {
+        return None;
+    }
     crate::xml::parse(&m.1).ok()
 }
 
@@ -106,7 +114,7 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
         return false;
     }
     let mut data = Vec::new();
-    if f.read_to_end(&mut data).is_err() {
+    if f.by_ref().take(8 * 1024 * 1024 + 1).read_to_end(&mut data).is_err() || data.len() > 8 * 1024 * 1024 {
         return false;
     }
     let of_macros = |p: &str| ["Basic/", "Dialogs/", "Scripts/"].iter().any(|d| p.starts_with(d));
@@ -147,7 +155,7 @@ fn pbkdf2(password: &[u8], salt: &[u8], iterations: u32, len: usize) -> Vec<u8> 
 }
 
 fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
-    if data.is_empty() || !data.len().is_multiple_of(16) || iv.len() < 16 {
+    if data.is_empty() || !data.len().is_multiple_of(16) || iv.len() != 16 {
         return None;
     }
     let mut buf = data.to_vec();
@@ -167,7 +175,7 @@ fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
-    if iv.len() < 16 {
+    if iv.len() != 16 {
         return None;
     }
     // PKCS#7 padding to whole blocks.
@@ -223,6 +231,7 @@ struct Enc {
 fn encryption_of(manifest: &crate::xml::Node) -> Result<Vec<Enc>, String> {
     let b64 = |v: Option<&str>| v.and_then(crate::docs::html::base64_decode).unwrap_or_default();
     let mut out = Vec::new();
+    let mut plain_total: u64 = 0;
     for entry in manifest.all_local("file-entry") {
         let Some(data) = entry.all_local("encryption-data").into_iter().next() else { continue };
         let path = entry.attr_local("full-path").unwrap_or_default().to_string();
@@ -255,16 +264,30 @@ fn encryption_of(manifest: &crate::xml::Node) -> Result<Vec<Enc>, String> {
         } else if kd_name != "pbkdf2" || iterations == 0 || iterations > MAX_ITERATIONS {
             return Err(UNSUPPORTED.into());
         }
+        // Caps before any key derivation or inflate: entry count, plain size of one entry
+        // and of all entries together, salt length and iv length are all file-controlled.
+        if out.len() >= 4096 {
+            return Err(UNSUPPORTED.into());
+        }
+        let size: u64 = entry.attr_local("size").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        plain_total = plain_total.checked_add(size).filter(|t| *t <= MAX_PACKAGE).ok_or_else(|| UNSUPPORTED.to_string())?;
+        let salt = b64(kd.and_then(|k| k.attr_local("salt")));
+        let salt_ok = if gcm { (4..=64).contains(&salt.len()) } else { (1..=128).contains(&salt.len()) };
+        let iv = b64(alg.and_then(|a| a.attr_local("initialisation-vector")));
+        let iv_ok = iv.len() == if gcm { 12 } else if blowfish { 8 } else { 16 };
+        if !salt_ok || !iv_ok {
+            return Err(UNSUPPORTED.into());
+        }
         let start = data.all_local("start-key-generation").into_iter().next();
         let start_name = start.and_then(|s| s.attr_local("start-key-generation-name")).unwrap_or_default().to_ascii_lowercase();
         let checksum_type = data.attr_local("checksum-type").unwrap_or_default().to_ascii_lowercase();
         out.push(Enc {
             path,
-            size: entry.attr_local("size").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+            size: size as usize,
             checksum: b64(data.attr_local("checksum")),
             sha256_checksum: checksum_type.contains("sha256"),
-            iv: b64(alg.and_then(|a| a.attr_local("initialisation-vector"))),
-            salt: b64(kd.and_then(|k| k.attr_local("salt"))),
+            iv,
+            salt,
             iterations,
             key_len,
             start_sha256: start_name.contains("sha256"),
@@ -288,15 +311,17 @@ fn argon2id_key(start: &[u8], salt: &[u8], (t, m, lanes): (u32, u32, u32), len: 
 
 fn aes_gcm_decrypt(key: &[u8], nonce: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     use aes_gcm::aead::{Aead, KeyInit};
-    if nonce.len() != 12 || data.len() < 16 {
+    if data.len() < 16 {
         return None;
     }
-    aes_gcm::Aes256Gcm::new_from_slice(key).ok()?.decrypt(aes_gcm::Nonce::from_slice(nonce), data).ok()
+    let nonce = aes_gcm::Nonce::try_from(nonce).ok()?;
+    aes_gcm::Aes256Gcm::new_from_slice(key).ok()?.decrypt(&nonce, data).ok()
 }
 
 fn aes_gcm_encrypt(key: &[u8], nonce: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     use aes_gcm::aead::{Aead, KeyInit};
-    aes_gcm::Aes256Gcm::new_from_slice(key).ok()?.encrypt(aes_gcm::Nonce::from_slice(nonce), data).ok()
+    let nonce = aes_gcm::Nonce::try_from(nonce).ok()?;
+    aes_gcm::Aes256Gcm::new_from_slice(key).ok()?.encrypt(&nonce, data).ok()
 }
 
 fn checksum_ok(enc: &Enc, deflated: &[u8]) -> bool {
@@ -304,7 +329,7 @@ fn checksum_ok(enc: &Enc, deflated: &[u8]) -> bool {
     // LibreOffice 24.2), not over the plain file.
     let head = &deflated[..deflated.len().min(1024)];
     let got: Vec<u8> = if enc.sha256_checksum { Sha256::digest(head).to_vec() } else { Sha1::digest(head).to_vec() };
-    !enc.checksum.is_empty() && got[..enc.checksum.len().min(got.len())] == enc.checksum[..enc.checksum.len().min(got.len())]
+    enc.checksum.len() == got.len() && got == enc.checksum
 }
 
 /// The plain package of a password-protected OpenDocument file. Errors: [`PASSWORD_NEEDED`] when `password` is empty,
@@ -337,9 +362,14 @@ fn open(mut es: Vec<(String, Vec<u8>)>, manifest: &crate::xml::Node, encs: &[Enc
     // made when the first file needs it, so a wrong password costs one key.
     type KeyId = (Vec<u8>, u32, usize, bool, bool, (u32, u32, u32));
     let id_of = |enc: &Enc| -> KeyId { (enc.salt.clone(), enc.iterations, enc.key_len, enc.start_sha256, enc.gcm, enc.argon) };
-    // The work for all keys is counted first. Argon2 with much memory costs about as much as a million rounds.
+    // The work for all keys is counted first. Argon2 cost grows with time and memory, and a
+    // real file needs one derivation (wholesome) or a few: cap distinct Argon2 keys at four.
     let ids: HashSet<KeyId> = encs.iter().map(id_of).collect();
-    if ids.iter().map(|k| if k.4 { 1_000_000 } else { u64::from(k.1) }).sum::<u64>() > MAX_ITERATIONS_TOTAL {
+    if ids.iter().filter(|k| k.4).count() > 4 {
+        return Err(UNSUPPORTED.into());
+    }
+    let work: u64 = ids.iter().map(|k| if k.4 { u64::from(k.5.0) * u64::from(k.5.1) * 10 } else { u64::from(k.1) }).sum();
+    if work > MAX_ITERATIONS_TOTAL {
         return Err(UNSUPPORTED.into());
     }
     let mut keys: HashMap<KeyId, Vec<u8>> = HashMap::new();
@@ -432,7 +462,10 @@ fn root_version(xml: &[u8]) -> Option<String> {
     let tag = &tag[..tag.find('>')?];
     let v = &tag[tag.find("office:version=")? + 15..];
     let quote = v.chars().next()?;
-    v[1..].split(quote).next().map(str::to_string)
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    v[quote.len_utf8()..].split(quote).next().map(str::to_string)
 }
 
 /// True for a protected package in the form of LibreOffice 24.8 and later: one encrypted file with all others inside it.
@@ -699,6 +732,156 @@ mod tests {
             }
         }
         assert_eq!(decrypt(&package(&es, &|_| true), PW).unwrap_err(), UNSUPPORTED);
+    }
+
+    #[test]
+    fn aes_gcm_bad_lengths_never_panic() {
+        let key = [7u8; 32];
+        let nonce = [3u8; 12];
+        let cipher = aes_gcm_encrypt(&key, &nonce, b"hello").expect("encrypt");
+        assert_eq!(aes_gcm_decrypt(&key, &nonce, &cipher).as_deref(), Some(&b"hello"[..]));
+        // A hostile manifest can give any iv length: refuse, never panic on the nonce.
+        for bad in [&[][..], &[0u8; 11][..], &[0u8; 13][..], &[0u8; 64][..]] {
+            assert_eq!(aes_gcm_encrypt(&key, bad, b"hello"), None, "nonce {}", bad.len());
+            assert_eq!(aes_gcm_decrypt(&key, bad, &cipher), None, "nonce {}", bad.len());
+        }
+        for bad_key in [&[][..], &[0u8; 16][..], &[0u8; 31][..], &[0u8; 33][..]] {
+            assert_eq!(aes_gcm_encrypt(bad_key, &nonce, b"hello"), None, "key {}", bad_key.len());
+            assert_eq!(aes_gcm_decrypt(bad_key, &nonce, &cipher), None, "key {}", bad_key.len());
+        }
+        // Short and tampered data fail the tag check.
+        assert_eq!(aes_gcm_decrypt(&key, &nonce, &[]), None);
+        assert_eq!(aes_gcm_decrypt(&key, &nonce, &[0u8; 15]), None);
+        let mut tampered = cipher.clone();
+        tampered[0] ^= 1;
+        assert_eq!(aes_gcm_decrypt(&key, &nonce, &tampered), None);
+        assert_eq!(aes_gcm_decrypt(&[8u8; 32], &nonce, &cipher), None);
+    }
+
+
+    fn enc_row(path: &str, size: u64, salt_b64: &str) -> String {
+        format!(
+            "<manifest:file-entry manifest:full-path=\"{path}\" manifest:size=\"{size}\">\
+             <manifest:encryption-data manifest:checksum-type=\"{CHECKSUM_SHA256_1K}\" manifest:checksum=\"\">\
+             <manifest:algorithm manifest:algorithm-name=\"{ALG_AES256_CBC}\" manifest:initialisation-vector=\"\"/>\
+             <manifest:key-derivation manifest:key-derivation-name=\"PBKDF2\" manifest:iteration-count=\"1000\" manifest:salt=\"{salt_b64}\"/>\
+             </manifest:encryption-data></manifest:file-entry>"
+        )
+    }
+
+    fn manifest_with(rows: &str) -> crate::xml::Node {
+        let xml = format!("<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\">{rows}</manifest:manifest>");
+        crate::xml::parse(xml.as_bytes()).expect("manifest parses")
+    }
+
+    #[test]
+    fn plain_size_over_the_package_cap_is_refused() {
+        // One entry over the cap, and two entries that pass alone and fail together.
+        let salt = crate::docs::html::base64_encode(&[1u8; 16]);
+        let one = manifest_with(&enc_row("content.xml", MAX_PACKAGE + 1, &salt));
+        assert_eq!(encryption_of(&one).err().as_deref(), Some(UNSUPPORTED));
+        let half = MAX_PACKAGE / 2 + 1;
+        let two = manifest_with(&format!("{}{}", enc_row("a.xml", half, &salt), enc_row("b.xml", half, &salt)));
+        assert_eq!(encryption_of(&two).err().as_deref(), Some(UNSUPPORTED));
+        // A wholesome file whose manifest size is rewritten over the cap is refused, not inflated.
+        let plain = fixture("report.odt");
+        let locked = encrypt_wholesome_params(&plain, PW, (1, 1024, 1)).expect("encrypt");
+        let mut es = entries(&locked).expect("entries");
+        for (n, d) in &mut es {
+            if n == "META-INF/manifest.xml" {
+                *d = String::from_utf8_lossy(d)
+                    .replace(&format!("manifest:size=\"{}\"", plain.len()), &format!("manifest:size=\"{}\"", MAX_PACKAGE + 1))
+                    .into_bytes();
+            }
+        }
+        assert_eq!(decrypt(&package(&es, &|_| true), PW).unwrap_err(), UNSUPPORTED);
+    }
+
+    #[test]
+    fn too_many_manifest_entries_and_bad_salts_are_refused() {
+        let salt = crate::docs::html::base64_encode(&[1u8; 16]);
+        let rows: String = (0..4097).map(|i| enc_row(&format!("f{i}.xml"), 1, &salt)).collect();
+        assert_eq!(encryption_of(&manifest_with(&rows)).err().as_deref(), Some(UNSUPPORTED));
+        // PBKDF2 with no salt, and with a huge salt.
+        for bad in ["", &crate::docs::html::base64_encode(&vec![1u8; 129])] {
+            let m = manifest_with(&enc_row("content.xml", 1, bad));
+            assert_eq!(encryption_of(&m).err().as_deref(), Some(UNSUPPORTED), "salt {}", bad.len());
+        }
+    }
+
+    #[test]
+    fn root_version_with_a_multibyte_quote_does_not_panic() {
+        assert_eq!(root_version("<office:document office:version=\u{e9}1.2>".as_bytes()), None);
+        assert_eq!(root_version(b"<office:document office:version=\"1.2\">").as_deref(), Some("1.2"));
+        assert_eq!(root_version(b"<office:document office:version='1.3'>").as_deref(), Some("1.3"));
+    }
+
+    #[test]
+    fn checksum_must_have_the_full_digest_length() {
+        let deflated = b"hello deflated world";
+        let mk = |checksum: Vec<u8>, sha256: bool| Enc {
+            path: "content.xml".into(), size: 0, checksum, sha256_checksum: sha256,
+            iv: Vec::new(), salt: Vec::new(), iterations: 1, key_len: 32,
+            start_sha256: true, gcm: false, blowfish: false, argon: (0, 0, 0),
+        };
+        let sha256 = Sha256::digest(&deflated[..]).to_vec();
+        let sha1 = Sha1::digest(&deflated[..]).to_vec();
+        assert!(checksum_ok(&mk(sha256.clone(), true), deflated));
+        assert!(checksum_ok(&mk(sha1.clone(), false), deflated));
+        for bad in [Vec::new(), sha256[..1].to_vec(), sha256[..31].to_vec(), [sha256.clone(), vec![0]].concat()] {
+            assert!(!checksum_ok(&mk(bad, true), deflated));
+        }
+        for bad in [Vec::new(), sha1[..19].to_vec(), [sha1.clone(), vec![0]].concat()] {
+            assert!(!checksum_ok(&mk(bad, false), deflated));
+        }
+    }
+
+    #[test]
+    fn cbc_and_blowfish_ivs_must_have_exact_lengths() {
+        let key = [7u8; 32];
+        let cipher = aes_cbc_encrypt(&key, &[3u8; 16], b"hello world hello!").expect("encrypt");
+        assert!(aes_cbc_decrypt(&key, &[3u8; 16], &cipher).is_some());
+        for bad in [&[][..], &[0u8; 15][..], &[0u8; 17][..], &[0u8; 32][..]] {
+            assert_eq!(aes_cbc_encrypt(&key, bad, b"hello"), None, "iv {}", bad.len());
+            assert_eq!(aes_cbc_decrypt(&key, bad, &cipher), None, "iv {}", bad.len());
+        }
+        for bad_key in [&[][..], &[0u8; 15][..], &[0u8; 17][..], &[0u8; 33][..]] {
+            assert_eq!(aes_cbc_encrypt(bad_key, &[3u8; 16], b"hello"), None, "key {}", bad_key.len());
+        }
+        assert_eq!(aes_cbc_decrypt(&key, &[3u8; 16], &[]), None);
+        assert_eq!(aes_cbc_decrypt(&key, &[3u8; 16], &[0u8; 15]), None);
+        assert!(crate::blowfish::cfb_decrypt(b"key", &[0u8; 8], b"data").is_some());
+        for bad in [&[][..], &[0u8; 7][..], &[0u8; 9][..], &[0u8; 16][..]] {
+            assert_eq!(crate::blowfish::cfb_decrypt(b"key", bad, b"data"), None, "iv {}", bad.len());
+        }
+    }
+
+    #[test]
+    fn argon2id_rejects_bad_salts() {
+        for bad in [&[][..], &[0u8; 3][..], &[0u8; 65][..]] {
+            assert_eq!(argon2id_key(b"start", bad, (1, 1024, 1), 32), None, "salt {}", bad.len());
+        }
+        assert!(argon2id_key(b"start", &[1u8; 16], (1, 1024, 1), 32).is_some());
+    }
+
+    #[test]
+    fn many_distinct_argon2_keys_are_refused() {
+        // Five distinct salts would mean five Argon2 derivations for one file open.
+        let encs: Vec<Enc> = (0..5)
+            .map(|i| Enc {
+                path: format!("f{i}.xml"), size: 0, checksum: Vec::new(), sha256_checksum: true,
+                iv: vec![0u8; 12], salt: vec![i as u8; 16], iterations: 0, key_len: 32,
+                start_sha256: true, gcm: true, blowfish: false, argon: (3, 65_536, 4),
+            })
+            .collect();
+        let manifest = manifest_with("");
+        assert_eq!(open(Vec::new(), &manifest, &encs, PW).unwrap_err(), UNSUPPORTED);
+    }
+
+    #[test]
+    fn a_huge_manifest_is_not_parsed() {
+        let es = vec![("META-INF/manifest.xml".to_string(), vec![b'x'; 8 * 1024 * 1024 + 1])];
+        assert!(manifest_of(&es).is_none());
     }
 
     #[test]
