@@ -215,7 +215,7 @@ fn dash_out(d: st::Dash) -> u8 {
 fn line_in(l: &SlideLine) -> st::Line {
     st::Line { color: l.color.map(|c| c as u32), width_pt: l.width_pt, dash: dash_in(l.dash), head: l.head, tail: l.tail }
 }
-fn line_out(l: st::Line) -> SlideLine {
+pub(crate) fn line_out(l: st::Line) -> SlideLine {
     SlideLine { color: l.color.map(|c| c as i32), width_pt: l.width_pt, dash: dash_out(l.dash), head: l.head, tail: l.tail }
 }
 

@@ -4,7 +4,7 @@
 
 use crate::slides::{
     anim_in, anim_out, fill_in, style_in, style_out, theme_in, theme_out, transition_in, transition_out, SlideAnim,
-    SlideFill, SlideShapeStyle, SlideTheme, SlideTransition,
+    SlideFill, SlideLine, SlideShapeStyle, SlideTheme, SlideTransition,
 };
 use crate::CoreError;
 use documents_core::slides::model as m;
@@ -133,8 +133,13 @@ pub struct DeckTyped {
     pub look: Option<DeckLine>,
 }
 
-fn set_text_of(e: &mut (dyn m::DeckEditor + Send), slide: i32, shape: i32, text: &str, caret: i32, was: Option<i32>) -> bool {
-    let lines = textbox::lines(e, slide, shape.max(0) as usize);
+/// The lines of a shape, or of a cell of its table.
+fn lines_at(e: &mut (dyn m::DeckEditor + Send), slide: i32, shape: i32, cell: Option<DeckCellAt>) -> Vec<m::SLine> {
+    e.slide(slide).and_then(|s| s.shapes.into_iter().nth(shape.max(0) as usize)).map_or(Vec::new(), |s| textbox::lines_of(&s, at_in(cell)).to_vec())
+}
+
+fn set_text_of(e: &mut (dyn m::DeckEditor + Send), slide: i32, shape: i32, text: &str, caret: i32, was: Option<i32>, cell: Option<DeckCellAt>) -> bool {
+    let lines = lines_at(e, slide, shape, cell);
     let (old, _) = textbox::flat(&lines);
     let was = was.map(|w| bytes(&old, w.max(0) as usize));
     textbox::set_lines(e, &lines, text, bytes(text, caret.max(0) as usize), was)
@@ -208,6 +213,88 @@ pub struct DeckTable {
     pub rows: Vec<Vec<String>>,
     /// Each cell's own fill, row by row; empty when the file gives none.
     pub fills: Vec<Vec<Option<i32>>>,
+    /// The table as it is drawn. None for a table that an app made and no file has yet.
+    pub grid: Option<DeckGrid>,
+}
+
+/// A table with its sizes, cells and lines.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckGrid {
+    /// Widths of the columns and least heights of the rows, in points.
+    pub cols: Vec<f32>,
+    pub rows: Vec<f32>,
+    /// The cells of each row, one for each column.
+    pub cells: Vec<Vec<DeckCell>>,
+    /// The columns run from right to left.
+    pub rtl: bool,
+    /// The fill behind all cells.
+    pub back: Option<SlideFill>,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckCell {
+    pub lines: Vec<DeckLine>,
+    pub fill: Option<SlideFill>,
+    pub image: Option<DeckPicture>,
+    /// The lines at the left, right, top and bottom; None: no line.
+    pub edges: Vec<Option<SlideLine>>,
+    /// Space between the lines and the text: left, top, right, bottom, in points.
+    pub insets: Vec<f32>,
+    /// 0 top, 1 middle, 2 bottom.
+    pub anchor: i32,
+    pub text_turn: f32,
+    /// Columns and rows that the cell covers. A covered cell has 0.
+    pub cols: i32,
+    pub rows: i32,
+}
+
+/// The row and the column of a cell.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+pub struct DeckCellAt {
+    pub row: i32,
+    pub col: i32,
+}
+type At = Option<(usize, usize)>;
+fn at_in(c: Option<DeckCellAt>) -> At {
+    c.map(|c| (c.row.max(0) as usize, c.col.max(0) as usize))
+}
+fn at_out(c: At) -> Option<DeckCellAt> {
+    c.map(|(r, c)| DeckCellAt { row: r as i32, col: c as i32 })
+}
+
+fn grid_out(t: &m::STable) -> DeckGrid {
+    DeckGrid {
+        cols: t.cols.clone(),
+        rows: t.rows.clone(),
+        cells: t
+            .cells
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| DeckCell {
+                        lines: c.lines.iter().cloned().map(line_out).collect(),
+                        fill: c.fill.clone().map(crate::slides::fill_out),
+                        image: c.image.clone().map(picture_out),
+                        edges: c.edges.iter().map(|e| e.clone().map(crate::slides::line_out)).collect(),
+                        insets: c.insets.to_vec(),
+                        anchor: c.anchor,
+                        text_turn: c.text_turn,
+                        cols: c.span.0 as i32,
+                        rows: c.span.1 as i32,
+                    })
+                    .collect()
+            })
+            .collect(),
+        rtl: t.rtl,
+        back: t.back.clone().map(crate::slides::fill_out),
+    }
+}
+
+/// The heights of the rows of a table with their text: `need` has the height of each cell with its text and edges, in points.
+#[uniffi::export]
+pub fn slide_table_heights(rows: Vec<f32>, spans: Vec<Vec<i32>>, need: Vec<Vec<f32>>) -> Vec<f32> {
+    let cells = spans.iter().map(|r| r.iter().map(|n| m::SCell { span: (1, (*n).max(0) as usize), ..Default::default() }).collect()).collect();
+    m::STable { rows, cells, ..Default::default() }.heights(|r, c| need.get(r).and_then(|l| l.get(c)).copied().unwrap_or(0.0))
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -523,7 +610,7 @@ fn shape_out(mut s: m::SShape) -> DeckShape {
         geom: s.geom,
         anchor: s.anchor,
         line: s.line,
-        table: s.table.map(|rows| DeckTable { rows, fills: s.table_fill.unwrap_or_default() }),
+        table: s.table.map(|rows| DeckTable { rows, fills: s.table_fill.unwrap_or_default(), grid: s.grid.as_deref().map(grid_out) }),
         chart: s.chart.map(chart_out),
         rotation: s.rotation,
         look: s.look.map(style_out),
@@ -861,16 +948,18 @@ impl DeckHandle {
     /// units. Words that stay keep their look, and a new line is a new paragraph that looks like the one before. Enter in an
     /// empty list item ends the list, so read the text again after this.
     pub fn set_shape_text(&self, slide: i32, shape: i32, text: String, caret: i32, was: Option<i32>) -> bool {
-        set_text_of(self.editor().as_mut(), slide, shape, &text, caret, was)
+        set_text_of(self.editor().as_mut(), slide, shape, &text, caret, was, None)
     }
-    /// `set_shape_text`, and what an app shows after a letter: the shape without its picture, and the look at the caret.
-    pub fn type_text(&self, slide: i32, shape: i32, text: String, caret: i32, was: Option<i32>) -> Option<DeckTyped> {
+    /// `set_shape_text`, and what an app shows after a letter: the shape without its picture, and the look at the caret. With a
+    /// `cell` it is the text of that cell of the table.
+    pub fn type_text(&self, slide: i32, shape: i32, text: String, caret: i32, was: Option<i32>, cell: Option<DeckCellAt>) -> Option<DeckTyped> {
         let mut e = self.editor();
-        set_text_of(e.as_mut(), slide, shape, &text, caret, was);
+        set_text_of(e.as_mut(), slide, shape, &text, caret, was, cell);
         let s = e.slide(slide)?.shapes.into_iter().nth(usize::try_from(shape).ok()?)?;
-        let (now, _) = textbox::flat(&s.lines);
+        let lines = textbox::lines_of(&s, at_in(cell));
+        let (now, _) = textbox::flat(lines);
         let at = bytes(&now, caret.max(0) as usize);
-        let look = textbox::look(&s.lines, at, at).map(line_out);
+        let look = textbox::look(lines, at, at).map(line_out);
         Some(DeckTyped { shape: shape_out(m::SShape { image: None, media: None, ..s }), look })
     }
     /// Puts `with` in the place of parts of the text of a shape: `from` and `to` are places in UTF-16 units, in order. The new
@@ -885,16 +974,39 @@ impl DeckHandle {
     }
     /// Gives a part of the text of a shape a look, from one place to another in UTF-16 units. Alignment, lists, levels and line
     /// spacing are for whole paragraphs. With both places the same it is the word there.
-    pub fn format_shape_text(&self, slide: i32, shape: i32, from: i32, to: i32, f: DeckLineFmt) {
+    pub fn format_shape_text(&self, slide: i32, shape: i32, from: i32, to: i32, f: DeckLineFmt, cell: Option<DeckCellAt>) {
         let mut e = self.editor();
-        let shape = shape.max(0) as usize;
-        let (text, _) = textbox::flat(&textbox::lines(e.as_mut(), slide, shape));
+        let lines = lines_at(e.as_mut(), slide, shape, cell);
+        let (text, _) = textbox::flat(&lines);
         let at = |u: i32| bytes(&text, u.max(0) as usize);
-        textbox::format(e.as_mut(), slide, shape, at(from), at(to), &fmt_in(f))
+        textbox::format_lines(e.as_mut(), &lines, at(from), at(to), &fmt_in(f))
     }
-    /// The look at a place of the text of a shape, for the buttons of the app.
-    pub fn look_at(&self, slide: i32, shape: i32, from: i32, to: i32) -> Option<DeckLine> {
-        let lines = textbox::lines(self.editor().as_mut(), slide, shape.max(0) as usize);
+    /// Opens a cell of the table that is a drawn shape, for typing. False when another cell covers it.
+    pub fn open_cell(&self, slide: i32, shape: i32, cell: DeckCellAt) -> bool {
+        textbox::open_cell(self.editor().as_mut(), slide, shape.max(0) as usize, cell.row.max(0) as usize, cell.col.max(0) as usize)
+    }
+    /// The cell of a table at a point, in points from its corner. `heights` are those of `slide_table_heights`.
+    pub fn cell_at(&self, slide: i32, shape: i32, heights: Vec<f32>, x: f32, y: f32) -> Option<DeckCellAt> {
+        let s = self.editor().slide(slide)?.shapes.into_iter().nth(usize::try_from(shape).ok()?)?;
+        at_out(s.grid?.cell_at(&heights, x, y))
+    }
+    /// The next cell of a table that has a text of its own, or the one before. None at the ends.
+    pub fn next_cell(&self, slide: i32, shape: i32, cell: DeckCellAt, forward: bool) -> Option<DeckCellAt> {
+        let s = self.editor().slide(slide)?.shapes.into_iter().nth(usize::try_from(shape).ok()?)?;
+        at_out(s.grid?.beside(cell.row.max(0) as usize, cell.col.max(0) as usize, forward))
+    }
+    /// The text of a shape went from one size to another (points, with the space around it): a box that grows with its text does
+    /// so. False when nothing changed.
+    pub fn fit_text(&self, slide: i32, shape: i32, was_w: f32, was_h: f32, w: f32, h: f32) -> bool {
+        textbox::fit_box(self.editor().as_mut(), slide, shape.max(0) as usize, (was_w, was_h), (w, h))
+    }
+    /// Gives a table and its frame the heights that its rows have with their text, in points. False when nothing changed.
+    pub fn fit_rows(&self, slide: i32, shape: i32, heights: Vec<f32>) -> bool {
+        textbox::fit_rows(self.editor().as_mut(), slide, shape.max(0) as usize, &heights)
+    }
+    /// The look at a place of the text of a shape, or of a cell of its table, for the buttons of the app.
+    pub fn look_at(&self, slide: i32, shape: i32, from: i32, to: i32, cell: Option<DeckCellAt>) -> Option<DeckLine> {
+        let lines = lines_at(self.editor().as_mut(), slide, shape, cell);
         let (text, _) = textbox::flat(&lines);
         let at = |u: i32| bytes(&text, u.max(0) as usize);
         textbox::look(&lines, at(from), at(to)).map(line_out)
@@ -1113,6 +1225,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cell_opens_and_its_table_comes_with_sizes_and_lines() {
+        let deck = m::Deck { slides: vec![m::SlideM::default()], ..Default::default() };
+        let h = DeckHandle::pptx(m::read_entries(&pptx::write_deck(&deck)).unwrap().into_iter().map(|(name, bytes)| DeckEntry { name, bytes }).collect()).unwrap();
+        h.set_exact(true);
+        h.put_table(0, 2, 2, None).unwrap();
+        let find = || h.deck().slides[0].shapes.iter().position(|s| s.table.is_some()).unwrap() as i32;
+        let k = find();
+        let c = DeckCellAt { row: 1, col: 0 };
+        assert!(h.open_cell(0, k, c));
+        let t = h.type_text(0, k, "Ab\nc".into(), 4, Some(3), Some(c)).unwrap();
+        let g = t.shape.table.unwrap().grid.unwrap();
+        assert_eq!((g.cols.len(), g.rows.len(), g.cells[1][0].lines.len()), (2, 2, 2));
+        assert!(g.cells[0][0].fill.is_some() && g.cells[0][0].edges.len() == 4);
+        h.format_shape_text(0, k, 0, 2, DeckLineFmt { bold: Some(true), italic: None, underline: None, size_pt: None, color: None, align: None, font: None, list: None, level: None, spacing: None }, Some(c));
+        assert!(h.look_at(0, k, 1, 1, Some(c)).unwrap().bold && !h.look_at(0, k, 4, 4, Some(c)).unwrap().bold);
+        assert_eq!(h.next_cell(0, k, c, true), Some(DeckCellAt { row: 1, col: 1 }));
+        assert_eq!(h.cell_at(0, k, g.rows.clone(), 1.0, g.rows[0] + 1.0), Some(c));
+        assert_eq!(slide_table_heights(vec![10.0, 10.0], vec![vec![1, 2], vec![1, 0]], vec![vec![5.0, 50.0], vec![12.0, 0.0]]), [10.0, 40.0]);
+        assert!(h.fit_rows(0, k, vec![g.rows[0], g.rows[1] + 20.0]));
+    }
+
+    #[test]
     fn a_kept_deck_comes_back_and_an_object_knows_its_shape() {
         let line = m::SLine::new("Before", 18.0);
         let shape = m::SShape { x: 0.1, y: 0.1, w: 0.5, h: 0.2, lines: vec![line], ..Default::default() };
@@ -1136,10 +1270,10 @@ mod tests {
             assert_eq!(h.shape_text(0, k).text, "Before");
             h.go_back(then);
             assert_eq!(h.shape_text(0, k).starts, [0, 7]);
-            let t = h.type_text(0, k, "Before\nand after!".into(), 17, Some(16)).unwrap();
+            let t = h.type_text(0, k, "Before\nand after!".into(), 17, Some(16), None).unwrap();
             assert_eq!(t.shape.lines.last().unwrap().text, "and after!");
             let look = |l: Option<DeckLine>| l.map(|l| DeckLine { ref_id: None, ..l });
-            assert_eq!(look(t.look), look(h.look_at(0, k, 17, 17)));
+            assert_eq!(look(t.look), look(h.look_at(0, k, 17, 17, None)));
         }
     }
 
