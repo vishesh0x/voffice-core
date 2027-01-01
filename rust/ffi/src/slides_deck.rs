@@ -181,6 +181,9 @@ pub struct DeckChart {
     pub categories: Vec<String>,
     pub series: Vec<DeckSeries>,
     pub title: String,
+    /// How the file shows it.
+    #[uniffi(default = None)]
+    pub art: Option<Arc<crate::chart_art::ChartArt>>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -350,6 +353,78 @@ pub struct DeckShape {
     /// The words of the layout for the empty place; None: the usual ones of the app.
     #[uniffi(default = None)]
     pub prompt: Option<String>,
+    /// The picture repeats over the shape.
+    #[uniffi(default = None)]
+    pub tile: Option<DeckTile>,
+    /// How the colours of the picture change, one after the other (see `picture_recolor`).
+    #[uniffi(default = [])]
+    pub recolor: Vec<DeckRecolor>,
+    /// The place of the text as shares of the shape (left, top, width, height), when it is not the shape's own; empty: its own.
+    #[uniffi(default = [])]
+    pub text_box: Vec<f32>,
+}
+
+/// One copy of a picture that repeats, in points: its size, and where the first copy starts from the corner or the middle that
+/// `align` names (0 left or top, 1 middle, 2 right or bottom). Every second copy can be mirrored.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckTile {
+    pub w: f32,
+    pub h: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub align_x: u8,
+    pub align_y: u8,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
+pub enum DeckRecolor {
+    Gray,
+    /// Black and white, with the limit between them (0 to 1).
+    BlackWhite { limit: f32 },
+    /// More light and more contrast, -1 to 1 each.
+    Light { bright: f32, contrast: f32 },
+    /// Dark parts take the first colour and light ones the second.
+    Duo { dark: i32, light: i32 },
+    /// One colour becomes another.
+    Swap { from: i32, to: i32 },
+}
+
+fn recolor_out(r: &m::Recolor) -> DeckRecolor {
+    match *r {
+        m::Recolor::Gray => DeckRecolor::Gray,
+        m::Recolor::BlackWhite(limit) => DeckRecolor::BlackWhite { limit },
+        m::Recolor::Light(bright, contrast) => DeckRecolor::Light { bright, contrast },
+        m::Recolor::Duo(a, b) => DeckRecolor::Duo { dark: a as i32, light: b as i32 },
+        m::Recolor::Swap(a, b) => DeckRecolor::Swap { from: a as i32, to: b as i32 },
+    }
+}
+fn recolor_in(r: &DeckRecolor) -> m::Recolor {
+    match *r {
+        DeckRecolor::Gray => m::Recolor::Gray,
+        DeckRecolor::BlackWhite { limit } => m::Recolor::BlackWhite(limit),
+        DeckRecolor::Light { bright, contrast } => m::Recolor::Light(bright, contrast),
+        DeckRecolor::Duo { dark, light } => m::Recolor::Duo(dark as u32, light as u32),
+        DeckRecolor::Swap { from, to } => m::Recolor::Swap(from as u32, to as u32),
+    }
+}
+fn tile_out(t: m::STile) -> DeckTile {
+    DeckTile { w: t.w, h: t.h, dx: t.dx, dy: t.dy, align_x: t.align.0, align_y: t.align.1, flip_x: t.flip.0, flip_y: t.flip.1 }
+}
+fn tile_in(t: &DeckTile) -> m::STile {
+    m::STile { w: t.w, h: t.h, dx: t.dx, dy: t.dy, align: (t.align_x, t.align_y), flip: (t.flip_x, t.flip_y) }
+}
+
+/// Changes the colours of the pixels of a picture (red, green, blue and alpha, one byte each, not multiplied).
+#[uniffi::export]
+pub fn picture_recolor(mut rgba: Vec<u8>, changes: Vec<DeckRecolor>) -> Vec<u8> {
+    let changes: Vec<m::Recolor> = changes.iter().map(recolor_in).collect();
+    for p in rgba.chunks_exact_mut(4) {
+        let now = changes.iter().fold([p[0], p[1], p[2], p[3]], |v, c| c.on(v));
+        p.copy_from_slice(&now);
+    }
+    rgba
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -556,6 +631,7 @@ fn line_in(l: &DeckLine) -> m::SLine {
 }
 fn chart_out(c: m::SChart) -> DeckChart {
     DeckChart {
+        art: Some(crate::chart_art::ChartArt::of(&c)),
         kind: c.kind,
         categories: c.categories,
         series: c.series.into_iter().map(|(name, values)| DeckSeries { name, values }).collect(),
@@ -596,8 +672,7 @@ fn connector_in(c: &DeckConnector) -> m::SConnector {
     m::SConnector { start_id: c.start_id, start_side: c.start_side, end_id: c.end_id, end_side: c.end_side }
 }
 
-pub(crate) fn shape_out(mut s: m::SShape) -> DeckShape {
-    s.plain_pattern();
+pub(crate) fn shape_out(s: m::SShape) -> DeckShape {
     DeckShape {
         x: s.x,
         y: s.y,
@@ -637,6 +712,9 @@ pub(crate) fn shape_out(mut s: m::SShape) -> DeckShape {
         block_center: s.block_center,
         place: s.place,
         prompt: s.prompt,
+        tile: s.tile.map(tile_out),
+        recolor: s.recolor.iter().map(recolor_out).collect(),
+        text_box: s.text_box.map_or_else(Vec::new, |b| b.to_vec()),
     }
 }
 fn shape_in(s: &DeckShape) -> m::SShape {
@@ -680,6 +758,9 @@ fn shape_in(s: &DeckShape) -> m::SShape {
         block_center: s.block_center,
         place: s.place.clone(),
         prompt: s.prompt.clone(),
+        tile: s.tile.as_ref().map(tile_in),
+        recolor: s.recolor.iter().map(recolor_in).collect(),
+        text_box: s.text_box.as_slice().try_into().ok(),
         ..Default::default()
     }
 }
@@ -1223,6 +1304,20 @@ impl DeckHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_that_repeats_goes_out_and_comes_back() {
+        let s = m::SShape {
+            tile: Some(m::STile { w: 6.0, h: 7.0, dx: 1.0, dy: 2.0, align: (1, 2), flip: (true, false) }),
+            recolor: vec![m::Recolor::Gray, m::Recolor::Duo(0xFF00_0001, 0xFFFF_FFFE), m::Recolor::Light(0.1, -0.2), m::Recolor::BlackWhite(0.5), m::Recolor::Swap(0xFF01_0203, 0)],
+            text_box: Some([0.1, 0.2, 0.3, 0.4]),
+            ..Default::default()
+        };
+        assert_eq!(shape_in(&shape_out(s.clone())), s);
+        // Red becomes black for the limit, and a colour that goes away takes its alpha with it.
+        assert_eq!(picture_recolor(vec![255, 0, 0, 200, 9, 9], vec![DeckRecolor::BlackWhite { limit: 0.5 }]), [0, 0, 0, 200, 9, 9]);
+        assert_eq!(picture_recolor(vec![1, 2, 3, 255], vec![DeckRecolor::Swap { from: 0xFF01_0203_u32 as i32, to: 0x00FF_FFFF }]), [255, 255, 255, 0]);
+    }
 
     #[test]
     fn a_cell_opens_and_its_table_comes_with_sizes_and_lines() {

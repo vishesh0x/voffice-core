@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 uniffi::setup_scaffolding!();
 
+mod chart_art;
 mod core_more;
 pub use core_more::*;
 mod edit;

@@ -56,6 +56,7 @@ pub mod pdf_sign;
 pub mod pdf_text;
 mod pdf_widths;
 pub mod plot;
+pub mod plot_draw;
 mod plot_xml;
 pub mod refs;
 pub mod review_ask;

@@ -111,7 +111,7 @@ fn fill(f: m::Fill) -> MetaFill {
     }
 }
 
-fn op(o: m::Op) -> MetaOp {
+pub(crate) fn op(o: m::Op) -> MetaOp {
     match o {
         m::Op::Shape { path: p, even_odd, fill: f, line } => MetaOp::Shape {
             path: path(&p, even_odd),
