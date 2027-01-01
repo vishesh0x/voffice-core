@@ -512,3 +512,35 @@ pub fn hf_body<'a>(all: &'a [HfBody], footer: bool, kind: u8, section: usize, te
         .or_else(|| all.iter().filter(same).filter(|b| b.kind == kind && b.section <= section).next_back())
         .or_else(|| all.iter().filter(same).find(|_| !text.trim().is_empty()))
 }
+
+/// Where a tab ends, and what fills its space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabEnd {
+    /// The place where the text after the tab starts, from the left edge of the column.
+    pub to: f32,
+    pub lead: Option<char>,
+}
+
+/// The end of a tab at `x`. `place` has the stops and the indents, `every` is the distance of the stops that no paragraph sets
+/// (0: half an inch), and `width` the width of the column. `rest` is the width of the text up to the next tab or the end of the
+/// line, and `whole` the part of it before a decimal sign.
+pub fn tab_end(place: &Place, x: f32, every: f32, width: f32, rest: f32, whole: f32) -> TabEnd {
+    let after = |at: f32| at > x + 0.05;
+    let edge = (width - place.right).max(1.0);
+    // In a hanging indent the indent itself is a stop too.
+    let hang = (place.first < 0.0 && after(place.left)).then_some(place.left);
+    let own = place.stops.iter().find(|s| after(s.at)).filter(|s| hang.is_none_or(|h| s.at <= h));
+    if let Some(s) = own {
+        // A stop outside the column that text ends at counts as its edge.
+        let at = if matches!(s.kind, StopKind::Left | StopKind::Clear) { s.at } else { s.at.min(edge.max(x)) };
+        let back = match s.kind {
+            StopKind::Right => rest,
+            StopKind::Centre => rest / 2.0,
+            StopKind::Decimal => whole,
+            StopKind::Left | StopKind::Clear => 0.0,
+        };
+        return TabEnd { to: (at - back).max(x), lead: s.lead };
+    }
+    let every = if every > 0.5 { every } else { 36.0 };
+    TabEnd { to: hang.unwrap_or_else(|| ((x + 0.05) / every).floor() * every + every), lead: None }
+}

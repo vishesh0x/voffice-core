@@ -334,7 +334,7 @@ pub struct DocData {
 /// tables, charts, shapes, headers with pictures). The app holds it and gives it back with a save.
 #[derive(uniffi::Object)]
 pub struct DocKept {
-    doc: d::Doc,
+    pub(crate) doc: d::Doc,
 }
 
 impl std::fmt::Debug for DocKept {
@@ -693,7 +693,15 @@ pub(crate) fn doc_whole(m: DocData) -> d::Doc {
         }
     }
     let arts = (small(&m.header_art.pic), small(&m.footer_art.pic));
+    let indents: Vec<f32> = m.paras.iter().map(|p| p.indent).collect();
     let mut new = doc_in(m);
+    // An item of a list of the file has its whole indent: there is no place of a list of the app to count it from.
+    let whole_indent = |o: &d::Para| o.geo.as_ref().is_some_and(|g| g.list.is_some());
+    for (i, p) in new.paras.iter_mut().enumerate().filter(|(i, _)| from[*i] > 0) {
+        if old.paras.get(from[i] as usize - 1).is_some_and(whole_indent) {
+            p.indent = indents[i];
+        }
+    }
     fn whole(of: &mut Option<d::Image>, file: Option<&d::Image>) {
         if let (Some(n), Some(o)) = (of, file) {
             (n.bytes, n.ext, n.w, n.h) = (o.bytes.clone(), o.ext.clone(), o.w, o.h);
@@ -723,7 +731,14 @@ pub(crate) fn doc_whole(m: DocData) -> d::Doc {
     if arts.1 {
         whole(&mut new.footer_art.pic, old.footer_art.pic.as_ref());
     }
-    let seen = d::keep::Seen { para: &|p| para_in(para_out(p.clone())), look: &|l| look_in(look_out(l.clone())) };
+    let as_seen = |p: &d::Para| {
+        let mut q = para_in(para_out(p.clone()));
+        if whole_indent(p) {
+            q.indent = p.indent;
+        }
+        q
+    };
+    let seen = d::keep::Seen { para: &as_seen, look: &|l| look_in(look_out(l.clone())) };
     d::keep::put_back(old, new, &from, &left_out, &seen)
 }
 

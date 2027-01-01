@@ -123,9 +123,25 @@ fn para(old: &Para, new: Para, first: bool, changes: bool, seen: &Seen) -> Para 
     if p.table.is_none() && !p.is_block() {
         p.runs = dressed(&old.runs, std::mem::take(&mut p.runs), first);
     }
-    let same_style = (p.style, &p.style_id, p.level) == (old.style, &old.style_id, old.level);
+    let same_level = p.level == old.level;
+    let list = old.geo.as_ref().is_some_and(|g| g.list.is_some());
+    let same_style = (p.style, &p.style_id) == (old.style, &old.style_id) && (same_level || list);
     if same_style {
         p.geo = old.geo.clone();
+        if !same_level {
+            // The item stays in its list, and its new level says where it stands.
+            let was = (seen.para)(old);
+            if let Some(g) = &mut p.geo {
+                let g = std::sync::Arc::make_mut(g);
+                (g.left, g.first) = (None, None);
+            }
+            if p.indent == was.indent {
+                p.indent = 0.0;
+            }
+            if p.first_line == was.first_line {
+                p.first_line = 0.0;
+            }
+        }
         if p.line != (seen.para)(old).line {
             let times = p.line;
             p.set_line(times);
