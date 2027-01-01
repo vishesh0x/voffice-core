@@ -237,7 +237,7 @@ impl Reader<'_> {
             // The number of the slide is its own on each slide, so it is drawn and not typed over.
             let mut node = para.node;
             let mut ref_path = para.path;
-            if fields(&mut node, &self.page.borrow()) {
+            if fields(&mut node, &self.page.borrow(), &|n| self.now_as(n)) {
                 ref_path = None;
             }
             let whole = ref_path.is_none() || self.exact;
@@ -414,9 +414,9 @@ impl Reader<'_> {
     }
 }
 
-/// Puts the number of the slide, the count of the slides and the words of the edges in their fields. Tells whether there is
+/// Puts the number of the slide, the count of the slides, the words of the edges and the date of today in their fields. Tells whether there is
 /// such a field.
-fn fields(n: &mut Node, page: &PageInfo) -> bool {
+fn fields(n: &mut Node, page: &PageInfo, now: &dyn Fn(&Node) -> Option<String>) -> bool {
     let mut found = false;
     for c in &mut n.children {
         let v = match c.name.as_str() {
@@ -426,8 +426,12 @@ fn fields(n: &mut Node, page: &PageInfo) -> bool {
             "presentation:footer" => page.footer.clone(),
             "presentation:header" => page.header.clone(),
             "presentation:date-time" => page.date.clone(),
+            "text:date" | "text:time" if c.attr("text:fixed") != Some("true") => match now(c) {
+                Some(t) => t,
+                None => continue,
+            },
             _ => {
-                found |= fields(c, page);
+                found |= fields(c, page, now);
                 continue;
             }
         };

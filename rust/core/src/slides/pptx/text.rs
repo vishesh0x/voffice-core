@@ -43,6 +43,15 @@ pub(super) fn on(v: Option<&str>) -> Option<bool> {
 }
 
 impl Reader<'_> {
+    /// What a field shows now. None: the text that the file has for it.
+    fn field(&self, f: &Node) -> Option<String> {
+        match f.attr("type")? {
+            "slidenum" => (self.number > 0).then(|| self.number.to_string()),
+            "slidecount" => (self.count > 0).then(|| self.count.to_string()),
+            kind => crate::slides::date::field(kind, f.child("a:rPr").and_then(|r| r.attr("lang")).unwrap_or(""), crate::slides::date::now()),
+        }
+    }
+
     /// The paragraphs of the first body of `c`. `at` is the shape whose text it is, for the references of an editor.
     pub(super) fn paras(&mut self, c: &TextFrom, at: Option<&Node>) -> Vec<SLine> {
         let mut lines: Vec<SLine> = Vec::new();
@@ -56,8 +65,10 @@ impl Reader<'_> {
             for r in &p.children {
                 match r.name.as_str() {
                     "a:r" => text.push_str(r.child("a:t").map_or("", |t| t.text.as_str())),
-                    "a:fld" if r.attr("type") == Some("slidenum") && self.number > 0 => text.push_str(&self.number.to_string()),
-                    "a:fld" => text.push_str(r.child("a:t").map_or("", |t| t.text.as_str())),
+                    "a:fld" => match self.field(r) {
+                        Some(t) => text.push_str(&t),
+                        None => text.push_str(r.child("a:t").map_or("", |t| t.text.as_str())),
+                    },
                     "a:br" => text.push('\n'),
                     "a14:m" | "mc:AlternateContent" => {
                         // An equation shows as plain text.

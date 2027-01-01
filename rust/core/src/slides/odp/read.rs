@@ -38,6 +38,8 @@ pub(super) struct Reader<'a> {
     pub(super) libre: bool,
     /// The words of headers, footers and dates, by kind and name.
     pub(super) decls: HashMap<String, String>,
+    /// The format codes of the dates and times, by the name of their style.
+    pub(super) dates: HashMap<String, String>,
     pub(super) page: RefCell<PageInfo>,
     pub(super) imgs: RefCell<HashMap<String, Option<Picture>>>,
     pub(super) refs: RefCell<Vec<Vec<usize>>>,
@@ -77,6 +79,7 @@ impl<'a> Reader<'a> {
                 meta.as_ref().is_some_and(names) || names(content)
             },
             decls: HashMap::new(),
+            dates: HashMap::new(),
             page: RefCell::new(PageInfo::default()),
             imgs: RefCell::new(HashMap::new()),
             refs: RefCell::new(Vec::new()),
@@ -129,9 +132,17 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
+            for tag in ["number:date-style", "number:time-style"] {
+                for d in root.all(tag) {
+                    if let Some(name) = d.attr("style:name") {
+                        r.dates.insert(name.to_string(), crate::odf_numfmt::code_of(d, &HashMap::new()));
+                    }
+                }
+            }
             for (tag, kind) in [("presentation:header-decl", "header"), ("presentation:footer-decl", "footer"), ("presentation:date-time-decl", "date-time")] {
                 for d in root.all(tag) {
-                    r.decls.insert(format!("{kind}:{}", d.attr("presentation:name").unwrap_or("")), plain(d));
+                    let today = (d.attr("presentation:source") == Some("current-date")).then(|| r.now_as(d)).flatten();
+                    r.decls.insert(format!("{kind}:{}", d.attr("presentation:name").unwrap_or("")), today.unwrap_or_else(|| plain(d)));
                 }
             }
             for t in root.all("table:table-template") {
@@ -146,6 +157,12 @@ impl<'a> Reader<'a> {
             }
         }
         r
+    }
+
+    /// The time of the user in the form that the data style of `n` says.
+    pub(super) fn now_as(&self, n: &Node) -> Option<String> {
+        let code = self.dates.get(n.attr("style:data-style-name")?)?;
+        Some(crate::numfmt::fmt_custom(crate::slides::date::now(), code)).filter(|t| !t.is_empty())
     }
 
     pub(super) fn style(&self, name: Option<&str>, family: Option<&str>) -> Option<&Node> {

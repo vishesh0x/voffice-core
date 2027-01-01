@@ -205,6 +205,7 @@ impl PptxDoc {
         let (w_e, h_e) = (*w_e, *h_e);
         let mut reader = Reader::new(entries, w_e, h_e, imgs, Some(refs));
         reader.exact = *exact;
+        reader.count = slides.len();
         let mut out = Vec::new();
         let first = attr_i(pres, "firstSlideNum").unwrap_or(1);
         for (i, s) in slides.iter().enumerate().filter(|x| one.is_none_or(|k| k == x.0)) {

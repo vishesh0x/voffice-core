@@ -229,3 +229,13 @@ fn a_tiff_picture_has_its_size() {
         assert_eq!(documents_core::office_logic::picture_size(&b[..20]), None);
     }
 }
+
+#[test]
+fn a_date_field_shows_the_date_of_today() {
+    let fld = |kind: &str, lang: &str| format!("<a:p><a:fld id=\"{{0}}\" type=\"{kind}\"><a:rPr lang=\"{lang}\"/><a:t>OLD</a:t></a:fld></a:p>");
+    let d = deck(&sp(5, "", &paras(&[fld("datetime1", "de-DE"), fld("datetimeFigureOut", "en-US"), fld("slidecount", "en-US"), fld("x", "en-US")].concat())), &[], &[]);
+    let l: Vec<&str> = shape(&d, 5).lines.iter().map(|l| l.text.as_str()).collect();
+    let t = documents_core::office_more::Day::today();
+    assert_eq!(l, [&format!("{:02}.{:02}.{}", t.day, t.month, t.year), "OLD", "1", "OLD"]);
+    assert!(shape(&d, 5).lines.iter().all(|l| l.ref_id.is_none()));
+}

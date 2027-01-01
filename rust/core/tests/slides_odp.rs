@@ -11,7 +11,7 @@ const HEAD: &str = r##"<office:document xmlns:office="urn:oasis:names:tc:opendoc
 <style:style style:name="M-outline1" style:family="presentation"><style:graphic-properties draw:fill="none" draw:stroke="none"><text:list-style style:name="M-outline1"><text:list-level-style-bullet text:level="1" text:bullet-char="●"><style:list-level-properties text:space-before="10pt" text:min-label-width="20pt"/><style:text-properties fo:font-family="OpenSymbol" fo:font-size="45%"/></text:list-level-style-bullet></text:list-style></style:graphic-properties><style:text-properties fo:font-size="32pt"/></style:style>
 <style:style style:name="M-outline2" style:family="presentation" style:parent-style-name="M-outline1"><style:text-properties fo:font-size="28pt"/></style:style></office:styles>
 <office:automatic-styles><style:page-layout style:name="PM"><style:page-layout-properties fo:page-width="720pt" fo:page-height="540pt"/></style:page-layout>
-<style:style style:name="dp" style:family="drawing-page"><style:drawing-page-properties presentation:display-footer="true" presentation:display-page-number="true"/></style:style>
+<style:style style:name="dp" style:family="drawing-page"><style:drawing-page-properties presentation:display-footer="true" presentation:display-page-number="true"/></style:style><number:date-style style:name="D9"><number:year number:style="long"/><number:text>/</number:text><number:month number:style="long"/><number:text>/</number:text><number:day number:style="long"/></number:date-style>
 <style:style style:name="g1" style:family="graphic"><style:graphic-properties draw:fill="gradient" draw:fill-gradient-name="G" draw:opacity-name="O" draw:stroke="none" fo:padding="5pt" draw:textarea-vertical-align="middle" fo:wrap-option="wrap"/></style:style>
 <style:style style:name="g0" style:family="graphic"><style:graphic-properties draw:fill="none" draw:stroke="none"/></style:style>
 <style:style style:name="p1" style:family="presentation" style:parent-style-name="M-outline1"/>
@@ -78,4 +78,21 @@ fn a_table_has_its_sizes_merges_and_lines() {
     let e = c.edges[2].as_ref().unwrap();
     assert_eq!((e.width_pt, e.color, c.lines[0].text.as_str()), (2.0, Some(0xFFFF_0000), "Wide"));
     assert_eq!(s.table.as_ref().unwrap()[0], ["Wide", ""]);
+}
+
+#[test]
+fn dates_that_are_not_fixed_show_today() {
+    let head = HEAD
+        .replace("presentation:display-footer=", "presentation:display-date-time=\"true\" presentation:display-footer=")
+        .replace("presentation:class=\"footer\"><draw:text-box><text:p>", "presentation:class=\"date-time\"><draw:text-box><text:p>Date <presentation:date-time/>")
+        + "<presentation:date-time-decl presentation:name=\"d1\" presentation:source=\"current-date\" style:data-style-name=\"D9\"/>";
+    let d = odp::read(format!(
+        r#"{head}<draw:page draw:name="a" draw:style-name="dp" draw:master-page-name="M" presentation:use-date-time-name="d1"><draw:frame svg:width="300pt" svg:height="200pt"><draw:text-box><text:p>On <text:date style:data-style-name="D9" text:date-value="2001-02-03">old</text:date></text:p><text:p><text:date text:fixed="true" style:data-style-name="D9" text:date-value="2001-02-03">3.2.2001</text:date></text:p><text:p><text:date>no style</text:date></text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document>"#
+    ).as_bytes()).unwrap();
+    let t = documents_core::office_more::Day::today();
+    let today = format!("{}/{:02}/{:02}", t.year, t.month, t.day);
+    let texts: Vec<String> = d.slides[0].shapes.iter().flat_map(|s| s.lines.iter().map(|l| l.text.clone())).collect();
+    for want in [format!("On {today}"), "3.2.2001".into(), "no style".into(), format!("Date {today}")] {
+        assert!(texts.contains(&want), "{want}: {texts:?}");
+    }
 }

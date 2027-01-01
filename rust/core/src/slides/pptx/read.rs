@@ -43,6 +43,8 @@ pub(super) struct Reader<'a> {
     pub(super) group_fill: Option<Node>,
     /// The number that the slide shows; 0: not known.
     pub(super) number: i32,
+    /// How many slides the deck has; 0: not known.
+    pub(super) count: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -69,6 +71,7 @@ impl<'a> Reader<'a> {
             pic_fill: None,
             group_fill: None,
             number: 0,
+            count: 0,
         }
     }
 

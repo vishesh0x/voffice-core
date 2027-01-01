@@ -5,6 +5,7 @@
 
 pub mod arrange;
 mod cells;
+mod date;
 pub mod export;
 pub mod fx;
 pub mod geom;
