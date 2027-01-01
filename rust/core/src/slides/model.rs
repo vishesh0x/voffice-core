@@ -832,6 +832,16 @@ pub trait DeckEditor {
     fn ensure_text(&mut self, _slide: i32, _id: i32) -> bool {
         false
     }
+    /// Makes a place for text in a cell of a table, so that `set_paras` works on it: the lines of the cell have names
+    /// (`SLine::ref_id`) then. False for a cell that another one covers, and for one that is not there.
+    fn open_cell(&mut self, _slide: i32, _id: i32, _row: usize, _col: usize) -> bool {
+        false
+    }
+    /// Says how high the rows of a table are with their text (points), so that the table and its frame have that size in the
+    /// file. A row does not become lower. False when nothing changed.
+    fn fit_rows(&mut self, _slide: i32, _id: i32, _heights: &[f32]) -> bool {
+        false
+    }
     /// Puts the object `new` into the empty place `id` of the layout: it takes the box, the drawing order and the role of the
     /// place, and the place is gone. A picture is cropped to fill the box, as PowerPoint does it, or it is as large as fits.
     /// Gives the id that the object has now, or None when `id` is no empty place or `new` cannot go there.

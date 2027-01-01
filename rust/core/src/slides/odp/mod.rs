@@ -709,6 +709,18 @@ impl OdpDoc {
         name.to_string()
     }
 
+    /// Like `frame_style`, for a box that grows with its text.
+    fn growing_style(&mut self) -> String {
+        let name = "VofGg";
+        if self.style_node(Some(name)).is_none() {
+            self.add_style(&format!(
+                "<style:style style:name=\"{name}\" style:family=\"graphic\"><style:graphic-properties draw:stroke=\"none\" draw:fill=\"none\" \
+                 draw:textarea-vertical-align=\"top\" draw:auto-grow-height=\"true\" fo:min-height=\"0cm\"/></style:style>"
+            ));
+        }
+        name.to_string()
+    }
+
     fn list_style(&mut self) -> String {
         let name = "VofL";
         let present = self
@@ -1098,6 +1110,14 @@ impl DeckEditor for OdpDoc {
 
     fn key_of(&mut self, slide: i32, id: i32) -> Option<i32> {
         self.node_at_id(slide, id).map(|(i, _)| i as i32)
+    }
+
+    fn open_cell(&mut self, slide: i32, id: i32, row: usize, col: usize) -> bool {
+        self.open_cell_impl(slide, id, row, col)
+    }
+
+    fn fit_rows(&mut self, slide: i32, id: i32, heights: &[f32]) -> bool {
+        self.fit_rows_impl(slide, id, heights)
     }
 
     fn slide(&mut self, i: i32) -> Option<SlideM> {

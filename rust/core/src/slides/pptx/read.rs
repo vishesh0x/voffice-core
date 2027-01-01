@@ -33,6 +33,8 @@ pub(super) struct Reader<'a> {
     pub(super) exact: bool,
     /// Shape node address -> (cNvPr id, occurrence among shapes with that id) on the current slide.
     pub(super) ptr_map: HashMap<usize, (Option<i32>, usize)>,
+    /// The table cell whose text is read.
+    pub(super) cell: Option<(usize, usize)>,
     /// Groups inside groups being read now (see MAX_GROUP_DEPTH).
     pub(super) group_depth: usize,
     /// The picture or pattern of the shape about to be read.
@@ -62,6 +64,7 @@ impl<'a> Reader<'a> {
             cur_slide: String::new(),
             exact: false,
             ptr_map: HashMap::new(),
+            cell: None,
             group_depth: 0,
             pic_fill: None,
             group_fill: None,
@@ -248,7 +251,7 @@ impl<'a> Reader<'a> {
         let mut counts: HashMap<Option<i32>, usize> = HashMap::new();
         fn walk(n: &Node, map: &mut HashMap<usize, (Option<i32>, usize)>, counts: &mut HashMap<Option<i32>, usize>) {
             for c in &n.children {
-                if c.name == "p:sp" || c.name == "p:cxnSp" {
+                if holds_words(c) {
                     let id = first_all(c, "p:cNvPr").and_then(|p| attr_i(p, "id"));
                     let occ = {
                         let e = counts.entry(id).or_insert(0);
@@ -484,7 +487,7 @@ impl<'a> Reader<'a> {
         let Some(b) = self.box_of(std::slice::from_ref(n), xf, true) else { return };
         let Some(data) = first_all(n, "a:graphicData") else { return };
         if let Some(tbl) = data.child("a:tbl") {
-            if let Some(mut sh) = self.table(tbl, part, th, b) {
+            if let Some(mut sh) = self.table(tbl, part, th, b, n) {
                 sh.alt_text = alt_of(n);
                 out.push(sh);
             }

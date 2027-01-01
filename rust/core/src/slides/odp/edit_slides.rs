@@ -37,7 +37,8 @@ impl OdpDoc {
         if offset > 0 {
             for slide in &mut deck.slides {
                 for shape in &mut slide.shapes {
-                    for line in &mut shape.lines {
+                    let cells = shape.grid.as_mut().map(std::sync::Arc::make_mut).into_iter().flat_map(|g| g.cells.iter_mut().flatten()).flat_map(|c| &mut c.lines);
+                    for line in shape.lines.iter_mut().chain(cells) {
                         if let Some(id) = line.ref_id {
                             line.ref_id = Some(id + offset);
                         }

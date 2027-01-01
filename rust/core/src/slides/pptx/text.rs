@@ -178,7 +178,7 @@ impl Reader<'_> {
                 None
             } else if let (Some(sp), Some(refs)) = (at, self.refs.as_deref_mut()) {
                 let (shape_id, occ) = self.ptr_map.get(&(sp as *const Node as usize)).copied().unwrap_or((None, 0));
-                Some(refs.assign(RefLoc { slide_key: self.cur_slide.clone(), shape_id, occ, para: para_idx }))
+                Some(refs.assign(RefLoc { slide_key: self.cur_slide.clone(), shape_id, occ, cell: self.cell, para: para_idx }))
             } else {
                 None
             };

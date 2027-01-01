@@ -74,6 +74,46 @@ impl PptxDoc {
         )
     }
 
+    /// See `DeckEditor::open_cell`.
+    pub(super) fn open_cell_impl(&mut self, slide: usize, id: i32, row: usize, col: usize) -> bool {
+        let Some(tc) = self.node_of_mut(slide, id).filter(|n| n.name == "p:graphicFrame").and_then(|n| first_all_mut(n, "a:tbl")).and_then(|t| cell_mut(t, row, col)) else { return false };
+        if ["hMerge", "vMerge"].iter().any(|a| matches!(tc.attr(a), Some("1" | "true"))) {
+            return false;
+        }
+        if tc.child("a:txBody").is_some_and(|b| b.child("a:p").is_some()) {
+            return true;
+        }
+        match tc.child_mut("a:txBody") {
+            Some(b) => b.add(parse_frag("<a:p/>")),
+            None => tc.insert(0, parse_frag("<a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>")),
+        }
+        self.touch(Some(slide));
+        true
+    }
+
+    /// See `DeckEditor::fit_rows`.
+    pub(super) fn fit_rows_impl(&mut self, slide: usize, id: i32, heights: &[f32]) -> bool {
+        let Some(n) = self.node_of_mut(slide, id).filter(|n| n.name == "p:graphicFrame") else { return false };
+        let Some(t) = first_all_mut(n, "a:tbl") else { return false };
+        let (mut more, mut sum) = (false, 0.0);
+        for (i, tr) in t.children.iter_mut().filter(|c| c.name == "a:tr").enumerate() {
+            let mut h = attr_f(tr, "h").unwrap_or(0.0);
+            if let Some(new) = heights.get(i).map(|v| v * EMU).filter(|v| v.is_finite() && *v > h + 1000.0) {
+                h = new.min(10_000.0 * EMU);
+                tr.set_attr("h", Some(&(h as i64).to_string()));
+                more = true;
+            }
+            sum += h;
+        }
+        if more {
+            if let Some(ext) = n.child_mut("p:xfrm").and_then(|x| x.child_mut("a:ext")) {
+                ext.set_attr("cy", Some(&(sum as i64).to_string()));
+            }
+            self.touch(Some(slide));
+        }
+        more
+    }
+
     pub(super) fn set_table_impl(&mut self, slide: i32, id: i32, cells: &[Vec<String>]) -> bool {
         let slide = slide as usize;
         if self.slides.get(slide).is_none() || cells.is_empty() || cells.iter().all(|r| r.is_empty()) {

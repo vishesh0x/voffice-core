@@ -727,7 +727,9 @@ impl PptxDoc {
         }
         let id = self.next_id(slide);
         let lines: Vec<String> = text.lines().map(|s| s.to_string()).collect();
-        let xml_text = self.text_box_xml(id, 0.25, 0.4, 0.5, 0.18, &lines, 24.0, false, false, false);
+        // A new text box is as high as its text and grows with it, as in PowerPoint.
+        let high = (lines.len().max(1) as f32 * 24.0 * 1.2 + 7.2) * EMU / self.h_e;
+        let xml_text = self.text_box_xml(id, 0.25, 0.4, 0.5, high, &lines, 24.0, false, false, false).replace("<a:normAutofit/>", "<a:spAutoFit/>");
         self.add_xml(slide, &xml_text)
     }
 

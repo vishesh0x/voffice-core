@@ -14,14 +14,22 @@ fn repeated(n: &Node, a: &str) -> usize {
 }
 
 /// The rows of a table in order, those in groups and headers too.
-fn rows_of<'x>(t: &'x Node, out: &mut Vec<&'x Node>, depth: usize) {
-    for c in &t.children {
+fn rows_of<'x>(t: &'x Node, at: &[usize], out: &mut Vec<(&'x Node, Vec<usize>)>) {
+    for (i, c) in t.children.iter().enumerate() {
+        let here = || [at, &[i]].concat();
         match c.name.as_str() {
-            "table:table-row" => out.push(c),
-            "table:table-rows" | "table:table-header-rows" | "table:table-row-group" if depth < 20 => rows_of(c, out, depth + 1),
+            "table:table-row" => out.push((c, here())),
+            n if is_rows(n) && at.len() < 20 => rows_of(c, &here(), out),
             _ => {}
         }
     }
+}
+
+fn is_rows(name: &str) -> bool {
+    matches!(name, "table:table-rows" | "table:table-header-rows" | "table:table-row-group")
+}
+fn is_cell(n: &Node) -> bool {
+    n.name == "table:table-cell" || n.name == "table:covered-table-cell"
 }
 
 fn columns_of<'x>(t: &'x Node, out: &mut Vec<&'x Node>, depth: usize) {
@@ -84,10 +92,10 @@ impl Reader<'_> {
         names.iter().filter_map(|n| tpl.child(n)?.attr("table:style-name").or_else(|| tpl.child(n)?.attr("text:style-name"))).collect()
     }
 
-    /// The table of a frame at `x`, `y` with the size `w` × `h`, as shares of the slide.
-    pub(super) fn table(&self, t: &Node, b: [f32; 4]) -> Option<SShape> {
+    /// The table of a frame at `x`, `y` with the size `w` × `h`, as shares of the slide. `path` is where it is in the file.
+    pub(super) fn table(&self, t: &Node, b: [f32; 4], path: &Option<Vec<usize>>) -> Option<SShape> {
         let (mut trs, mut tcs) = (Vec::new(), Vec::new());
-        rows_of(t, &mut trs, 0);
+        rows_of(t, &[], &mut trs);
         columns_of(t, &mut tcs, 0);
         let mut cols: Vec<(f32, Option<&str>)> = Vec::new();
         for c in &tcs {
@@ -97,19 +105,23 @@ impl Reader<'_> {
                 cols.push((w, c.attr("table:default-cell-style-name")));
             }
         }
-        let cells_of = |r: &Node| -> Vec<Node> {
+        // A cell that stands for many has no place of its own: `open_cell` gives it one.
+        let cells_of = |r: &Node, at: &[usize], one: bool| -> Vec<(Node, Option<Vec<usize>>)> {
             let mut out = Vec::new();
-            for c in r.children.iter().filter(|c| c.name == "table:table-cell" || c.name == "table:covered-table-cell") {
-                for _ in 0..repeated(c, "table:number-columns-repeated").min(MAX_COLS - out.len()) {
-                    out.push(c.clone());
+            for (i, c) in r.children.iter().enumerate().filter(|(_, c)| is_cell(c)) {
+                let n = repeated(c, "table:number-columns-repeated");
+                let at = path.as_ref().filter(|_| one && n == 1).map(|p| [p, at, &[i]].concat());
+                for _ in 0..n.min(MAX_COLS - out.len()) {
+                    out.push((c.clone(), at.clone()));
                 }
             }
             out
         };
-        let mut rows: Vec<(&Node, Vec<Node>)> = Vec::new();
-        for r in &trs {
-            for _ in 0..repeated(r, "table:number-rows-repeated").min(MAX_ROWS - rows.len()) {
-                rows.push((r, cells_of(r)));
+        let mut rows = Vec::new();
+        for (r, at) in &trs {
+            let n = repeated(r, "table:number-rows-repeated");
+            for _ in 0..n.min(MAX_ROWS - rows.len()) {
+                rows.push((*r, cells_of(r, at, n == 1)));
             }
         }
         let n_rows = rows.len();
@@ -128,7 +140,7 @@ impl Reader<'_> {
             let high = |a: &str| first(&st, "style:table-row-properties", a).and_then(odf_len_pt);
             heights.push(high("style:row-height").or_else(|| high("style:min-row-height")).unwrap_or(0.0).clamp(0.0, 10_000.0));
             let (mut row, mut plain_row, mut colors) = (Vec::new(), Vec::new(), Vec::new());
-            for (c, tc) in kids.iter().enumerate() {
+            for (c, (tc, at)) in kids.iter().enumerate() {
                 let mut chain: Chain = Vec::new();
                 for name in [tc.attr("table:style-name"), tr.attr("table:default-cell-style-name"), cols[c].1].into_iter().flatten().take(1) {
                     chain.extend(self.chain(Some(name), "table-cell"));
@@ -137,7 +149,7 @@ impl Reader<'_> {
                     chain.extend(self.chain(Some(name), "table-cell"));
                 }
                 let covered = tc.name == "table:covered-table-cell";
-                let cell = self.cell(tc, covered, chain);
+                let cell = self.cell(tc, covered, chain, at);
                 plain_row.push(if covered { String::new() } else { tc.all("text:p").iter().map(|p| plain(p)).collect::<Vec<_>>().join("\n") });
                 colors.push(match &cell.fill {
                     Some(Fill::Solid(c)) if c >> 24 != 0 => Some(*c as i32),
@@ -173,7 +185,7 @@ impl Reader<'_> {
         })
     }
 
-    fn cell<'s>(&'s self, tc: &'s Node, covered: bool, mut chain: Chain<'s>) -> SCell {
+    fn cell<'s>(&'s self, tc: &'s Node, covered: bool, mut chain: Chain<'s>, at: &Option<Vec<usize>>) -> SCell {
         let get = |a: &str| cell_prop(&chain, a);
         let mut props: Vec<(String, String)> = Vec::new();
         for s in &chain {
@@ -217,6 +229,89 @@ impl Reader<'_> {
         }
         chain.extend(self.defaults.get("graphic"));
         let from = TextFrom { base: chain, text_style: tc.attr("draw:text-style-name"), class: None, usual: 18.0 };
-        SCell { lines: self.text_lines(tc, &None, &from), ..cell }
+        SCell { lines: self.text_lines(tc, at, &from), ..cell }
+    }
+}
+
+/// The `k`-th of the children that `is` names, where one that is written once with a count is as many as it stands for: it gets
+/// a place of its own.
+fn single(parent: &mut Node, mut k: usize, count: &str, is: impl Fn(&Node) -> bool) -> Result<usize, usize> {
+    for i in 0..parent.children.len() {
+        if !is(&parent.children[i]) {
+            continue;
+        }
+        let n = repeated(&parent.children[i], count);
+        if k >= n {
+            k -= n;
+            continue;
+        }
+        if n == 1 {
+            return Ok(i);
+        }
+        let part = |m: usize| {
+            let mut c = parent.children[i].clone();
+            c.set_attr(count, (m > 1).then(|| m.to_string()).as_deref());
+            (m > 0).then_some(c)
+        };
+        let new: Vec<Node> = [part(k), part(1), part(n - k - 1)].into_iter().flatten().collect();
+        let mut kids = std::mem::take(&mut parent.children);
+        kids.splice(i..=i, new);
+        set_children(parent, kids);
+        return Ok(i + usize::from(k > 0));
+    }
+    Err(k)
+}
+
+/// The `k`-th row of a table or of a group of its rows, or how many more there are to go.
+fn row_mut(t: &mut Node, mut k: usize, depth: usize) -> Result<&mut Node, usize> {
+    for i in 0..t.children.len() {
+        let name = t.children[i].name.clone();
+        if is_rows(&name) && depth < 20 {
+            // Asked twice: a place that is found cannot be given on from a loop.
+            match row_mut(&mut t.children[i], k, depth + 1).map(|_| ()) {
+                Ok(()) => return row_mut(&mut t.children[i], k, depth + 1),
+                Err(rest) => k = rest,
+            }
+        } else if name == "table:table-row" {
+            let n = repeated(&t.children[i], "table:number-rows-repeated");
+            if k < n {
+                let before = t.children[..i].iter().filter(|c| c.name == "table:table-row").map(|c| repeated(c, "table:number-rows-repeated")).sum::<usize>();
+                let at = single(t, before + k, "table:number-rows-repeated", |c| c.name == "table:table-row")?;
+                return Ok(&mut t.children[at]);
+            }
+            k -= n;
+        }
+    }
+    Err(k)
+}
+
+impl OdpDoc {
+    /// See `DeckEditor::open_cell`.
+    pub(super) fn open_cell_impl(&mut self, slide: i32, id: i32, row: usize, col: usize) -> bool {
+        let Some((i, _)) = self.table_of(slide, id) else { return false };
+        let Some(t) = self.page_mut(slide).and_then(|p| p.children[i].child_mut("table:table")) else { return false };
+        let Ok(tr) = row_mut(t, row, 0) else { return false };
+        let Ok(c) = single(tr, col, "table:number-columns-repeated", is_cell) else { return false };
+        let tc = &mut tr.children[c];
+        let open = tc.name == "table:table-cell";
+        if open && tc.all("text:p").is_empty() && tc.all("text:h").is_empty() {
+            tc.add(Node::new("text:p", &[]));
+        }
+        self.bump();
+        open
+    }
+
+    /// See `DeckEditor::fit_rows`.
+    pub(super) fn fit_rows_impl(&mut self, slide: i32, id: i32, heights: &[f32]) -> bool {
+        let Some((i, _)) = self.table_of(slide, id) else { return false };
+        let sum: f32 = heights.iter().sum();
+        let Some(n) = self.page_mut(slide).map(|p| &mut p.children[i]) else { return false };
+        // The rows of this format grow by themselves, so the frame is enough.
+        if !sum.is_finite() || pt(n.attr("svg:height")).is_some_and(|h| sum < h + 0.1) {
+            return false;
+        }
+        n.set_attr("svg:height", Some(&cm(sum.min(10_000.0))));
+        self.bump();
+        true
     }
 }

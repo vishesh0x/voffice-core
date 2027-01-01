@@ -1,7 +1,7 @@
 //! The text of a shape as one text, for an app whose text field holds a whole text and says only what it is now. Between two
 //! paragraphs is a "\n", and a line break inside a paragraph is a "\n" too; this knows which one is which. Places are bytes.
 
-use super::model::{DeckEditor, LineFmt, ParaEdit, SLine, SShape};
+use super::model::{DeckEditor, LineFmt, ParaEdit, SLine, SObject, SShape};
 use crate::edit::text::word_at;
 
 /// The words of the lines as one text, and where each line starts in it.
@@ -180,6 +180,70 @@ pub fn next_hit(hits: &[(i32, i32, i32)], me: (i32, i32, i32), step: i32) -> Opt
     hits.iter().position(|h| if step == 0 { *h >= me } else { *h > me }).or(if hits.is_empty() { None } else { Some(0) })
 }
 
+/// The lines of a shape, or of one cell (row, column) of its table.
+pub fn lines_of(s: &SShape, cell: Option<(usize, usize)>) -> &[SLine] {
+    match cell {
+        Some((r, c)) => s.grid.as_ref().and_then(|g| g.cells.get(r)?.get(c)).map_or(&[], |c| &c.lines),
+        None => &s.lines,
+    }
+}
+
+/// The object that a drawn shape belongs to.
+fn object_of(e: &mut dyn DeckEditor, slide: i32, s: &SShape) -> Option<SObject> {
+    let key = s.key?;
+    e.objects(slide).into_iter().find(|o| e.key_of(slide, o.id) == Some(key))
+}
+
+/// Opens a cell of the table that is a drawn shape, for typing. False when there is no such cell, or another one covers it.
+pub fn open_cell(e: &mut dyn DeckEditor, slide: i32, shape: usize, row: usize, col: usize) -> bool {
+    let Some(s) = e.slide(slide).and_then(|s| s.shapes.into_iter().nth(shape)) else { return false };
+    object_of(e, slide, &s).is_some_and(|o| e.open_cell(slide, o.id, row, col))
+}
+
+/// The box of a shape that grows with its text, after the text went from the size `before` to `after`. All are points: the box is
+/// left, top, width and height, and the sizes are those of the text with the space around it. `anchor` and `align` say where the
+/// text starts (0 top or left, 1 middle, 2 bottom or right): that side of the box stays where it is, also when the box is turned.
+/// The width follows only a text that does not wrap.
+pub fn grown(b: [f32; 4], anchor: i32, align: i32, wrap: bool, turn: f32, before: (f32, f32), after: (f32, f32)) -> [f32; 4] {
+    // The box keeps the room that it had around its text, and holds all of it. So fonts that differ between apps do not matter.
+    let side = |old: f32, was: f32, now: f32| now.max(old + now - was).max(1.0);
+    let h = side(b[3], before.1, after.1);
+    let w = if wrap { b[2] } else { side(b[2], before.0, after.0) };
+    let share = |k: i32| [0.5, 0.0, -0.5][k.clamp(0, 2) as usize];
+    let (dx, dy) = ((w - b[2]) * share(align), (h - b[3]) * share(anchor));
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let (cx, cy) = (b[0] + b[2] / 2.0 + dx * cos - dy * sin, b[1] + b[3] / 2.0 + dx * sin + dy * cos);
+    [cx - w / 2.0, cy - h / 2.0, w, h]
+}
+
+/// Makes a text box as large as its text needs, see [`grown`]. Only for a shape whose file says that it grows with its text, and
+/// that is not in a group. False when nothing changed.
+pub fn fit_box(e: &mut dyn DeckEditor, slide: i32, shape: usize, before: (f32, f32), after: (f32, f32)) -> bool {
+    let Some(s) = e.slide(slide).and_then(|s| s.shapes.into_iter().nth(shape)) else { return false };
+    let level = (s.text_turn.rem_euclid(180.0)).min(180.0 - s.text_turn.rem_euclid(180.0)) < 1.0;
+    let sane = [before.0, before.1, after.0, after.1].iter().all(|v| v.is_finite());
+    if s.text_fit != 2 || !level || !sane {
+        return false;
+    }
+    let Some(o) = object_of(e, slide, &s).filter(|o| o.kind != "group") else { return false };
+    let (w, h) = e.size();
+    let anchor = if s.anchor >= 0 { s.anchor } else { i32::from(s.center) };
+    let align = s.lines.first().map_or(0, |l| if l.align >= 0 { l.align } else { i32::from(s.center) });
+    let old = [o.x * w, o.y * h, o.w * w, o.h * h];
+    let new = grown(old, anchor, align, s.wrap, o.rotation, before, after);
+    if old.iter().zip(&new).all(|(a, b)| (a - b).abs() < 0.05) {
+        return false;
+    }
+    e.update_object(slide, o.id, new[0] / w, new[1] / h, new[2] / w, new[3] / h, None);
+    true
+}
+
+/// Gives the table that is a drawn shape the heights of its rows, see `DeckEditor::fit_rows`.
+pub fn fit_rows(e: &mut dyn DeckEditor, slide: i32, shape: usize, heights: &[f32]) -> bool {
+    let Some(s) = e.slide(slide).and_then(|s| s.shapes.into_iter().nth(shape)) else { return false };
+    object_of(e, slide, &s).is_some_and(|o| e.fit_rows(slide, o.id, heights))
+}
+
 /// The lines of a drawn shape.
 pub fn lines(e: &mut dyn DeckEditor, slide: i32, shape: usize) -> Vec<SLine> {
     e.slide(slide).and_then(|s| s.shapes.into_iter().nth(shape)).map_or(Vec::new(), |s| s.lines)
@@ -216,7 +280,12 @@ pub fn set_lines(e: &mut dyn DeckEditor, lines: &[SLine], new: &str, caret: usiz
 /// no letters between them it is the word there, or an empty paragraph.
 pub fn format(e: &mut dyn DeckEditor, slide: i32, shape: usize, from: usize, to: usize, f: &LineFmt) {
     let lines = lines(e, slide, shape);
-    let (text, starts) = flat(&lines);
+    format_lines(e, &lines, from, to, f);
+}
+
+/// Like [`format`], for a caller that has the lines already, also those of a cell.
+pub fn format_lines(e: &mut dyn DeckEditor, lines: &[SLine], from: usize, to: usize, f: &LineFmt) {
+    let (text, starts) = flat(lines);
     let (a, b) = (place(&starts, crate::edit::text::fit(&text, from.min(to))), place(&starts, crate::edit::text::fit(&text, from.max(to))));
     let paragraph = LineFmt { align: f.align, list: f.list, level: f.level, spacing: f.spacing, ..Default::default() };
     let letters = LineFmt { align: None, list: None, level: None, spacing: None, ..f.clone() };

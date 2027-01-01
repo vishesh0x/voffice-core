@@ -137,8 +137,10 @@ impl Reader<'_> {
         out
     }
 
-    /// The table `tbl` in a frame of `b` (shares of the slide).
-    pub(super) fn table(&mut self, tbl: &Node, part: &str, th: &ThemeInfo, b: [f32; 5]) -> Option<SShape> {
+    /// The table `tbl` of `frame`, in a box of `b` (shares of the slide).
+    pub(super) fn table(&mut self, tbl: &Node, part: &str, th: &ThemeInfo, b: [f32; 5], frame: &Node) -> Option<SShape> {
+        // The words of a table on a layout are not for editing.
+        let at = self.ptr_map.contains_key(&(frame as *const Node as usize)).then_some(frame);
         let trs: Vec<&Node> = tbl.kids("a:tr").collect();
         let (mut cols, n_rows) = (grid_of(tbl), trs.len());
         let n_cols = trs.iter().map(|tr| tr.kids("a:tc").count()).max().unwrap_or(0);
@@ -165,7 +167,9 @@ impl Reader<'_> {
             let mut colors = Vec::with_capacity(n_cols);
             for (c, tc) in tr.kids("a:tc").enumerate() {
                 let from = style.cell(r, c, n_rows, n_cols);
-                let cell = self.cell(tc, part, th, &from);
+                self.cell = Some((r, c));
+                let cell = self.cell(tc, part, th, &from, at);
+                self.cell = None;
                 plain.push(tc.child("a:txBody").map_or(String::new(), |t| t.kids("a:p").map(|p| p.all("a:t").iter().map(|t| t.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")));
                 colors.push(match &cell.fill {
                     Some(Fill::Solid(c)) if c >> 24 != 0 => Some(*c as i32),
@@ -202,7 +206,7 @@ impl Reader<'_> {
         })
     }
 
-    fn cell(&mut self, tc: &Node, part: &str, th: &ThemeInfo, from: &Part) -> SCell {
+    fn cell(&mut self, tc: &Node, part: &str, th: &ThemeInfo, from: &Part, at: Option<&Node>) -> SCell {
         let covered = |a: &str| matches!(tc.attr(a), Some("1" | "true"));
         let span = if covered("hMerge") || covered("vMerge") {
             (0, 0)
@@ -240,7 +244,7 @@ impl Reader<'_> {
                 };
                 // Also empty paragraphs take their place in a cell.
                 let keep = std::mem::replace(&mut self.exact, true);
-                let lines = self.paras(&TextFrom { artwork: false, ..from }, None);
+                let lines = self.paras(&TextFrom { artwork: false, ..from }, at);
                 self.exact = keep;
                 lines
             }

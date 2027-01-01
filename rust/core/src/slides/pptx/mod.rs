@@ -296,6 +296,8 @@ struct RefLoc {
     shape_id: Option<i32>,
     /// Which shape with that id, in document order (ids are unique in a well-formed file).
     occ: usize,
+    /// The row and the column of a table cell, for the text of a table.
+    cell: Option<(usize, usize)>,
     /// Index among the shape's `a:p` paragraphs.
     para: usize,
 }
@@ -1002,10 +1004,10 @@ impl PptxDoc {
     fn with_body<R>(&mut self, ref_id: i64, f: impl FnOnce(&mut Node, usize) -> R) -> Option<(usize, R)> {
         let loc = self.refs.map.get(&ref_id)?.clone();
         let slide = self.slides.iter().position(|s| s.key == loc.slide_key)?;
-        // Find the shape (p:sp / p:cxnSp with that id, the occ-th) as a child-index path from the root.
+        // Find the shape (p:sp, p:cxnSp or p:graphicFrame with that id, the occ-th) as a child-index path from the root.
         fn find_path(n: &Node, id: Option<i32>, occ: usize, path: &mut Vec<usize>, seen: &mut usize) -> bool {
             for (i, c) in n.children.iter().enumerate() {
-                if (c.name == "p:sp" || c.name == "p:cxnSp")
+                if holds_words(c)
                     && first_all(c, "p:cNvPr").and_then(|p| attr_i(p, "id")) == id
                 {
                     if *seen == occ {
@@ -1030,9 +1032,21 @@ impl PptxDoc {
         for i in path {
             node = &mut node.children[i];
         }
-        let body = node.child_mut("p:txBody")?;
+        let body = match loc.cell {
+            Some((r, c)) => cell_mut(first_all_mut(node, "a:tbl")?, r, c)?.child_mut("a:txBody")?,
+            None => node.child_mut("p:txBody")?,
+        };
         Some((slide, f(body, loc.para)))
     }
+}
+
+/// A shape whose paragraphs have references.
+fn holds_words(n: &Node) -> bool {
+    matches!(n.name.as_str(), "p:sp" | "p:cxnSp" | "p:graphicFrame")
+}
+fn cell_mut(tbl: &mut Node, r: usize, c: usize) -> Option<&mut Node> {
+    let tr = tbl.children.iter_mut().filter(|n| n.name == "a:tr").nth(r)?;
+    tr.children.iter_mut().filter(|n| n.name == "a:tc").nth(c)
 }
 
 fn editable(n: &Node) -> bool {
@@ -1286,6 +1300,14 @@ impl DeckEditor for PptxDoc {
 
     fn ensure_text(&mut self, slide: i32, id: i32) -> bool {
         self.ensure_text_impl(slide, id)
+    }
+
+    fn open_cell(&mut self, slide: i32, id: i32, row: usize, col: usize) -> bool {
+        self.open_cell_impl(slide as usize, id, row, col)
+    }
+
+    fn fit_rows(&mut self, slide: i32, id: i32, heights: &[f32]) -> bool {
+        self.fit_rows_impl(slide as usize, id, heights)
     }
 
     fn take_place(&mut self, slide: i32, id: i32, new: i32) -> Option<i32> {

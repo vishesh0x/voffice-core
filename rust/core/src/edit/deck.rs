@@ -18,6 +18,8 @@ pub struct TextSel {
     pub id: i32,
     /// Which drawn shape of the slide it is (its place in `SlideM::shapes`): a group has more than one.
     pub shape: usize,
+    /// The row and the column, for the text of a table cell.
+    pub cell: Option<(usize, usize)>,
     pub anchor: (usize, usize),
     pub head: (usize, usize),
 }
@@ -563,7 +565,7 @@ impl DeckEdit {
 
     /// The lines of the shape with the caret.
     pub fn lines(&self) -> &[SLine] {
-        self.text.and_then(|t| self.this().shapes.get(t.shape)).map_or(&[], |s| &s.lines)
+        self.text.and_then(|t| Some(textbox::lines_of(self.this().shapes.get(t.shape)?, t.cell))).unwrap_or(&[])
     }
 
     fn words(&self) -> Vec<String> {
@@ -596,6 +598,51 @@ impl DeckEdit {
         let end = self.end();
         self.set_caret(end, end);
         true
+    }
+
+    /// Puts the caret into a cell of a table, at the end of its text. False for a cell that another one covers.
+    pub fn start_cell(&mut self, id: i32, row: usize, col: usize) -> bool {
+        let Some(shape) = self.shapes_of(id).into_iter().find(|k| self.this().shapes[*k].grid.is_some()) else { return false };
+        let i = self.slide as i32;
+        // A place for text changes nothing that anyone sees, so it is no step of its own.
+        if !self.file.editor().open_cell(i, id, row, col) {
+            return false;
+        }
+        self.read(Touch::Slide);
+        self.selected = vec![id];
+        self.live = 0;
+        self.text = Some(TextSel { id, shape, cell: Some((row, col)), ..Default::default() });
+        let end = self.end();
+        self.set_caret(end, end);
+        true
+    }
+
+    /// Goes to the next cell of the table with the caret, or to the one before. False at the ends.
+    pub fn next_cell(&mut self, forward: bool) -> bool {
+        let Some((t, (r, c))) = self.text.and_then(|t| Some((t, t.cell?))) else { return false };
+        let Some((r, c)) = self.this().shapes.get(t.shape).and_then(|s| s.grid.as_ref()?.beside(r, c, forward)) else { return false };
+        self.start_cell(t.id, r, c)
+    }
+
+    /// The text with the caret went from the size `before` to `after` (points, with the space around it): a box that grows with
+    /// its text does so, in the step that changed the text. See [`textbox::grown`]. False when nothing changed.
+    pub fn fit_text(&mut self, before: (f32, f32), after: (f32, f32)) -> bool {
+        let Some(t) = self.text.filter(|t| t.cell.is_none()) else { return false };
+        self.fit(|e, i| textbox::fit_box(e, i, t.shape, before, after))
+    }
+
+    /// The same for the rows of the table with the caret, `heights` in points.
+    pub fn fit_rows(&mut self, heights: &[f32]) -> bool {
+        let Some(t) = self.text.filter(|t| t.cell.is_some()) else { return false };
+        self.fit(|e, i| textbox::fit_rows(e, i, t.shape, heights))
+    }
+
+    fn fit(&mut self, f: impl FnOnce(&mut dyn DeckEditor, i32) -> bool) -> bool {
+        let done = f(self.file.editor(), self.slide as i32);
+        if done {
+            self.read(Touch::Slide);
+        }
+        done
     }
 
     pub fn stop_text(&mut self) {
@@ -801,7 +848,7 @@ impl DeckEdit {
         let id = self.ids().into_iter().find(|id| self.file.editor().key_of(i, *id) == key);
         if let Some(id) = id {
             self.selected = vec![id];
-            self.text = Some(TextSel { id, shape: h.1, anchor: (h.2, h.3), head: (h.2, h.4) });
+            self.text = Some(TextSel { id, shape: h.1, cell: None, anchor: (h.2, h.3), head: (h.2, h.4) });
             self.live = 0;
         }
     }

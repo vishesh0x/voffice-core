@@ -4,6 +4,7 @@
 //! The `.pptx` and `.odp` codecs (`pptx`, `odp`, over the `model` contract) read and write whole packages in place.
 
 pub mod arrange;
+mod cells;
 pub mod export;
 pub mod fx;
 pub mod geom;

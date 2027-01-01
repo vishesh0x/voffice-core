@@ -589,7 +589,7 @@ impl<'a> Reader<'a> {
                 }
             }
             if let Some(t) = n.child("table:table") {
-                if let Some(sh) = self.table(t, [x, y, fw, fh]) {
+                if let Some(sh) = self.table(t, [x, y, fw, fh], &path.as_ref().and_then(|p| Some([&p[..], &[n.children.iter().position(|c| std::ptr::eq(c, t))?]].concat()))) {
                     out.push(turned(sh));
                 }
                 return;
