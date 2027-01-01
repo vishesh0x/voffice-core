@@ -1515,6 +1515,7 @@ impl<'a> Reader<'a> {
                             }
                         } else if art.in_text() {
                             if let Some(o) = self.source.object(&art, &self.looks.lists, false, 1) {
+                                let o = self.with_sight(o, c);
                                 pieces.push(self.piece(&mut sb));
                                 pieces.push(Piece { object: Some(o), ..self.piece(&mut object::MARK.to_string()) });
                             }
@@ -1864,7 +1865,7 @@ impl<'a> Reader<'a> {
 
     /// The pictures and the text boxes of a paragraph, and the shapes that the app does not show, each with what the file has of
     /// it. Objects in the line of text are runs.
-    fn drawings(&self, p: &'a Node, images: &mut Vec<(Image, Option<Held>)>, boxes: &mut Vec<(TextBox, Option<Held>)>, objects: &mut Vec<Held>) {
+    fn drawings(&mut self, p: &'a Node, images: &mut Vec<(Image, Option<Held>)>, boxes: &mut Vec<(TextBox, Option<Held>)>, objects: &mut Vec<Held>) {
         for art in arts(p) {
             if !self.rev_visible(art.rev) || art.in_text() {
                 continue;
@@ -1875,6 +1876,7 @@ impl<'a> Reader<'a> {
             let own = art.kind == object::ObjectKind::Picture && pieces == 1 && text.is_empty();
             let o = (self.art_depth == 0).then(|| self.source.object(&art, &self.looks.lists, own, pieces.max(1))).flatten();
             if pieces == 0 {
+                let o = o.map(|o| self.with_sight(o, art.node));
                 objects.extend(held(o, object::Shown::Not));
                 continue;
             }
@@ -1889,6 +1891,19 @@ impl<'a> Reader<'a> {
                 images.push((im, h));
             }
         }
+    }
+
+    /// The object with the look that the app draws, for an app that has no objects in its text.
+    fn with_sight(&mut self, o: Arc<Object>, n: &'a Node) -> Arc<Object> {
+        if self.objects || is_watermark(n) {
+            return o;
+        }
+        let sight = match self.shown(n) {
+            Some(Shown::Line(i)) => crate::doc::show::Sight::Line(i),
+            Some(Shown::Page(f)) => crate::doc::show::Sight::Page(f),
+            None => return o,
+        };
+        Arc::new(Object { sight: Some(Arc::new(sight)), ..(*o).clone() })
     }
 
     /// One picture of a drawing, with crop, rotation and wrap.

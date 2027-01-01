@@ -18,6 +18,7 @@ pub mod rtf;
 pub mod numerals;
 pub mod object;
 pub mod paging;
+pub mod show;
 
 /// A paragraph style of the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

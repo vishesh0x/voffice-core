@@ -150,6 +150,44 @@ pub struct DocPara {
     /// The paragraph of `DocData::kept` that this one is, counted from 1 (0: a new one). It stays with the paragraph.
     #[uniffi(default = 0)]
     pub kept: u32,
+    /// The charts, shapes and groups of the paragraph that nothing else here shows. The app draws them with the paragraph. They
+    /// only come from a file: a save takes them from `DocData::kept`.
+    #[uniffi(default = [])]
+    pub drawings: Vec<DocDrawing>,
+}
+
+/// An object of a document as a small slide, `w` by `h` points.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocDrawing {
+    pub shapes: Vec<crate::slides_deck::DeckShape>,
+    pub w: f32,
+    pub h: f32,
+    /// Where it stands between the margins: 0 left, 1 in the middle, 2 right.
+    pub align: i32,
+    /// The words for a screen reader.
+    pub alt: String,
+    /// It stands in the text as a letter does: a paragraph with nothing else has no line of text.
+    #[uniffi(default = false)]
+    pub in_text: bool,
+    /// For an object that the text does not see: where it is. All others take room in the text.
+    #[uniffi(default = None)]
+    pub place: Option<DocPlace>,
+}
+
+/// Where an object lies on the sheet, in points: from the left edge of the sheet, and from its top edge or the top of the paragraph.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocPlace {
+    pub x: f32,
+    pub y: f32,
+    pub of_sheet: bool,
+    pub behind: bool,
+}
+
+fn drawings_out(p: &d::Para, looks: &d::Looks) -> Vec<DocDrawing> {
+    d::show::scenes(p, looks)
+        .into_iter()
+        .map(|s| DocDrawing { shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) })
+        .collect()
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -442,6 +480,7 @@ fn para_out(p: d::Para) -> DocPara {
         widow: p.widow,
         hidden: p.hidden,
         kept: 0,
+        drawings: Vec::new(),
     }
 }
 
@@ -512,10 +551,11 @@ fn look_in(l: DocLook) -> d::Look {
 }
 
 pub(crate) fn doc_out(m: d::Doc) -> DocData {
+    let drawings: Vec<Vec<DocDrawing>> = m.paras.iter().map(|p| drawings_out(p, &m.looks)).collect();
     let bullets = m.looks.bullets;
     let p = m.looks.page;
     DocData {
-        paras: m.paras.into_iter().map(para_out).collect(),
+        paras: m.paras.into_iter().zip(drawings).map(|(p, drawings)| DocPara { drawings, ..para_out(p) }).collect(),
         by_style: m.looks.by_style.into_iter().map(|(s, l)| DocStyleLook { style: s.index(), look: look_out(l) }).collect(),
         by_id: m.looks.by_id.into_iter().map(|(id, l)| DocIdLook { id, look: look_out(l) }).collect(),
         page: DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color },

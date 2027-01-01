@@ -45,6 +45,8 @@ pub struct Object {
     pub xml: String,
     pub links: Vec<Link>,
     pub lists: Vec<Arc<ListShape>>,
+    /// How it looks, where nothing else of the paragraph shows it (see [`super::show`]).
+    pub sight: Option<Arc<super::show::Sight>>,
 }
 
 /// A relationship of the file: its type and what it goes to.

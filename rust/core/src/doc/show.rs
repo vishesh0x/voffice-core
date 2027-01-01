@@ -1,0 +1,172 @@
+//! The charts, shapes and groups of a paragraph as an app draws them that has no objects in its text: each one is a small
+//! slide with a size of its own.
+
+use super::art::{Art, Float, Inline, Part, Spot, Wrap};
+use super::{Look, Looks, PStyle, PageSetup, Para, Run};
+use crate::slides::model::{Picture, SCrop, SLine, SPara, SRun, SShape};
+use std::sync::Arc;
+
+/// An object as a small slide of `w` by `h` points.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Scene {
+    pub shapes: Vec<SShape>,
+    pub w: f32,
+    pub h: f32,
+    /// Where it stands between the margins: 0 left, 1 in the middle, 2 right.
+    pub align: i32,
+    /// The words for a screen reader.
+    pub alt: String,
+    /// It stands in the text as a letter does: a paragraph with nothing else has no line of text.
+    pub in_text: bool,
+    /// For an object that the text does not see (in front of it or behind it): where it is. All others take room in the text.
+    pub place: Option<Place>,
+}
+
+/// Where an object lies on the sheet, in points.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Place {
+    /// From the left edge of the sheet.
+    pub x: f32,
+    /// From the top edge of the sheet, or from the top of its paragraph.
+    pub y: f32,
+    pub of_sheet: bool,
+    pub behind: bool,
+}
+
+/// What an object looks like that the paragraph shows in no other way.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sight {
+    Line(Inline),
+    Page(Float),
+}
+
+/// The objects of a paragraph that an app with text, pictures and text boxes alone does not show.
+pub fn scenes(p: &Para, looks: &Looks) -> Vec<Scene> {
+    let line = |i: &Inline| scene(&i.art, i.w, i.h, looks).map(|s| Scene { align: match p.align { 1 | 2 => p.align, _ => 0 }, in_text: true, ..s });
+    let page = |f: &Float| {
+        let x = left(&f.x, f.w, &looks.page);
+        let middle = (x + f.w / 2.0) / looks.page.w;
+        let align = if middle < 0.4 { 0 } else if middle > 0.6 { 2 } else { 1 };
+        let align = if f.x.align > 0 { i32::from(f.x.align.min(3)) - 1 } else { align };
+        scene(&f.art, f.w, f.h, looks).map(|s| Scene { align, place: (f.wrap == Wrap::None).then(|| place(f, x, &looks.page)), ..s })
+    };
+    let sight = |s: &Arc<Sight>| match &**s {
+        Sight::Line(i) => line(i),
+        Sight::Page(f) => page(f),
+    };
+    let on_page = p.floats().iter().map(page);
+    let held = p.objects.iter().filter_map(|h| h.object.sight.as_ref()).map(sight);
+    let in_text = p.runs.iter().filter_map(|r| match (&r.art, &r.object) {
+        (Some(i), _) => Some(line(i)),
+        (None, Some(o)) => o.sight.as_ref().map(sight),
+        _ => None,
+    });
+    on_page.chain(held).chain(in_text).flatten().collect()
+}
+
+/// The start of a thing of this size in the room from `a` to `b`.
+fn start(s: &Spot, size: f32, a: f32, b: f32) -> f32 {
+    match s.align {
+        0 => a + s.by,
+        1 => a,
+        2 => (a + b - size) / 2.0,
+        _ => b - size,
+    }
+}
+
+/// How far an object is from the left edge of the sheet.
+fn left(x: &Spot, w: f32, page: &PageSetup) -> f32 {
+    let (a, b) = if x.from == 0 { (0.0, page.w) } else { (page.left, page.w - page.right) };
+    start(x, w, a, b)
+}
+
+fn place(f: &Float, x: f32, page: &PageSetup) -> Place {
+    let y = match f.y.from {
+        0 => start(&f.y, f.h, 0.0, page.h),
+        1 => start(&f.y, f.h, page.top, page.h - page.bottom),
+        _ => f.y.by,
+    };
+    Place { x, y, of_sheet: f.y.from < 2, behind: f.behind }
+}
+
+fn scene(art: &Art, w: f32, h: f32, looks: &Looks) -> Option<Scene> {
+    let (shapes, alt) = match art {
+        Art::Picture(i) => {
+            let crop = SCrop { left: i.crop_l, top: i.crop_t, right: i.crop_r, bottom: i.crop_b };
+            let image = Picture::of(i.bytes.clone())?;
+            (vec![SShape { w: 1.0, h: 1.0, rotation: i.rotation as f32, image: Some(image), crop: (!crop.is_empty()).then_some(crop), ..Default::default() }], String::new())
+        }
+        Art::Shapes(d) => (d.parts.iter().map(|p| shape(p, looks)).collect(), d.alt.clone()),
+    };
+    (w.is_finite() && h.is_finite() && !shapes.is_empty()).then_some(Scene { shapes, w, h, alt, ..Default::default() })
+}
+
+/// A shape with its text as lines.
+fn shape(p: &Part, looks: &Looks) -> SShape {
+    let mut s = p.shape.clone();
+    if !p.text.is_empty() {
+        s.lines = lines(&p.text, looks);
+        s.insets = p.insets.to_vec();
+        s.anchor = p.anchor;
+        s.text_turn = p.turn as f32;
+        s.text_fit = if p.grow { 2 } else { 0 };
+        s.wrap = true;
+    }
+    s
+}
+
+fn lines(ps: &[Para], looks: &Looks) -> Vec<SLine> {
+    let mut out = Vec::new();
+    for p in ps {
+        if let Some(t) = &p.table {
+            out.extend(t.rows.iter().map(|r| SLine::new(r.join("\t").replace('\n', " "), looks.body().size_pt)));
+            continue;
+        }
+        out.push(words(p, &looks.of(p)));
+    }
+    out
+}
+
+fn words(p: &Para, look: &Look) -> SLine {
+    let size = |r: &Run| if r.size > 0.0 { r.size } else { look.size_pt };
+    let color = |r: &Run| Some(if r.color != 0 { r.color } else { look.color }).filter(|c| *c != 0);
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for r in p.runs.iter().filter(|r| !r.is_object() && !r.hidden && r.rev != 2) {
+        text.push_str(&r.text);
+        runs.push(SRun {
+            end: text.len(),
+            size_pt: size(r),
+            bold: r.b || look.bold,
+            italic: r.i || look.italic,
+            underline: r.u,
+            color: color(r),
+            font: r.font.clone().or_else(|| Some(look.font.clone()).filter(|f| !f.is_empty())),
+            caps: if r.caps { 2 } else { u8::from(r.small_caps) },
+            rise: match r.va { 1 => 33, 2 => -25, _ => 0 },
+            strike: r.strike,
+            letter_pt: r.spacing,
+            back: Some(r.hl).filter(|c| *c != 0),
+        });
+    }
+    let first = runs.first().cloned();
+    let list = match p.style { PStyle::Bullet => 1, PStyle::Number => 2, _ => 0 };
+    SLine {
+        text,
+        size_pt: first.as_ref().map_or(look.size_pt, |r| r.size_pt),
+        bold: first.as_ref().map_or(look.bold, |r| r.bold),
+        italic: first.as_ref().map_or(look.italic, |r| r.italic),
+        underline: first.as_ref().is_some_and(|r| r.underline),
+        color: first.as_ref().map_or(Some(look.color).filter(|c| *c != 0), |r| r.color),
+        font: first.as_ref().map_or_else(|| Some(look.font.clone()).filter(|f| !f.is_empty()), |r| r.font.clone()),
+        align: p.align.clamp(0, 2),
+        bullet: list == 1,
+        list,
+        spacing: p.line.unwrap_or(look.line),
+        space_before: p.before.unwrap_or(look.before),
+        space_after: p.after.unwrap_or(look.after),
+        para: Some(Box::new(SPara { margin: p.indent, indent: p.first_line, justify: p.align == 3, ..Default::default() })),
+        runs: if runs.len() > 1 { runs } else { Vec::new() },
+        ..Default::default()
+    }
+}
