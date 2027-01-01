@@ -14,6 +14,13 @@ const CHART: &str = "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/d
     <c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"clustered\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:cat><c:strLit><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>A</c:v></c:pt><c:pt idx=\"1\"><c:v>B</c:v></c:pt></c:strLit></c:cat>\
     <c:val><c:numLit><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>3</c:v></c:pt><c:pt idx=\"1\"><c:v>4</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart></c:plotArea></c:chart></c:chartSpace>";
 
+/// A diagram (SmartArt) with two texts, and the drawing that Word saved of it: a shape of half its width and a picture.
+const DIAGRAM: &str = "<dgm:dataModel xmlns:dgm=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:dsp=\"http://schemas.microsoft.com/office/drawing/2008/diagram\"><dgm:ptLst>\
+    <dgm:pt modelId=\"1\"><dgm:t><a:bodyPr/><a:p><a:r><a:t>One</a:t></a:r></a:p></dgm:t></dgm:pt><dgm:pt modelId=\"2\"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Two</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst>EXT</dgm:dataModel>";
+const DIAGRAM_ART: &str = "<dsp:drawing xmlns:dsp=\"http://schemas.microsoft.com/office/drawing/2008/diagram\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id=\"0\" name=\"\"/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/>\
+    <dsp:sp modelId=\"1\"><dsp:nvSpPr><dsp:cNvPr id=\"0\" name=\"\"/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"635000\" cy=\"635000\"/></a:xfrm><a:prstGeom prst=\"chevron\"/><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r><a:rPr sz=\"900\"/><a:t>One</a:t></a:r></a:p></dsp:txBody></dsp:sp>\
+    <dsp:sp modelId=\"2\"><dsp:nvSpPr><dsp:cNvPr id=\"0\" name=\"\"/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x=\"635000\" y=\"0\"/><a:ext cx=\"635000\" cy=\"635000\"/></a:xfrm><a:prstGeom prst=\"rect\"/><a:blipFill><a:blip r:embed=\"rId1\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></dsp:spPr></dsp:sp></dsp:spTree></dsp:drawing>";
+
 fn file(body: &str) -> Vec<u8> {
     let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
     let rel = |id: &str, kind: &str, to: &str| format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{to}\"/>");
@@ -21,9 +28,13 @@ fn file(body: &str) -> Vec<u8> {
     let parts: Vec<(&str, Vec<u8>)> = vec![
         ("[Content_Types].xml", format!("{head}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/></Types>").into()),
         ("_rels/.rels", rels(rel("a", "officeDocument", "word/document.xml")).into()),
-        ("word/_rels/document.xml.rels", rels([rel("s", "styles", "styles.xml"), rel("rIdP", "image", "media/p.png"), rel("rIdC", "chart", "charts/chart1.xml")].concat()).into()),
+        ("word/_rels/document.xml.rels", rels([rel("s", "styles", "styles.xml"), rel("rIdP", "image", "media/p.png"), rel("rIdC", "chart", "charts/chart1.xml"), rel("rIdD", "diagramData", "diagrams/data1.xml"), rel("rIdE", "diagramData", "diagrams/data2.xml"), rel("rIdF", "diagramDrawing", "diagrams/drawing1.xml")].concat()).into()),
         ("word/media/p.png", PNG.to_vec()),
         ("word/charts/chart1.xml", CHART.into()),
+        ("word/diagrams/data1.xml", DIAGRAM.replace("EXT", "<dgm:extLst><a:ext uri=\"x\"><dsp:dataModelExt relId=\"rIdF\"/></a:ext></dgm:extLst>").into()),
+        ("word/diagrams/data2.xml", DIAGRAM.replace("EXT", "").into()),
+        ("word/diagrams/drawing1.xml", DIAGRAM_ART.into()),
+        ("word/diagrams/_rels/drawing1.xml.rels", rels(rel("rId1", "image", "../media/p.png")).into()),
         (
             "word/styles.xml",
             format!(
@@ -98,6 +109,21 @@ fn a_chart_in_a_line_and_one_on_the_page_show() {
         let again = docx::read(&docx::write(&d), false, false).unwrap();
         assert_eq!(of(&again, 0), s);
     }
+}
+
+#[test]
+fn a_diagram_shows() {
+    let data = |id: &str| format!("<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\"><dgm:relIds xmlns:dgm=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\" r:dm=\"{id}\"/></a:graphicData>");
+    for line in [true, false] {
+        let s = of(&read(&p(&(t("Before") + &drawing(line, &data("rIdD"))))), 0);
+        assert_eq!((s.len(), s[0].w, s[0].h), (1, 100.0, 50.0));
+        let [a, b] = &s[0].shapes[..] else { panic!("{:?}", s[0].shapes.len()) };
+        assert_eq!((a.geom.as_str(), a.fill, a.x, a.w, a.lines[0].text.as_str(), a.lines[0].size_pt), ("chevron", Some(0xFF00_FF00_u32 as i32), 0.0, 0.5, "One", 9.0));
+        assert!(b.x == 0.5 && b.image.is_some(), "the picture of the drawing");
+    }
+    // Without a saved drawing each text has a box.
+    let s = of(&read(&p(&drawing(true, &data("rIdE")))), 0);
+    assert_eq!(s[0].shapes.iter().map(|s| s.lines[0].text.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
 }
 
 #[test]

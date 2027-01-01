@@ -287,7 +287,8 @@ impl<'a> Reader<'a> {
                 }
                 Some(node("p:grpSp", &[], kids))
             }
-            "c:chart" => {
+            // A diagram (SmartArt).
+            "c:chart" | "dgm:relIds" => {
                 let (w, h) = alone?;
                 let data = node("a:graphicData", &[], vec![n.clone()]);
                 Some(node("p:graphicFrame", &[], vec![xfrm("p:xfrm", 0.0, 0.0, w, h), node("a:graphic", &[], vec![data])]))
@@ -316,7 +317,7 @@ impl<'a> Reader<'a> {
         let mut rels = String::from("<Relationships>");
         fn ids<'n>(n: &'n Node, out: &mut Vec<&'n str>, depth: usize) {
             if depth < 400 {
-                out.extend(n.attrs.iter().filter(|(k, _)| k == "r:embed" || k == "r:id").map(|(_, v)| v.as_str()));
+                out.extend(n.attrs.iter().filter(|(k, _)| k == "r:embed" || k == "r:id" || k == "r:dm").map(|(_, v)| v.as_str()));
                 n.children.iter().for_each(|c| ids(c, out, depth + 1));
             }
         }
@@ -324,6 +325,26 @@ impl<'a> Reader<'a> {
         ids(tree, &mut named, 0);
         named.sort_unstable();
         named.dedup();
+        // The drawing that Word saved of a diagram: its data has the name of that.
+        let diagrams: Vec<String> = named.iter().filter_map(|id| self.part_of(Some(id))).filter(|b| b.len() < 50_000_000 && b.windows(14).any(|w| w == b"dataModelExt r")).filter_map(|b| parse_part(b).ok()?.all_local("dataModelExt").first()?.attr("relId").map(str::to_string)).collect();
+        for (k, id) in diagrams.iter().enumerate() {
+            let Some(bytes) = self.part_of(Some(id)) else { continue };
+            entries.push((format!("word/g{k}"), bytes.to_vec()));
+            rels.push_str(&format!("<Relationship Id=\"{}\" Type=\"/diagramDrawing\" Target=\"g{k}\"/>", esc(id)));
+            // The pictures in it are its own.
+            let path = self.rels.get(id.as_str()).map(|t| path_from("word", t)).unwrap_or_default();
+            let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+            let Some(own) = self.z.get(&format!("{dir}/_rels/{name}.rels")).and_then(|b| parse_part(b).ok()) else { continue };
+            let mut of = String::from("<Relationships>");
+            for (n, r) in own.all("Relationship").into_iter().enumerate() {
+                let (Some(rid), Some(t)) = (r.attr("Id"), r.attr("Target")) else { continue };
+                if let Some(b) = self.z.get(&path_from(dir, t)) {
+                    entries.push((format!("word/g{k}p{n}"), b.clone()));
+                    of.push_str(&format!("<Relationship Id=\"{}\" Type=\"/x\" Target=\"g{k}p{n}\"/>", esc(rid)));
+                }
+            }
+            entries.push((format!("word/_rels/g{k}.rels"), (of + "</Relationships>").into_bytes()));
+        }
         for (k, id) in named.into_iter().enumerate() {
             if let Some(bytes) = self.part_of(Some(id)) {
                 // A picture that Windows drew with commands often has a bitmap in it.
