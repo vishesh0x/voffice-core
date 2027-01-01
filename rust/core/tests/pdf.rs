@@ -1071,7 +1071,7 @@ fn redaction_removes_the_form_values_of_the_page() {
 fn everything(bytes: &[u8]) -> String {
     fn walk(o: &lopdf::Object, out: &mut String) {
         use lopdf::Object;
-        let mut dict = |d: &lopdf::Dictionary, out: &mut String| {
+        let dict = |d: &lopdf::Dictionary, out: &mut String| {
             for (k, v) in d {
                 *out += &format!(" /{} ", String::from_utf8_lossy(k));
                 walk(v, out);
