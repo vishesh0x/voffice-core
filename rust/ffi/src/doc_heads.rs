@@ -1,7 +1,7 @@
 //! The headers and footers of a document as its file has them, with their pictures, tables and tab stops, and the pages of its sections.
 
 use crate::doc::{table_out, DocKept, DocPage, DocSection, DocTable};
-use crate::doc_place::{DocCellPlace, DocInnerTable};
+use crate::doc_place::{DocCellPlace, DocInnerTable, DocRule};
 use documents_core::doc::{self as d, hf};
 
 /// The headers and footers of the document as the app has them now.
@@ -49,6 +49,21 @@ pub struct DocSheet {
     pub columns: Vec<DocColumn>,
     /// A line stands between the columns.
     pub column_line: bool,
+    /// The lines around the page.
+    pub borders: Option<DocPageBorders>,
+}
+
+/// The lines around the pages of a section.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocPageBorders {
+    /// The outer corners: left, top, right, bottom, from the top left corner of the sheet.
+    pub corners: Vec<f32>,
+    /// Top, left, bottom, right. A width of 0: no line.
+    pub rules: Vec<DocRule>,
+    /// 0 on all pages, 1 on the first page of the section, 2 on all but that one.
+    pub pages: u8,
+    /// Under the text and its objects.
+    pub behind: bool,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -67,6 +82,7 @@ fn sheet_out(p: &d::PageSetup) -> DocSheet {
         starts: p.starts(),
         columns: p.columns().into_iter().map(|[w, gap]| DocColumn { w, gap }).collect(),
         column_line: p.column_line(),
+        borders: p.border_box().zip(p.borders.as_deref()).map(|(c, b)| DocPageBorders { corners: c.to_vec(), rules: b.sides.iter().map(|r| DocRule { width: r.width, color: r.color, space: r.space, kind: r.kind }).collect(), pages: b.pages, behind: b.behind }),
     }
 }
 
