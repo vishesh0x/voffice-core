@@ -46,3 +46,9 @@ Each file family has a test file with damaged, strange and very large files (see
 fixtures are in `rust/core/tests/fixtures` (`text/` and `epub/` have a `make.py` that makes the files again;
 `text/` keeps its bytes exactly with `.gitattributes`). `other_files.rs` also has fuzz tests for the text,
 Markdown, HTML and EPUB readers and for the text round trip.
+
+## Slide tables and growing text boxes
+
+`core/tests/slide_tables.rs`, for .pptx and .odp: a cell opens and takes text and looks, a cell that only opens changes
+nothing, repeated rows and cells of .odp get their own place, rows are as high as their text, a merged cell makes its last
+row higher, and a text box grows and becomes smaller while the side where its text starts stays.
