@@ -1182,7 +1182,7 @@ fn extent(v: f32) -> f32 {
 fn angle(v: f32) -> f32 {
     if v.is_finite() { v.rem_euclid(360.0) } else { 0.0 }
 }
-fn clean_crop(c: Option<SCrop>) -> Option<SCrop> {
+pub(crate) fn clean_crop(c: Option<SCrop>) -> Option<SCrop> {
     let c = c?;
     let f = |v: f32| if v.is_finite() { v.clamp(-1.0, 0.99) } else { 0.0 };
     let c = SCrop { left: f(c.left), top: f(c.top), right: f(c.right), bottom: f(c.bottom) };

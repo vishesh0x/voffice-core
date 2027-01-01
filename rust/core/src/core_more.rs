@@ -675,8 +675,15 @@ pub fn table_fractions(widths: &[f32], col_count: i32) -> Vec<f32> {
     if widths.len() != n || n == 0 {
         return vec![1.0 / n.max(1) as f32; n];
     }
-    let t: f32 = widths.iter().sum();
-    widths.iter().map(|w| w / t).collect()
+    // Normalise by the largest width first: huge finite widths sum to infinity.
+    let clean: Vec<f32> = widths.iter().map(|w| if w.is_finite() { w.max(0.0) } else { 0.0 }).collect();
+    let max = clean.iter().copied().fold(0.0f32, f32::max);
+    if max <= 0.0 {
+        return vec![1.0 / n as f32; n];
+    }
+    let scaled: Vec<f32> = clean.iter().map(|w| w / max).collect();
+    let t: f32 = scaled.iter().sum();
+    scaled.iter().map(|w| w / t).collect()
 }
 
 /// `TableData.autoFitWidths`: column widths from the longest cell text in each column.
@@ -2900,6 +2907,15 @@ mod tests {
 
     fn run(text: &str, b: bool) -> Run {
         Run { text: text.to_string(), b, ..Default::default() }
+    }
+
+    #[test]
+    fn table_fractions_huge_widths_stay_finite() {
+        let f = table_fractions(&[1e38, 1e38], 2);
+        assert!(f.iter().all(|v| v.is_finite() && *v >= 0.0));
+        assert!((f.iter().sum::<f32>() - 1.0).abs() < 0.001);
+        let f = table_fractions(&[f32::NAN, -1.0, f32::INFINITY], 3);
+        assert!(f.iter().all(|v| v.is_finite() && *v >= 0.0));
     }
 
     #[test]

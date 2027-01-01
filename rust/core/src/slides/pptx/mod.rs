@@ -21,7 +21,7 @@
 use super::arrange::{self, Rect as ARect, ZMove};
 use super::fx::{self, Anim, EffectClass, Transition, Trigger};
 use super::layout::{self, LayoutBox, Role};
-use super::model::{sanitize, sanitize_objects, MAX_GROUP_DEPTH, 
+use super::model::{clean_crop, sanitize, sanitize_objects, MAX_GROUP_DEPTH, 
     connectors, effects, media, read_entries, set_entry, write_entries, Caps, Deck, DeckEditor,
     Entries, ImageInput, LineFmt, ObjClip, OwnLayout, ParaEdit, Picture, SChart, SConnector, SCrop, SLine, SMedia, SObject, SRun, SShape, SlideM,
 };
@@ -577,14 +577,14 @@ fn crop_of_fill(bf: &Node) -> Option<SCrop> {
     let r = bf.child("a:srcRect")?;
     let v = |k: &str| attr_f(r, k).unwrap_or(0.0) / 100000.0;
     let crop = SCrop { left: v("l"), top: v("t"), right: v("r"), bottom: v("b") };
-    (!crop.is_empty()).then_some(crop)
+    clean_crop((!crop.is_empty()).then_some(crop))
 }
 /// How a picture is cropped: a:srcRect in 100000ths of the whole picture.
 fn crop_of_node(n: &Node) -> Option<SCrop> {
     let r = n.child("p:blipFill")?.child("a:srcRect")?;
     let v = |k: &str| attr_f(r, k).unwrap_or(0.0) / 100000.0;
     let crop = SCrop { left: v("l"), top: v("t"), right: v("r"), bottom: v("b") };
-    (!crop.is_empty()).then_some(crop)
+    clean_crop((!crop.is_empty()).then_some(crop))
 }
 /// What a connector shape is attached to (a:stCxn / a:endCxn in p:cNvCxnSpPr), or null for other shapes.
 fn connector_of_node(n: &Node) -> Option<SConnector> {

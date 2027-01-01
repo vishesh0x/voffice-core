@@ -906,7 +906,8 @@ pub fn style_from_odf(props: &[(String, String)]) -> ShapeStyle {
 /// Parses an ODF angle ("450" in tenths of a degree, "45deg", "0.785rad", "50grad") into degrees.
 fn odf_angle(s: &str) -> f64 {
     let s = s.trim();
-    let num = |t: &str| t.trim().parse::<f64>().unwrap_or(0.0);
+    // "NaN" and "inf" parse as numbers in Rust: a hostile angle reads as 0.
+    let num = |t: &str| t.trim().parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(0.0);
     if let Some(v) = s.strip_suffix("deg") {
         num(v)
     } else if let Some(v) = s.strip_suffix("grad") {
@@ -961,6 +962,14 @@ mod tests {
             (Fill::Radial { stops: s1, .. }, Fill::Radial { stops: s2, .. }) => stops_eq(s1, s2),
             _ => a == b,
         }
+    }
+
+    #[test]
+    fn odf_angle_hostile_text_is_finite() {
+        for bad in ["NaN", "inf", "-inf", "NaNdeg", "inf rad", "1e999"] {
+            assert!(odf_angle(bad).is_finite(), "{bad}");
+        }
+        assert_eq!(odf_angle("450"), 45.0);
     }
 
     #[test]

@@ -826,7 +826,7 @@ pub(super) fn crop_from_clip(clip: &str, frame_w: f32, frame_h: f32) -> Option<S
     }
     let frac = |v: &str, frame: f32, other: &str| -> f32 {
         if let Some(p) = v.strip_suffix('%') {
-            return p.parse::<f32>().unwrap_or(0.0) / 100.0;
+            return p.parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(0.0) / 100.0;
         }
         let len = pt(Some(v)).unwrap_or(0.0);
         let other_len = if other.ends_with('%') { 0.0 } else { pt(Some(other)).unwrap_or(0.0) };
@@ -839,7 +839,7 @@ pub(super) fn crop_from_clip(clip: &str, frame_w: f32, frame_h: f32) -> Option<S
         right: frac(parts[1], frame_w, parts[3]),
         bottom: frac(parts[2], frame_h, parts[0]),
     };
-    (!crop.is_empty()).then_some(crop)
+    super::super::model::clean_crop((!crop.is_empty()).then_some(crop))
 }
 
 /// Embedded audio/video of a frame: its draw:plugin, with the frame's draw:image as the poster.
