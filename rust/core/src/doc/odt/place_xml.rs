@@ -44,6 +44,24 @@ pub(super) enum Margins {
 }
 
 /// style:paragraph-properties with everything about the place of a paragraph.
+/// The lines around a page as attributes of its layout, and the margins that are left. `text`: from the edges of the paper to the text or
+/// the header (top, left, bottom, right).
+pub(super) fn page_rules_xml(pg: &crate::doc::PageSetup, text: [f32; 4]) -> (String, [f32; 4]) {
+    let (mut sb, mut margins) = (String::new(), text);
+    let Some(b) = pg.borders.as_deref() else { return (sb, margins) };
+    let edges = [pg.top, pg.left, pg.bottom, pg.right];
+    for (k, name) in SIDES.iter().enumerate() {
+        let s = b.sides[k];
+        if s.width <= 0.0 {
+            continue;
+        }
+        let margin = (if b.of_sheet { s.space } else { edges[k] - s.space - s.width }).clamp(0.0, (text[k] - s.width).max(0.0));
+        margins[k] = margin;
+        sb.push_str(&format!(" fo:border-{name}=\"{}\" fo:padding-{name}=\"{}\"", line_xml(s.width, s.kind, s.color), n_pt((text[k] - margin - s.width).max(0.0))));
+    }
+    (sb, margins)
+}
+
 /// The columns of a page.
 pub(super) fn columns_xml(pg: &crate::doc::PageSetup) -> String {
     let all = pg.columns();

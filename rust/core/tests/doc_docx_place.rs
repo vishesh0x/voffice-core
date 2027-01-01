@@ -106,7 +106,8 @@ fn a_paragraph_keeps_its_place_lines_and_tab_stops() {
         assert_eq!((at[0].rules[geo::LEFT].width, at[0].rules[geo::LEFT].space, at[0].rules[geo::LEFT].color), (2.0, 8.0, 0xFFFF0000u32 as i32));
         assert_eq!((at[0].stops[0].at, at[0].stops[0].kind, at[0].stops[0].lead), (300.0, StopKind::Right, Some('.')));
         assert_eq!((at[1].left, at[1].right, at[1].first, at[1].line), (0.0, 20.0, 10.0, Some(LineRule::Exact(15.0))));
-        assert_eq!((at[1].rules[geo::TOP].kind, at[1].rules[geo::TOP].width), (1, 1.0));
+        // Two lines of 1 point with a gap of 1 point.
+        assert_eq!((at[1].rules[geo::TOP].kind, at[1].rules[geo::TOP].width), (1, 3.0));
         assert_eq!((at[1].stops[0].at, at[1].stops[0].kind), (150.0, StopKind::Centre));
         assert_eq!((at[2].left, at[2].line, at[2].stops.len()), (0.0, Some(LineRule::AtLeast(18.0)), 0));
         assert_eq!((d.looks.tab, d.looks.add_space), (25.0, true));

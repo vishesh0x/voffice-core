@@ -755,8 +755,12 @@ fn page_xml(pg: &PageSetup, first: bool) -> String {
     if first {
         out.push_str("<w:titlePg/>");
     }
-    let Some(more) = &pg.more else { return out };
-    out.push_str(more);
+    if !pg.more.as_deref().is_some_and(|m| m.contains("<w:pgBorders")) {
+        out.push_str(&page_borders_xml(pg));
+    }
+    if let Some(more) = &pg.more {
+        out.push_str(more);
+    }
     in_order(out, &SECT)
 }
 

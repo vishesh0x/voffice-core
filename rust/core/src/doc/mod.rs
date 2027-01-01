@@ -1053,6 +1053,28 @@ pub struct PageSetup {
     pub more: Option<std::sync::Arc<str>>,
     /// What the file says of the columns beside `cols` and `col_gap`. It holds while `cols` is the number that it came with.
     pub columns: Option<std::sync::Arc<Columns>>,
+    /// The lines around the page.
+    pub borders: Option<std::sync::Arc<PageBorders>>,
+}
+
+/// The lines around a page.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PageBorders {
+    /// Top, left, bottom, right, as [`geo::Geo::rules`]. A width of 0: no line.
+    pub sides: [geo::Rule; 4],
+    /// The space of a line is that to the edge of the paper, and not to the text.
+    pub of_sheet: bool,
+    /// The pages of the section that have them: 0 all, 1 the first, 2 all but the first.
+    pub pages: u8,
+    /// They lie under the text and its objects, and not over them.
+    pub behind: bool,
+}
+
+impl PageBorders {
+    /// Lines around a page, or nothing where no side has one.
+    pub(crate) fn of(sides: [geo::Rule; 4], of_sheet: bool, pages: u8, behind: bool) -> Option<std::sync::Arc<PageBorders>> {
+        sides.iter().any(|s| s.width > 0.0).then(|| std::sync::Arc::new(PageBorders { sides, of_sheet, pages: pages.min(2), behind }))
+    }
 }
 
 /// Columns of text that are not just up to four of one width.
@@ -1084,7 +1106,7 @@ impl Columns {
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0, head_at: 36.0, foot_at: 36.0, head_gap: 0.0, foot_gap: 0.0, more: None, columns: None }
+        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0, head_at: 36.0, foot_at: 36.0, head_gap: 0.0, foot_gap: 0.0, more: None, columns: None, borders: None }
     }
 }
 
@@ -1108,6 +1130,19 @@ impl PageSetup {
         let gap = self.col_gap.clamp(0.0, PageSetup::widest_gap(text, n as i32));
         let w = (text - gap * (n - 1) as f32) / n as f32;
         (0..n).map(|k| [w, if k + 1 < n { gap } else { 0.0 }]).collect()
+    }
+
+    /// The outer corners of the lines around the page: left, top, right, bottom. Where a side has no line, the others end at the text.
+    pub fn border_box(&self) -> Option<[f32; 4]> {
+        let b = self.borders.as_deref()?;
+        let text = [self.top, self.left, self.bottom, self.right];
+        // From the edge of the paper to the outer side of the line.
+        let far = |k: usize| {
+            let (s, lim) = (b.sides[k], if k % 2 == 0 { self.h } else { self.w } / 2.0);
+            let v = if s.width <= 0.0 { text[k] } else if b.of_sheet { s.space } else { text[k] - s.space - s.width };
+            if v.is_finite() { v.clamp(0.0, lim.max(0.0)) } else { 0.0 }
+        };
+        Some([far(geo::LEFT), far(geo::TOP), self.w - far(geo::RIGHT), self.h - far(geo::BOTTOM)])
     }
 
     /// Whether a line stands between the columns.

@@ -341,7 +341,7 @@ impl Reader {
             "brdrnone" | "brdrnil" | "brdrtbl" => Box::new(|r| r.width = 0.0),
             "brdrw" => Box::new(move |r| {
                 if r.width > 0.0 {
-                    r.width = (v as f32 / 20.0).clamp(0.25, 12.0)
+                    r.width = (v as f32 / 20.0).clamp(0.25, 12.0) * if r.kind == 1 { 3.0 } else { 1.0 }
                 }
             }),
             "brdrcf" => Box::new(move |r| r.color = v),
@@ -354,6 +354,7 @@ impl Reader {
             Side::None => {}
             Side::Para(k) => f(Rc::make_mut(&mut self.st.pf).rules[k].get_or_insert(one)),
             Side::ParaAll => Rc::make_mut(&mut self.st.pf).rules.iter_mut().for_each(|r| f(r.get_or_insert(one))),
+            Side::Page(k) => f(&mut self.borders().sides[k]),
             Side::Cell(k) => f(def.cell.lines[k].get_or_insert(one)),
             Side::Row(k) => f(def.lines[k].get_or_insert(one)),
         }
@@ -438,7 +439,13 @@ impl Reader {
     /// The section as it is known at its end.
     pub(super) fn section_now(&self) -> PageSetup {
         let columns = self.sec.columns.as_ref().and_then(|c| Columns::of(i32::from(c.count), c.each.clone(), c.line));
-        PageSetup { columns, ..self.sec.clone() }
+        let borders = self.sec.borders.as_deref().and_then(|b| PageBorders::of(b.sides.map(|s| Rule { color: self.color(s.color), ..s }), b.of_sheet, b.pages, b.behind));
+        PageSetup { columns, borders, ..self.sec.clone() }
+    }
+
+    /// The lines around the page of this section. Their colours are numbers of the colour table.
+    fn borders(&mut self) -> &mut PageBorders {
+        Arc::make_mut(self.sec.borders.get_or_insert_with(Default::default))
     }
 
     /// The document and its sections.
@@ -469,6 +476,16 @@ impl Reader {
                 let n = n.unwrap_or(1).clamp(1, Columns::MOST);
                 self.sec.cols = n.min(4);
                 self.columns().count = n as u16;
+            }
+            "pgbrdrt" | "pgbrdrl" | "pgbrdrb" | "pgbrdrr" => {
+                let k = match w { "pgbrdrt" => geo::TOP, "pgbrdrl" => geo::LEFT, "pgbrdrb" => geo::BOTTOM, _ => geo::RIGHT };
+                self.st.side = Side::Page(k);
+                self.borders().sides[k] = Rule { width: 0.5, ..Rule::default() };
+            }
+            "pgbrdropt" => {
+                let n = n.unwrap_or(0);
+                let b = self.borders();
+                (b.pages, b.behind, b.of_sheet) = ((n & 7).min(2) as u8, n & 8 != 0, (n >> 5) & 7 == 1);
             }
             "linebetcol" => self.columns().line = true,
             "colno" => self.col_no = n.unwrap_or(1).clamp(1, Columns::MOST) as usize - 1,

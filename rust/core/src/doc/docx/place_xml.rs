@@ -16,7 +16,25 @@ fn border(tag: &str, r: &Rule) -> String {
     }
     let kind = ["single", "double", "dashed", "dotted"][usize::from(r.kind.min(3))];
     let color = if r.color == 0 { "auto".to_string() } else { hex(r.color) };
-    format!("<w:{tag} w:val=\"{kind}\" w:sz=\"{}\" w:space=\"{}\" w:color=\"{color}\"/>", round(r.width * 8.0).max(2), round(r.space))
+    format!("<w:{tag} w:val=\"{kind}\" w:sz=\"{}\" w:space=\"{}\" w:color=\"{color}\"/>", round(r.each() * 8.0).max(2), round(r.space))
+}
+
+/// The w:pgBorders of a page whose lines did not come from a Word file.
+pub(super) fn page_borders_xml(pg: &crate::doc::PageSetup) -> String {
+    let Some(b) = pg.borders.as_deref() else { return String::new() };
+    let text = [pg.top, pg.left, pg.bottom, pg.right];
+    // Word has no more than 31 points between a line and what it is measured from: the edge of the paper or the text.
+    let space = |k: usize, of_sheet: bool| if b.of_sheet == of_sheet { b.sides[k].space } else { text[k] - b.sides[k].space - b.sides[k].width };
+    let fits = |of_sheet: bool| (0..4).all(|k| b.sides[k].width <= 0.0 || (0.0..=31.0).contains(&space(k, of_sheet)));
+    let of_sheet = if fits(b.of_sheet) { b.of_sheet } else { fits(!b.of_sheet) != b.of_sheet };
+    let sides: String = ["top", "left", "bottom", "right"]
+        .into_iter()
+        .enumerate()
+        .filter(|(k, _)| b.sides[*k].width > 0.0)
+        .map(|(k, tag)| border(tag, &Rule { space: space(k, of_sheet).clamp(0.0, 31.0), ..b.sides[k] }))
+        .collect();
+    let display = ["", " w:display=\"firstPage\"", " w:display=\"notFirstPage\""][usize::from(b.pages.min(2))];
+    format!("<w:pgBorders{} w:offsetFrom=\"{}\"{display}>{sides}</w:pgBorders>", if b.behind { " w:zOrder=\"back\"" } else { "" }, if of_sheet { "page" } else { "text" })
 }
 
 /// w:pBdr, w:shd and w:tabs, in the order of the schema.

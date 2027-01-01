@@ -146,7 +146,7 @@ impl Level {
                 }
                 let all = &row_lines[ri];
                 let inside = [if ri == 0 { 0 } else { 4 }, if ci == 0 { 1 } else { 5 }, if ri + 1 == n { 2 } else { 4 }, if ci + 1 == count { 3 } else { 5 }];
-                let edge = |k: usize| c.cell.lines[k].or(all[inside[k]]).map(|l| Edge { width: l.width.min(6.0), color: r.color(l.color) }).unwrap_or_default();
+                let edge = |k: usize| c.cell.lines[k].or(all[inside[k]]).map(|l| Edge { width: l.each().min(6.0), color: r.color(l.color) }).unwrap_or_default();
                 lines.push((key, [0, 1, 2, 3].map(|k| Some(edge(k)))));
                 if let Some(cell) = t.rows[ri].get_mut(c.from) {
                     *cell = text;

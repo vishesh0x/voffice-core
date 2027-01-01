@@ -644,6 +644,7 @@ pub(super) fn page_of_section(sect: Option<&Node>) -> PageSetup {
         head_at: tw(mar, "w:header").unwrap_or(d.head_at),
         foot_at: tw(mar, "w:footer").unwrap_or(d.foot_at),
         more: rest(sect, &["headerReference", "footerReference", "pgSz", "pgMar", "lnNumType", "cols", "titlePg", "printerSettings", "sectPrChange"]),
+        borders: sect.and_then(|s| s.child("w:pgBorders")).and_then(places::page_borders),
         columns: cols.and_then(|c| {
             let yes = |a: &str| !matches!(c.attr(a), None | Some("0" | "false" | "off"));
             let each = if yes("w:equalWidth") { Vec::new() } else { c.kids("w:col").map(|k| [tw(Some(k), "w:w").unwrap_or(0.0), tw(Some(k), "w:space").unwrap_or(0.0)]).collect() };
@@ -677,5 +678,5 @@ pub(super) fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, PageSetup::widest_gap(w - l - r, cols));
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: 0.0, foot_gap: 0.0, more: p.more, columns: p.columns }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: 0.0, foot_gap: 0.0, more: p.more, columns: p.columns, borders: p.borders }
 }

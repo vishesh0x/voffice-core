@@ -271,6 +271,14 @@ impl Writer<'_> {
                 }
             }
         }
+        if let Some(b) = pg.borders.as_deref() {
+            let opt = b.pages.min(2) + if b.behind { 8 } else { 0 } + if b.of_sheet { 32 } else { 0 };
+            let _ = write!(self.out, "\\pgbrdropt{opt}");
+            for (r, side) in b.sides.iter().zip(["t", "l", "b", "r"]).filter(|(r, _)| r.width > 0.0) {
+                let _ = write!(self.out, "\\pgbrdr{side}");
+                self.line(r);
+            }
+        }
         if (pg.head_at, pg.foot_at) != (d.head_at, d.foot_at) {
             let _ = write!(self.out, "\\headery{}\\footery{}", tw(pg.head_at), tw(pg.foot_at));
         }
@@ -462,7 +470,7 @@ impl Writer<'_> {
     fn line(&mut self, r: &Rule) {
         let c = self.color(r.color);
         let kind = ["s", "db", "dash", "dot"][usize::from(r.kind.min(3))];
-        let _ = write!(self.out, "\\brdr{kind}\\brdrw{}", tw(r.width).max(1));
+        let _ = write!(self.out, "\\brdr{kind}\\brdrw{}", tw(r.each()).max(1));
         if r.space > 0.0 {
             let _ = write!(self.out, "\\brsp{}", tw(r.space));
         }

@@ -10,7 +10,7 @@ use super::list_table::{Lists, Pn};
 use super::table::{Def, Level};
 use crate::doc::geo::{self, Geo, HfBody, Inline, LineRule, Rule, Stop, StopKind};
 use crate::doc::{
-    Columns,
+    Columns, PageBorders,
     codepage, endnotes, kt, lists, notes, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, RevBy, Run, SectionHeads, SectionProps, TextBox,
 };
 use std::collections::HashMap;
@@ -117,6 +117,8 @@ pub(super) enum Side {
     ParaAll,
     Cell(usize),
     Row(usize),
+    /// Of the page.
+    Page(usize),
 }
 
 /// The paragraph: what `\pard` sets back.

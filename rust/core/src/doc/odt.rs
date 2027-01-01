@@ -594,7 +594,7 @@ fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, PageSetup::widest_gap(w - l - r, cols));
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: ok(p.head_gap, 0.0, 0.0, h), foot_gap: ok(p.foot_gap, 0.0, 0.0, h), more: p.more, columns: p.columns }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: ok(p.head_gap, 0.0, 0.0, h), foot_gap: ok(p.foot_gap, 0.0, 0.0, h), more: p.more, columns: p.columns, borders: p.borders }
 }
 
 /// Reads the looks of an OpenDocument text: the default paragraph style, named and automatic paragraph styles
@@ -677,16 +677,20 @@ impl OdtLooks {
         // A layout without margins has those of LibreOffice.
         let d = PageSetup { left: 56.7, right: 56.7, top: 56.7, bottom: 56.7, ..PageSetup::default() };
         let margin = |a: &str, d: f32| pt(props.and_then(|p| p.attr(a).or_else(|| p.attr("fo:margin")))).unwrap_or(d);
-        let (top, bottom) = (margin("fo:margin-top", d.top), margin("fo:margin-bottom", d.bottom));
+        // The lines stand inside the margins, and the text inside the lines.
+        let lines = props.map(place::page_rules).unwrap_or_default();
+        let inside = |k: usize, v: f32| v + lines[k].width + lines[k].space;
+        let edges = [margin("fo:margin-top", d.top), margin("fo:margin-left", d.left), margin("fo:margin-bottom", d.bottom), margin("fo:margin-right", d.right)];
+        let (top, left, bottom, right) = (inside(crate::doc::geo::TOP, edges[0]), inside(crate::doc::geo::LEFT, edges[1]), inside(crate::doc::geo::BOTTOM, edges[2]), inside(crate::doc::geo::RIGHT, edges[3]));
         let (head, head_gap) = if header { place::hf_room(layout, "style:header-style", "fo:margin-bottom") } else { (0.0, 0.0) };
         let (foot, foot_gap) = if footer { place::hf_room(layout, "style:footer-style", "fo:margin-top") } else { (0.0, 0.0) };
         let cols_node = props.and_then(|p| p.child("style:columns"));
-        let (width, left, right) = (pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(d.w), margin("fo:margin-left", d.left), margin("fo:margin-right", d.right));
+        let width = pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(d.w);
         sane_page(PageSetup {
             w: pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(d.w),
             h: pt(props.and_then(|p| p.attr("fo:page-height"))).unwrap_or(d.h),
-            left: margin("fo:margin-left", d.left),
-            right: margin("fo:margin-right", d.right),
+            left,
+            right,
             top: top + head,
             bottom: bottom + foot,
             head_at: if header { top } else { d.head_at.min(top) },
@@ -695,6 +699,8 @@ impl OdtLooks {
             foot_gap,
             cols: cols_node.and_then(|c| c.attr("fo:column-count")).and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(1, 4)).unwrap_or(1),
             col_gap: pt(cols_node.and_then(|c| c.attr("fo:column-gap"))).unwrap_or(d.col_gap),
+            // A header or a footer stands inside the lines too: they are where the margins end.
+            borders: crate::doc::PageBorders::of([0, 1, 2, 3].map(|k| if header || footer { crate::doc::geo::Rule { space: edges[k].max(0.0), ..lines[k] } } else { lines[k] }), header || footer, 0, false),
             columns: cols_node.and_then(|c| place::columns_of(c, (width - left - right).max(72.0))),
             line_numbers: false,
             line_step: 1,
@@ -3409,14 +3415,15 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         .zip(&kinds)
         .map(|(n, (pg, head, foot))| {
             let (top, bottom) = (if *head { pg.head_at.min(pg.top) } else { pg.top }, if *foot { pg.foot_at.min(pg.bottom) } else { pg.bottom });
+            let (lines, [m_top, m_left, m_bottom, m_right]) = place_xml::page_rules_xml(pg, [top, pg.left, bottom, pg.right]);
             format!(
-                "<style:page-layout style:name=\"pm{n}\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\"{}>{}</style:page-layout-properties>{}{}</style:page-layout>",
+                "<style:page-layout style:name=\"pm{n}\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\"{lines}{}>{}</style:page-layout-properties>{}{}</style:page-layout>",
                 n_pt(pg.w),
                 n_pt(pg.h),
-                n_pt(top),
-                n_pt(bottom),
-                n_pt(pg.left),
-                n_pt(pg.right),
+                n_pt(m_top),
+                n_pt(m_bottom),
+                n_pt(m_left),
+                n_pt(m_right),
                 if pg.color != 0 { format!(" fo:background-color=\"{}\"", c_hex(pg.color)) } else { String::new() },
                 place_xml::columns_xml(pg),
                 if *head { room("header", "bottom", pg.top - top, pg.head_gap) } else { String::new() },

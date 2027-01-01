@@ -18,21 +18,35 @@ pub(super) fn rule_of(n: Option<&Node>) -> Option<Rule> {
         return Some(Rule::default());
     }
     let sz = f32_of(n.attr("w:sz")).unwrap_or(4.0);
+    let kind = match v {
+        "double" | "triple" | "thinThickSmallGap" | "thickThinSmallGap" => 1,
+        "dashed" | "dashSmallGap" | "dotDash" | "dotDotDash" => 2,
+        "dotted" => 3,
+        _ => 0,
+    };
+    // The size is that of one of the two lines, which have a gap of that size between them. A thin line beside a thick one has less.
+    let one = (sz / 8.0).clamp(0.25, 12.0);
     Some(Rule {
-        width: if sz <= 0.0 { 0.0 } else { (sz / 8.0).clamp(0.25, 12.0) },
+        width: if sz <= 0.0 { 0.0 } else if kind != 1 { one } else if v == "double" || v == "triple" { one * 3.0 } else { one + 1.5 },
         color: n.attr("w:color").map(hex_color).unwrap_or(0),
-        space: f32_of(n.attr("w:space")).unwrap_or(0.0).clamp(0.0, 31.0),
-        kind: match v {
-            "double" | "triple" | "thinThickSmallGap" | "thickThinSmallGap" => 1,
-            "dashed" | "dashSmallGap" | "dotDash" | "dotDotDash" => 2,
-            "dotted" => 3,
-            _ => 0,
-        },
+        space: f32_of(n.attr("w:space")).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 31.0),
+        kind,
     })
 }
 
+/// The lines around the page, from a w:pgBorders.
+pub(super) fn page_borders(n: &Node) -> Option<std::sync::Arc<crate::doc::PageBorders>> {
+    let side = |t: &str, other: &str| rule_of(n.child(t).or_else(|| n.child(other))).unwrap_or_default();
+    crate::doc::PageBorders::of(
+        [side("w:top", ""), side("w:left", "w:start"), side("w:bottom", ""), side("w:right", "w:end")],
+        n.attr("w:offsetFrom") == Some("page"),
+        match n.attr("w:display") { Some("firstPage") => 1, Some("notFirstPage") => 2, _ => 0 },
+        n.attr("w:zOrder") == Some("back"),
+    )
+}
+
 pub(super) fn edge_of(n: Option<&Node>) -> Option<Edge> {
-    rule_of(n).map(|r| Edge { width: r.width.min(6.0), color: r.color })
+    rule_of(n).map(|r| Edge { width: r.each().min(6.0), color: r.color })
 }
 
 /// The colour of a w:shd element: its fill, or the mix that its pattern makes. Some(0): no colour.

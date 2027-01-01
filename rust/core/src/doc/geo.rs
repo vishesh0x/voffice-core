@@ -45,8 +45,15 @@ pub struct Rule {
     pub color: i32,
     /// From the line to the text, in points.
     pub space: f32,
-    /// 0 one line, 1 double, 2 dashed, 3 dotted.
+    /// 0 one line, 1 double, 2 dashed, 3 dotted. `width` is that of both lines of a double one and of the gap between them.
     pub kind: u8,
+}
+
+impl Rule {
+    /// The width of one line of it, as the files of Word have it.
+    pub(crate) fn each(&self) -> f32 {
+        if self.kind == 1 { self.width / 3.0 } else { self.width }
+    }
 }
 
 /// The sides of [`Geo::rules`] and of cell margins.

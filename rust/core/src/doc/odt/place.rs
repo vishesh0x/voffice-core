@@ -647,3 +647,12 @@ pub(super) fn columns_of(c: &Node, text: f32) -> Option<Arc<crate::doc::Columns>
     }
     crate::doc::Columns::of(count, each, line)
 }
+
+/// The lines around a page: top, left, bottom, right. Padding with no line has a space and no width.
+pub(super) fn page_rules(p: &Node) -> [Rule; 4] {
+    [0, 1, 2, 3].map(|k| {
+        let space = pt(side(p, "fo:padding", k)).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1000.0);
+        let r = side(p, "fo:border", k).map(|v| rule_of(v, 0.0)).unwrap_or_default();
+        Rule { space, ..r }
+    })
+}
