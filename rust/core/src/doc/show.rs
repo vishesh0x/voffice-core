@@ -2,7 +2,7 @@
 //! slide with a size of its own.
 
 use super::around::{start, Extent, Side};
-use super::art::{Art, Float, Inline, Part, Spot, Wrap};
+use super::art::{Art, Float, Inline, Part, Spot, TextLink, Wrap};
 use super::object::Shown;
 use super::{Look, Looks, PStyle, PageSetup, Para, Run};
 use crate::slides::model::{Picture, SCrop, SLine, SPara, SRun, SShape};
@@ -30,6 +30,8 @@ pub struct Scene {
     pub around: Option<Around>,
     /// The text in its shapes as the file has it, with the number of the shape: for an app that draws more than the lines of a slide.
     pub words: Vec<(usize, Vec<Para>)>,
+    /// The boxes whose text can go on in others, with the number of the shape.
+    pub links: Vec<(usize, Arc<TextLink>)>,
 }
 
 /// The place of an object that the text goes around.
@@ -135,6 +137,7 @@ fn place(f: &Float, x: f32, page: &PageSetup) -> Place {
 }
 
 fn scene(art: &Art, w: f32, h: f32, looks: &Looks) -> Option<Scene> {
+    let mut links = Vec::new();
     let (shapes, alt, words) = match art {
         Art::Picture(i) => {
             let crop = SCrop { left: i.crop_l, top: i.crop_t, right: i.crop_r, bottom: i.crop_b };
@@ -142,18 +145,18 @@ fn scene(art: &Art, w: f32, h: f32, looks: &Looks) -> Option<Scene> {
             (vec![SShape { w: 1.0, h: 1.0, rotation: i.rotation as f32, image: Some(image), crop: (!crop.is_empty()).then_some(crop), ..Default::default() }], String::new(), Vec::new())
         }
         Art::Shapes(d) => {
-            // A text that goes through more than one box stays as lines.
-            let words = d.parts.iter().enumerate().filter(|(_, p)| !p.text.is_empty() && p.link.is_none()).map(|(i, p)| (i, p.text.clone())).collect();
+            let words = d.parts.iter().enumerate().filter(|(_, p)| !p.text.is_empty()).map(|(i, p)| (i, p.text.clone())).collect();
+            links.extend(d.parts.iter().enumerate().filter_map(|(i, p)| Some((i, p.link.clone()?))));
             (d.parts.iter().map(|p| shape(p, looks)).collect(), d.alt.clone(), words)
         }
     };
-    (w.is_finite() && h.is_finite() && !shapes.is_empty()).then_some(Scene { shapes, w, h, alt, words, ..Default::default() })
+    (w.is_finite() && h.is_finite() && !shapes.is_empty()).then_some(Scene { shapes, w, h, alt, words, links, ..Default::default() })
 }
 
 /// A shape with its text as lines.
 fn shape(p: &Part, looks: &Looks) -> SShape {
     let mut s = p.shape.clone();
-    if !p.text.is_empty() {
+    if !p.text.is_empty() || p.link.is_some() {
         s.lines = lines(&p.text, looks);
         s.insets = p.insets.to_vec();
         s.anchor = p.anchor;

@@ -180,6 +180,15 @@ pub struct DocPiece {
     pub look: Option<DocDrawing>,
 }
 
+/// A box of a drawing whose text goes on in the box with the name `next`, where the document has one.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocBoxLink {
+    /// The number of its shape in the drawing.
+    pub shape: u32,
+    pub name: String,
+    pub next: Option<String>,
+}
+
 /// An object of a document as a small slide, `w` by `h` points.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct DocDrawing {
@@ -208,6 +217,8 @@ pub struct DocDrawing {
     /// The text in its shapes as the file has it: `head_body` and `head_tables` of `words` give that of shape `texts[i]` as body `i`.
     #[uniffi(default = None)]
     pub words: Option<std::sync::Arc<DocKept>>,
+    /// The boxes whose text can go on in another one.
+    pub links: Vec<DocBoxLink>,
     #[uniffi(default = [])]
     pub texts: Vec<u32>,
 }
@@ -249,7 +260,8 @@ fn drawing_out(mut s: d::show::Scene, looks: &d::Looks) -> DocDrawing {
         doc.hf_bodies = words.into_iter().map(|(_, paras)| d::geo::HfBody { footer: false, kind: 0, section: 0, text: String::new(), paras }).collect();
         std::sync::Arc::new(DocKept { doc })
     });
-    DocDrawing { at: s.at.map(|n| n as u32), words, texts, shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
+    let links = s.links.iter().map(|(i, l)| DocBoxLink { shape: *i as u32, name: l.name.clone(), next: l.next.clone() }).collect();
+    DocDrawing { links, at: s.at.map(|n| n as u32), words, texts, shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]

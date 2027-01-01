@@ -254,3 +254,17 @@ fn a_hidden_object_does_not_show_and_a_save_has_it() {
         }
     }
 }
+
+#[test]
+fn boxes_say_where_their_text_goes_on() {
+    let first = shape(&p(&t("x"))).replace("<wps:txbx>", "<wps:txbx id=\"3\">");
+    let whole_box = shape(&p(&t("x")));
+    let (a, b) = (whole_box.find("<wps:txbx>").unwrap(), whole_box.find("</wps:txbx>").unwrap() + "</wps:txbx>".len());
+    let next = format!("{}<wps:linkedTxbx id=\"3\" seq=\"1\"/>{}", &whole_box[..a], &whole_box[b..]);
+    let d = read(&(p(&drawing(false, &first)) + &p(&drawing(false, &next))));
+    let boxes: Vec<_> = d.paras.iter().flat_map(|q| scenes(q, &d.looks).into_iter().chain(whole(q, &d.looks).map(|w| w.scene))).flat_map(|s| s.links.iter().map(|l| (l.0, l.1.name.clone(), l.1.next.clone(), s.words.iter().any(|w| w.0 == l.0))).collect::<Vec<_>>()).collect();
+    // The room at the sides of the text is that of each box.
+    assert!(d.paras.iter().flat_map(|q| scenes(q, &d.looks).into_iter().chain(whole(q, &d.looks).map(|w| w.scene))).all(|s| s.shapes[0].insets[0] == 0.0));
+    let next = |n: &str| Some(n.to_string());
+    assert_eq!(boxes, [(0, "3.0".to_string(), next("3.1"), true), (0, "3.1".to_string(), next("3.2"), false)]);
+}
