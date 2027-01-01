@@ -285,12 +285,22 @@ pub(super) fn with_page_tokens(n: &Node) -> Node {
                     None => out.children.push(walk(c, depth + 1)),
                 },
                 // A drawing goes back into the file as it is.
-                "w:drawing" | "w:pict" | "w:object" => out.children.push(c.clone()),
+                "w:drawing" | "w:pict" | "w:object" => {
+                    let mut c = c.clone();
+                    looks_in(&mut c, 0);
+                    out.children.push(c);
+                }
                 _ => out.children.push(walk(c, depth + 1)),
             }
         }
         give_looks(&mut out.children);
         out
+    }
+    fn looks_in(n: &mut Node, depth: usize) {
+        if depth < 300 {
+            give_looks(&mut n.children);
+            n.children.iter_mut().for_each(|c| looks_in(c, depth + 1));
+        }
     }
     /// A number of a page is written where the field ends its instruction. It looks as the number that the file has saved there,
     /// or as the instruction when there is none.
