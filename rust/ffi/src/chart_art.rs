@@ -46,15 +46,22 @@ pub struct ChartArt {
     plot: Arc<Plot>,
     /// The size of text that has none of its own. None: it follows the size of the chart.
     size: Option<f64>,
+    /// It is over the cells of a sheet: a white area with a thin frame is under it, when the file says nothing else.
+    sheet: bool,
 }
 
 impl ChartArt {
     /// A chart of a slide or a document. Text without a size has the one of PowerPoint.
     pub(crate) fn of(c: &SChart) -> Arc<ChartArt> {
         Arc::new(match &c.look {
-            Some(p) => ChartArt { plot: p.clone(), size: Some(18.0) },
+            Some(p) => ChartArt { plot: p.clone(), size: Some(18.0), sheet: false },
             None => simple(c.kind, &c.title, &c.categories, &c.series),
         })
+    }
+
+    /// A chart over the cells of a sheet. `filed`: the look is from the file, and text without a size has the one of Excel.
+    pub(crate) fn of_sheet(plot: Plot, filed: bool) -> Arc<ChartArt> {
+        Arc::new(ChartArt { plot: Arc::new(plot), size: filed.then_some(10.0), sheet: true })
     }
 }
 
@@ -65,7 +72,7 @@ fn simple(kind: i32, title: &str, categories: &[String], series: &[(String, Vec<
         3 => Kind::Pie,
         _ => Kind::Column,
     };
-    ChartArt { plot: Arc::new(Plot::simple(kind, 0, title, categories, series, &[])), size: None }
+    ChartArt { plot: Arc::new(Plot::simple(kind, 0, title, categories, series, &[])), size: None, sheet: false }
 }
 
 #[uniffi::export]
@@ -79,7 +86,11 @@ impl ChartArt {
 
     /// The commands that draw the chart in `w` x `h` points. `ink` (ARGB) is the colour of text and lines without their own.
     pub fn play(&self, w: f32, h: f32, ink: i32, letters: Box<dyn ChartLetters>) -> MetaPicture {
-        let style = Style { ink: ink as u32, font: None, size: self.size, back: None, frame: None };
+        let style = if self.sheet {
+            Style { ink: ink as u32, font: Some("Calibri"), size: self.size, back: Some(0xFFFF_FFFF), frame: Some(0xFFC9_C3B6) }
+        } else {
+            Style { ink: ink as u32, font: None, size: self.size, back: None, frame: None }
+        };
         let ops = play(&self.plot, style, (0.0, 0.0, f64::from(w), f64::from(h)), &Letters(letters));
         MetaPicture { w, h, ops: ops.into_iter().map(op).collect() }
     }

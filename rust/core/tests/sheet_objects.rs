@@ -128,3 +128,27 @@ fn a_picture_with_a_new_size_keeps_its_crop() {
     let d = text(&z, "xl/drawings/drawing1.xml");
     assert!(d.contains("<a:ext cx=\"1828800\" cy=\"1000000\"/>") && d.contains("srcRect"), "{d}");
 }
+
+#[test]
+fn what_is_over_the_cells_has_the_order_of_the_file() {
+    use documents_core::charts::KeptChart;
+    use documents_core::sheet_objects::{over_cells, Over, SheetObject};
+    let object = |over| {
+        let mut o = SheetObject::default();
+        o.name = "Note".into();
+        (o.place.cx, o.place.cy) = (10, 10);
+        o.over = over;
+        o
+    };
+    let mut s = documents_core::sheet::Sheet::default();
+    s.charts = vec![Default::default()];
+    s.kept_charts = vec![KeptChart::default()];
+    s.objects = vec![object((1, 0)), SheetObject::default(), object((1, 1)), object((9, 9))];
+    assert_eq!(
+        over_cells(&s, 2),
+        [Over::Picture(0), Over::Object(0), Over::Chart(0), Over::Object(2), Over::Picture(1), Over::Chart(1), Over::Object(3)],
+        "an object without a size does not show; one over more pictures than there are comes last"
+    );
+    s.objects.clear();
+    assert_eq!(over_cells(&s, 1), [Over::Picture(0), Over::Chart(0), Over::Chart(1)]);
+}

@@ -23,7 +23,7 @@ pub struct ChartPart {
 }
 
 /// A chart that has no [`ChartSpec`]: it stays in the file, and it is drawn when its kind can be drawn.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeptChart {
     pub place: Place,
     /// As [`ChartSpec::kind`], or none for a kind that is not drawn.

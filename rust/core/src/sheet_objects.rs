@@ -14,6 +14,30 @@ use std::sync::Arc;
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
 
+/// Something over the cells of a sheet, by its number in `pictures`, in the charts (see [`Sheet::chart_count`]) or in `objects`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    Picture(usize),
+    Chart(usize),
+    Object(usize),
+}
+
+/// What is over the cells, from the bottom to the top. `pictures`: how many pictures the sheet has now. Objects that do not
+/// show are left out.
+pub fn over_cells(s: &Sheet, pictures: usize) -> Vec<Over> {
+    let (mut p, mut c) = (0, 0);
+    let mut out = Vec::new();
+    for k in 0..=s.objects.len() {
+        let object = s.objects.get(k);
+        let (under_p, under_c) = object.map_or((usize::MAX, usize::MAX), |o| o.over);
+        out.extend((p..pictures.min(under_p)).map(Over::Picture));
+        out.extend((c..s.chart_count().min(under_c)).map(Over::Chart));
+        (p, c) = (p.max(pictures.min(under_p)), c.max(s.chart_count().min(under_c)));
+        out.extend(object.filter(|o| o.shows()).map(|_| Over::Object(k)));
+    }
+    out
+}
+
 /// An object of a sheet.
 #[derive(Clone, Debug, Default)]
 pub struct SheetObject {
