@@ -170,6 +170,20 @@ mod tests {
     }
 
     #[test]
+    fn the_number_of_a_page_looks_as_the_one_in_the_file() {
+        let red = "<w:rPr><w:color w:val=\"FF0000\"/></w:rPr>";
+        let mark = |k: &str| format!("<w:r><w:fldChar w:fldCharType=\"{k}\"/></w:r>");
+        let long = mark("begin") + "<w:r><w:instrText> PAGE </w:instrText></w:r>" + &mark("separate") + &format!("<w:r>{red}<w:t>1</w:t></w:r>") + &mark("end");
+        let bare = mark("begin") + &format!("<w:r>{red}<w:instrText>NUMPAGES</w:instrText></w:r>") + &mark("end");
+        let body = p("", &t("x")) + "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"h1\"/></w:sectPr>";
+        let d = docx(&body, &[("h1", &p("", &(long + &t(" of ") + &bare)))]);
+        let k = d.kept.as_ref().unwrap();
+        let b = k.head_body(k.head(heads(&d), false, 1, 0, true).body.unwrap(), 0).unwrap();
+        let runs: Vec<(String, i32)> = b.table.rich[0].paras[0].runs.iter().map(|r| (r.text.clone(), r.color)).collect();
+        assert_eq!(runs, [("{PAGE}".to_string(), -65536), (" of ".to_string(), 0), ("{PAGES}".to_string(), -65536)]);
+    }
+
+    #[test]
     fn a_header_has_its_paragraphs_tables_and_shapes() {
         let shape = "<w:r><w:drawing><wp:anchor behindDoc=\"0\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"page\"><wp:posOffset>127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"page\"><wp:posOffset>254000</wp:posOffset></wp:positionV><wp:extent cx=\"508000\" cy=\"254000\"/><wp:wrapSquare wrapText=\"bothSides\"/><wp:docPr id=\"1\" name=\"s\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"508000\" cy=\"254000\"/></a:xfrm><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>";
         let table = format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"1000\"/><w:gridCol w:w=\"1000\"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{}</w:tc><w:tc><w:tcPr/>{}</w:tc></w:tr></w:tbl>", p("", &t("L")), p("", &t("R")));

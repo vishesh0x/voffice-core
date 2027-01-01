@@ -289,7 +289,38 @@ pub(super) fn with_page_tokens(n: &Node) -> Node {
                 _ => out.children.push(walk(c, depth + 1)),
             }
         }
+        give_looks(&mut out.children);
         out
+    }
+    /// A number of a page is written where the field ends its instruction. It looks as the number that the file has saved there,
+    /// or as the instruction when there is none.
+    fn give_looks(runs: &mut [Node]) {
+        fn mark<'a>(n: &'a Node, kind: &str) -> Option<&'a Node> {
+            n.children.iter().find(|c| c.name == "w:fldChar" && c.attr("w:fldCharType") == Some(kind))
+        }
+        let mut i = 0;
+        while i < runs.len() {
+            if mark(&runs[i], "begin").is_none() || mark(&runs[i], "end").is_some() {
+                i += 1;
+                continue;
+            }
+            // A field with a field in it is not one of these.
+            let Some(end) = (i + 1..runs.len()).find(|&k| mark(&runs[k], "end").is_some() || mark(&runs[k], "begin").is_some()).filter(|&k| mark(&runs[k], "begin").is_none()) else {
+                i += 1;
+                continue;
+            };
+            let codes = (i..end).filter(|&k| runs[k].child("w:instrText").is_some());
+            let instr: String = codes.clone().filter_map(|k| runs[k].child("w:instrText")).map(|n| n.text.as_str()).collect();
+            if token(&instr).is_some() {
+                let shown = (i..end).find(|&k| mark(&runs[k], "separate").is_some());
+                let of = shown.and_then(|s| (s..end).find(|&k| runs[k].child("w:t").is_some())).or(codes.clone().next());
+                let look = of.and_then(|k| runs[k].child("w:rPr")).cloned();
+                let to = &mut runs[shown.unwrap_or(end)];
+                to.children.retain(|c| c.name != "w:rPr");
+                to.children.splice(0..0, look);
+            }
+            i = end;
+        }
     }
     walk(n, 0)
 }
