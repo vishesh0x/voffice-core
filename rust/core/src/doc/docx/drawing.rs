@@ -1,7 +1,7 @@
 //! The drawings of a Word file: pictures, shapes with text, groups and charts, in a line or on the page. DrawingML and the
 //! older VML both become the shapes of the slides module, so that one program draws them all.
 use super::*;
-use crate::doc::art::{Art, Drawing, Float, Inline, Part, Spot, Wrap};
+use crate::doc::art::{Art, Drawing, Float, Inline, Part, Spot, TextLink, Wrap};
 use crate::slides::pptx::drawing_shapes;
 use std::sync::Arc;
 
@@ -43,6 +43,8 @@ struct Words {
     insets: [f32; 4],
     anchor: i32,
     turn: i32,
+    grow: bool,
+    link: Option<Arc<TextLink>>,
 }
 
 fn sized(v: f32) -> f32 {
@@ -57,9 +59,9 @@ impl<'a> Reader<'a> {
             return None;
         }
         self.art_depth += 1;
-        let r = match n.all("wp:inline").into_iter().chain(n.all("wp:anchor")).next() {
-            Some(d) => self.drawing_ml(d),
-            None => self.vml(n),
+        let r = match first_drawing(n, 0) {
+            Some(d) if matches!(d.name.as_str(), "wp:inline" | "wp:anchor") => self.drawing_ml(d),
+            _ => self.vml(n),
         };
         self.art_depth -= 1;
         r
@@ -89,7 +91,9 @@ impl<'a> Reader<'a> {
 
     fn drawing_ml(&mut self, d: &'a Node) -> Option<Shown> {
         let extent = d.child("wp:extent")?;
-        let (w, h) = (sized(emu(extent, "cx")?), sized(emu(extent, "cy")?));
+        let (w, h) = (emu(extent, "cx")?, emu(extent, "cy")?);
+        // A size can be a share of the page, or of a part of it.
+        let (w, h) = (sized(self.share_of(d, true).unwrap_or(w)), sized(self.share_of(d, false).unwrap_or(h)));
         let doc_pr = d.child("wp:docPr");
         if doc_pr.is_some_and(|p| matches!(p.attr("hidden"), Some("1" | "true"))) {
             return None;
@@ -116,27 +120,25 @@ impl<'a> Reader<'a> {
         if d.name == "wp:inline" {
             return Some(Shown::Line(Inline { art, w, h }));
         }
+        let size = (w, h);
+        let simple = d.child("wp:simplePos").filter(|_| matches!(d.attr("simplePos"), Some("1" | "true")));
         let spot = |tag: &str| -> Spot {
+            if let Some(s) = simple {
+                return Spot { from: 0, by: emu(s, if tag == "wp:positionH" { "x" } else { "y" }).unwrap_or(0.0).clamp(-1e4, 1e4), align: 0 };
+            }
             // Newer files give a share of the page here, with the place in points beside it for old programs.
             let of = |n: &'a Node| n.child(tag);
             let Some(p) = of(d).or_else(|| d.kids("mc:AlternateContent").find_map(|a| a.children.iter().find_map(of))) else { return Spot { from: 2, ..Spot::default() } };
-            Spot {
+            let place = Spot {
                 from: match p.attr("relativeFrom") {
                     Some("page") => 0,
-                    Some("margin" | "leftMargin" | "topMargin" | "insideMargin") => 1,
+                    Some("margin") => 1,
                     Some("rightMargin" | "bottomMargin" | "outsideMargin") => 3,
                     _ => 2,
                 },
                 by: match p.children.iter().find(|c| c.name.ends_with("pctPosHOffset") || c.name.ends_with("pctPosVOffset")) {
                     Some(v) => {
-                        let page = &self.looks.page;
-                        let (all, near, far) = if tag == "wp:positionH" { (page.w, page.left, page.right) } else { (page.h, page.top, page.bottom) };
-                        let whole = match p.attr("relativeFrom") {
-                            Some("page") => all,
-                            Some("leftMargin" | "topMargin" | "insideMargin") => near,
-                            Some("rightMargin" | "bottomMargin" | "outsideMargin") => far,
-                            _ => all - near - far,
-                        };
+                        let whole = self.part_of_page(p.attr("relativeFrom").unwrap_or(""), tag == "wp:positionH");
                         f32_of(Some(v.text.trim())).unwrap_or(0.0).clamp(-1e6, 1e6) / 100_000.0 * whole
                     }
                     None => p.child("wp:posOffset").and_then(|v| f32_of(Some(v.text.trim()))).unwrap_or(0.0).clamp(-1e8, 1e8) / EMU,
@@ -147,6 +149,11 @@ impl<'a> Reader<'a> {
                     Some("right" | "bottom" | "outside") => 3,
                     _ => 0,
                 },
+            };
+            match (p.attr("relativeFrom"), tag) {
+                (Some("leftMargin" | "insideMargin"), "wp:positionH") => near_margin(place, self.looks.page.left, size.0),
+                (Some("topMargin" | "insideMargin"), _) => near_margin(place, self.looks.page.top, size.1),
+                _ => place,
             }
         };
         let wrap = if d.child("wp:wrapTopAndBottom").is_some() {
@@ -157,13 +164,38 @@ impl<'a> Reader<'a> {
             Wrap::None
         };
         let room = ["distL", "distT", "distR", "distB"].map(|a| emu(d, a).unwrap_or(0.0).clamp(0.0, 400.0));
-        Some(Shown::Page(Float { art, w, h, x: spot("wp:positionH"), y: spot("wp:positionV"), behind: d.attr("behindDoc") == Some("1"), wrap, room, kept: None }))
+        Some(Shown::Page(Float { art, w, h, x: spot("wp:positionH"), y: spot("wp:positionV"), behind: (wrap == Wrap::None || d.child("wp:wrapThrough").is_some()) && matches!(d.attr("behindDoc"), Some("1" | "true")), wrap, room, kept: None }))
+    }
+
+    /// The width or the height of a drawing that is a share of the page or of a part of it.
+    fn share_of(&self, d: &Node, across: bool) -> Option<f32> {
+        let (tag, value) = if across { ("wp14:sizeRelH", "wp14:pctWidth") } else { ("wp14:sizeRelV", "wp14:pctHeight") };
+        let n = d.child(tag)?;
+        let share = f32_of(Some(n.child(value)?.text.trim())).filter(|v| *v > 0.0)? / 100_000.0;
+        Some(share.min(10.0) * self.part_of_page(n.attr("relativeFrom").unwrap_or("page"), across))
+    }
+
+    /// How wide or high the page or a part of it is.
+    fn part_of_page(&self, name: &str, across: bool) -> f32 {
+        let page = &self.looks.page;
+        let (all, near, far) = if across { (page.w, page.left, page.right) } else { (page.h, page.top, page.bottom) };
+        match name {
+            "page" => all,
+            "leftMargin" | "topMargin" | "insideMargin" | "left-margin-area" | "top-margin-area" | "inner-margin-area" => near,
+            "rightMargin" | "bottomMargin" | "outsideMargin" | "right-margin-area" | "bottom-margin-area" | "outer-margin-area" => far,
+            _ => all - near - far,
+        }
     }
 
     /// The picture of a pic:pic whose data can be shown as it is. Its outline and its own shape need [`Self::shapes`].
     fn picture_of(&self, p: &Node) -> Option<Image> {
         let fill = blip_fill(p)?;
-        let bytes = self.part_of(fill.child("a:blip")?.attr("r:embed"))?;
+        let blip = fill.child("a:blip")?;
+        // A picture with other colours, or that one can see through, is drawn as a shape.
+        if blip.children.iter().any(|c| matches!(c.name.as_str(), "a:lum" | "a:grayscl" | "a:biLevel" | "a:duotone" | "a:clrChange" | "a:alphaModFix")) {
+            return None;
+        }
+        let bytes = self.part_of(blip.attr("r:embed"))?;
         let mut pic = Image::from_raw(bytes.to_vec(), 1.0)?;
         if let Some(sr) = fill.child("a:srcRect") {
             let f = |a: &str| (f32_of(sr.attr(a)).unwrap_or(0.0) / 100_000.0).clamp(0.0, 0.9);
@@ -200,12 +232,21 @@ impl<'a> Reader<'a> {
         match n.name.as_str() {
             "wps:wsp" => {
                 let text = n.child("wps:txbx").and_then(|t| t.child("w:txbxContent"));
-                let descr = match text {
+                // The text of a box can go on in others, which have the number of the first one and their place after it.
+                let goes_on = n.child("wps:linkedTxbx");
+                let link = goes_on.or(n.child("wps:txbx")).and_then(|t| {
+                    let (id, seq) = (t.attr("id")?, goes_on.and_then(|l| l.attr("seq")).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0));
+                    let name = |k: u32| format!("{id}.{k}");
+                    Some(Arc::new(TextLink { name: name(seq), next: Some(name(seq.saturating_add(1))) }))
+                });
+                let descr = match text.map(Some).or(goes_on.map(|_| None)) {
                     Some(t) => {
                         let body = n.child("wps:bodyPr");
                         let inset = |a: &str, usual: f32| body.and_then(|b| emu(b, a)).unwrap_or(usual).clamp(0.0, 400.0);
-                        let paras = self.paras_in(t);
+                        let paras = t.map_or_else(Vec::new, |t| self.paras_in(t));
                         words.push(Words {
+                            grow: body.is_some_and(|b| b.child("a:spAutoFit").is_some()),
+                            link,
                             paras,
                             insets: [inset("lIns", 7.2), inset("tIns", 3.6), inset("rIns", 7.2), inset("bIns", 3.6)],
                             anchor: match body.and_then(|b| b.attr("anchor")) { Some("ctr") => 1, Some("b") => 2, _ => 0 },
@@ -235,6 +276,7 @@ impl<'a> Reader<'a> {
                     }
                     pr
                 }).into_iter().collect();
+                kids.extend(alone.filter(|_| n.name == "wpc:wpc").and_then(|size| canvas_back(n, size)));
                 for c in &n.children {
                     kids.extend(self.slide_node(c, None, words, depth + 1));
                 }
@@ -296,7 +338,7 @@ impl<'a> Reader<'a> {
             .map(|mut shape| {
                 let no = shape.alt_text.take_if(|t| t.starts_with(TEXT_NO)).and_then(|t| t[TEXT_NO.len()..].parse::<usize>().ok());
                 let t = no.and_then(|k| words.get_mut(k)).map(std::mem::take).unwrap_or_default();
-                Part { shape, text: t.paras, insets: t.insets, anchor: t.anchor, turn: t.turn, grow: false }
+                Part { shape, text: t.paras, insets: t.insets, anchor: t.anchor, turn: t.turn, grow: t.grow, link: t.link }
             })
             .collect();
         if parts.is_empty() {
@@ -328,14 +370,19 @@ impl<'a> Reader<'a> {
         if (w <= 0.0 && h <= 0.0) || (!line && (w <= 0.0 || h <= 0.0)) {
             return None;
         }
-        let (w, h) = (sized(w), sized(h));
+        // The size can be a share of the page, in tenths of a percent.
+        let share = |axis: &str, across: bool| {
+            let v = style.get(&format!("mso-{axis}-percent")).and_then(|v| f32_of(Some(v))).filter(|v| *v > 0.0)?;
+            Some((v / 1000.0).min(10.0) * self.part_of_page(style.get(&format!("mso-{axis}-relative")).unwrap_or("margin"), across))
+        };
+        let (w, h) = (sized(share("width", true).unwrap_or(w)), sized(share("height", false).unwrap_or(h)));
         let mut words = Vec::new();
         let kids: Vec<Node> = self.vml_node(top, &types, Boxed { x: 0.0, y: 0.0, w, h }, &mut words, 0);
         let picture = match kids.as_slice() {
             [p] if p.name == "p:pic" => {
                 let fill = p.child("p:blipFill");
                 let crop = fill.and_then(|f| f.child("a:srcRect")).is_some();
-                fill.filter(|_| !crop).and_then(|f| f.child("a:blip")).and_then(|b| self.part_of(b.attr("r:embed"))).and_then(|b| Image::from_raw(b.to_vec(), 1.0))
+                fill.filter(|_| !crop).and_then(|f| f.child("a:blip")).filter(|b| b.children.is_empty()).and_then(|b| self.part_of(b.attr("r:embed"))).and_then(|b| Image::from_raw(b.to_vec(), 1.0))
             }
             _ => None,
         };
@@ -354,11 +401,13 @@ impl<'a> Reader<'a> {
         if !matches!(style.get("position"), Some("absolute")) {
             return Some(Shown::Line(Inline { art, w, h }));
         }
-        let spot = |axis: &str, by: f32| Spot {
-            from: match style.get(&format!("mso-position-{axis}-relative")) {
+        let spot = |axis: &str, by: f32| {
+            let from = style.get(&format!("mso-position-{axis}-relative"));
+            let place = Spot {
+            from: match from {
                 Some("page") => 0,
-                Some("margin" | "left-margin-area" | "top-margin-area") => 1,
-                Some("right-margin-area" | "bottom-margin-area") => 3,
+                Some("margin") => 1,
+                Some("right-margin-area" | "bottom-margin-area" | "outer-margin-area") => 3,
                 _ => 2,
             },
             by,
@@ -368,6 +417,12 @@ impl<'a> Reader<'a> {
                 Some("right" | "bottom" | "outside") => 3,
                 _ => 0,
             },
+            };
+            match (from, axis) {
+                (Some("left-margin-area" | "inner-margin-area"), "horizontal") => near_margin(place, self.looks.page.left, w),
+                (Some("top-margin-area" | "inner-margin-area"), _) => near_margin(place, self.looks.page.top, h),
+                _ => place,
+            }
         };
         let wrap = match top.child("w10:wrap").and_then(|w| w.attr("type")) {
             Some("topAndBottom") => Wrap::TopBottom,
@@ -376,7 +431,7 @@ impl<'a> Reader<'a> {
         };
         let far = |k: &str, usual: f32| style.len(k).unwrap_or(usual).clamp(0.0, 400.0);
         let room = [far("mso-wrap-distance-left", 9.0), far("mso-wrap-distance-top", 0.0), far("mso-wrap-distance-right", 9.0), far("mso-wrap-distance-bottom", 0.0)];
-        let behind = style.get("z-index").is_some_and(|z| z.starts_with('-'));
+        let behind = wrap == Wrap::None && style.get("z-index").is_some_and(|z| z.starts_with('-'));
         Some(Shown::Page(Float { art, w, h, x: spot("horizontal", x), y: spot("vertical", y), behind, wrap, room, kept: None }))
     }
 
@@ -429,8 +484,21 @@ impl<'a> Reader<'a> {
         }
         if let Some(im) = n.child("v:imagedata") {
             let Some(id) = im.attr("r:id") else { return Vec::new() };
-            let mut fill = node("p:blipFill", &[], vec![Node::new("a:blip", &[("r:embed", id)])]);
-            let cut = |a: &str| im.attr(a).and_then(|v| if let Some(f) = v.strip_suffix('f') { f32_of(Some(f)).map(|v| v / 65536.0) } else { f32_of(Some(v)) }).unwrap_or(0.0);
+            let share = |a: &str| im.attr(a).and_then(|v| if let Some(f) = v.strip_suffix('f') { f32_of(Some(f)).map(|v| v / 65536.0) } else { f32_of(Some(v)) });
+            let cut = |a: &str| share(a).unwrap_or(0.0);
+            let mut blip = Node::new("a:blip", &[("r:embed", id)]);
+            let on = |a: &str| matches!(im.attr(a), Some("t" | "true" | "1"));
+            if on("grayscale") {
+                blip.children.push(Node::new(if on("bilevel") { "a:biLevel" } else { "a:grayscl" }, &[("thresh", "50000")]));
+            }
+            // The steepness of the colours and their shift, as Word has them for a picture behind the text.
+            let (gain, black) = (share("gain").unwrap_or(1.0).max(0.0), share("blacklevel").unwrap_or(0.0));
+            let contrast = if gain <= 1.0 { gain - 1.0 } else { 1.0 - 1.0 / gain };
+            if contrast != 0.0 || black != 0.0 {
+                let part = |v: f32| format!("{}", (v.clamp(-1.0, 1.0) * 100_000.0).round() as i64);
+                blip.children.push(Node::new("a:lum", &[("bright", &part(black * 2.0)), ("contrast", &part(contrast))]));
+            }
+            let mut fill = node("p:blipFill", &[], vec![blip]);
             let cuts = [("l", "cropleft"), ("t", "croptop"), ("r", "cropright"), ("b", "cropbottom")].map(|(k, a)| (k, format!("{}", (cut(a) * 100_000.0) as i64)));
             if cuts.iter().any(|c| c.1 != "0") {
                 fill.children.push(Node::new("a:srcRect", &cuts.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>()));
@@ -507,8 +575,12 @@ impl<'a> Reader<'a> {
                     let own = Style::text(t.attr("style").unwrap_or(""));
                     let turn = if own.get("layout-flow") == Some("vertical") { if own.get("mso-layout-flow-alt") == Some("bottom-to-top") { 270 } else { 90 } } else { 0 };
                     let paras = self.paras_in(c);
+                    let name = |v: &str| v.trim_start_matches('#').to_string();
+                    let next = own.get("mso-next-textbox").map(name);
+                    let link = n.attr("id").map(name).map(|name| Arc::new(TextLink { next: next.filter(|n| *n != name), name }));
+                    let grow = matches!(own.get("mso-fit-shape-to-text"), Some("t" | "true"));
                     let anchor = match style.get("v-text-anchor") { Some("middle" | "middle-center") => 1, Some("bottom" | "bottom-center") => 2, _ => 0 };
-                    words.push(Words { paras, insets, anchor, turn });
+                    words.push(Words { paras, insets, anchor, turn, grow, link });
                     descr = format!("{TEXT_NO}{}", words.len() - 1);
                 }
             }
@@ -528,6 +600,37 @@ struct Boxed {
     y: f32,
     w: f32,
     h: f32,
+}
+
+/// The first drawing in an element: a wp:inline or a wp:anchor, or a shape of the older form. What stands in the text of a shape
+/// is not looked at.
+fn first_drawing(n: &Node, depth: usize) -> Option<&Node> {
+    if depth > 12 {
+        return None;
+    }
+    n.children.iter().find_map(|c| if is_vml(c) || matches!(c.name.as_str(), "wp:inline" | "wp:anchor") { Some(c) } else { first_drawing(c, depth + 1) })
+}
+
+/// A place that counts from the margin at the near side of the page, which starts at the edge of the page and is `room` wide.
+fn near_margin(s: Spot, room: f32, size: f32) -> Spot {
+    let by = match s.align {
+        2 => (room - size) / 2.0,
+        3 => room - size,
+        1 => 0.0,
+        _ => s.by,
+    };
+    Spot { from: 0, by, align: 0 }
+}
+
+/// The background and the line of a drawing canvas, as the first shape on it.
+fn canvas_back(n: &Node, (w, h): (f32, f32)) -> Option<Node> {
+    let fill = n.child("wpc:bg").and_then(|b| b.children.iter().find(|c| c.name.ends_with("Fill") && c.name != "a:noFill")).cloned();
+    let line = n.child("wpc:whole").and_then(|b| b.child("a:ln")).filter(|l| l.child("a:noFill").is_none() && !l.children.is_empty()).cloned();
+    if fill.is_none() && line.is_none() {
+        return None;
+    }
+    let kids = vec![xfrm("a:xfrm", 0.0, 0.0, w, h), preset("rect"), fill.unwrap_or_else(|| Node::new("a:noFill", &[])), line.unwrap_or_else(|| node("a:ln", &[], vec![Node::new("a:noFill", &[])]))];
+    Some(node("p:sp", &[], vec![node("p:nvSpPr", &[], vec![Node::new("p:cNvPr", &[("id", "1")])]), node("p:spPr", &[], kids)]))
 }
 
 fn is_vml(n: &Node) -> bool {

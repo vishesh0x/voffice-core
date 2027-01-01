@@ -415,6 +415,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
         objects,
         art_depth: 0,
         old_tables: old_tables(&z),
+        split_break: split_break(&z),
     };
     for child in &body.children {
         reader.walk(child, 0);
@@ -785,6 +786,7 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         objects: true,
         art_depth: 0,
         old_tables: old_tables(z),
+        split_break: split_break(z),
     };
     for c in &root.children {
         reader.walk(c, 0);
@@ -1056,6 +1058,8 @@ pub(super) struct Reader<'a> {
     pub(super) art_depth: usize,
     /// Word counts older documents' tables from the text in the first cell, and newer ones' from the edge of the table.
     pub(super) old_tables: bool,
+    /// The end of a paragraph that is a page break starts a line on the next page (an option of older documents).
+    pub(super) split_break: bool,
 }
 
 /// A piece of the text of a run.
@@ -1382,6 +1386,10 @@ impl<'a> Reader<'a> {
         let mut objects: Vec<Held> = Vec::new();
         let mut run_list: Vec<Run> = Vec::new();
         let mut break_after = false;
+        // A page break inside the paragraph makes two of it. In headers, cells and shapes there is no next page.
+        let parts_here = self.table_depth == 0 && self.art_depth == 0 && !self.in_header;
+        let came = self.break_next;
+        let mut float_cuts: Vec<usize> = Vec::new();
         let (all_fmt, style_fmt) = self.looks.para_fmt(style_raw);
         let style_look = self.looks.look(style_raw);
         let mut style_fmt = style_fmt;
@@ -1454,8 +1462,11 @@ impl<'a> Reader<'a> {
                     "w:tab" => sb.push('\t'),
                     "w:br" => {
                         if c.attr("w:type") == Some("page") {
-                            if sb.is_empty() && run_list.is_empty() {
+                            if sb.is_empty() && run_list.is_empty() && pieces.is_empty() {
                                 self.break_next = true;
+                            } else if parts_here && self.codes.code().is_none() {
+                                sb.push(PAGE_END);
+                                float_cuts.push(floats.len());
                             } else {
                                 break_after = true;
                             }
@@ -1555,8 +1566,26 @@ impl<'a> Reader<'a> {
             }
         }
 
+        let mut parts = at_page_ends(run_list);
+        // With nothing after the last break the next paragraph starts the page. Word keeps a picture on the page that stands alone
+        // there on the page before the break, but not a shape.
+        let pictures = |l: &[crate::doc::geo::Float]| l.iter().all(|f| f.art.picture().is_some());
+        if parts.len() > 1 && parts.last().is_some_and(Vec::is_empty) && pictures(&floats[float_cuts.last().map_or(0, |c| *c).min(floats.len())..]) {
+            parts.pop();
+            float_cuts.pop();
+            break_after = true;
+        }
+        let mut next_parts = parts.split_off(1);
+        let mut run_list = parts.pop().unwrap_or_default();
+        let numbered = num_pr.and_then(|n| n.child("w:numId")).is_some_and(|n| n.attr("w:val") != Some("0")) || styled.is_some() || matches!(style, PStyle::Bullet | PStyle::Number);
+        if !next_parts.is_empty() && numbered {
+            // The second part of a list item would get a number of its own.
+            run_list.extend(next_parts.drain(..).flatten());
+            float_cuts.clear();
+            break_after = true;
+        }
         // A picture that is alone in its line is a paragraph of its own, which the editor can change.
-        let alone = self.objects && !self.in_header && self.table_depth == 0 && self.art_depth == 0 && floats.is_empty() && {
+        let alone = self.objects && !self.in_header && self.table_depth == 0 && self.art_depth == 0 && floats.is_empty() && next_parts.is_empty() && {
             let mut arts = run_list.iter().filter(|r| r.is_object());
             // A picture paragraph has the shape of its picture and is no wider than the text.
             let fits = |i: &Inline| i.art.picture().is_some_and(|p| (image_aspect(p) * i.h / i.w - 1.0).abs() < 0.03) && i.w * EMU_PER_PT <= self.text_emu() * 1.01;
@@ -1588,7 +1617,9 @@ impl<'a> Reader<'a> {
         {
             return;
         }
-        let page_break = self.break_next || on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
+        // The same for a paragraph that starts with the break.
+        let stays = self.break_next && !came && !self.split_break && parts_here && run_list.is_empty() && images.is_empty() && boxes.is_empty() && !floats.is_empty() && pictures(&floats);
+        let page_break = self.break_next && !stays || on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
         let mut first_index: Option<usize> = None;
         let mut last_index: Option<usize> = None;
         let text_emitted = !run_list.is_empty() || (images.is_empty() && boxes.is_empty());
@@ -1690,11 +1721,15 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
+            let mut next_floats: Vec<Vec<crate::doc::geo::Float>> = Vec::new();
+            for cut in float_cuts.iter().rev() {
+                next_floats.push(floats.split_off((*cut).min(floats.len())));
+            }
             geo.floats = std::mem::take(&mut floats);
             para.geo = geo.packed();
             if page_break {
                 para.page_break = true;
-                self.break_next = false;
+                self.break_next = stays;
             }
             if ppr.and_then(|x| x.child("w:framePr")).and_then(|n| n.attr("w:dropCap")).is_some_and(|v| v != "none") {
                 para.drop_cap = true;
@@ -1716,8 +1751,16 @@ impl<'a> Reader<'a> {
             para.more = if para.drop_cap { rest(ppr, &[&KNOWN[..], &["framePr"]].concat()) } else { rest(ppr, &KNOWN) };
             para.no_line_numbers = on(ppr.and_then(|x| x.child("w:suppressLineNumbers")));
             first_index = Some(self.out.len());
-            last_index = first_index;
             self.out.push(para);
+            for runs in next_parts {
+                let Some(before) = self.out.last_mut() else { break };
+                let mut next = Para { runs: runs::norm(runs), page_break: true, before: Some(0.0), drop_cap: false, objects: Vec::new(), ..before.clone() };
+                // The end of the paragraph is that of its last part.
+                (before.end_rev, before.end_by) = (0, None);
+                next.set_floats(next_floats.pop().unwrap_or_default());
+                self.out.push(next);
+            }
+            last_index = self.out.len().checked_sub(1);
         }
         for (tb, object) in boxes {
             let mut para = Para { text_box: Some(tb), objects: object.into_iter().collect(), ..Default::default() };
@@ -2329,6 +2372,34 @@ fn weak_defaults(z: &HashMap<String, Vec<u8>>, looks: &DocxLooks) -> (bool, bool
     });
     let look = looks.look(None);
     (!off && (look.size_pt == 11.0 || look.size_pt == 12.0), !off && look.align <= 0)
+}
+
+/// Stands in the text of a run for a page break while a paragraph is read. No XML file can hold this character.
+const PAGE_END: char = '\u{C}';
+
+/// The runs of a paragraph, apart at its page breaks.
+fn at_page_ends(runs: Vec<Run>) -> Vec<Vec<Run>> {
+    let mut out = vec![Vec::new()];
+    for r in runs {
+        if !r.text.contains(PAGE_END) {
+            out.last_mut().into_iter().for_each(|l| l.push(r.clone()));
+            continue;
+        }
+        for (k, text) in r.text.split(PAGE_END).enumerate() {
+            if k > 0 {
+                out.push(Vec::new());
+            }
+            if !text.is_empty() {
+                out.last_mut().into_iter().for_each(|l| l.push(Run { text: text.to_string(), ..r.clone() }));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a page break at the end of a paragraph leaves an empty line on the next page.
+fn split_break(z: &HashMap<String, Vec<u8>>) -> bool {
+    z.get("word/settings.xml").and_then(|b| parse_part(b).ok()).is_some_and(|s| s.child("w:compat").is_some_and(|c| on(c.child("w:splitPgBreakAndParaMark"))))
 }
 
 /// Whether the document is laid out by the rules of Word 2010 and older (its compatibility mode is under 15).

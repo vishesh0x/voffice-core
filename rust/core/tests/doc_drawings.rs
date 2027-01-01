@@ -6,6 +6,7 @@ use std::io::{Cursor, Read, Write};
 const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
     xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
     xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" \
+    xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\" \
     xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" \
     xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\nIDATx\x9cc\0\x01\0\0\x05\0\x01\r\n-\xb4\0\0\0\0IEND\xaeB`\x82";
@@ -117,7 +118,7 @@ fn a_picture_on_the_page_keeps_its_place_and_wrap() {
         assert_eq!(d.paras[0].text(), "Text");
         let [f] = d.paras[0].floats() else { panic!("one object") };
         let Float { x, y, behind, wrap, room, w, .. } = f;
-        assert_eq!((x.from, x.by, y.from, y.align, *behind, *wrap, *w), (0, 30.0, 2, 1, true, Wrap::Square, 100.0));
+        assert_eq!((x.from, x.by, y.from, y.align, *behind, *wrap, *w), (0, 30.0, 2, 1, false, Wrap::Square, 100.0));
         assert_eq!(*room, [9.0, 0.0, 9.0, 0.0]);
     }
 }
@@ -250,4 +251,249 @@ fn text_at_the_left_in_a_style_with_text_in_the_middle_stays_at_the_left() {
     e.select_all();
     e.set_style(mid.style, mid.style_id.as_deref());
     assert_eq!(sides(&e.doc)[2], 1);
+}
+
+// ------------------------------------------------------------------ boxes, sizes and places
+
+/// A drawing on the page with this anchor start, place, size and the parts after the picture.
+fn placed(attrs: &str, spots: &str, after: &str, graphic: &str) -> String {
+    format!(
+        "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" {attrs}>{spots}<wp:extent cx=\"1270000\" cy=\"635000\"/><wp:wrapNone/><wp:docPr id=\"1\" name=\"x\"/>\
+         <a:graphic>{graphic}</a:graphic>{after}</wp:anchor></w:drawing></w:r>"
+    )
+}
+
+fn by(h: &str, v: &str) -> String {
+    format!("<wp:positionH relativeFrom=\"{h}\"><wp:posOffset>127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"{v}\"><wp:posOffset>254000</wp:posOffset></wp:positionV>")
+}
+
+fn one_float(d: &Doc) -> &Float {
+    let [f] = d.paras[0].floats() else { panic!("one object, not {}", d.paras[0].floats().len()) };
+    f
+}
+
+#[test]
+fn a_box_with_a_picture_in_its_text_is_still_a_box() {
+    let inner = p(&(drawing(true, PICTURE) + &t("Under the picture")));
+    let new = shape("x").replace(&p(&t("x")), &inner);
+    let old = format!("<w:r><w:pict><v:rect style=\"position:absolute;width:200pt;height:100pt\"><v:textbox><w:txbxContent>{inner}</w:txbxContent></v:textbox></v:rect></w:pict></w:r>");
+    for body in [drawing(false, &new), old] {
+        for d in thrice(&p(&(body.clone() + &t("Text")))) {
+            assert_eq!(d.paras[0].text(), "Text");
+            let Art::Shapes(s) = &one_float(&d).art else { panic!("a shape") };
+            assert_eq!(s.parts[0].text[0].text(), format!("{PIC}Under the picture"));
+            assert!(object(&s.parts[0].text[0], 0).picture().is_some());
+        }
+    }
+}
+
+#[test]
+fn a_simple_place_counts_from_the_page() {
+    let spots = "<wp:simplePos x=\"2540000\" y=\"1270000\"/>".to_string() + &by("margin", "margin");
+    for (on, want) in [("1", (0, 200.0, 0, 100.0)), ("0", (1, 10.0, 1, 20.0))] {
+        for d in thrice(&p(&(placed(&format!("simplePos=\"{on}\""), &spots, "", PICTURE) + &t("Text")))) {
+            let f = one_float(&d);
+            assert_eq!((f.x.from, f.x.by, f.y.from, f.y.by), want, "{on}");
+        }
+    }
+}
+
+#[test]
+fn the_near_margin_starts_at_the_edge_of_the_page() {
+    // The page of these files has margins of 72 points.
+    for d in thrice(&p(&(placed("", &by("leftMargin", "topMargin"), "", PICTURE) + &t("Text")))) {
+        let f = one_float(&d);
+        assert_eq!((f.x.from, f.x.by, f.y.from, f.y.by), (0, 10.0, 0, 20.0));
+    }
+    let to = |a: &str, b: &str| format!("<wp:positionH relativeFrom=\"insideMargin\"><wp:align>{a}</wp:align></wp:positionH><wp:positionV relativeFrom=\"topMargin\"><wp:align>{b}</wp:align></wp:positionV>");
+    let d = &thrice(&p(&(placed("", &to("center", "bottom"), "", PICTURE) + &t("Text"))))[0];
+    let f = one_float(d);
+    assert_eq!((f.x.from, f.x.align, f.x.by, f.y.from, f.y.align, f.y.by), (0, 0, (72.0 - 100.0) / 2.0, 0, 0, 72.0 - 50.0));
+}
+
+#[test]
+fn a_size_can_be_a_share_of_the_page_or_its_margins() {
+    let size = |h: &str, w: u32, v: &str, t: u32| format!("<wp14:sizeRelH relativeFrom=\"{h}\"><wp14:pctWidth>{w}</wp14:pctWidth></wp14:sizeRelH><wp14:sizeRelV relativeFrom=\"{v}\"><wp14:pctHeight>{t}</wp14:pctHeight></wp14:sizeRelV>");
+    let page = (11906.0 / 20.0, 16838.0 / 20.0);
+    for (after, want) in [
+        (size("page", 50_000, "page", 0), (page.0 / 2.0, 50.0)),
+        (size("margin", 100_000, "margin", 25_000), (page.0 - 144.0, (page.1 - 144.0) / 4.0)),
+        (size("leftMargin", 80_000, "bottomMargin", 50_000), (72.0 * 0.8, 36.0)),
+    ] {
+        let d = &thrice(&p(&(placed("", &by("page", "page"), &after, PICTURE) + &t("Text"))))[0];
+        let f = one_float(d);
+        assert!((f.w - want.0).abs() < 0.1 && (f.h - want.1).abs() < 0.1, "{} {} {want:?}", f.w, f.h);
+    }
+    let old = "<w:r><w:pict><v:rect style=\"position:absolute;width:200pt;height:100pt;mso-width-percent:500;mso-height-percent:0;mso-width-relative:page\" fillcolor=\"red\"/></w:pict></w:r>";
+    let f = &thrice(&p(&(old.to_string() + &t("Text"))))[0];
+    let f = one_float(f);
+    assert!((f.w - page.0 / 2.0).abs() < 0.1 && f.h == 100.0, "{} {}", f.w, f.h);
+}
+
+#[test]
+fn an_object_that_text_goes_around_is_not_behind_the_text() {
+    let body = |wrap: &str| placed("behindDoc=\"1\"", &by("page", "page"), "", PICTURE).replace("<wp:wrapNone/>", wrap);
+    for (wrap, want) in [("<wp:wrapNone/>", true), ("<wp:wrapSquare wrapText=\"bothSides\"/>", false), ("<wp:wrapTopAndBottom/>", false), ("<wp:wrapThrough wrapText=\"bothSides\"/>", true)] {
+        for d in thrice(&p(&(body(wrap) + &t("Text")))) {
+            assert_eq!(one_float(&d).behind, want, "{wrap}");
+        }
+    }
+}
+
+#[test]
+fn objects_know_how_high_they_lie() {
+    let one = |h: &str| placed(&format!("relativeHeight=\"{h}\""), &by("page", "page"), "", PICTURE);
+    let old = "<w:r><w:pict><v:rect style=\"position:absolute;width:200pt;height:100pt;z-index:251658752\" fillcolor=\"red\"/></w:pict></w:r>";
+    for d in thrice(&p(&(one("30") + &one("7") + old + &t("Text")))) {
+        let levels: Vec<Option<i64>> = d.paras[0].floats().iter().map(Float::level).collect();
+        assert_eq!(levels, [Some(30), Some(7), Some(251_658_752)]);
+    }
+}
+
+#[test]
+fn a_canvas_has_a_background_and_a_line() {
+    let wps = "<wps:wsp><wps:spPr><a:xfrm><a:off x=\"127000\" y=\"127000\"/><a:ext cx=\"254000\" cy=\"254000\"/></a:xfrm><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp>";
+    let canvas = |bg: &str| {
+        format!(
+            "<a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\"><wpc:wpc xmlns:wpc=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\">{bg}{wps}</wpc:wpc></a:graphicData>"
+        )
+    };
+    let full = "<wpc:bg><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></wpc:bg><wpc:whole><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></a:ln></wpc:whole>";
+    for (bg, parts) in [(full, 2), ("<wpc:bg/><wpc:whole/>", 1), ("<wpc:bg><a:noFill/></wpc:bg><wpc:whole><a:ln><a:noFill/></a:ln></wpc:whole>", 1)] {
+        for d in thrice(&p(&(drawing(false, &canvas(bg)) + &t("Text")))) {
+            let Art::Shapes(s) = &one_float(&d).art else { panic!("shapes") };
+            assert_eq!(s.parts.len(), parts, "{bg}");
+            let back = &s.parts[0].shape;
+            if parts == 2 {
+                assert_eq!((back.x, back.y, back.w, back.h), (0.0, 0.0, 1.0, 1.0));
+                assert_eq!((back.fill.map(|c| c as u32), back.line.map(|c| c as u32)), (Some(0xFF00_FF00), Some(0xFF00_00FF)));
+            }
+            let red = &s.parts[parts - 1].shape;
+            assert!((red.x - 0.1).abs() < 0.001 && (red.w - 0.2).abs() < 0.001, "{} {}", red.x, red.w);
+        }
+    }
+}
+
+#[test]
+fn a_picture_with_other_colours_keeps_them() {
+    let gray = PICTURE.replace("<a:blip r:embed=\"rIdP\"/>", "<a:blip r:embed=\"rIdP\"><a:lum bright=\"70000\" contrast=\"-70000\"/></a:blip>");
+    let old = "<w:r><w:pict><v:shape style=\"position:absolute;width:200pt;height:100pt\"><v:imagedata r:id=\"rIdP\" gain=\"19661f\" blacklevel=\"22938f\"/></v:shape></w:pict></w:r>";
+    for (body, want) in [(drawing(false, &gray), 1), (old.to_string(), 1), (drawing(false, PICTURE), 0)] {
+        for d in thrice(&p(&(body + &t("Text")))) {
+            let changes = match &one_float(&d).art {
+                Art::Shapes(s) => s.parts[0].shape.recolor.clone(),
+                Art::Picture(_) => Vec::new(),
+            };
+            assert_eq!(changes.len(), want);
+            if let Some(c) = changes.first() {
+                let documents_core::slides::model::Recolor::Light(bright, contrast) = c else { panic!("{c:?}") };
+                assert!((bright - 0.7).abs() < 0.01 && (contrast + 0.7).abs() < 0.01, "{c:?}");
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ page breaks in a paragraph
+
+const BREAK: &str = "<w:r><w:br w:type=\"page\"/></w:r>";
+
+#[test]
+fn text_after_a_page_break_goes_to_the_next_page() {
+    let body = p(&(t("One") + BREAK + &drawing(false, PICTURE) + &t("Two"))) + &p(&t("Three"));
+    for d in thrice(&body) {
+        let seen: Vec<(String, bool, usize)> = d.paras.iter().map(|q| (q.text(), q.page_break, q.floats().len())).collect();
+        assert_eq!(seen, [("One".into(), false, 0), ("Two".into(), true, 1), ("Three".into(), false, 0)]);
+    }
+    // A program that shows no objects on the page has the same text on the same pages.
+    let d = docx::read(&file(&body), false, false).unwrap();
+    let seen: Vec<(String, bool)> = d.paras.iter().filter(|q| q.image.is_none()).map(|q| (q.text(), q.page_break)).collect();
+    assert_eq!(seen, [("One".into(), false), ("Two".into(), true), ("Three".into(), false)]);
+    // In one run, and more than one break.
+    let run = "<w:r><w:t>One</w:t><w:br w:type=\"page\"/><w:t>Two</w:t><w:br w:type=\"page\"/><w:t>Three</w:t></w:r>";
+    for d in thrice(&p(run)) {
+        let seen: Vec<(String, bool)> = d.paras.iter().map(|q| (q.text(), q.page_break)).collect();
+        assert_eq!(seen, [("One".into(), false), ("Two".into(), true), ("Three".into(), true)]);
+    }
+}
+
+#[test]
+fn a_page_break_at_an_end_of_a_paragraph_makes_no_new_paragraph() {
+    for (body, want) in [
+        (p(&(t("One") + BREAK)) + &p(&t("Two")), vec![("One", false), ("Two", true)]),
+        (p(&(BREAK.to_string() + &t("One"))) + &p(&t("Two")), vec![("One", true), ("Two", false)]),
+        (p(&t("One")) + &p(BREAK) + &p(&t("Two")), vec![("One", false), ("Two", true)]),
+    ] {
+        for d in thrice(&body) {
+            let seen: Vec<(String, bool)> = d.paras.iter().map(|q| (q.text(), q.page_break)).collect();
+            assert_eq!(seen.iter().map(|s| (s.0.as_str(), s.1)).collect::<Vec<_>>(), want);
+        }
+    }
+}
+
+#[test]
+fn a_shape_alone_after_a_page_break_goes_to_the_next_page() {
+    for start in ["", "One"] {
+        let text = if start.is_empty() { String::new() } else { t(start) };
+        for d in thrice(&(p(&t("Zero")) + &p(&(text + BREAK + &drawing(false, &shape("In the box")))) + &p(&t("Two")))) {
+            let seen: Vec<(String, bool, usize)> = d.paras.iter().map(|q| (q.text(), q.page_break, q.floats().len())).collect();
+            let mut want = vec![("Zero".into(), false, 0), ("One".into(), false, 0), (String::new(), true, 1), ("Two".into(), false, 0)];
+            if start.is_empty() {
+                want.remove(1);
+            }
+            assert_eq!(seen, want);
+        }
+    }
+}
+
+#[test]
+fn a_picture_alone_after_a_page_break_stays_before_it() {
+    for d in thrice(&(p(&t("One")) + &p(&(BREAK.to_string() + &drawing(false, PICTURE))) + &p(&t("Two")))) {
+        let seen: Vec<(String, bool, usize)> = d.paras.iter().map(|q| (q.text(), q.page_break, q.floats().len())).collect();
+        assert_eq!(seen, [("One".into(), false, 0), (String::new(), false, 1), ("Two".into(), true, 0)]);
+    }
+}
+
+// ------------------------------------------------------------------ boxes whose text goes on in another box
+
+#[test]
+fn linked_boxes_know_the_box_that_their_text_goes_on_in() {
+    use documents_core::doc::geo::text_flow;
+    let head = shape("Long text").replace("<wps:txbx>", "<wps:txbx id=\"3\">");
+    let next = |seq: u32| shape("x").replace(&format!("<wps:txbx><w:txbxContent>{}</w:txbxContent></wps:txbx>", p(&t("x"))), &format!("<wps:linkedTxbx id=\"3\" seq=\"{seq}\"/>"));
+    let new = p(&(drawing(false, &head) + &t("A"))) + &p(&(drawing(false, &next(2)) + &drawing(false, &next(1)) + &t("B")));
+    let old = |id: &str, to: &str, text: &str| {
+        format!("<w:r><w:pict><v:shape id=\"{id}\" style=\"position:absolute;width:100pt;height:50pt\"><v:textbox style=\"mso-next-textbox:#{to}\"><w:txbxContent>{text}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>")
+    };
+    // The last box names itself.
+    let vml = p(&(old("a", "b", &p(&t("Long text"))) + &t("A"))) + &p(&(old("c", "c", "") + &old("b", "c", "") + &t("B")));
+    for body in [new, vml] {
+        for d in thrice(&body) {
+            let part = |para: usize, k: usize| {
+                let Art::Shapes(s) = &d.paras[para].floats()[k].art else { panic!("a shape") };
+                s.parts[0].clone()
+            };
+            for (place, para, k) in [(0, 0, 0), (1, 1, 1), (2, 1, 0)] {
+                let flow = text_flow(&d, &part(para, k)).unwrap();
+                assert_eq!((flow.boxes.len(), flow.at), (3, place));
+                assert_eq!((flow.boxes[0].text[0].text().as_str(), flow.sizes[2]), ("Long text", (100.0, 50.0)));
+            }
+        }
+    }
+    // A box that is linked to nothing has no flow, also when it names itself.
+    let d = &thrice(&p(&(old("a", "a", &p(&t("Alone"))) + &drawing(false, &shape("Alone")) + &t("A"))))[0];
+    for f in d.paras[0].floats() {
+        let Art::Shapes(s) = &f.art else { panic!("a shape") };
+        assert!(text_flow(d, &s.parts[0]).is_none());
+    }
+}
+
+#[test]
+fn a_box_can_grow_with_its_text() {
+    let new = shape("Text").replace("<wps:bodyPr lIns=\"0\" anchor=\"ctr\"/>", "<wps:bodyPr><a:spAutoFit/></wps:bodyPr>");
+    let old = "<w:r><w:pict><v:shape style=\"position:absolute;width:100pt;height:50pt\"><v:textbox style=\"mso-fit-shape-to-text:t\"><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict></w:r>";
+    for (body, want) in [(drawing(false, &new), true), (old.to_string(), true), (drawing(false, &shape("Text")), false)] {
+        let d = &thrice(&p(&(body + &t("A"))))[0];
+        let Art::Shapes(s) = &one_float(d).art else { panic!("a shape") };
+        assert_eq!(s.parts[0].grow, want);
+    }
 }

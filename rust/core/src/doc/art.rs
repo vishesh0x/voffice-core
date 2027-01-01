@@ -52,6 +52,57 @@ pub struct Part {
     pub grow: bool,
     /// The text runs from top to bottom: 0 no, 90 turned to the right, 270 to the left.
     pub turn: i32,
+    /// The text goes on in another box, or comes from another one (see [`text_flow`]).
+    pub link: Option<Arc<TextLink>>,
+}
+
+/// The name of a box whose text goes on in another one, and the name of that one.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TextLink {
+    pub name: String,
+    pub next: Option<String>,
+}
+
+/// The boxes that one text goes through.
+#[derive(Clone, Debug)]
+pub struct TextFlow {
+    /// The first one has the text.
+    pub boxes: Vec<Part>,
+    /// The size of each box in points.
+    pub sizes: Vec<(f32, f32)>,
+    /// Which of them the asked one is.
+    pub at: usize,
+}
+
+/// The most boxes that one text goes through.
+const LONGEST: usize = 200;
+
+/// The boxes that the text of this box goes through. None for a box with a text of its own alone.
+pub fn text_flow(doc: &super::Doc, part: &Part) -> Option<TextFlow> {
+    let own = part.link.as_ref()?;
+    let all: Vec<(&Part, (f32, f32))> = doc
+        .paras
+        .iter()
+        .flat_map(|p| p.floats().iter().map(|f| (&f.art, f.w, f.h)).chain(p.runs.iter().filter_map(|r| r.art.as_ref()).map(|i| (&i.art, i.w, i.h))))
+        .filter_map(|(art, w, h)| if let Art::Shapes(d) = art { Some((d, w, h)) } else { None })
+        .flat_map(|(d, w, h)| d.parts.iter().filter(|p| p.link.is_some()).map(move |p| (p, (p.shape.w * w, p.shape.h * h))))
+        .collect();
+    let link = |k: usize| all[k].0.link.as_deref();
+    let named = |n: &str| (0..all.len()).find(|k| link(*k).is_some_and(|l| l.name == n));
+    let before = |k: usize| link(k).and_then(|l| (0..all.len()).find(|j| *j != k && link(*j).is_some_and(|m| m.next.as_deref() == Some(l.name.as_str()))));
+    let mut first = named(&own.name)?;
+    for _ in 0..LONGEST {
+        match before(first) {
+            Some(k) => first = k,
+            None => break,
+        }
+    }
+    let mut list = vec![first];
+    while let Some(k) = list.last().and_then(|k| link(*k)?.next.as_deref()).and_then(named).filter(|k| !list.contains(k) && list.len() < LONGEST) {
+        list.push(k);
+    }
+    let at = list.iter().position(|k| link(*k).is_some_and(|l| l.name == own.name))?;
+    (list.len() > 1).then(|| TextFlow { boxes: list.iter().map(|k| all[*k].0.clone()).collect(), sizes: list.iter().map(|k| all[*k].1).collect(), at })
 }
 
 /// An object in a line of text, with its size in points.
@@ -139,6 +190,16 @@ impl Inline {
 }
 
 impl Float {
+    /// How high it lies among the objects of its page, as its file says it: a greater number is over a smaller one.
+    pub fn level(&self) -> Option<i64> {
+        let xml = &self.kept.as_ref()?.xml;
+        // The first one is that of the object; the text in it can have objects of its own.
+        let at = ["relativeHeight=\"", "z-index:"].iter().filter_map(|m| Some(xml.find(m)? + m.len())).min()?;
+        let text = &xml[at..];
+        let end = text.char_indices().find(|(i, c)| !(c.is_ascii_digit() || *i == 0 && *c == '-')).map_or(text.len(), |(i, _)| i);
+        text[..end].parse().ok()
+    }
+
     pub fn hash_into(&self, h: &mut impl Hasher) {
         let s = |s: &Spot| (s.from, s.by.to_bits(), s.align);
         (self.w.to_bits(), self.h.to_bits(), s(&self.x), s(&self.y), self.behind, self.wrap).hash(h);

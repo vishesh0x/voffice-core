@@ -4,7 +4,7 @@
 //! from fixed rules. Real files say more: indents of the style and of the list level, tab stops, exact line heights, lines and
 //! colours around a paragraph, space inside a cell. All of it is optional here: a paragraph without it keeps the old rules.
 
-pub use super::art::{Art, Drawing, Float, Inline, Part, Spot, Wrap, PIC};
+pub use super::art::{text_flow, Art, Drawing, Float, Inline, Part, Spot, TextFlow, TextLink, Wrap, PIC};
 use super::{lists, numerals, Look, Para, PStyle};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
