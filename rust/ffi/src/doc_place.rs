@@ -1,7 +1,7 @@
 //! Where the text of a paragraph stands, as its file says it: indents, tab stops, line heights, lines and colours around it, and
 //! the number of a list. The app asks for the paragraphs that it shows.
 
-use crate::doc::{table_out, DocEdge, DocKept, DocTable};
+use crate::doc::{drawings_out, pieces_out, table_out, DocDrawing, DocEdge, DocKept, DocPiece, DocTable};
 use documents_core::doc as d;
 use documents_core::doc::geo;
 
@@ -90,6 +90,17 @@ pub struct DocCellPlace {
     /// The places of its paragraphs, in step with `DocRichCell::paras`, and their numbers.
     pub paras: Vec<DocParaPlace>,
     pub labels: Vec<String>,
+    /// The charts, shapes and groups in it.
+    pub art: Vec<DocCellArt>,
+}
+
+/// What `DocPara` has in `drawings` and `piece`, for a paragraph of a cell. The left edge of the text of the cell is that of the
+/// sheet, and a place on the sheet is one in the cell.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocCellArt {
+    pub para: u32,
+    pub drawings: Vec<DocDrawing>,
+    pub piece: Option<DocPiece>,
 }
 
 /// A row with a height of its own.
@@ -298,6 +309,27 @@ impl DocKept {
         t.flatten_cells();
         let g = t.place.clone()?;
         let looks = &self.doc.looks;
+        let (shares, cols) = (t.fractions(), t.col_count());
+        // The objects of a cell stand in it as those of the text do on the page.
+        let art = |row: u32, col: u32, ps: &[d::Para]| -> Vec<DocCellArt> {
+            if ps.iter().all(|p| p.geo.is_none() && p.objects.is_empty() && p.image.is_none() && p.text_box.is_none() && p.runs.iter().all(|r| r.art.is_none() && r.object.is_none())) {
+                return Vec::new();
+            }
+            let over = t.spans.iter().find(|(k, _)| *k == (row, col)).map_or(1, |(_, s)| s.1.max(1) as usize);
+            let (from, pads) = (col as usize, g.pads_at(row as usize, col as usize));
+            let share: f32 = shares.get(from..(from + over).min(cols)).map_or(1.0, |s| s.iter().sum());
+            let wide = if g.width > 0.0 { g.width } else { looks.page.text_width() };
+            let w = (wide * share - pads[1] - pads[3]).max(1.0);
+            let page = d::PageSetup { w, left: 0.0, right: 0.0, top: 0.0, cols: 1, ..looks.page.clone() };
+            let inside = d::Looks { page, ..looks.clone() };
+            let pieces = pieces_out(ps, &inside);
+            ps.iter()
+                .zip(pieces)
+                .enumerate()
+                .map(|(i, (p, piece))| DocCellArt { para: i as u32, drawings: drawings_out(p, &inside), piece })
+                .filter(|a| !a.drawings.is_empty() || a.piece.is_some())
+                .collect()
+        };
         let mut cells: Vec<DocCellPlace> = t
             .rich
             .iter()
@@ -308,12 +340,13 @@ impl DocKept {
                 edges: Vec::new(),
                 paras: ps.iter().map(|p| place_out(geo::place(p, &looks.of(p)))).collect(),
                 labels: geo::labels(ps, &|l| self.bullet(l)),
+                art: art(*row, *col, ps),
             })
             .collect();
         let mut at = |row: u32, col: u32, set: &dyn Fn(&mut DocCellPlace)| match cells.iter_mut().find(|c| (c.row, c.col) == (row, col)) {
             Some(c) => set(c),
             None => {
-                let mut c = DocCellPlace { row, col, pads: Vec::new(), edges: Vec::new(), paras: Vec::new(), labels: Vec::new() };
+                let mut c = DocCellPlace { row, col, pads: Vec::new(), edges: Vec::new(), paras: Vec::new(), labels: Vec::new(), art: Vec::new() };
                 set(&mut c);
                 cells.push(c);
             }
@@ -357,7 +390,7 @@ mod tests {
     use documents_core::slides::model::write_entries;
 
     fn docx(styles: &str, numbering: &str, body: &str) -> DocData {
-        const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+        const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"";
         let rel = |id: &str, ty: &str, to: &str| format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{ty}\" Target=\"{to}\"/>");
         let rels = |r: String| format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{r}</Relationships>");
         let parts = [
@@ -475,6 +508,23 @@ mod tests {
         let two = k.inner_tables(d.paras[0].kept, one[0].path.clone());
         assert_eq!(two.iter().map(|t| (t.col, t.at, t.count, t.table.rows.clone())).collect::<Vec<_>>(), [(1, 0, 1, vec![vec!["d".to_string()]])]);
         assert!(k.inner_tables(d.paras[0].kept, two[0].path.clone()).is_empty() && k.inner_tables(d.paras[1].kept, Vec::new()).is_empty() && k.inner_tables(9, vec![1]).is_empty());
+    }
+
+    #[test]
+    fn a_shape_in_a_cell_stands_in_the_cell() {
+        let shape = |at: &str| format!("<w:r><w:drawing>{at}<wp:docPr id=\"1\" name=\"s\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"508000\" cy=\"254000\"/></a:xfrm><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>");
+        let inline = shape("<wp:inline><wp:extent cx=\"508000\" cy=\"254000\"/>") + "</wp:inline></w:drawing></w:r>";
+        let right = shape("<wp:anchor behindDoc=\"1\" layoutInCell=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:align>right</wp:align></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>127000</wp:posOffset></wp:positionV><wp:extent cx=\"508000\" cy=\"254000\"/><wp:wrapNone/>") + "</wp:anchor></w:drawing></w:r>";
+        let cell = |w: u32, s: &str| format!("<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/></w:tcPr>{s}</w:tc>");
+        let t = format!("<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"1600\"/><w:gridCol w:w=\"2400\"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>",
+            cell(1600, &(p("", "a") + &format!("<w:p>{inline}</w:p>"))), cell(2400, &format!("<w:p>{right}</w:p>")));
+        let d = docx("", "", &(t + &p("", "y")));
+        let g = d.kept.as_ref().unwrap().table_place(d.paras[0].kept).unwrap();
+        let of = |col: u32| &g.cells.iter().find(|c| c.col == col).unwrap().art;
+        assert_eq!((of(0).len(), of(0)[0].para, of(0)[0].drawings[0].w, of(0)[0].drawings[0].in_text), (1, 1, 40.0, true));
+        // 120 points, 5 of room at each side: the text is 110 wide, and the shape 40.
+        let at = of(1)[0].drawings[0].place.as_ref().unwrap();
+        assert_eq!((at.x.round(), at.y, at.of_sheet, at.behind), (70.0, 10.0, false, true));
     }
 
     #[test]

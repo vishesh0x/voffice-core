@@ -200,12 +200,12 @@ pub struct DocPlace {
     pub behind: bool,
 }
 
-fn drawings_out(p: &d::Para, looks: &d::Looks) -> Vec<DocDrawing> {
+pub(crate) fn drawings_out(p: &d::Para, looks: &d::Looks) -> Vec<DocDrawing> {
     d::show::scenes(p, looks).into_iter().map(drawing_out).collect()
 }
 
 /// The pieces of the objects of the paragraphs.
-fn pieces_out(ps: &[d::Para], looks: &d::Looks) -> Vec<Option<DocPiece>> {
+pub(crate) fn pieces_out(ps: &[d::Para], looks: &d::Looks) -> Vec<Option<DocPiece>> {
     let mut keys: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
     ps.iter()
         .map(|p| {
