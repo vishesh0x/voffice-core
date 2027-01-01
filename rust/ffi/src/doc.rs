@@ -445,7 +445,7 @@ fn cell_para_in(p: DocCellPara) -> d::Para {
     q
 }
 
-fn table_out(mut t: d::Table) -> DocTable {
+pub(crate) fn table_out(mut t: d::Table) -> DocTable {
     // The records of cells have no tables in them.
     t.flatten_cells();
     DocTable {

@@ -545,6 +545,16 @@ impl Table {
 
     /// Puts the paragraphs of a table in a cell into the cell itself, for an app that shows no tables in cells.
     pub fn flatten_cells(&mut self) {
+        for ((r, c), ps) in self.rich.iter_mut().filter(|(_, ps)| ps.iter().any(|p| p.table.is_some())) {
+            *ps = Self::without_tables(std::mem::take(ps));
+            if let Some(text) = self.rows.get_mut(*r as usize).and_then(|row| row.get_mut(*c as usize)) {
+                *text = rich_text(ps);
+            }
+        }
+    }
+
+    /// The paragraphs of a cell, with those in the cells of a table in the place of the table.
+    pub fn without_tables(ps: Vec<Para>) -> Vec<Para> {
         fn flat(ps: Vec<Para>, out: &mut Vec<Para>) {
             for mut p in ps {
                 let Some(mut t) = p.table.take() else {
@@ -563,14 +573,9 @@ impl Table {
                 }
             }
         }
-        for ((r, c), ps) in self.rich.iter_mut().filter(|(_, ps)| ps.iter().any(|p| p.table.is_some())) {
-            let mut out = Vec::new();
-            flat(std::mem::take(ps), &mut out);
-            *ps = out;
-            if let Some(text) = self.rows.get_mut(*r as usize).and_then(|row| row.get_mut(*c as usize)) {
-                *text = rich_text(ps);
-            }
-        }
+        let mut out = Vec::new();
+        flat(ps, &mut out);
+        out
     }
 
     pub fn col_count(&self) -> usize {

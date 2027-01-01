@@ -1,7 +1,7 @@
 //! Where the text of a paragraph stands, as its file says it: indents, tab stops, line heights, lines and colours around it, and
 //! the number of a list. The app asks for the paragraphs that it shows.
 
-use crate::doc::{DocEdge, DocKept};
+use crate::doc::{table_out, DocEdge, DocKept, DocTable};
 use documents_core::doc as d;
 use documents_core::doc::geo;
 
@@ -127,6 +127,20 @@ pub struct DocTablePlace {
     pub cells: Vec<DocCellPlace>,
 }
 
+/// A table in a cell. The cell itself has the text of it as paragraphs, for the editor.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocInnerTable {
+    pub row: u32,
+    pub col: u32,
+    /// The first of `DocRichCell::paras` that is of this table, and how many are.
+    pub at: u32,
+    pub count: u32,
+    pub table: DocTable,
+    pub place: Option<DocTablePlace>,
+    /// Leads to the tables in its own cells.
+    pub path: Vec<u32>,
+}
+
 /// What holds for all paragraphs of a document.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct DocSpacing {
@@ -246,7 +260,40 @@ impl DocKept {
 
     /// The place of a table of the file (`DocPara::kept`). None: the rules of the app.
     pub fn table_place(&self, kept: u32) -> Option<DocTablePlace> {
-        let mut t = self.doc.paras.get((kept as usize).wrapping_sub(1))?.table.clone()?;
+        self.place_of(self.doc.paras.get((kept as usize).wrapping_sub(1))?.table.clone()?)
+    }
+
+    /// The tables in the cells of a table of the file, or in those of the table in a cell that `path` leads to.
+    pub fn inner_tables(&self, kept: u32, path: Vec<u32>) -> Vec<DocInnerTable> {
+        let Some(mut t) = self.doc.paras.get((kept as usize).wrapping_sub(1)).and_then(|p| p.table.as_ref()) else { return Vec::new() };
+        for k in path.chunks_exact(3) {
+            let inner = t.rich.iter().find(|(key, _)| *key == (k[0], k[1])).and_then(|(_, ps)| ps.get(k[2] as usize)?.table.as_ref());
+            let Some(inner) = inner else { return Vec::new() };
+            t = inner;
+        }
+        let mut out = Vec::new();
+        for ((row, col), ps) in &t.rich {
+            let mut at = 0;
+            for (i, p) in ps.iter().enumerate() {
+                let count = d::Table::without_tables(vec![p.clone()]).len() as u32;
+                if let Some(inner) = &p.table {
+                    let path = path.iter().copied().chain([*row, *col, i as u32]).collect();
+                    out.push(DocInnerTable { row: *row, col: *col, at, count, table: table_out(inner.clone()), place: self.place_of(inner.clone()), path });
+                }
+                at += count;
+            }
+        }
+        out
+    }
+
+    pub fn spacing(&self) -> DocSpacing {
+        let l = &self.doc.looks;
+        DocSpacing { add: l.add_space, tab: if l.tab > 0.0 { l.tab } else { 36.0 }, skip_top: l.skip_top }
+    }
+}
+
+impl DocKept {
+    fn place_of(&self, mut t: d::Table) -> Option<DocTablePlace> {
         // The app has no tables in cells: it shows their text.
         t.flatten_cells();
         let g = t.place.clone()?;
@@ -292,11 +339,6 @@ impl DocKept {
             whole: g.whole.clone(),
             cells,
         })
-    }
-
-    pub fn spacing(&self) -> DocSpacing {
-        let l = &self.doc.looks;
-        DocSpacing { add: l.add_space, tab: if l.tab > 0.0 { l.tab } else { 36.0 }, skip_top: l.skip_top }
     }
 }
 
@@ -414,6 +456,25 @@ mod tests {
         assert_eq!(b.paras.iter().map(|p| p.left).collect::<Vec<_>>(), [15.0, 0.0]);
         assert!(b.pads.is_empty() && b.edges.is_empty());
         assert!(k.table_place(d.paras[0].kept).is_none() && k.table_place(0).is_none());
+    }
+
+    #[test]
+    fn a_table_in_a_cell_shows_as_a_table() {
+        let tbl = |cells: &[&str]| format!("<w:tbl><w:tblPr><w:tblW w:w=\"2000\" w:type=\"dxa\"/></w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr></w:tbl>",
+            "<w:gridCol w:w=\"1000\"/>".repeat(cells.len()), cells.iter().map(|c| format!("<w:tc><w:tcPr/>{c}</w:tc>")).collect::<String>());
+        let deep = tbl(&[&p("", "d")]);
+        let inner = tbl(&[&p(ITEM, "b"), &(deep + &p("", "e"))]);
+        let d = docx("", LIST, &(tbl(&[&p("", "x"), &(p("", "a") + &inner + &p("", "c"))]) + &p("", "y")));
+        let k = d.kept.as_ref().unwrap();
+        let cell = &d.paras[0].table.as_ref().unwrap().rich.iter().find(|c| c.col == 1).unwrap().paras;
+        assert_eq!(cell.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect::<String>()).collect::<Vec<_>>(), ["a", "b", "d", "e", "c"]);
+        let one = k.inner_tables(d.paras[0].kept, Vec::new());
+        assert_eq!(one.iter().map(|t| (t.row, t.col, t.at, t.count)).collect::<Vec<_>>(), [(0, 1, 1, 3)]);
+        assert_eq!(one[0].table.rows, [["b", "d\ne"]]);
+        assert_eq!(one[0].place.as_ref().unwrap().cells[0].labels, ["(III)"]);
+        let two = k.inner_tables(d.paras[0].kept, one[0].path.clone());
+        assert_eq!(two.iter().map(|t| (t.col, t.at, t.count, t.table.rows.clone())).collect::<Vec<_>>(), [(1, 0, 1, vec![vec!["d".to_string()]])]);
+        assert!(k.inner_tables(d.paras[0].kept, two[0].path.clone()).is_empty() && k.inner_tables(d.paras[1].kept, Vec::new()).is_empty() && k.inner_tables(9, vec![1]).is_empty());
     }
 
     #[test]
