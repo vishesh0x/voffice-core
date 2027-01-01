@@ -451,6 +451,10 @@ fn a_picture_alone_after_a_page_break_stays_before_it() {
         let seen: Vec<(String, bool, usize)> = d.paras.iter().map(|q| (q.text(), q.page_break, q.floats().len())).collect();
         assert_eq!(seen, [("One".into(), false, 0), (String::new(), false, 1), ("Two".into(), true, 0)]);
     }
+    // The same in an app that has the picture as a paragraph.
+    let d = docx::read(&file(&(p(&t("One")) + &p(&(BREAK.to_string() + &drawing(false, PICTURE))) + &p(&t("Two")))), false, false).unwrap();
+    let seen: Vec<(String, bool, bool)> = d.paras.iter().map(|q| (q.text(), q.page_break, q.image.is_some())).collect();
+    assert_eq!(seen, [("One".into(), false, false), (String::new(), false, true), ("Two".into(), true, false)]);
 }
 
 // ------------------------------------------------------------------ boxes whose text goes on in another box

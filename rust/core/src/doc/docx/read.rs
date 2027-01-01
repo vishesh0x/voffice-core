@@ -1622,7 +1622,10 @@ impl<'a> Reader<'a> {
             return;
         }
         // The same for a paragraph that starts with the break.
-        let stays = self.break_next && !came && !self.split_break && parts_here && run_list.is_empty() && images.is_empty() && boxes.is_empty() && !floats.is_empty() && pictures(&floats);
+        let stays = self.break_next && !came && !self.split_break && parts_here && run_list.is_empty() && boxes.is_empty() && {
+            let on_page = |i: &(Image, Option<Held>)| i.1.as_ref().is_some_and(|h| h.object.floating);
+            pictures(&floats) && images.iter().all(on_page) && !(floats.is_empty() && images.is_empty())
+        };
         let page_break = self.break_next && !stays || on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
         let mut first_index: Option<usize> = None;
         let mut last_index: Option<usize> = None;
