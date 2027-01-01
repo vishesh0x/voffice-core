@@ -8,6 +8,7 @@ pub mod art;
 pub mod changes;
 pub mod docx;
 pub mod endnotes;
+pub mod font_facts;
 pub mod geo;
 pub mod hf;
 pub mod keep;

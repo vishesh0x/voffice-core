@@ -2,6 +2,7 @@
 
 use documents_core::doc::around::{self, Block, Extent, Side};
 use documents_core::doc::art::Spot;
+use documents_core::doc::font_facts;
 
 /// The place of an object on the page in one direction: from the sheet (0), the text on it (1), its column or paragraph (2) or the
 /// margin after the text (3), `by` points from there, or at its start (`align` 1), in its middle (2) or at its end (3).
@@ -59,6 +60,27 @@ pub fn doc_free(blocks: Vec<DocBlock>, left: f32, right: f32, y: f32, height: f3
 #[uniffi::export]
 pub fn doc_spot_at(spot: DocSpot, size: f32, sheet: f32, near: f32, far: f32, own: f32, own_end: f32) -> f32 {
     around::start(&Spot { from: spot.from, by: spot.by, align: spot.align }, size, &Extent { sheet, text: (near, far), own: (own, own_end) })
+}
+
+/// How high the lines of a font are and how wide its letters, as parts of its size (`documents_core::doc::font_facts`).
+/// `widths`: the mean letter of `doc_font_sample`, normal, bold, italic and both.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocFontFacts {
+    pub ascent: f32,
+    pub descent: f32,
+    pub widths: Vec<f32>,
+}
+
+/// The numbers of a usual office font, for a device that does not have it. None: not known.
+#[uniffi::export]
+pub fn doc_font_facts(name: String) -> Option<DocFontFacts> {
+    font_facts::facts(&name).map(|f| DocFontFacts { ascent: f.ascent, descent: f.descent, widths: f.widths.to_vec() })
+}
+
+/// The text whose mean letter `DocFontFacts::widths` has.
+#[uniffi::export]
+pub fn doc_font_sample() -> String {
+    font_facts::SAMPLE.to_string()
 }
 
 #[cfg(test)]
