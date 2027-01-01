@@ -39,7 +39,8 @@ pub fn doc_to_text_file(doc: &Doc, markdown: bool, form: i32) -> Vec<u8> {
             style: p.style.index() as i32,
             runs: p.runs.clone(),
             level: p.level,
-            joined: p.joined,
+            // The part of a paragraph after a page break has a line of its own.
+            joined: p.joined && !p.page_break,
             has_image: p.image.is_some(),
             table: p.table.as_ref().map(|t| t.rows.clone()).unwrap_or_default(),
             text_box: p.text_box.as_ref().map(|t| t.text.clone()),

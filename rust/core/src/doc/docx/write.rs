@@ -1176,6 +1176,17 @@ fn cell_stories(p: &Para) -> Vec<&Para> {
 }
 
 /// The objects of a paragraph that stand on the page.
+/// Whether `p` is the text after a page break in the paragraph of `before`, with the same look as there.
+fn goes_on(before: &Para, p: &Para) -> bool {
+    let plain = |q: &Para| !q.is_block() && !q.section_break && q.end_rev == 0;
+    let look = |q: &Para| {
+        let geo = q.geo.as_deref().map(|g| crate::doc::geo::Geo { floats: Vec::new(), first: None, ..g.clone() }).unwrap_or_default();
+        let bare = Para { runs: Vec::new(), objects: Vec::new(), geo: None, before: None, first_line: 0.0, page_break: false, joined: false, drop_cap: false, mark: None, start: 0, ..q.clone() };
+        (bare, geo)
+    };
+    p.joined && p.page_break && plain(before) && plain(p) && p.mark.is_none() && look(before) == look(p)
+}
+
 fn floats_of(p: &Para) -> impl Iterator<Item = &Float> {
     p.geo.iter().flat_map(|g| &g.floats)
 }
@@ -1592,7 +1603,12 @@ pub fn write(m: &Doc) -> Vec<u8> {
         } else {
             String::new()
         };
-        sb.push_str(&format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), false, &sect, &now)));
+        if pi > 0 && goes_on(&m.paras[pi - 1], p) && sb.ends_with("</w:p>") {
+            sb.truncate(sb.len() - "</w:p>".len());
+            sb.push_str("<w:r><w:br w:type=\"page\"/></w:r>");
+        } else {
+            sb.push_str(&format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), false, &sect, &now)));
+        }
         sb.push_str(&marker_pre);
         if let Some(im) = &p.mark {
             image_no += 1;

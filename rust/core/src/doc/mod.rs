@@ -627,6 +627,8 @@ pub struct Para {
     pub first_line: f32,
     pub page_break: bool,
     pub level: i32,
+    /// It goes on with the paragraph before it: a piece of a very long line of a text file, or (with `page_break`) the text after a page
+    /// break in a paragraph of a Word file. A save makes one line or one paragraph of them again.
     pub joined: bool,
     /// An empty paragraph that stands for the pictures right after it. A reader adds it where a picture may still be left out
     /// later (a picture that only the platform can decode): keep it only when none of those pictures is kept, and drop it otherwise.

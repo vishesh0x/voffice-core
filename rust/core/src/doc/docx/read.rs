@@ -1755,10 +1755,14 @@ impl<'a> Reader<'a> {
             self.out.push(para);
             for runs in next_parts {
                 let Some(before) = self.out.last_mut() else { break };
-                let mut next = Para { runs: runs::norm(runs), page_break: true, before: Some(0.0), drop_cap: false, objects: Vec::new(), ..before.clone() };
+                let mut next = Para { runs: runs::norm(runs), page_break: true, joined: true, before: Some(0.0), first_line: 0.0, drop_cap: false, objects: Vec::new(), ..before.clone() };
                 // The end of the paragraph is that of its last part.
                 (before.end_rev, before.end_by) = (0, None);
                 next.set_floats(next_floats.pop().unwrap_or_default());
+                if next.geo.as_ref().is_some_and(|g| g.first.is_some()) || look.geo.as_ref().is_some_and(|g| g.first.is_some()) {
+                    let g = next.geo.as_deref().cloned().unwrap_or_default();
+                    next.geo = Geo { first: Some(0.0), ..g }.packed();
+                }
                 self.out.push(next);
             }
             last_index = self.out.len().checked_sub(1);

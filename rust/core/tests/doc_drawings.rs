@@ -497,3 +497,43 @@ fn a_box_can_grow_with_its_text() {
         assert_eq!(s.parts[0].grow, want);
     }
 }
+
+// ------------------------------------------------------------------ a page break in a paragraph, and a save
+
+/// The text of word/document.xml.
+fn body_of(docx: &[u8]) -> String {
+    use std::io::Read;
+    let mut s = String::new();
+    zip::ZipArchive::new(Cursor::new(docx)).unwrap().by_name("word/document.xml").unwrap().read_to_string(&mut s).unwrap();
+    s[s.find("<w:body>").unwrap()..].to_string()
+}
+
+#[test]
+fn a_save_keeps_one_paragraph_where_a_page_break_stands_in_it() {
+    let ppr = "<w:pPr><w:spacing w:before=\"200\" w:after=\"300\"/><w:ind w:firstLine=\"720\"/><w:jc w:val=\"center\"/></w:pPr>";
+    let body = format!("<w:p>{ppr}{}{BREAK}{}{BREAK}{}</w:p>{}", t("One"), t("Two"), t("Three"), p(&t("End")));
+    let look = |d: &Doc| d.paras.iter().map(|q| (q.text(), q.page_break, q.joined, q.first_line, q.align)).collect::<Vec<_>>();
+    // The first line of the paragraph alone is indented.
+    let want = [("One".to_string(), false, false, 36.0, 1), ("Two".into(), true, true, 0.0, 1), ("Three".into(), true, true, 0.0, 1), ("End".into(), false, false, 0.0, 0)];
+    for whole in [true, false] {
+        let read = |b: &[u8]| if whole { docx::read_whole(b, false, false) } else { docx::read(b, false, false) }.unwrap();
+        let mut d = read(&file(&body));
+        for _ in 0..3 {
+            assert_eq!(look(&d), want, "whole {whole}");
+            let out = docx::write(&d);
+            let xml = body_of(&out);
+            assert_eq!((xml.matches("<w:p>").count(), xml.matches("<w:br w:type=\"page\"/>").count(), xml.contains("pageBreakBefore")), (2, 2, false), "{xml}");
+            d = read(&out);
+        }
+        // New words in a part keep it one paragraph. A part with another look is a paragraph of its own, on the same page as before.
+        d.paras[1].runs[0].text = "New".into();
+        d.paras[2].align = 2;
+        let xml = body_of(&docx::write(&d));
+        assert_eq!((xml.matches("<w:p>").count(), xml.matches("<w:br w:type=\"page\"/>").count(), xml.matches("pageBreakBefore").count()), (3, 1, 1), "{xml}");
+        let again = read(&docx::write(&d));
+        assert_eq!(again.paras.iter().map(|q| (q.text(), q.page_break)).collect::<Vec<_>>(), [("One".into(), false), ("New".into(), true), ("Three".into(), true), ("End".into(), false)]);
+        // Each part has its own line in a text file.
+        let text = documents_core::text_doc::doc_to_text_file(&d, false, 0);
+        assert!(String::from_utf8(text).unwrap().starts_with("One\nNew\nThree\nEnd"));
+    }
+}
