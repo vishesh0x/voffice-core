@@ -799,7 +799,7 @@ impl PptxDoc {
         let Some(fill) = n.child_mut("p:blipFill") else { return false };
         fill.retain_children(|c| c.name != "a:srcRect");
         if let Some(crop) = crop.filter(|c| !c.is_empty()) {
-            let v = |f: f32| ((f.clamp(0.0, 0.9) * 100000.0) as i32).to_string();
+            let v = |f: f32| ((f.clamp(-10.0, 0.9) * 100000.0).round() as i32).to_string();
             let at = fill.children.iter().position(|c| c.name == "a:stretch" || c.name == "a:tile").unwrap_or(fill.children.len());
             fill.insert(
                 at,

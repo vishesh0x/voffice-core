@@ -110,7 +110,13 @@ pub(super) fn recolor_of(blip: &Node, th: &ThemeInfo) -> Vec<Recolor> {
 
 /// How a picture fill repeats (a:tile), or None when it covers the shape once.
 pub(super) fn tile_of(fill: &Node, pic: &Picture) -> Option<STile> {
-    let t = fill.child("a:tile")?;
+    let none = Node::default();
+    let t = match fill.child("a:tile") {
+        Some(t) => t,
+        // A fill that does not say how: the picture repeats in its own size.
+        None if fill.child("a:stretch").is_none() => &none,
+        None => return None,
+    };
     let share = |a: &str| attr_f(t, a).map_or(1.0, |v| v / 100_000.0).abs().clamp(0.01, 100.0);
     let dpi = attr_f(fill, "dpi").filter(|d| *d > 0.0).unwrap_or(96.0);
     let shift = |a: &str| (attr_f(t, a).unwrap_or(0.0) / EMU).clamp(-10_000.0, 10_000.0);

@@ -544,6 +544,12 @@ impl<'a> Reader<'a> {
         let chart_rid = first_all(data, "c:chart").and_then(|c| c.attr("r:id")).map(|s| s.to_string());
         let chart_key = self.rel_target(part, chart_rid.as_deref());
         let Some(chart_xml) = self.xml(chart_key.as_deref()) else { return };
+        // A chart can have its own names of the theme colours.
+        let mut own = th.clone();
+        if let Some(m) = chart_xml.child("c:clrMapOvr").filter(|m| !m.attrs.is_empty()) {
+            own.map = m.attrs.iter().cloned().collect();
+        }
+        let th = &own;
         let colors = |n: &Node| color_el(n, th, None).map(|c| c as u32);
         let accents = (1..=6).filter_map(|i| th.scheme.get(&format!("accent{i}")).map(|c| *c as u32)).collect();
         let mut look = crate::plot::read(&chart_xml, &colors, accents);
@@ -692,6 +698,7 @@ impl<'a> Reader<'a> {
             ..Default::default()
         };
         Self::body_of(&mut sh, &bodies);
+        sh.text_box = text_box_of(sp_pr);
         // The text of a SmartArt shape has a place of its own.
         if let Some(t) = sp.child("p:txXfrm") {
             let v = |n: &str, a: &str| t.child(n).and_then(|n| attr_f(n, a));

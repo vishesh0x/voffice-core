@@ -31,10 +31,6 @@ fn fill_of(f: st::Fill) -> SlideFill {
     o
 }
 
-fn shadow_of(s: st::Shadow) -> SlideShadow {
-    SlideShadow { color: s.color as i32, blur_pt: s.blur_pt, dist_pt: s.dist_pt, dir_deg: s.dir_deg }
-}
-
 fn style_of(s: st::ShapeStyle) -> SlideShapeStyle {
     SlideShapeStyle {
         fill: s.fill.map(fill_of),
@@ -45,7 +41,7 @@ fn style_of(s: st::ShapeStyle) -> SlideShapeStyle {
             head: l.head,
             tail: l.tail,
         }),
-        shadow: s.shadow.map(shadow_of),
+        shadow: s.shadow.map(crate::slides::shadow_out),
         flip_h: s.flip_h,
         flip_v: s.flip_v,
     }
@@ -92,13 +88,13 @@ pub fn slide_line_widths() -> Vec<f32> {
 /// The drop shadow a shape gets when shadows are switched on.
 #[uniffi::export]
 pub fn slide_default_shadow() -> SlideShadow {
-    shadow_of(pa::default_shadow())
+    crate::slides::shadow_out(pa::default_shadow())
 }
 
 /// Offset `[dx, dy]` in points of a shadow.
 #[uniffi::export]
 pub fn slide_shadow_offset(shadow: SlideShadow) -> Vec<f32> {
-    let s = st::Shadow { color: shadow.color as u32, blur_pt: shadow.blur_pt, dist_pt: shadow.dist_pt, dir_deg: shadow.dir_deg };
+    let s = crate::slides::shadow_in(&shadow);
     let (dx, dy) = pa::shadow_offset(&s);
     vec![dx, dy]
 }

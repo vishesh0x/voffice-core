@@ -137,6 +137,16 @@ pub struct SlideShadow {
     pub blur_pt: f32,
     pub dist_pt: f32,
     pub dir_deg: f32,
+    /// The size as a share of the shape, across and down.
+    #[uniffi(default = 1.0)]
+    pub scale_x: f32,
+    #[uniffi(default = 1.0)]
+    pub scale_y: f32,
+    /// The point that it grows from, as shares of the box of the shape.
+    #[uniffi(default = 0.5)]
+    pub from_x: f32,
+    #[uniffi(default = 0.5)]
+    pub from_y: f32,
 }
 
 /// A shape's look; null fields are left as they are.
@@ -219,11 +229,11 @@ pub(crate) fn line_out(l: st::Line) -> SlideLine {
     SlideLine { color: l.color.map(|c| c as i32), width_pt: l.width_pt, dash: dash_out(l.dash), head: l.head, tail: l.tail }
 }
 
-fn shadow_in(s: &SlideShadow) -> st::Shadow {
-    st::Shadow { color: s.color as u32, blur_pt: s.blur_pt, dist_pt: s.dist_pt, dir_deg: s.dir_deg }
+pub(crate) fn shadow_in(s: &SlideShadow) -> st::Shadow {
+    st::Shadow { color: s.color as u32, blur_pt: s.blur_pt, dist_pt: s.dist_pt, dir_deg: s.dir_deg, scale: [s.scale_x, s.scale_y], from: [s.from_x, s.from_y] }
 }
-fn shadow_out(s: st::Shadow) -> SlideShadow {
-    SlideShadow { color: s.color as i32, blur_pt: s.blur_pt, dist_pt: s.dist_pt, dir_deg: s.dir_deg }
+pub(crate) fn shadow_out(s: st::Shadow) -> SlideShadow {
+    SlideShadow { color: s.color as i32, blur_pt: s.blur_pt, dist_pt: s.dist_pt, dir_deg: s.dir_deg, scale_x: s.scale[0], scale_y: s.scale[1], from_x: s.from[0], from_y: s.from[1] }
 }
 
 pub(crate) fn style_in(s: &SlideShapeStyle) -> st::ShapeStyle {
@@ -1381,7 +1391,7 @@ mod tests {
                 tile: false,
             }),
             line: Some(SlideLine { color: Some(0xFF00FF00u32 as i32), width_pt: 2.0, dash: 2, head: 0, tail: 1 }),
-            shadow: Some(SlideShadow { color: 0x80000000u32 as i32, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0 }),
+            shadow: Some(SlideShadow { color: 0x80000000u32 as i32, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0, scale_x: 1.1, scale_y: 1.0, from_x: 0.0, from_y: 0.5 }),
             flip_h: true,
             flip_v: false,
         };

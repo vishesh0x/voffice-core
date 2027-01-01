@@ -75,6 +75,25 @@ fn columns_are_as_high_as_their_values() {
 }
 
 #[test]
+fn parts_of_100_per_cent_beside_plain_values_show_their_values() {
+    let mut p = plot(Kind::Column, &[("A", &["2", "4"]), ("B", &["3", "3"])], &["x", "y"]);
+    p.groups[0].stack = 2;
+    assert!(words(&ops(&p)).iter().any(|t| t.text == "100%"));
+    // A group on the same axis has plain values: both stand on one scale.
+    let mut line = plot(Kind::Line, &[("C", &["5", "6"])], &["x", "y"]).groups.remove(0);
+    line.series[0].order = 2;
+    p.groups.push(line);
+    let o = ops(&p);
+    assert!(words(&o).iter().all(|t| !t.text.contains('%')));
+    let (a, b) = (areas(&o, BLUE), areas(&o, ORANGE));
+    let h = |r: &[f32; 4]| r[3] - r[1];
+    assert!((h(&a[1]) / h(&a[0]) - 2.0).abs() < 0.01 && (h(&b[0]) / h(&a[0]) - 1.5).abs() < 0.01);
+    // On the second axis the line does not count.
+    p.groups[1].second = true;
+    assert!(words(&ops(&p)).iter().any(|t| t.text == "100%"));
+}
+
+#[test]
 fn a_ring_has_a_hole_and_a_pie_has_its_parts() {
     let mut p = plot(Kind::Pie, &[("A", &["3", "1"])], &["x", "y"]);
     p.groups[0].vary = true;

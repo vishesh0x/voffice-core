@@ -272,7 +272,7 @@ pub struct SCrop {
 
 impl SCrop {
     pub fn is_empty(&self) -> bool {
-        self.left <= 0.0 && self.top <= 0.0 && self.right <= 0.0 && self.bottom <= 0.0
+        self.left == 0.0 && self.top == 0.0 && self.right == 0.0 && self.bottom == 0.0
     }
 }
 
@@ -1194,7 +1194,7 @@ fn angle(v: f32) -> f32 {
 }
 pub(crate) fn clean_crop(c: Option<SCrop>) -> Option<SCrop> {
     let c = c?;
-    let f = |v: f32| if v.is_finite() { v.clamp(-1.0, 0.99) } else { 0.0 };
+    let f = |v: f32| if v.is_finite() { v.clamp(-10.0, 0.99) } else { 0.0 };
     let c = SCrop { left: f(c.left), top: f(c.top), right: f(c.right), bottom: f(c.bottom) };
     // A crop that takes the whole picture (or more) is a damaged file: the whole picture is shown instead of nothing.
     if c.left + c.right >= 0.99 || c.top + c.bottom >= 0.99 {

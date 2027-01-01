@@ -118,6 +118,12 @@ fn a_smart_art_shows_its_drawing_and_without_it_its_texts() {
     let d = deck(&frame, &rels[..1], &[("ppt/diagrams/data1.xml", data.as_bytes())]);
     let words: Vec<_> = d.slides[0].shapes.iter().flat_map(|s| &s.lines).map(|l| l.text.as_str()).collect();
     assert_eq!(words, ["One", "Two"]);
+    // The drawing can have a ground of its own.
+    let data = data.replace("<dgm:extLst>", "<dgm:bg><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></dgm:bg><dgm:whole/><dgm:extLst>");
+    let d = deck(&frame, &rels, &[("ppt/diagrams/data1.xml", data.as_bytes()), ("ppt/diagrams/drawing1.xml", drawing.as_bytes())]);
+    let s = shape(&d, 8);
+    assert_eq!((s.geom.as_str(), s.fill), ("rect", Some(0xFF00_FF00u32 as i32)));
+    assert!((s.w * d.w_pt - 200.0).abs() < 0.1 && (s.h * d.h_pt - 200.0).abs() < 0.1);
 }
 
 #[test]
@@ -268,4 +274,110 @@ fn a_table_can_have_its_own_fill_behind_its_cells() {
     let d = deck(t, &[], &[]);
     let g = shape(&d, 7).grid.as_ref().unwrap();
     assert_eq!(g.back, Some(Fill::Solid(0xFF00_70C0)));
+}
+
+/// A shape of 720 x 360 points with its own outline.
+fn free(guides: &str, rect: &str, paths: &str) -> String {
+    sp(5, "<a:solidFill><a:srgbClr val=\"112233\"/></a:solidFill>", "").replace("<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>", &format!("<a:custGeom><a:avLst/><a:gdLst>{guides}</a:gdLst><a:ahLst/><a:cxnLst/>{rect}<a:pathLst>{paths}</a:pathLst></a:custGeom>")).replace(&xfrm(914400, 914400, 1828800, 914400), &xfrm(0, 0, 9144000, 4572000))
+}
+
+/// The points of the outline of shape 5, in hundredths of its box.
+fn outline_of(d: &Deck) -> Vec<(i32, i32)> {
+    use documents_core::slides::geom::{outline, PathCmd};
+    let s = shape(d, 5);
+    let o = outline(&s.geom, 100.0, 100.0, &s.adj);
+    let at = |x: f32, y: f32| (x.round() as i32, y.round() as i32);
+    o.paths.iter().flat_map(|p| &p.cmds).filter_map(|c| match *c { PathCmd::Move(x, y) | PathCmd::Line(x, y) | PathCmd::Cubic(_, _, _, _, x, y) | PathCmd::Quad(_, _, x, y) => Some(at(x, y)), PathCmd::Close => None }).collect()
+}
+
+#[test]
+fn an_own_outline_can_use_formulas() {
+    let gd = |n: &str, f: &str| format!("<a:gd name=\"{n}\" fmla=\"{f}\"/>");
+    let go = |n: &str, x: &str, y: &str| format!("<a:{n}><a:pt x=\"{x}\" y=\"{y}\"/></a:{n}>");
+    // Each kind of formula gives a place on a line; a name can come again with another value.
+    let w = 9144000.0f64;
+    let cases: [(&str, f64); 22] = [
+        ("val 914400", 10.0),
+        ("*/ w 1 4", 25.0),
+        ("+- w 0 wd4", 75.0),
+        ("+/ w w 4", 50.0),
+        ("?: 1 wd10 w", 10.0),
+        ("?: 0 wd10 w", 100.0),
+        ("?: -5 wd10 w", 100.0),
+        ("abs -914400", 10.0),
+        ("max hc wd3", 50.0),
+        ("min hc wd5", 20.0),
+        ("pin wd10 w hc", 50.0),
+        ("pin wd10 0 hc", 10.0),
+        ("mod 2743200 3657600 0", 50.0),
+        ("sqrt 836127360000", 10.0),
+        ("cos w 3600000", 50.0),
+        ("sin w 1800000", 50.0),
+        ("tan hc cd8", 50.0),
+        ("cat2 hc h h", 50.0 * 0.5f64.sqrt()),
+        ("sat2 w h h", 100.0 * 0.5f64.sqrt()),
+        ("at2 1 1", 2_700_000.0 / w * 100.0),
+        ("*/ 3cd4 1 2", 8_100_000.0 / w * 100.0),
+        ("*/ ssd2 1 1", 25.0),
+    ];
+    for (f, want) in cases {
+        let d = deck(&free(&(gd("a", "val 7") + &gd("a", f)), "", &format!("<a:path>{}{}{}</a:path>", go("moveTo", "l", "t"), go("lnTo", "a", "vc"), go("lnTo", "r", "b"))), &[], &[]);
+        assert_eq!(outline_of(&d), [(0, 0), (want.round() as i32, 50), (100, 100)], "{f}");
+    }
+    // A guide that builds on a guide, and a path with a size of its own.
+    let d = deck(&free(&(gd("a", "*/ w 1 2") + &gd("b", "+- a wd4 0")), "", &format!("<a:path w=\"18288000\" h=\"100\">{}{}</a:path>", go("moveTo", "b", "0"), go("lnTo", "a", "50"))), &[], &[]);
+    assert_eq!(outline_of(&d), [(38, 0), (25, 50)]);
+    // A formula that is not one: a plain box, as before.
+    let d = deck(&free(&gd("a", "foo 1 2"), "", &format!("<a:path>{}{}</a:path>", go("moveTo", "a", "0"), go("lnTo", "r", "50"))), &[], &[]);
+    assert_eq!(shape(&d, 5).geom, "rect");
+}
+
+#[test]
+fn the_text_of_an_own_outline_is_in_its_place() {
+    let path = "<a:path w=\"100\" h=\"100\"><a:moveTo><a:pt x=\"0\" y=\"0\"/></a:moveTo><a:lnTo><a:pt x=\"100\" y=\"100\"/></a:lnTo></a:path>";
+    let of = |r: &str| shape(&deck(&free("", r, path), &[], &[]), 5).text_box;
+    assert_eq!(of("<a:rect l=\"wd4\" t=\"0\" r=\"r\" b=\"vc\"/>"), Some([0.25, 0.0, 0.75, 0.5]));
+    assert_eq!(of("<a:rect l=\"l\" t=\"t\" r=\"r\" b=\"b\"/>"), None);
+    assert_eq!(of("<a:rect l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>"), None);
+    assert_eq!(of(""), None);
+}
+
+#[test]
+fn a_shadow_can_be_larger_than_its_shape() {
+    let of = |a: &str| {
+        let d = deck(&sp(5, &format!("<a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:effectLst><a:outerShdw dist=\"12700\" {a}><a:srgbClr val=\"000000\"/></a:outerShdw></a:effectLst>"), ""), &[], &[]);
+        let s = shape(&d, 5).look.as_ref().unwrap().shadow.clone().unwrap();
+        (s.scale, s.from)
+    };
+    assert_eq!(of(""), ([1.0, 1.0], [0.5, 1.0]));
+    assert_eq!(of("sx=\"110000\" sy=\"90000\" algn=\"ctr\""), ([1.1, 0.9], [0.5, 0.5]));
+    assert_eq!(of("sx=\"110000\" algn=\"tl\""), ([1.1, 1.0], [0.0, 0.0]));
+    assert_eq!(of("algn=\"r\""), ([1.0, 1.0], [1.0, 0.5]));
+    assert_eq!(of("sx=\"nan\" sy=\"99900000\" algn=\"x\""), ([1.0, 10.0], [0.5, 1.0]));
+}
+
+#[test]
+fn a_picture_can_be_smaller_than_its_box_and_a_fill_without_a_way_repeats() {
+    let rel = [("rId9", "image", "../media/p.png")];
+    let parts = [("ppt/media/p.png", PNG)];
+    let pic = |r: &str| {
+        let x = format!("<p:pic><p:nvPicPr><p:cNvPr id=\"5\" name=\"p\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId9\"/><a:srcRect {r}/><a:stretch/></p:blipFill><p:spPr><a:xfrm>{}</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>", xfrm(0, 0, 914400, 914400));
+        shape(&deck(&x, &rel, &parts), 5).crop
+    };
+    let c = pic("l=\"-50000\" t=\"-25000\" r=\"-50000\" b=\"-300000\"").unwrap();
+    assert_eq!((c.left, c.top, c.right, c.bottom), (-0.5, -0.25, -0.5, -3.0));
+    assert_eq!(pic("l=\"0\""), None);
+    let fill = |way: &str| shape(&deck(&sp(5, &format!("<a:blipFill><a:blip r:embed=\"rId9\"/>{way}</a:blipFill>"), ""), &rel, &parts), 5).tile.is_some();
+    assert!(fill(""));
+    assert!(fill("<a:tile/>"));
+    assert!(!fill("<a:stretch/>"));
+}
+
+#[test]
+fn a_chart_has_its_own_names_of_the_theme_colours() {
+    let chart = "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:clrMapOvr bg1=\"accent2\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\"/><c:chart><c:plotArea><c:barChart><c:ser><c:idx val=\"0\"/><c:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill></c:spPr><c:val><c:numLit><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>";
+    let frame = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"5\" name=\"c\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"1270000\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" r:id=\"rId9\"/></a:graphicData></a:graphic></p:graphicFrame>";
+    let d = deck(frame, &[("rId9", "chart", "../charts/chart1.xml")], &[("ppt/charts/chart1.xml", chart.as_bytes())]);
+    let solid = format!("{:?}", d.slides[0].shapes[0].chart.as_ref().unwrap().look.as_ref().unwrap().groups[0].series[0].fill);
+    assert!(!solid.contains("4294967295"), "{solid}");
 }

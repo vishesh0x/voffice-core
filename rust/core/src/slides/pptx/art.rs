@@ -17,6 +17,18 @@ impl Reader<'_> {
     pub(super) fn smart_art(&mut self, ids: &Node, part: &str, th: &ThemeInfo, b: [f32; 5], out: &mut Vec<SShape>) {
         let data_key = self.rel_target(part, ids.attr("r:dm"));
         let data = self.xml(data_key.as_deref());
+        // The ground of the whole drawing, and the line around it.
+        let mut ground = Node::new("p:spPr", &[]);
+        for c in data.iter().flat_map(|d| &d.children).filter(|c| c.name.ends_with(":bg") || c.name.ends_with(":whole")) {
+            c.children.iter().for_each(|c| ground.add(c.clone()));
+        }
+        if let Some(p) = self.pic_fill_of(&ground, data_key.as_deref().unwrap_or(part), th) {
+            let mut sh = SShape { x: b[0], y: b[1], w: b[2], h: b[3], ..Default::default() };
+            p.put(&mut sh);
+            out.push(sh);
+        } else if ground.children.iter().any(|c| matches!(c.name.as_str(), "a:solidFill" | "a:gradFill")) || ground.child("a:ln").is_some_and(|l| has_fill_spec(Some(l)) && l.child("a:noFill").is_none()) {
+            out.push(SShape { x: b[0], y: b[1], w: b[2], h: b[3], fill: fill_color_of(Some(&ground), th), line: fill_color_of(ground.child("a:ln"), th), look: look_of(Some(&ground), th, None), ..Default::default() });
+        }
         let rels = self.rels(part);
         let named = data.as_ref().and_then(|d| d.all_local("dataModelExt").first().and_then(|e| e.attr("relId").map(str::to_string)));
         let is_drawing = |r: &&Rel| r.ty.ends_with("/diagramDrawing");

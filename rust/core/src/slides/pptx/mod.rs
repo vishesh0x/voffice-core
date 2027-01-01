@@ -482,28 +482,30 @@ fn geom_of(sp_pr: Option<&Node>) -> String {
         return p.to_string();
     }
     let Some(cg) = sp_pr.child("a:custGeom") else { return "rect".into() };
-    let ext = sp_pr.child("a:xfrm").and_then(|x| x.child("a:ext"));
-    let (ew, eh) = (ext.and_then(|e| attr_f(e, "cx")).unwrap_or(0.0), ext.and_then(|e| attr_f(e, "cy")).unwrap_or(0.0));
+    let (ew, eh) = size_of(sp_pr);
     custom_geom(cg, ew, eh).unwrap_or_else(|| "rect".into())
 }
 
+/// The size of a shape in EMU, as its a:xfrm gives it.
+fn size_of(sp_pr: &Node) -> (f32, f32) {
+    let ext = sp_pr.child("a:xfrm").and_then(|x| x.child("a:ext"));
+    (ext.and_then(|e| attr_f(e, "cx")).unwrap_or(0.0), ext.and_then(|e| attr_f(e, "cy")).unwrap_or(0.0))
+}
+
+/// The place for the text in a shape with its own outline; None: the whole shape.
+fn text_box_of(sp_pr: Option<&Node>) -> Option<[f32; 4]> {
+    let p = sp_pr?;
+    let cg = p.child("a:custGeom")?;
+    let (w, h) = size_of(p);
+    guides::Guides::of(cg, w, h).text_box(cg)
+}
+
 /// A custom geometry's paths as a [`geom::CUSTOM`] name; `ew` x `eh` is the shape's size in EMU (the paths' own size when they
-/// give none). Values may be numbers or guides of the form "val N"; other formulas are not read (None: drawn as a box).
+/// give none). A value can be a number or a guide; None (a box) when one has no value.
 fn custom_geom(cg: &Node, ew: f32, eh: f32) -> Option<String> {
     use super::geom::{PathCmd, SubPath};
-    let mut guides: HashMap<String, f32> = HashMap::new();
-    for list in ["a:avLst", "a:gdLst"] {
-        for gd in cg.child(list).into_iter().flat_map(|l| l.kids("a:gd")) {
-            let f = gd.attr("fmla").unwrap_or("");
-            if let (Some(n), Some(v)) = (gd.attr("name"), f.strip_prefix("val ").and_then(|v| v.trim().parse::<f32>().ok())) {
-                guides.insert(n.to_string(), v);
-            }
-        }
-    }
-    let val = |s: Option<&str>| -> Option<f32> {
-        let s = s?.trim();
-        s.parse::<f32>().ok().or_else(|| guides.get(s).copied()).filter(|v| v.is_finite())
-    };
+    let guides = guides::Guides::of(cg, ew, eh);
+    let val = |s: Option<&str>| -> Option<f32> { guides.value(s?).map(|v| v as f32) };
     let mut parts = Vec::new();
     for path in cg.child("a:pathLst")?.kids("a:path") {
         let pw = val(path.attr("w")).filter(|v| *v > 0.0).unwrap_or(ew);
@@ -1658,6 +1660,7 @@ impl DeckEditor for PptxDoc {
 }
 
 mod art;
+mod guides;
 mod clip;
 mod edit_layouts;
 mod edit_objects;

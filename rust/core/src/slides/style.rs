@@ -72,7 +72,21 @@ pub struct Shadow {
     pub dist_pt: f32,
     /// Direction in degrees, clockwise from the positive x axis.
     pub dir_deg: f32,
+    /// Its size as a share of the shape, across and down (1: the same size).
+    pub scale: [f32; 2],
+    /// The point of the shape that it grows from, as shares of the box (0.5, 1 is the middle of the lower side).
+    pub from: [f32; 2],
 }
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Shadow { color: 0xFF00_0000, blur_pt: 0.0, dist_pt: 0.0, dir_deg: 0.0, scale: [1.0, 1.0], from: [0.5, 0.5] }
+    }
+}
+
+const SIDES: [(&str, [f32; 2]); 9] = [
+    ("tl", [0.0, 0.0]), ("t", [0.5, 0.0]), ("tr", [1.0, 0.0]), ("l", [0.0, 0.5]), ("ctr", [0.5, 0.5]), ("r", [1.0, 0.5]), ("bl", [0.0, 1.0]), ("b", [0.5, 1.0]), ("br", [1.0, 1.0]),
+];
 
 /// The look of one shape. `None` fields are left as they are (theme or existing XML).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -197,10 +211,12 @@ pub fn shadow_xml(s: Option<&Shadow>) -> String {
     match s {
         None => "<a:effectLst/>".into(),
         Some(s) => format!(
-            r#"<a:effectLst><a:outerShdw blurRad="{}" dist="{}" dir="{}" algn="ctr" rotWithShape="0">{}</a:outerShdw></a:effectLst>"#,
+            r#"<a:effectLst><a:outerShdw blurRad="{}" dist="{}" dir="{}"{} algn="{}" rotWithShape="0">{}</a:outerShdw></a:effectLst>"#,
             emu(s.blur_pt.max(0.0)),
             emu(s.dist_pt.max(0.0)),
             ((s.dir_deg as f64 * 60000.0).round() as i64).rem_euclid(21_600_000),
+            [("sx", s.scale[0]), ("sy", s.scale[1])].iter().filter(|v| v.1 != 1.0 && v.1.is_finite()).map(|(n, v)| format!(" {n}=\"{}\"", (v * 100_000.0).round() as i32)).collect::<String>(),
+            SIDES.iter().find(|a| a.1 == s.from).map_or("ctr", |a| a.0),
             color_xml(s.color)
         ),
     }
@@ -520,6 +536,8 @@ pub fn style_from_sppr_with(xml: &[u8], scheme: &ColorScheme) -> ShapeStyle {
             blur_pt: int(o, "blurRad").unwrap_or(0) as f32 / 12700.0,
             dist_pt: int(o, "dist").unwrap_or(0) as f32 / 12700.0,
             dir_deg: int(o, "dir").unwrap_or(0) as f32 / 60000.0,
+            scale: ["sx", "sy"].map(|a| int(o, a).map_or(1.0, |v| (v as f32 / 100_000.0).clamp(-10.0, 10.0))),
+            from: SIDES.iter().find(|a| Some(a.0) == o.attr("algn")).map_or([0.5, 1.0], |a| a.1),
         }),
         flip_h: flag("flipH"),
         flip_v: flag("flipV"),
@@ -900,6 +918,7 @@ pub fn style_from_odf(props: &[(String, String)]) -> ShapeStyle {
             blur_pt: get("loext:shadow-blur").and_then(odf_len_pt).unwrap_or(0.0),
             dist_pt: x.hypot(y) as f32,
             dir_deg: y.atan2(x).to_degrees().rem_euclid(360.0) as f32,
+            ..Default::default()
         }
     });
     let mirror = get("style:mirror").unwrap_or("");
@@ -1026,7 +1045,7 @@ mod tests {
 
     #[test]
     fn shadow_round_trips() {
-        let s = Shadow { color: 0x66000000, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0 };
+        let s = Shadow { color: 0x66000000, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0, ..Default::default() };
         let x = shadow_xml(Some(&s));
         assert!(x.contains(r#"blurRad="50800" dist="38100" dir="2700000" algn="ctr" rotWithShape="0""#));
         let st = style_from_sppr(format!("<p:spPr>{x}</p:spPr>").as_bytes());
@@ -1060,7 +1079,7 @@ mod tests {
         let st = ShapeStyle {
             fill: Some(Fill::Solid(0xFF00FF00)),
             line: Some(Line::default()),
-            shadow: Some(Shadow { color: 0x80000000, blur_pt: 2.0, dist_pt: 1.0, dir_deg: 90.0 }),
+            shadow: Some(Shadow { color: 0x80000000, blur_pt: 2.0, dist_pt: 1.0, dir_deg: 90.0, ..Default::default() }),
             flip_h: true,
             flip_v: false,
         };
@@ -1098,7 +1117,7 @@ mod tests {
         let st = ShapeStyle {
             fill: Some(Fill::Solid(0x80C4421A)),
             line: Some(Line { color: Some(0xFF1A1917), width_pt: 1.5, dash: Dash::DashDot, head: 4, tail: 1 }),
-            shadow: Some(Shadow { color: 0x4D000000, blur_pt: 3.0, dist_pt: 2.0, dir_deg: 45.0 }),
+            shadow: Some(Shadow { color: 0x4D000000, blur_pt: 3.0, dist_pt: 2.0, dir_deg: 45.0, ..Default::default() }),
             flip_h: true,
             flip_v: true,
         };

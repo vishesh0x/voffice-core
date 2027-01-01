@@ -53,7 +53,7 @@ pub const LINE_WIDTHS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.
 /// The drop shadow a shape gets when it is switched on: black at 40%, 4 pt blur, 3 pt down and to the right
 /// (PowerPoint's "Offset: Bottom Right").
 pub fn default_shadow() -> Shadow {
-    Shadow { color: 0x6600_0000, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0 }
+    Shadow { color: 0x6600_0000, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0, ..Default::default() }
 }
 
 /// Offset `(dx, dy)` in points of a shadow.

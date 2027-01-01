@@ -1344,7 +1344,15 @@ fn path(cr: &Pen, p: &[(f64, f64)], smooth: bool) {
 /// The chart in a box as commands in points. `measure` knows the letters of the app.
 pub fn play(p: &Plot, s: Style, (x, y, w, h): (f64, f64, f64, f64), measure: &dyn Measure) -> Vec<Op> {
     let pen = Pen::new(measure);
-    draw(&pen, p, s, x, y, w, h);
+    // Parts of 100 % and plain values cannot share an axis: the parts show their values then.
+    let mixed = |g: &Group| g.stack == 2 && p.groups.iter().any(|o| o.second == g.second && o.stack != 2 && !o.series.is_empty());
+    if p.groups.iter().any(mixed) {
+        let mut own = p.clone();
+        own.groups.iter_mut().zip(&p.groups).filter(|(_, g)| mixed(g)).for_each(|(o, _)| o.stack = 1);
+        draw(&pen, &own, s, x, y, w, h);
+    } else {
+        draw(&pen, p, s, x, y, w, h);
+    }
     pen.ops.into_inner()
 }
 
