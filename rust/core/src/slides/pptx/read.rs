@@ -321,6 +321,10 @@ impl<'a> Reader<'a> {
             let mode = TreeMode::Slide { layout_tree, master_tree, master_tx: master_tx.as_ref(), layout: layout_key.as_deref().unwrap_or(""), master: master_key.as_deref().unwrap_or("") };
             self.tree(tree, slide_key, &th, IDENTITY, &mut shapes, false, &mode, Some(&builds));
         }
+        // The controls of a form stand beside the shapes; the file has a picture of each.
+        if let Some(c) = root.child("p:cSld").and_then(|c| c.child("p:controls")) {
+            self.tree(c, slide_key, &th, IDENTITY, &mut shapes, true, &TreeMode::Artwork, None);
+        }
         SlideM { shapes, bg, ..Default::default() }
     }
 
@@ -480,6 +484,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "p:graphicFrame" => self.frame(n, part, th, xf, out),
+                "p:control" if artwork => self.tree(n, part, th, xf, out, artwork, mode, None),
                 "mc:AlternateContent" => {
                     // Programs that do not know the newer form show the other one; a file without it has only the newer.
                     let shown = n.child("mc:Fallback").filter(|f| !f.children.is_empty()).or_else(|| n.child("mc:Choice"));

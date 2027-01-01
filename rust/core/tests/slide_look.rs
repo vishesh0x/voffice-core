@@ -381,3 +381,22 @@ fn a_chart_has_its_own_names_of_the_theme_colours() {
     let solid = format!("{:?}", d.slides[0].shapes[0].chart.as_ref().unwrap().look.as_ref().unwrap().groups[0].series[0].fill);
     assert!(!solid.contains("4294967295"), "{solid}");
 }
+
+#[test]
+fn a_form_control_shows_its_picture() {
+    let d = Deck { slides: vec![SlideM::default()], ..Default::default() };
+    let mut e = read_entries(&pptx::write_deck(&d)).unwrap();
+    let text = |e: &Vec<(String, Vec<u8>)>, n: &str| String::from_utf8(e.iter().find(|x| x.0 == n).unwrap().1.clone()).unwrap();
+    let pic = format!("<p:pic><p:nvPicPr><p:cNvPr id=\"5\" name=\"c\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId9\"/><a:stretch/></p:blipFill><p:spPr><a:xfrm>{}</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>", xfrm(1270000, 0, 2540000, 1270000));
+    let control = format!("<p:controls><mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"v\"><p:control spid=\"1\" name=\"c\" r:id=\"rId8\"/></mc:Choice><mc:Fallback><p:control name=\"c\" r:id=\"rId8\">{pic}</p:control></mc:Fallback></mc:AlternateContent></p:controls></p:cSld>");
+    let slide = text(&e, "ppt/slides/slide1.xml").replacen("</p:cSld>", &control, 1);
+    set_entry(&mut e, "ppt/slides/slide1.xml", slide.into_bytes());
+    let r = text(&e, "ppt/slides/_rels/slide1.xml.rels").replacen("</Relationships>", "<Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/p.png\"/></Relationships>", 1);
+    set_entry(&mut e, "ppt/slides/_rels/slide1.xml.rels", r.into_bytes());
+    set_entry(&mut e, "ppt/media/p.png", PNG.to_vec());
+    let d = PptxDoc::from_bytes(&write_entries(&e, false)).unwrap().deck();
+    let s = d.slides[0].shapes.iter().find(|s| s.image.is_some()).unwrap();
+    assert!((s.x * d.w_pt - 100.0).abs() < 0.1 && (s.w * d.w_pt - 200.0).abs() < 0.1);
+    // It is a picture of the control: the editor does not change it.
+    assert_eq!(s.key, None);
+}
