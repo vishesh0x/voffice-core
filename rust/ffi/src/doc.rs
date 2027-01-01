@@ -199,6 +199,11 @@ pub struct DocDrawing {
     /// For an object on the page that takes room: where the text goes around it.
     #[uniffi(default = None)]
     pub around: Option<DocAround>,
+    /// The text in its shapes as the file has it: `head_body` and `head_tables` of `words` give that of shape `texts[i]` as body `i`.
+    #[uniffi(default = None)]
+    pub words: Option<std::sync::Arc<DocKept>>,
+    #[uniffi(default = [])]
+    pub texts: Vec<u32>,
 }
 
 /// Where an object lies on the sheet, in points: from the left edge of the sheet, and from its top edge or the top of the paragraph.
@@ -211,7 +216,7 @@ pub struct DocPlace {
 }
 
 pub(crate) fn drawings_out(p: &d::Para, looks: &d::Looks) -> Vec<DocDrawing> {
-    d::show::scenes(p, looks).into_iter().map(drawing_out).collect()
+    d::show::scenes(p, looks).into_iter().map(|s| drawing_out(s, looks)).collect()
 }
 
 /// The pieces of the objects of the paragraphs.
@@ -225,13 +230,20 @@ pub(crate) fn pieces_out(ps: &[d::Para], looks: &d::Looks) -> Vec<Option<DocPiec
                 std::collections::hash_map::Entry::Occupied(e) => (*e.get(), false),
                 std::collections::hash_map::Entry::Vacant(e) => (*e.insert(n), true),
             };
-            Some(DocPiece { object, pieces: w.pieces as u32, look: first.then(|| drawing_out(w.scene)) })
+            Some(DocPiece { object, pieces: w.pieces as u32, look: first.then(|| drawing_out(w.scene, looks)) })
         })
         .collect()
 }
 
-fn drawing_out(s: d::show::Scene) -> DocDrawing {
-    DocDrawing { shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
+fn drawing_out(mut s: d::show::Scene, looks: &d::Looks) -> DocDrawing {
+    let words = std::mem::take(&mut s.words);
+    let texts = words.iter().map(|w| w.0 as u32).collect();
+    let words = (!words.is_empty()).then(|| {
+        let mut doc = d::Doc::new(Vec::new(), looks.clone());
+        doc.hf_bodies = words.into_iter().map(|(_, paras)| d::geo::HfBody { footer: false, kind: 0, section: 0, text: String::new(), paras }).collect();
+        std::sync::Arc::new(DocKept { doc })
+    });
+    DocDrawing { words, texts, shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]

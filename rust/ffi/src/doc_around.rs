@@ -109,4 +109,24 @@ mod tests {
         let t = d.paras.iter().find(|p| p.table.is_some()).unwrap();
         assert_eq!(d.kept.as_ref().unwrap().table_place(t.kept).unwrap().around, Some(DocAround { x: spot(0, 30.0), y: spot(2, 2.0), room: vec![5.0, 0.0, 10.0, 0.0], side: 0 }));
     }
+
+    /// The text of a shape with a picture and a table in it.
+    #[test]
+    fn the_text_in_a_shape_comes_as_the_file_has_it() {
+        let p = |x: &str| format!("<w:p>{x}</w:p>");
+        let t = |x: &str| format!("<w:r><w:t>{x}</w:t></w:r>");
+        let inner = "<w:r><w:drawing><wp:inline><wp:extent cx=\"508000\" cy=\"254000\"/><wp:docPr id=\"2\" name=\"i\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>";
+        let table = format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"1000\"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr></w:tbl>", p(&t("Cell")));
+        let text = p(inner) + &p(&t("Figure 1")) + &table + &p("");
+        let shape = format!("<w:r><w:drawing><wp:inline><wp:extent cx=\"2540000\" cy=\"1270000\"/><wp:docPr id=\"1\" name=\"s\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:prstGeom prst=\"rect\"/></wps:spPr><wps:txbx><w:txbxContent>{text}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>");
+        let d = crate::doc_heads::tests::docx(&p(&(shape + &t("x"))), &[]);
+        let a = d.paras.iter().find_map(|p| p.drawings.first().or(p.piece.as_ref().and_then(|p| p.look.as_ref()))).unwrap();
+        assert_eq!(a.texts, [0]);
+        let words = a.words.as_ref().unwrap();
+        let b = words.head_body(0, 0).unwrap();
+        println!("{:#?}", words.doc.hf_bodies[0].paras[0]);
+        assert_eq!(b.cell.art[0].drawings[0].w, 40.0);
+        assert!(b.table.rich[0].paras.iter().any(|p| p.runs.iter().any(|r| r.text == "Figure 1")));
+        assert_eq!(words.head_tables(0, Vec::new())[0].table.rows, [["Cell"]]);
+    }
 }

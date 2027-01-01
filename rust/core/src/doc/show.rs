@@ -26,6 +26,8 @@ pub struct Scene {
     pub x: Option<f32>,
     /// For an object on the page that takes room: where the text goes around it.
     pub around: Option<Around>,
+    /// The text in its shapes as the file has it, with the number of the shape: for an app that draws more than the lines of a slide.
+    pub words: Vec<(usize, Vec<Para>)>,
 }
 
 /// The place of an object that the text goes around.
@@ -124,15 +126,19 @@ fn place(f: &Float, x: f32, page: &PageSetup) -> Place {
 }
 
 fn scene(art: &Art, w: f32, h: f32, looks: &Looks) -> Option<Scene> {
-    let (shapes, alt) = match art {
+    let (shapes, alt, words) = match art {
         Art::Picture(i) => {
             let crop = SCrop { left: i.crop_l, top: i.crop_t, right: i.crop_r, bottom: i.crop_b };
             let image = Picture::of(i.bytes.clone())?;
-            (vec![SShape { w: 1.0, h: 1.0, rotation: i.rotation as f32, image: Some(image), crop: (!crop.is_empty()).then_some(crop), ..Default::default() }], String::new())
+            (vec![SShape { w: 1.0, h: 1.0, rotation: i.rotation as f32, image: Some(image), crop: (!crop.is_empty()).then_some(crop), ..Default::default() }], String::new(), Vec::new())
         }
-        Art::Shapes(d) => (d.parts.iter().map(|p| shape(p, looks)).collect(), d.alt.clone()),
+        Art::Shapes(d) => {
+            // A text that goes through more than one box stays as lines.
+            let words = d.parts.iter().enumerate().filter(|(_, p)| !p.text.is_empty() && p.link.is_none()).map(|(i, p)| (i, p.text.clone())).collect();
+            (d.parts.iter().map(|p| shape(p, looks)).collect(), d.alt.clone(), words)
+        }
     };
-    (w.is_finite() && h.is_finite() && !shapes.is_empty()).then_some(Scene { shapes, w, h, alt, ..Default::default() })
+    (w.is_finite() && h.is_finite() && !shapes.is_empty()).then_some(Scene { shapes, w, h, alt, words, ..Default::default() })
 }
 
 /// A shape with its text as lines.

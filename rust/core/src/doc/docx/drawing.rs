@@ -79,9 +79,12 @@ impl<'a> Reader<'a> {
         // The fields and bookmarks of a box are its own.
         let codes = std::mem::replace(&mut self.codes, Codes::of(n, self.in_header, &[]));
         self.table_depth += 1;
+        // This text only shows, so its own objects are drawn with it.
+        let objects = std::mem::replace(&mut self.objects, true);
         for c in &n.children {
             self.walk(c, 0);
         }
+        self.objects = objects;
         self.table_depth -= 1;
         self.inline.replace(inline);
         self.codes = codes;
