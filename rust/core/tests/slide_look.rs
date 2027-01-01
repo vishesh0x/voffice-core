@@ -239,3 +239,25 @@ fn a_date_field_shows_the_date_of_today() {
     assert_eq!(l, [&format!("{:02}.{:02}.{}", t.day, t.month, t.year), "OLD", "1", "OLD"]);
     assert!(shape(&d, 5).lines.iter().all(|l| l.ref_id.is_none()));
 }
+
+#[test]
+fn a_shape_can_show_the_ground_of_the_slide() {
+    // The shape is the lower half of the left side.
+    let own = sp(5, "", "").replacen("<p:sp>", "<p:sp useBgFill=\"1\">", 1).replace(&xfrm(914400, 914400, 1828800, 914400), &xfrm(0, 3429000, 6096000, 3429000));
+    let on = |bg: &str| {
+        let d = Deck { slides: vec![SlideM::default()], ..Default::default() };
+        let mut e = read_entries(&pptx::write_deck(&d)).unwrap();
+        let x = String::from_utf8(e.iter().find(|x| x.0 == "ppt/slides/slide1.xml").unwrap().1.clone()).unwrap();
+        let from = x.find("<p:spTree>").unwrap();
+        let head = &x[..x.find("<p:cSld").map(|i| i + x[i..].find('>').unwrap() + 1).unwrap()];
+        let x = format!("{head}{bg}{}", x[from..].replacen("</p:spTree>", &format!("{own}</p:spTree>"), 1));
+        set_entry(&mut e, "ppt/slides/slide1.xml", x.into_bytes());
+        let d = PptxDoc::from_bytes(&write_entries(&e, false)).unwrap().deck();
+        shape(&d, 5).look.as_ref().unwrap().fill.clone().unwrap()
+    };
+    assert_eq!(on("<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"112233\"/></a:solidFill></p:bgPr></p:bg>"), Fill::Solid(0xFF11_2233));
+    assert_eq!(on(""), Fill::Solid(0xFFFF_FFFF));
+    // The lower half of a gradient that goes down.
+    let g = on("<p:bg><p:bgPr><a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"000000\"/></a:gs><a:gs pos=\"75000\"><a:srgbClr val=\"960000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"960000\"/></a:gs></a:gsLst><a:lin ang=\"5400000\"/></a:gradFill></p:bgPr></p:bg>");
+    assert_eq!(g, Fill::Linear { angle_deg: 90.0, stops: vec![(0.0, 0xFF64_0000), (0.5, 0xFF96_0000), (1.0, 0xFF96_0000)] });
+}

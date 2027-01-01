@@ -45,6 +45,8 @@ pub(super) struct Reader<'a> {
     pub(super) number: i32,
     /// How many slides the deck has; 0: not known.
     pub(super) count: usize,
+    /// The ground of the slide that is read: its colour, and the shape over the whole slide that shows a gradient or a picture.
+    pub(super) ground: (Option<i32>, Option<SShape>),
 }
 
 impl<'a> Reader<'a> {
@@ -72,6 +74,7 @@ impl<'a> Reader<'a> {
             group_fill: None,
             number: 0,
             count: 0,
+            ground: (None, None),
         }
     }
 
@@ -282,11 +285,13 @@ impl<'a> Reader<'a> {
 
         // Background: slide, else layout, else master.
         let mut bg: Option<i32> = None;
+        self.ground = (None, None);
         let layers = [(Some(root), Some(slide_key)), (layout.as_ref(), layout_key.as_deref()), (master.as_ref(), master_key.as_deref())];
         for (n, part) in layers {
             let (Some(b), Some(part)) = (n.and_then(|n| n.child("p:cSld")).and_then(|c| c.child("p:bg")), part) else { continue };
             let (color, shape) = self.background(b, part, &th);
             bg = color;
+            self.ground = (color, shape.clone());
             shapes.extend(shape);
             if bg.is_some() || !shapes.is_empty() {
                 break;
@@ -392,10 +397,22 @@ impl<'a> Reader<'a> {
                             p.retain_children(|c| c.name != "a:grpFill");
                             p.add(f.clone());
                         }
+                        let on_ground = matches!(n.attr("useBgFill"), Some("1" | "true"));
+                        if on_ground {
+                            // Any fill will do here: the one of the slide takes its place below.
+                            let p = full.get_or_insert_with(|| Node::new("p:spPr", &[]));
+                            p.retain_children(|c| !FILLS.contains(&c.name.as_str()));
+                            let mut f = Node::new("a:solidFill", &[]);
+                            f.add(Node::new("a:srgbClr", &[("val", "FFFFFF")]));
+                            p.add(f);
+                        }
                         // A shape filled with a picture shows the picture, cut to the shape (before: not drawn at all).
                         self.pic_fill = full.as_ref().and_then(|p| self.pic_fill_of(p, &fill_part, &ctx.th));
                         self.shape(n, full.as_ref(), &ctx, xf, out);
                         self.pic_fill = None;
+                        if on_ground {
+                            out[from..].iter_mut().for_each(|sh| self.fill_with_ground(sh));
+                        }
                     }
                 }
                 "p:pic" => {
@@ -484,6 +501,26 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+    }
+
+    /// The shape shows the ground of the slide at its place, and so it hides what is under it.
+    fn fill_with_ground(&self, sh: &mut SShape) {
+        let (color, over) = &self.ground;
+        let color = color.unwrap_or(0xFFFF_FFFFu32 as i32);
+        let mut fill = Fill::Solid(color as u32);
+        if let Some(g) = over {
+            if let (Some(p), None, None) = (&g.image, &g.tile, &g.crop) {
+                sh.image = Some(p.clone());
+                sh.recolor = g.recolor.clone();
+                sh.opacity = g.opacity;
+                sh.crop = Some(SCrop { left: sh.x, top: sh.y, right: 1.0 - sh.x - sh.w, bottom: 1.0 - sh.y - sh.h });
+            }
+            if let Some(f) = g.look.as_ref().and_then(|l| l.fill.clone()) {
+                fill = part_of_gradient(f, sh);
+            }
+        }
+        sh.fill = Some(color);
+        sh.look.get_or_insert_with(Default::default).fill = Some(fill);
     }
 
     pub(super) fn frame(&mut self, n: &Node, part: &str, th: &ThemeInfo, xf: Xf, out: &mut Vec<SShape>) {
@@ -940,4 +977,32 @@ pub(crate) fn drawing_shapes(entries: &Entries, part: &str, tree: &Node, w: f32,
     let mut out = Vec::new();
     r.tree(tree, part, &th, IDENTITY, &mut out, false, &TreeMode::Artwork, None);
     out
+}
+
+/// The part of a gradient over the whole slide that is behind a shape. One that goes across or down is cut; another one stays whole.
+fn part_of_gradient(f: Fill, sh: &SShape) -> Fill {
+    let Fill::Linear { angle_deg, stops } = &f else { return f };
+    let (from, to) = match angle_deg.rem_euclid(360.0) {
+        0.0 => (sh.x, sh.x + sh.w),
+        90.0 => (sh.y, sh.y + sh.h),
+        180.0 => (1.0 - sh.x - sh.w, 1.0 - sh.x),
+        270.0 => (1.0 - sh.y - sh.h, 1.0 - sh.y),
+        _ => return f,
+    };
+    if sh.rotation != 0.0 || to - from < 1e-3 || stops.is_empty() {
+        return f;
+    }
+    let at = |p: f32| -> u32 {
+        let next = stops.iter().position(|s| s.0 >= p).unwrap_or(stops.len() - 1);
+        let (a, b) = (stops[next.saturating_sub(1)], stops[next]);
+        let t = if b.0 > a.0 { ((p - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 1.0 };
+        [24, 16, 8, 0].iter().fold(0, |c, s| {
+            let (x, y) = (((a.1 >> s) & 255) as f32, ((b.1 >> s) & 255) as f32);
+            c | ((x + (y - x) * t).round() as u32) << s
+        })
+    };
+    let mut out = vec![(0.0, at(from))];
+    out.extend(stops.iter().filter(|s| s.0 > from && s.0 < to).map(|s| ((s.0 - from) / (to - from), s.1)));
+    out.push((1.0, at(to)));
+    Fill::Linear { angle_deg: *angle_deg, stops: out }
 }
