@@ -261,6 +261,24 @@ pub fn place_box(g: &Grid, p: &Place) -> (f64, f64, f64, f64) {
     (g.cols.pos(p.col) + px(p.dx), g.rows.pos(p.row) + px(p.dy), px(p.cx).max(1.0), px(p.cy).max(1.0))
 }
 
+/// The cells where an object starts and ends, [top, left, bottom, right], and how far into those cells, as shares of them: it covers
+/// the same cells in an app with other sizes of rows and columns.
+pub fn place_cells(s: &Sheet, p: &Place) -> ([u32; 4], [f32; 4]) {
+    // In the sizes that the readers of files use, so that an object that ends with a cell in the file ends with it here.
+    let walk = |from: u32, d: i64, last: u32, size: &dyn Fn(u32) -> i64| {
+        let (mut k, mut rest) = (from.min(last), d.max(0));
+        while k < last && rest >= size(k) {
+            rest -= size(k);
+            k += 1;
+        }
+        (k, if size(k) > 0 { (rest as f64 / size(k) as f64).min(1.0) as f32 } else { 0.0 })
+    };
+    let (col, row) = (|c| crate::xlsx::col_emu(s, c), |r| crate::xlsx::row_emu(s, r));
+    let ((r1, y1), (c1, x1)) = (walk(p.row, p.dy, ROWS - 1, &row), walk(p.col, p.dx, COLS - 1, &col));
+    let ((r2, y2), (c2, x2)) = (walk(p.row, p.dy.saturating_add(p.cy), ROWS - 1, &row), walk(p.col, p.dx.saturating_add(p.cx), COLS - 1, &col));
+    ([r1, c1, r2, c2], [y1, x1, y2, x2])
+}
+
 /// The place that has this box.
 pub fn box_place(g: &Grid, (x, y, w, h): (f64, f64, f64, f64)) -> Place {
     let emu = |v: f64| (v * 9525.0).round() as i64;

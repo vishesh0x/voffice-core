@@ -3,7 +3,8 @@
 use crate::chart_art::ChartArt;
 use crate::slides_deck::{shape_out, DeckShape};
 use crate::{BookEngine, ChartInfo, SheetEngine};
-use documents_core::sheet_grid::{chart_box, place_box, Axis, Grid};
+use documents_core::sheet::{Place, Sheet};
+use documents_core::sheet_grid::{box_place, chart_box, place_cells, Grid};
 use documents_core::sheet_objects::{over_cells, Over};
 use std::sync::Arc;
 
@@ -31,15 +32,9 @@ pub struct SheetOver {
     pub screen_only: bool,
 }
 
-fn at(kind: u8, index: usize, g: &Grid, (x, y, w, h): (f64, f64, f64, f64)) -> SheetOver {
-    let share = |a: &Axis, p: f64| {
-        let k = a.at(p.max(0.0));
-        let size = a.size(k);
-        (k, if size > 0.0 { ((p.max(0.0) - a.pos(k)) / size).clamp(0.0, 1.0) as f32 } else { 0.0 })
-    };
-    let ((col, x1), (col2, x2)) = (share(&g.cols, x), share(&g.cols, x + w));
-    let ((row, y1), (row2, y2)) = (share(&g.rows, y), share(&g.rows, y + h));
-    SheetOver { kind, index: index as u32, row, col, x: x1, y: y1, row2, col2, x2, y2, chart: None, shapes: vec![], words: String::new(), screen_only: false }
+fn at(kind: u8, index: usize, s: &Sheet, p: &Place) -> SheetOver {
+    let ([row, col, row2, col2], [y, x, y2, x2]) = place_cells(s, p);
+    SheetOver { kind, index: index as u32, row, col, x, y, row2, col2, x2, y2, chart: None, shapes: vec![], words: String::new(), screen_only: false }
 }
 
 #[uniffi::export]
@@ -61,13 +56,17 @@ impl BookEngine {
             s.put_charts(charts.into_iter().map(Into::into).collect());
             b.deep(|b| {
                 let s = &b.sheets[i];
-                let grid = Grid::plain(s);
                 over_cells(s, pictures as usize)
                     .into_iter()
                     .map(|o| match o {
-                        Over::Picture(k) => at(0, k, &grid, (0.0, 0.0, 0.0, 0.0)),
+                        Over::Picture(k) => at(0, k, s, &Place::default()),
                         Over::Chart(k) => {
-                            let out = at(1, k, &grid, chart_box(&grid, s, k));
+                            let own = s.charts.get(k).map_or_else(|| Some(s.kept_charts[k - s.charts.len()].place), |c| c.place);
+                            // A chart without a place is on the right of the cells.
+                            let out = at(1, k, s, &own.unwrap_or_else(|| {
+                                let grid = Grid::plain(s);
+                                box_place(&grid, chart_box(&grid, s, k))
+                            }));
                             match s.charts.get(k) {
                                 Some(c) => SheetOver { chart: Some(ChartArt::of_sheet(c.plot(&b.sheets, i), c.part.is_some())), ..out },
                                 None => {
@@ -78,7 +77,7 @@ impl BookEngine {
                         }
                         Over::Object(k) => {
                             let o = &s.objects[k];
-                            SheetOver { shapes: o.shapes.iter().cloned().map(shape_out).collect(), words: o.name.clone(), screen_only: o.screen_only, ..at(2, k, &grid, place_box(&grid, &o.place)) }
+                            SheetOver { shapes: o.shapes.iter().cloned().map(shape_out).collect(), words: o.name.clone(), screen_only: o.screen_only, ..at(2, k, s, &o.place) }
                         }
                     })
                     .collect()
@@ -144,7 +143,7 @@ mod tests {
         let b = BookEngine::new(false);
         b.reset(vec!["A".into()]);
         let one = SheetEngine::new();
-        let wide = (Grid::plain(&documents_core::Sheet::default()).cols.size(2) * 9525.0) as i64;
+        let wide = (Grid::plain(&documents_core::Sheet::default()).cols.size(2) * 9525.0).round() as i64;
         one.with(|s| {
             let mut o = SheetObject::default();
             o.name = "Press".into();
@@ -166,6 +165,6 @@ mod tests {
         assert_eq!(o.words, "Press", "without shapes of its own a control shows its words in a box");
         let c = &out[3];
         assert_eq!((c.row, c.col, c.row2), (9, 1, 10), "the place of the file");
-        assert!(near(c.col2 as f32 + c.x2, 3.0), "the end of a column is the start of the next one: {} {}", c.col2, c.x2);
+        assert_eq!((c.col2, c.x2), (3, 0.0), "the end of a column is the start of the next one");
     }
 }
