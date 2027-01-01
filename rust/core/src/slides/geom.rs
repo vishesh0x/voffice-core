@@ -8,6 +8,8 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::OnceLock;
 
+mod more;
+
 const EPS: f32 = 1e-6;
 
 /// One step of an outline. Coordinates use the units of the box given to [`outline`].
@@ -234,6 +236,12 @@ impl Pen {
     fn v(self) -> Vec<PathCmd> {
         self.0
     }
+}
+
+/// The place at an angle (degrees, clockwise) on an ellipse.
+fn polar_at(cx: f32, cy: f32, rx: f32, ry: f32, a: f32) -> Pt {
+    let a = a.to_radians();
+    (cx + rx * a.cos(), cy + ry * a.sin())
 }
 
 fn poly(p: &[Pt]) -> Vec<PathCmd> {
@@ -463,6 +471,7 @@ pub fn outline(name: &str, w: f32, h: f32, adj: &[f32]) -> Outline {
         .or_else(|| flow(name, &x))
         .or_else(|| stars(name, &x))
         .or_else(|| callouts(name, &x))
+        .or_else(|| more::more(name, &x))
         .unwrap_or_else(|| x.one(rect(w, h)))
 }
 
