@@ -46,6 +46,15 @@ pub(super) fn custom_id(id: &str) -> String {
     format!("VofficeCustom_{}", rest.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect::<String>())
 }
 
+/// The id of the style for a kind of text: that of the file, where its style of this name has another id.
+fn file_id(l: &Looks, s: PStyle) -> &str {
+    let id = std_id(s);
+    if s == PStyle::Body || l.name(id).is_some_and(|n| n.eq_ignore_ascii_case(std_name(id))) {
+        return id;
+    }
+    l.names.iter().find(|(k, n)| n.eq_ignore_ascii_case(std_name(id)) && l.id(k).is_some()).map_or(id, |(k, _)| k)
+}
+
 /// The style a paragraph is saved with: the file's own style while it still has that look, else the
 /// standard one for its app style.
 pub(super) fn style_id_for(m: &Doc, p: &Para) -> String {
@@ -58,11 +67,15 @@ pub(super) fn style_id_for(m: &Doc, p: &Para) -> String {
         }
     }
     let std = std_id(p.style);
-    let Some(own) = &p.style_id else {
-        return std.to_string();
+    let Some(own) = p.style_id.as_ref().filter(|s| m.looks.id(s).is_some()) else {
+        return file_id(&m.looks, p.style).to_string();
     };
-    if m.looks.id(own).is_none() || PStyle::ALL.iter().any(|&s| std_id(s) == own) {
-        return std.to_string();
+    if PStyle::ALL.iter().any(|&s| std_id(s) == own) {
+        return if own == std { std } else { file_id(&m.looks, p.style) }.to_string();
+    }
+    // The name of a style of the file says the kind, whatever its id is.
+    if m.looks.name(own).and_then(|n| kind_of(own, n)) == Some(p.style) {
+        return own.clone();
     }
     // Body text keeps the file's own style; headings, titles, quotes and lists get the standard id as a
     // prefix ("Heading1_P2"), so the exact look is kept and Word / this app still read the kind.
@@ -195,10 +208,10 @@ pub(super) fn styles_xml(m: &Doc) -> String {
         PStyle::Bullet,
         PStyle::Number,
     ] {
-        let id = std_id(s);
+        let id = file_id(lk, s);
         if written.insert(id.to_string()) {
-            let look = lk.style(s).cloned().unwrap_or_else(|| body.clone());
-            sb.push_str(&if id == "Normal" { style_xml(id, std_name(id), &look, true) } else { style_xml_over(&body, id, std_name(id), &look) });
+            let look = Some(id).filter(|i| *i != std_id(s)).and_then(|i| lk.id(i)).or_else(|| lk.style(s)).cloned().unwrap_or_else(|| body.clone());
+            sb.push_str(&if id == "Normal" { style_xml(id, std_name(id), &look, true) } else { style_xml_over(&body, id, std_name(std_id(s)), &look) });
         }
     }
     // Custom styles and the caption style, with their looks.
@@ -220,9 +233,9 @@ pub(super) fn styles_xml(m: &Doc) -> String {
         let Some(own) = &p.style_id else { continue };
         let Some(l) = lk.id(own) else { continue };
         let id = style_id_for(m, p);
-        if !PStyle::ALL.iter().any(|&s| std_id(s) == id) && written.insert(id.clone()) {
+        if written.insert(id.clone()) {
             let name = if id == *own {
-                own.clone()
+                lk.name(own).unwrap_or(own).to_string()
             } else {
                 format!("{} ({})", std_name(std_id(p.style)), own)
             };

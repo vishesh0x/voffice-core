@@ -1040,6 +1040,8 @@ impl PageSetup {
 pub struct Looks {
     pub by_style: Vec<(PStyle, Look)>,
     pub by_id: Vec<(String, Look)>,
+    /// The names that a Word file gives its styles, by their ids: Word in German has the id "berschrift1" for "heading 1".
+    pub names: Vec<(String, String)>,
     pub page: PageSetup,
     /// The file's own bullet mark for each list level ("" where it gives none). Empty: the app's marks.
     pub bullets: Vec<String>,
@@ -1067,6 +1069,11 @@ impl Looks {
 
     pub fn id(&self, id: &str) -> Option<&Look> {
         self.by_id.iter().find(|(k, _)| k == id).map(|(_, l)| l)
+    }
+
+    /// The name of a style in the file, where that is not its id.
+    pub fn name(&self, id: &str) -> Option<&str> {
+        self.names.iter().find(|(k, _)| k == id).map(|(_, n)| n.as_str())
     }
 
     pub fn body(&self) -> Look {

@@ -1350,28 +1350,8 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        let style = if sty == "title" || sty.starts_with("title_") {
-            PStyle::Title
-        } else if sty.starts_with("heading1") || sty == "h1" {
-            PStyle::H1
-        } else if sty == "subtitle" || sty.starts_with("subtitle_") {
-            PStyle::Subtitle
-        } else if sty.starts_with("heading2") || sty == "h2" {
-            PStyle::H2
-        } else if sty.starts_with("heading3") || sty == "h3" {
-            PStyle::H3
-        } else if sty.starts_with("heading4") || sty == "h4" {
-            PStyle::H4
-        } else if sty.starts_with("heading5") || sty == "h5" {
-            PStyle::H5
-        } else if sty.starts_with("heading6") || sty == "h6" {
-            PStyle::H6
-        } else if sty.starts_with("heading") {
-            PStyle::H6
-        } else if sty.starts_with("htmlpreformatted") || sty == "code" || sty.starts_with("sourcecode") {
-            PStyle::Code
-        } else if sty.contains("quote") {
-            PStyle::Quote
+        let style = if let Some(s) = style_raw.and_then(|s| self.looks.kind(s)) {
+            s
         } else if sty.starts_with("listparagraph_") && list.is_none() {
             PStyle::Body
         } else if let Some(l) = list {

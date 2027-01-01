@@ -412,12 +412,28 @@ impl DocxLooks {
         id.to_string()
     }
 
+    /// The name of a paragraph style ("" without one).
+    fn name_of(&self, id: &str) -> &str {
+        self.para_style(id).and_then(|n| n.child("w:name")).and_then(|n| n.attr("w:val")).unwrap_or("").trim()
+    }
+
+    /// The kind that a paragraph has from its style: by the id, or by the name where the id is of another language.
+    pub(super) fn kind(&self, id: &str) -> Option<PStyle> {
+        kind_of(id, self.name_of(id))
+    }
+
     pub(super) fn looks(&self) -> Looks {
         let defaults = Looks::default_looks();
         let mut by_id: Vec<(String, Look)> = Vec::new();
+        let mut names: Vec<(String, String)> = Vec::new();
         for (id, _) in &self.para_styles {
             let key = self.remap_id(id);
             if !by_id.iter().any(|(k, _)| *k == key) {
+                // The writer makes the usual style of the text itself, and the names of the styles with a prefix.
+                let name = self.name_of(id);
+                if key == *id && !name.is_empty() && name != id && !name.eq_ignore_ascii_case("Normal") {
+                    names.push((key.clone(), name.to_string()));
+                }
                 by_id.push((key, self.look(Some(id))));
             }
         }
@@ -437,7 +453,40 @@ impl DocxLooks {
                 (s, look)
             })
             .collect();
-        Looks { by_style, by_id, page: self.page.clone(), told_sides: true, ..Default::default() }
+        Looks { by_style, by_id, names, page: self.page.clone(), told_sides: true, ..Default::default() }
+    }
+}
+
+/// The kind of text that a paragraph style of Word stands for. The names of Word's own styles are English in a file of each
+/// language, and the ids are not.
+pub(super) fn kind_of(id: &str, name: &str) -> Option<PStyle> {
+    let id = id.to_lowercase();
+    let of = |n: &str| match n {
+        "1" => PStyle::H1,
+        "2" => PStyle::H2,
+        "3" => PStyle::H3,
+        "4" => PStyle::H4,
+        "5" => PStyle::H5,
+        _ => PStyle::H6,
+    };
+    if id == "title" || id.starts_with("title_") {
+        Some(PStyle::Title)
+    } else if id == "subtitle" || id.starts_with("subtitle_") {
+        Some(PStyle::Subtitle)
+    } else if let Some(n) = id.strip_prefix("heading").or_else(|| id.strip_prefix('h').filter(|n| matches!(*n, "1" | "2" | "3" | "4" | "5" | "6"))) {
+        Some(of(n.get(..1).unwrap_or("")))
+    } else if id.starts_with("htmlpreformatted") || id == "code" || id.starts_with("sourcecode") {
+        Some(PStyle::Code)
+    } else if id.contains("quote") {
+        Some(PStyle::Quote)
+    } else {
+        match name.to_lowercase().as_str() {
+            "title" => Some(PStyle::Title),
+            "subtitle" => Some(PStyle::Subtitle),
+            "quote" | "intense quote" => Some(PStyle::Quote),
+            "html preformatted" => Some(PStyle::Code),
+            n => n.strip_prefix("heading ").filter(|k| matches!(*k, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")).map(of),
+        }
     }
 }
 
