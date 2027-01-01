@@ -276,7 +276,45 @@ impl DocKept {
 
     /// The tables in the cells of a table of the file, or in those of the table in a cell that `path` leads to.
     pub fn inner_tables(&self, kept: u32, path: Vec<u32>) -> Vec<DocInnerTable> {
-        let Some(mut t) = self.doc.paras.get((kept as usize).wrapping_sub(1)).and_then(|p| p.table.as_ref()) else { return Vec::new() };
+        self.doc.paras.get((kept as usize).wrapping_sub(1)).and_then(|p| p.table.as_ref()).map_or(Vec::new(), |t| self.inner_of(t, &path))
+    }
+
+    pub fn spacing(&self) -> DocSpacing {
+        let l = &self.doc.looks;
+        DocSpacing { add: l.add_space, tab: if l.tab > 0.0 { l.tab } else { 36.0 }, skip_top: l.skip_top }
+    }
+}
+
+impl DocKept {
+    /// The charts, shapes and groups of paragraphs on this page.
+    pub(crate) fn art_of(&self, ps: &[d::Para], page: d::PageSetup) -> Vec<DocCellArt> {
+        if ps.iter().all(|p| p.geo.is_none() && p.objects.is_empty() && p.image.is_none() && p.text_box.is_none() && p.runs.iter().all(|r| r.art.is_none() && r.object.is_none())) {
+            return Vec::new();
+        }
+        let inside = d::Looks { page, ..self.doc.looks.clone() };
+        ps.iter()
+            .zip(pieces_out(ps, &inside))
+            .enumerate()
+            .map(|(i, (p, piece))| DocCellArt { para: i as u32, drawings: drawings_out(p, &inside), piece })
+            .filter(|a| !a.drawings.is_empty() || a.piece.is_some())
+            .collect()
+    }
+
+    /// The places of the paragraphs of a cell, without its objects.
+    pub(crate) fn cell_of(&self, row: u32, col: u32, ps: &[d::Para]) -> DocCellPlace {
+        DocCellPlace {
+            row,
+            col,
+            pads: Vec::new(),
+            edges: Vec::new(),
+            paras: ps.iter().map(|p| place_out(geo::place(p, &self.doc.looks.of(p)))).collect(),
+            labels: geo::labels(ps, &|l| self.bullet(l)),
+            art: Vec::new(),
+        }
+    }
+
+    /// The tables in the cells of `t`, or in those of the table in a cell that `path` leads to.
+    pub(crate) fn inner_of(&self, mut t: &d::Table, path: &[u32]) -> Vec<DocInnerTable> {
         for k in path.chunks_exact(3) {
             let inner = t.rich.iter().find(|(key, _)| *key == (k[0], k[1])).and_then(|(_, ps)| ps.get(k[2] as usize)?.table.as_ref());
             let Some(inner) = inner else { return Vec::new() };
@@ -297,13 +335,6 @@ impl DocKept {
         out
     }
 
-    pub fn spacing(&self) -> DocSpacing {
-        let l = &self.doc.looks;
-        DocSpacing { add: l.add_space, tab: if l.tab > 0.0 { l.tab } else { 36.0 }, skip_top: l.skip_top }
-    }
-}
-
-impl DocKept {
     fn place_of(&self, mut t: d::Table) -> Option<DocTablePlace> {
         // The app has no tables in cells: it shows their text.
         t.flatten_cells();
@@ -311,37 +342,18 @@ impl DocKept {
         let looks = &self.doc.looks;
         let (shares, cols) = (t.fractions(), t.col_count());
         // The objects of a cell stand in it as those of the text do on the page.
-        let art = |row: u32, col: u32, ps: &[d::Para]| -> Vec<DocCellArt> {
-            if ps.iter().all(|p| p.geo.is_none() && p.objects.is_empty() && p.image.is_none() && p.text_box.is_none() && p.runs.iter().all(|r| r.art.is_none() && r.object.is_none())) {
-                return Vec::new();
-            }
+        let art = |row: u32, col: u32, ps: &[d::Para]| {
             let over = t.spans.iter().find(|(k, _)| *k == (row, col)).map_or(1, |(_, s)| s.1.max(1) as usize);
             let (from, pads) = (col as usize, g.pads_at(row as usize, col as usize));
             let share: f32 = shares.get(from..(from + over).min(cols)).map_or(1.0, |s| s.iter().sum());
             let wide = if g.width > 0.0 { g.width } else { looks.page.text_width() };
             let w = (wide * share - pads[1] - pads[3]).max(1.0);
-            let page = d::PageSetup { w, left: 0.0, right: 0.0, top: 0.0, cols: 1, ..looks.page.clone() };
-            let inside = d::Looks { page, ..looks.clone() };
-            let pieces = pieces_out(ps, &inside);
-            ps.iter()
-                .zip(pieces)
-                .enumerate()
-                .map(|(i, (p, piece))| DocCellArt { para: i as u32, drawings: drawings_out(p, &inside), piece })
-                .filter(|a| !a.drawings.is_empty() || a.piece.is_some())
-                .collect()
+            self.art_of(ps, d::PageSetup { w, left: 0.0, right: 0.0, top: 0.0, cols: 1, ..looks.page.clone() })
         };
         let mut cells: Vec<DocCellPlace> = t
             .rich
             .iter()
-            .map(|((row, col), ps)| DocCellPlace {
-                row: *row,
-                col: *col,
-                pads: Vec::new(),
-                edges: Vec::new(),
-                paras: ps.iter().map(|p| place_out(geo::place(p, &looks.of(p)))).collect(),
-                labels: geo::labels(ps, &|l| self.bullet(l)),
-                art: art(*row, *col, ps),
-            })
+            .map(|((row, col), ps)| DocCellPlace { art: art(*row, *col, ps), ..self.cell_of(*row, *col, ps) })
             .collect();
         let mut at = |row: u32, col: u32, set: &dyn Fn(&mut DocCellPlace)| match cells.iter_mut().find(|c| (c.row, c.col) == (row, col)) {
             Some(c) => set(c),
