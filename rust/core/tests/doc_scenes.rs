@@ -31,7 +31,7 @@ fn file(body: &str) -> Vec<u8> {
         ("word/_rels/document.xml.rels", rels([rel("s", "styles", "styles.xml"), rel("rIdP", "image", "media/p.png"), rel("rIdC", "chart", "charts/chart1.xml"), rel("rIdD", "diagramData", "diagrams/data1.xml"), rel("rIdE", "diagramData", "diagrams/data2.xml"), rel("rIdF", "diagramDrawing", "diagrams/drawing1.xml")].concat()).into()),
         ("word/media/p.png", PNG.to_vec()),
         ("word/charts/chart1.xml", CHART.into()),
-        ("word/diagrams/data1.xml", DIAGRAM.replace("EXT", "<dgm:extLst><a:ext uri=\"x\"><dsp:dataModelExt relId=\"rIdF\"/></a:ext></dgm:extLst>").into()),
+        ("word/diagrams/data1.xml", DIAGRAM.replace("EXT", "<dgm:extLst><a:ext uri=\"x\"><dsp:dataModelExt xmlns:dsp=\"http://schemas.microsoft.com/office/drawing/2008/diagram\" minVer=\"x\" relId=\"rIdF\"/></a:ext></dgm:extLst>").into()),
         ("word/diagrams/data2.xml", DIAGRAM.replace("EXT", "").into()),
         ("word/diagrams/drawing1.xml", DIAGRAM_ART.into()),
         ("word/diagrams/_rels/drawing1.xml.rels", rels(rel("rId1", "image", "../media/p.png")).into()),

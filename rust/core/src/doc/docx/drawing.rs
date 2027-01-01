@@ -326,7 +326,7 @@ impl<'a> Reader<'a> {
         named.sort_unstable();
         named.dedup();
         // The drawing that Word saved of a diagram: its data has the name of that.
-        let diagrams: Vec<String> = named.iter().filter_map(|id| self.part_of(Some(id))).filter(|b| b.len() < 50_000_000 && b.windows(14).any(|w| w == b"dataModelExt r")).filter_map(|b| parse_part(b).ok()?.all_local("dataModelExt").first()?.attr("relId").map(str::to_string)).collect();
+        let diagrams: Vec<String> = named.iter().filter_map(|id| self.part_of(Some(id))).filter(|b| b.len() < 50_000_000 && b.windows(12).any(|w| w == b"dataModelExt")).filter_map(|b| parse_part(b).ok()?.all_local("dataModelExt").first()?.attr("relId").map(str::to_string)).collect();
         for (k, id) in diagrams.iter().enumerate() {
             let Some(bytes) = self.part_of(Some(id)) else { continue };
             entries.push((format!("word/g{k}"), bytes.to_vec()));
