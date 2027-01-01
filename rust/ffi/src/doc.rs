@@ -164,6 +164,9 @@ pub struct DocPara {
     /// The object of the file that the picture or the text box of this paragraph is a piece of. It only comes from a file.
     #[uniffi(default = None)]
     pub piece: Option<DocPiece>,
+    /// With `page_break`: it starts at the top of the next column (a new page only where no column is left).
+    #[uniffi(default = false)]
+    pub col_break: bool,
 }
 
 /// An object of the file whose pictures and texts are paragraphs of the app.
@@ -543,6 +546,7 @@ fn para_out(p: d::Para) -> DocPara {
         kept: 0,
         drawings: Vec::new(),
         piece: None,
+        col_break: p.col_break,
     }
 }
 
@@ -558,6 +562,7 @@ fn para_in(p: DocPara) -> d::Para {
     q.indent = own_indent(&q, p.indent, p.level);
     q.first_line = p.first_line;
     q.page_break = p.page_break;
+    q.col_break = p.page_break && p.col_break;
     q.level = p.level;
     q.joined = p.joined;
     q.stand_in = p.stand_in;
