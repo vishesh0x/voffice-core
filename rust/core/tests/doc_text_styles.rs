@@ -8,6 +8,7 @@ const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2
 fn read(body: &str) -> Doc {
     let styles = format!(
         "<w:styles {NS}><w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:rPr><w:b/><w:i/><w:caps/><w:u w:val=\"single\"/></w:rPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Blue\"><w:name w:val=\"Blue\"/><w:rPr><w:color w:val=\"0000FF\"/></w:rPr></w:style>\
          <w:style w:type=\"character\" w:styleId=\"Base\"><w:name w:val=\"Base\"/><w:rPr><w:smallCaps/><w:color w:val=\"FF0000\"/></w:rPr></w:style>\
          <w:style w:type=\"character\" w:styleId=\"Mark\"><w:name w:val=\"Mark\"/><w:basedOn w:val=\"Base\"/><w:link w:val=\"X\"/><w:rPr><w:b/><w:u w:val=\"double\"/><w:sz w:val=\"40\"/></w:rPr></w:style></w:styles>"
     );
@@ -46,6 +47,24 @@ fn text_takes_all_formats_of_its_character_style() {
 }
 
 #[test]
+fn text_can_have_the_automatic_colour_in_a_coloured_style_in_each_format() {
+    let d = read(&format!("<w:p><w:pPr><w:pStyle w:val=\"Blue\"/></w:pPr>{}{}{}</w:p>", r("", "a"), r("<w:color w:val=\"auto\"/>", "b"), r("<w:rStyle w:val=\"Mark\"/><w:color w:val=\"auto\"/>", "c")));
+    let check = |d: &Doc| {
+        let look = d.looks.of(&d.paras[0]);
+        let l: Vec<(String, i32)> = d.paras[0].runs.iter().map(|r| (r.text.clone(), r.ink(&look))).collect();
+        assert_eq!(l, [("a".to_string(), 0xFF0000FFu32 as i32), ("b".to_string(), 0), ("c".to_string(), 0)]);
+    };
+    check(&d);
+    assert_eq!(d.paras[0].runs[1].off, Run::NOT_COLOR);
+    assert_eq!(part(&d, "word/document.xml").matches("<w:color w:val=\"auto\"/>").count(), 2);
+    check(&docx::read(&docx::write(&d), false, true).unwrap());
+    check(&odt::read(&odt::write(&d), false).unwrap());
+    check(&rtf::read(&rtf::write(&d)).unwrap());
+    // In a style without a colour there is nothing to switch off.
+    assert_eq!(read(&format!("<w:p>{}</w:p>", r("<w:color w:val=\"auto\"/>", "a"))).paras[0].runs[0].off, 0);
+}
+
+#[test]
 fn text_can_be_plain_in_a_bold_style_in_each_format() {
     let d = read(&format!("<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>{}{}</w:p>", r("", "A"), r("<w:b w:val=\"0\"/><w:i w:val=\"0\"/><w:caps w:val=\"0\"/>", "b")));
     let check = |d: &Doc| {
@@ -59,4 +78,21 @@ fn text_can_be_plain_in_a_bold_style_in_each_format() {
     check(&docx::read(&docx::write(&d), false, true).unwrap());
     check(&odt::read(&odt::write(&d), false).unwrap());
     check(&rtf::read(&rtf::write(&d)).unwrap());
+}
+
+#[test]
+fn bold_switches_off_and_on_in_a_bold_style() {
+    use documents_core::core_more::{runs_all_have, runs_toggle};
+    let bold = Run::NOT_BOLD;   // the style gives bold
+    let one = [Run::plain("abcd")];
+    assert!(runs_all_have(&one, 0, 4, 0, bold) && !runs_all_have(&one, 0, 4, 1, bold) && !runs_all_have(&one, 0, 4, 0, 0));
+    let cut = runs_toggle(&one, 1, 3, 0, bold);
+    assert_eq!(cut.iter().map(|r| (r.text.as_str(), r.b, r.off)).collect::<Vec<_>>(), [("a", false, 0), ("bc", false, bold), ("d", false, 0)]);
+    assert!(!runs_all_have(&cut, 0, 4, 0, bold) && !runs_all_have(&cut, 1, 3, 0, bold));
+    // All of it bold again is the text as it was.
+    assert_eq!(runs_toggle(&cut, 0, 4, 0, bold), one);
+    // Without such a style, and for italic in it, as before.
+    let b = runs_toggle(&one, 0, 4, 0, 0);
+    assert!(b[0].b && b[0].off == 0 && !runs_toggle(&b, 0, 4, 0, 0)[0].b);
+    assert!(runs_toggle(&one, 0, 4, 1, bold)[0].i);
 }

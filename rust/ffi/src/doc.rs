@@ -30,6 +30,9 @@ pub struct DocRun {
     /// Hidden text: it stays in the file, does not show and does not print.
     #[uniffi(default = false)]
     pub hidden: bool,
+    /// What the style of the paragraph gives and this text does not take: 1 bold, 2 italic, 4 the colour.
+    #[uniffi(default = 0)]
+    pub off: u8,
 }
 
 /// A picture as the file holds it; `ext` is "png", "jpeg", "gif", "bmp" or "webp".
@@ -381,7 +384,7 @@ fn run_out(r: d::Run) -> DocRun {
     DocRun {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
-        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden,
+        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, off: r.off,
     }
 }
 
@@ -394,7 +397,7 @@ fn run_in(r: DocRun) -> d::Run {
     d::Run {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
-        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, ..Default::default()
+        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, off: r.off, ..Default::default()
     }
 }
 

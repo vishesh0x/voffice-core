@@ -942,7 +942,7 @@ impl F {
             if complex {
                 let c = &self.complex;
                 (r.b, r.i, r.size, r.font) = (c.b == Some(true), c.i == Some(true), c.size, c.font.clone());
-                r.off = if c.b == Some(false) { Run::NOT_BOLD } else { 0 } | if c.i == Some(false) { Run::NOT_ITALIC } else { 0 };
+                r.off = r.off & Run::NOT_COLOR | if c.b == Some(false) { Run::NOT_BOLD } else { 0 } | if c.i == Some(false) { Run::NOT_ITALIC } else { 0 };
             }
             out.push(r);
         }
@@ -989,7 +989,7 @@ impl F {
             i: o.i || self.i && o.off & Run::NOT_ITALIC == 0,
             u: self.u || o.u,
             size: if o.size > 0.0 { o.size } else { self.size },
-            color: if o.color != 0 { o.color } else { self.color },
+            color: if o.color != 0 || o.off & Run::NOT_COLOR != 0 { o.color } else { self.color },
             font: o.font.clone().or_else(|| self.font.clone()),
             s: self.s || o.s,
             hl: if o.hl != 0 { o.hl } else { self.hl },
@@ -1591,7 +1591,7 @@ impl<'a> Reader<'a> {
                     i: tp.attr("fo:font-style") == Some("italic"),
                     u: under != "none",
                     size: tp.attr("fo:font-size").filter(|v| !v.ends_with('%')).and_then(|v| pt(Some(v))).unwrap_or(0.0),
-                    color: hex_color(tp.attr("fo:color")),
+                    color: if tp.attr("style:use-window-font-color") == Some("true") { 0 } else { hex_color(tp.attr("fo:color")) },
                     font: tp
                         .attr("style:font-name")
                         .map(|n| self.looks.faces.get(n).cloned().unwrap_or_else(|| n.to_string()))
@@ -1601,7 +1601,7 @@ impl<'a> Reader<'a> {
                     va: position(tp.attr("style:text-position")),
                     link: None,
                     hidden: tp.attr("text:display").map(|v| v == "none"),
-                    off: if matches!(w, Some("normal" | "400")) { Run::NOT_BOLD } else { 0 } | if tp.attr("fo:font-style") == Some("normal") { Run::NOT_ITALIC } else { 0 },
+                    off: if matches!(w, Some("normal" | "400")) { Run::NOT_BOLD } else { 0 } | if tp.attr("fo:font-style") == Some("normal") { Run::NOT_ITALIC } else { 0 } | if tp.attr("style:use-window-font-color") == Some("true") { Run::NOT_COLOR } else { 0 },
                     u_style: if tp.attr("style:text-underline-type") == Some("double") {
                         1
                     } else if under == "dotted" {
@@ -2652,6 +2652,9 @@ impl Writer {
         }
         if r.hidden {
             more.push_str(" text:display=\"none\"");
+        }
+        if r.color == 0 && r.off & Run::NOT_COLOR != 0 {
+            more.push_str(" style:use-window-font-color=\"true\"");
         }
         let props = if more.is_empty() { props } else { format!("{}{more}/>", props.strip_suffix("/>").unwrap_or(&props)) };
         let prefix = format!("{}T", self.prefix);

@@ -67,7 +67,7 @@ impl Reader {
                 if !p.runs.is_empty() && p.table.is_none() {
                     let look = looks.of(p);
                     for r in &mut p.runs {
-                        r.off = if look.bold && !r.b { Run::NOT_BOLD } else { 0 } | if look.italic && !r.i { Run::NOT_ITALIC } else { 0 };
+                        r.off = if look.bold && !r.b { Run::NOT_BOLD } else { 0 } | if look.italic && !r.i { Run::NOT_ITALIC } else { 0 } | if look.color != 0 && r.color == 0 { Run::NOT_COLOR } else { 0 };
                     }
                 }
                 p.table.iter_mut().flat_map(|t| &mut t.rich).for_each(|(_, ps)| off(ps, looks));

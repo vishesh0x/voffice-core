@@ -137,9 +137,12 @@ impl DocxLooks {
         r.attr("w:cs").map(str::to_string).filter(|f| !f.is_empty() && r.attr("w:cstheme").is_none())
     }
 
+    /// 0: the automatic colour.
     pub(super) fn color(&self, n: Option<&Node>) -> Option<i32> {
         let v = n?.attr("w:val")?;
-        if v != "auto" && v.len() == 6 {
+        if v == "auto" {
+            Some(0)
+        } else if v.len() == 6 {
             i64::from_str_radix(v, 16).ok().map(|x| (0xFF00_0000i64 | x) as i32)
         } else {
             None
@@ -556,7 +559,7 @@ impl RunFmt {
         Run {
             b: from(&self.bold, &para.bold, cell.map(|c| &c.bold)) == Some(true),
             i: from(&self.italic, &para.italic, cell.map(|c| &c.italic)) == Some(true),
-            off: if self.bold == Some(false) && look.bold { Run::NOT_BOLD } else { 0 } | if self.italic == Some(false) && look.italic { Run::NOT_ITALIC } else { 0 },
+            off: if self.bold == Some(false) && look.bold { Run::NOT_BOLD } else { 0 } | if self.italic == Some(false) && look.italic { Run::NOT_ITALIC } else { 0 } | if self.color == Some(0) && look.color != 0 { Run::NOT_COLOR } else { 0 },
             u: under.is_some(),
             u_style: under.unwrap_or(0),
             size: from(&self.size, &para.size, cell.map(|c| &c.size)).unwrap_or(0.0),

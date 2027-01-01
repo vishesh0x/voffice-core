@@ -524,6 +524,8 @@ impl Writer<'_> {
         }
         if r.color != 0 {
             let _ = write!(g, "\\cf{}", self.color(r.color));
+        } else if r.off & Run::NOT_COLOR != 0 {
+            g.push_str("\\cf0");
         }
         if r.hl != 0 {
             let _ = write!(g, "\\highlight{}", self.color(r.hl));

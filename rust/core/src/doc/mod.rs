@@ -113,7 +113,7 @@ pub struct Run {
     pub code: Option<std::sync::Arc<Code>>,
     /// The bookmarks of a Word file that the text stands in, also the hidden ones that references and contents use.
     pub marks: Option<std::sync::Arc<Vec<String>>>,
-    /// Formats of the paragraph style that this text does not take: [Run::NOT_BOLD], [Run::NOT_ITALIC].
+    /// Formats of the paragraph style that this text does not take: [Run::NOT_BOLD], [Run::NOT_ITALIC], [Run::NOT_COLOR].
     pub off: u8,
     /// What a Word file says of the text and the app does not show, for the save.
     pub more: Option<std::sync::Arc<More>>,
@@ -214,6 +214,8 @@ impl Run {
 
     pub const NOT_BOLD: u8 = 1;
     pub const NOT_ITALIC: u8 = 2;
+    /// The text has the automatic colour: black, or white on a dark ground.
+    pub const NOT_COLOR: u8 = 4;
 
     /// Whether the text is bold in a paragraph with this look.
     pub fn bold(&self, look: &Look) -> bool {
@@ -223,6 +225,11 @@ impl Run {
     /// Whether the text is italic in a paragraph with this look.
     pub fn italic(&self, look: &Look) -> bool {
         self.i || look.italic && self.off & Run::NOT_ITALIC == 0
+    }
+
+    /// The colour of the text in a paragraph with this look; 0: automatic.
+    pub fn ink(&self, look: &Look) -> i32 {
+        if self.color != 0 || self.off & Run::NOT_COLOR != 0 { self.color } else { look.color }
     }
 
     pub fn same_fmt(&self, o: &Run) -> bool {

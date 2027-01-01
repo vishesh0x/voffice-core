@@ -26,6 +26,7 @@ fn run_of(r: &DocRun) -> Run {
         double_strike: r.double_strike,
         caps: r.caps,
         hidden: r.hidden,
+        off: r.off,
         by: None,
         math: None,
         field: None,
@@ -56,6 +57,7 @@ fn doc_run(r: &Run) -> DocRun {
         double_strike: r.double_strike,
         caps: r.caps,
         hidden: r.hidden,
+        off: r.off,
     }
 }
 fn runs_of(rs: &[DocRun]) -> Vec<Run> {
@@ -121,13 +123,19 @@ pub fn runs_edit_tracked(
 pub fn runs_resolve(runs: Vec<DocRun>, accept: bool) -> Vec<DocRun> {
     doc_runs(&cm::runs_resolve(&runs_of(&runs), accept))
 }
-#[uniffi::export]
-pub fn runs_all_have(runs: Vec<DocRun>, from: i32, to: i32, attr: i32) -> bool {
-    cm::runs_all_have(&runs_of(&runs), from, to, attr)
+#[uniffi::export(default(style = 0))]
+pub fn runs_all_have(runs: Vec<DocRun>, from: i32, to: i32, attr: i32, style: u8) -> bool {
+    cm::runs_all_have(&runs_of(&runs), from, to, attr, style)
 }
+/// The format of the next letters with one of them on or off.
 #[uniffi::export]
-pub fn runs_toggle(runs: Vec<DocRun>, from: i32, to: i32, attr: i32) -> Vec<DocRun> {
-    doc_runs(&cm::runs_toggle(&runs_of(&runs), from, to, attr))
+pub fn run_toggle(run: DocRun, attr: i32, style: u8) -> DocRun {
+    let r = run_of(&run);
+    doc_run(&cm::run_with_in(&r, attr, !cm::run_has_in(&r, attr, style), style))
+}
+#[uniffi::export(default(style = 0))]
+pub fn runs_toggle(runs: Vec<DocRun>, from: i32, to: i32, attr: i32, style: u8) -> Vec<DocRun> {
+    doc_runs(&cm::runs_toggle(&runs_of(&runs), from, to, attr, style))
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]

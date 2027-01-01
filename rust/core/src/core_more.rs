@@ -341,17 +341,32 @@ fn run_with(r: &Run, attr: i32, v: bool) -> Run {
     r
 }
 
-pub fn runs_all_have(runs: &[Run], from: i32, to: i32, attr: i32) -> bool {
+/// Whether the text from `from` to `to` is bold (0), italic (1) or underlined (2). `style`: what the style of the paragraph gives by
+/// itself, [Run::NOT_BOLD] and [Run::NOT_ITALIC].
+pub fn runs_all_have(runs: &[Run], from: i32, to: i32, attr: i32, style: u8) -> bool {
     let sl = runs_slice(runs, from, to);
-    !sl.is_empty() && sl.iter().all(|r| run_has(r, attr))
+    !sl.is_empty() && sl.iter().all(|r| run_has_in(r, attr, style))
 }
 
-/// `Runs.toggle`: toggles bold(0)/italic(1)/underline(2) over a range.
-pub fn runs_toggle(runs: &[Run], from: i32, to: i32, attr: i32) -> Vec<Run> {
-    let on = !runs_all_have(runs, from, to, attr);
+/// Whether a run has a format in a paragraph whose style gives `style`.
+pub fn run_has_in(r: &Run, attr: i32, style: u8) -> bool {
+    run_has(r, attr) || (0..=1).contains(&attr) && style & !r.off & 1 << attr != 0
+}
+
+/// A run with or without a format, in a paragraph whose style gives `style`.
+pub fn run_with_in(r: &Run, attr: i32, on: bool, style: u8) -> Run {
+    let bit = if (0..=1).contains(&attr) { style & 1 << attr } else { 0 };
+    let mut r = run_with(r, attr, on && bit == 0);
+    r.off = if on { r.off & !bit } else { r.off | bit };
+    r
+}
+
+/// Switches bold (0), italic (1) or underline (2) for the text from `from` to `to`.
+pub fn runs_toggle(runs: &[Run], from: i32, to: i32, attr: i32, style: u8) -> Vec<Run> {
+    let on = !runs_all_have(runs, from, to, attr, style);
     let len = utf16_len(&runs_plain(runs));
     let mut out = runs_slice(runs, 0, from);
-    out.extend(runs_slice(runs, from, to).iter().map(|r| run_with(r, attr, on)));
+    out.extend(runs_slice(runs, from, to).iter().map(|r| run_with_in(r, attr, on, style)));
     out.extend(runs_slice(runs, to, len));
     runs_norm(out)
 }

@@ -294,7 +294,7 @@ pub(super) fn run_xml(r: &Run) -> String {
     flag("strike", r.strike && !r.double_strike, s.strike, false);
     flag("dstrike", r.double_strike, s.double_strike, false);
     flag("vanish", r.hidden, s.hidden, false);
-    if r.color != s.color {
+    if r.color != s.color || r.color == 0 && r.off & Run::NOT_COLOR != 0 {
         pr.push_str(&format!("<w:color w:val=\"{}\"/>", if r.color == 0 { "auto".into() } else { hex(r.color) }));
     }
     if r.spacing != s.spacing {
