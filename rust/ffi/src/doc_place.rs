@@ -1,6 +1,7 @@
 //! Where the text of a paragraph stands, as its file says it: indents, tab stops, line heights, lines and colours around it, and
 //! the number of a list. The app asks for the paragraphs that it shows.
 
+use crate::doc_around::DocAround;
 use crate::doc::{drawings_out, pieces_out, table_out, DocDrawing, DocEdge, DocKept, DocPiece, DocTable};
 use documents_core::doc as d;
 use documents_core::doc::geo;
@@ -136,6 +137,9 @@ pub struct DocTablePlace {
     /// Rows that do not go on over two pages.
     pub whole: Vec<u32>,
     pub cells: Vec<DocCellPlace>,
+    /// The table stands on the page like a picture, and the text goes around it.
+    #[uniffi(default = None)]
+    pub around: Option<DocAround>,
 }
 
 /// A table in a cell. The cell itself has the text of it as paragraphs, for the editor.
@@ -383,6 +387,7 @@ impl DocKept {
             heights: g.heights.iter().map(|h| DocRowHeight { row: h.0, height: h.1, exact: h.2 }).collect(),
             whole: g.whole.clone(),
             cells,
+            around: g.float.map(|f| DocAround { x: f.x.into(), y: f.y.into(), room: f.room.to_vec(), side: 0 }),
         })
     }
 }

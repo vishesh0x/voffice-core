@@ -1,5 +1,6 @@
 //! Word-processor documents across the boundary: plain records that the app copies into its own model.
 
+use crate::doc_around::DocAround;
 use crate::CoreError;
 use documents_core::doc as d;
 
@@ -195,6 +196,9 @@ pub struct DocDrawing {
     /// For an object on the page that takes room: how far its left edge is from that of the sheet.
     #[uniffi(default = None)]
     pub x: Option<f32>,
+    /// For an object on the page that takes room: where the text goes around it.
+    #[uniffi(default = None)]
+    pub around: Option<DocAround>,
 }
 
 /// Where an object lies on the sheet, in points: from the left edge of the sheet, and from its top edge or the top of the paragraph.
@@ -227,7 +231,7 @@ pub(crate) fn pieces_out(ps: &[d::Para], looks: &d::Looks) -> Vec<Option<DocPiec
 }
 
 fn drawing_out(s: d::show::Scene) -> DocDrawing {
-    DocDrawing { shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
+    DocDrawing { shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]

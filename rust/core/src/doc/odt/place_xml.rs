@@ -1,4 +1,5 @@
 //! Writes what [`crate::doc::geo`] holds as OpenDocument: margins, tab stops, lines, list styles, cells and complete headers.
+use super::shapes::beside;
 use super::*;
 use crate::doc::geo::{self, HfBody, Inline, LineRule, ListLevel, ListShape, Place, Spot, StopKind};
 use crate::doc::{numerals, Edge};
@@ -357,7 +358,7 @@ impl Writer {
             clip_of(im).unwrap_or_default(),
             match f.wrap {
                 geo::Wrap::None => "run-through",
-                geo::Wrap::Square => "parallel",
+                geo::Wrap::Square => beside(f.side),
                 geo::Wrap::TopBottom => "none",
             },
             if f.behind { "background" } else { "foreground" },

@@ -2258,7 +2258,7 @@ impl<'a> Reader<'a> {
         }
         let known = ["tblStyle", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblInd", "tblBorders", "tblLayout", "tblCellMar", "tblLook", "tblPrChange"];
         place.more = rest(tbl_pr, &known).map_or(String::new(), |x| x.to_string());
-        if let Some(p) = tbl_pr.and_then(|x| x.child("w:tblpPr")).filter(|_| self.objects && self.table_depth == 0 && !self.in_header) {
+        if let Some(p) = tbl_pr.and_then(|x| x.child("w:tblpPr")).filter(|_| self.table_depth == 0 && !self.in_header) {
             let tw = |a: &str| f32_of(p.attr(a)).unwrap_or(0.0).clamp(-40_000.0, 40_000.0) / 20.0;
             place.float = Some(TableFloat {
                 x: spot_of(p, ["w:horzAnchor", "w:tblpX", "w:tblpXSpec"], 2),

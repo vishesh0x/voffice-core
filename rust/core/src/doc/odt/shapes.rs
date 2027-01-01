@@ -1,12 +1,23 @@
 //! Shapes and charts of a document as elements of a text file. The writer of presentations makes the shapes; their text is
 //! that of the document.
 use super::*;
+use crate::doc::around::Side;
 use crate::doc::art::{Drawing, Float};
 use crate::doc::geo::Wrap;
 use crate::slides::model::{Deck, SLine, SlideM};
 
 /// The mark that stands for the text of a shape until it is written.
 const TEXT_MARK: char = '\u{E0FE}';
+
+/// The value of style:wrap for an object with text beside it.
+pub(super) fn beside(s: Side) -> &'static str {
+    match s {
+        Side::Left => "left",
+        Side::Right => "right",
+        Side::Larger => "biggest",
+        _ => "parallel",
+    }
+}
 
 /// Where a drawing stands is a matter of its outermost element and of the style of that.
 fn place_of(at: Option<&Float>) -> String {
@@ -15,7 +26,7 @@ fn place_of(at: Option<&Float>) -> String {
         Some(f) => {
             let wrap = match f.wrap {
                 Wrap::None => "run-through",
-                Wrap::Square => "parallel",
+                Wrap::Square => beside(f.side),
                 Wrap::TopBottom => "none",
             };
             format!(

@@ -1,6 +1,7 @@
 //! The charts, shapes and groups of a paragraph as an app draws them that has no objects in its text: each one is a small
 //! slide with a size of its own.
 
+use super::around::{start, Extent, Side};
 use super::art::{Art, Float, Inline, Part, Spot, Wrap};
 use super::object::Shown;
 use super::{Look, Looks, PStyle, PageSetup, Para, Run};
@@ -23,6 +24,19 @@ pub struct Scene {
     pub place: Option<Place>,
     /// For an object on the page that takes room: how far its left edge is from that of the sheet.
     pub x: Option<f32>,
+    /// For an object on the page that takes room: where the text goes around it.
+    pub around: Option<Around>,
+}
+
+/// The place of an object that the text goes around.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Around {
+    pub x: Spot,
+    pub y: Spot,
+    /// The room between it and the text: left, top, right, bottom.
+    pub room: [f32; 4],
+    /// [`Side::None`]: the text goes on under it.
+    pub side: Side,
 }
 
 /// Where an object lies on the sheet, in points.
@@ -88,32 +102,25 @@ fn on_page(f: &Float, looks: &Looks) -> Option<Scene> {
     let middle = (x + f.w / 2.0) / looks.page.w;
     let align = if middle < 0.4 { 0 } else if middle > 0.6 { 2 } else { 1 };
     let align = if f.x.align > 0 { i32::from(f.x.align.min(3)) - 1 } else { align };
-    scene(&f.art, f.w, f.h, looks).map(|s| Scene { align, place: (f.wrap == Wrap::None).then(|| place(f, x, &looks.page)), x: (f.wrap != Wrap::None).then_some(x), ..s })
-}
-
-/// The start of a thing of this size in the room from `a` to `b`.
-fn start(s: &Spot, size: f32, a: f32, b: f32) -> f32 {
-    match s.align {
-        0 => a + s.by,
-        1 => a,
-        2 => (a + b - size) / 2.0,
-        _ => b - size,
-    }
+    scene(&f.art, f.w, f.h, looks).map(|s| Scene {
+        align,
+        place: (f.wrap == Wrap::None).then(|| place(f, x, &looks.page)),
+        x: (f.wrap != Wrap::None).then_some(x),
+        around: (f.wrap != Wrap::None).then_some(Around { x: f.x, y: f.y, room: f.room, side: if f.wrap == Wrap::TopBottom { Side::None } else { f.side } }),
+        ..s
+    })
 }
 
 /// How far an object is from the left edge of the sheet.
 fn left(x: &Spot, w: f32, page: &PageSetup) -> f32 {
-    let (a, b) = if x.from == 0 { (0.0, page.w) } else { (page.left, page.w - page.right) };
-    start(x, w, a, b)
+    let text = (page.left, page.w - page.right);
+    start(x, w, &Extent { sheet: page.w, text, own: text })
 }
 
 fn place(f: &Float, x: f32, page: &PageSetup) -> Place {
-    let y = match f.y.from {
-        0 => start(&f.y, f.h, 0.0, page.h),
-        1 => start(&f.y, f.h, page.top, page.h - page.bottom),
-        _ => f.y.by,
-    };
-    Place { x, y, of_sheet: f.y.from < 2, behind: f.behind }
+    let of_sheet = f.y.from != 2;
+    let y = if of_sheet { start(&f.y, f.h, &Extent { sheet: page.h, text: (page.top, page.h - page.bottom), own: (0.0, 0.0) }) } else { f.y.by };
+    Place { x, y, of_sheet, behind: f.behind }
 }
 
 fn scene(art: &Art, w: f32, h: f32, looks: &Looks) -> Option<Scene> {

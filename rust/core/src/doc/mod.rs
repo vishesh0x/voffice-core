@@ -3,6 +3,7 @@
 //! A port of the Kotlin document codecs (`Docx.kt`, `Odf.kt`, `Rtf.kt`, `DocLook.kt`). The model is plain data; the Android app
 //! copies it into its editable Compose model. Pictures are kept as the file holds them: the app re-encodes ones it cannot show.
 
+pub mod around;
 pub mod art;
 pub mod changes;
 pub mod docx;

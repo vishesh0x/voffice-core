@@ -124,6 +124,8 @@ pub struct Float {
     pub y: Spot,
     pub behind: bool,
     pub wrap: Wrap,
+    /// Where the text stands beside an object of [`Wrap::Square`].
+    pub side: super::around::Side,
     /// The room between it and the text: left, top, right, bottom.
     pub room: [f32; 4],
     /// The object as a Word file has it. A program that changes one of the fields above sets this to None.
@@ -202,7 +204,7 @@ impl Float {
 
     pub fn hash_into(&self, h: &mut impl Hasher) {
         let s = |s: &Spot| (s.from, s.by.to_bits(), s.align);
-        (self.w.to_bits(), self.h.to_bits(), s(&self.x), s(&self.y), self.behind, self.wrap).hash(h);
+        (self.w.to_bits(), self.h.to_bits(), s(&self.x), s(&self.y), self.behind, self.wrap, self.side).hash(h);
         self.room.iter().for_each(|v| v.to_bits().hash(h));
         self.art.hash_into(h);
     }

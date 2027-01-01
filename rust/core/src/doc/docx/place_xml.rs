@@ -1,5 +1,6 @@
 //! Writes what [`crate::doc::geo`] holds: indents, tab stops, lines, list definitions, cell space and complete headers.
 use super::*;
+use crate::doc::around::Side;
 use crate::doc::geo::{self, Art, Float, Geo, HfBody, Inline, LineRule, ListLevel, ListShape, Rule, Spot, Stop, StopKind, Wrap};
 use crate::doc::numerals;
 use std::cell::RefCell;
@@ -513,7 +514,12 @@ fn framed_float(f: &Float, graphic: String, id: usize) -> String {
         spot("positionV", &f.y, "paragraph", ["top", "center", "bottom"]),
         match f.wrap {
             Wrap::None => "<wp:wrapNone/>",
-            Wrap::Square => "<wp:wrapSquare wrapText=\"bothSides\"/>",
+            Wrap::Square => match f.side {
+                Side::Left => "<wp:wrapSquare wrapText=\"left\"/>",
+                Side::Right => "<wp:wrapSquare wrapText=\"right\"/>",
+                Side::Larger => "<wp:wrapSquare wrapText=\"largest\"/>",
+                _ => "<wp:wrapSquare wrapText=\"bothSides\"/>",
+            },
             Wrap::TopBottom => "<wp:wrapTopAndBottom/>",
         }
     )

@@ -16,6 +16,7 @@ mod edit;
 pub use edit::*;
 mod doc;
 mod doc_more;
+mod doc_around;
 mod doc_heads;
 mod doc_place;
 mod legacy;

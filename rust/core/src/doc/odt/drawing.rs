@@ -3,6 +3,7 @@
 
 use super::place::clean;
 use super::*;
+use crate::doc::around::Side;
 use crate::doc::art::{Art, Drawing, Float, Inline, Part, Wrap, PIC};
 use crate::slides::model::SShape;
 use crate::slides::odp::Drawer;
@@ -161,6 +162,12 @@ impl Reader<'_> {
             y: place::spot(attr("style:vertical-pos").as_deref(), attr("style:vertical-rel").as_deref(), Some(y)),
             behind: wrap == Wrap::None && attr("style:run-through").as_deref() == Some("background"),
             wrap,
+            side: match attr("style:wrap").as_deref() {
+                Some("left") => Side::Left,
+                Some("right") => Side::Right,
+                Some("dynamic" | "biggest") => Side::Larger,
+                _ => Side::Both,
+            },
             room: [side("left"), side("top"), side("right"), side("bottom")],
         };
         self.floats.push(float);

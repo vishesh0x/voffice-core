@@ -568,6 +568,7 @@ impl Reader<'_> {
             y: spot(attr("style:vertical-pos").as_deref(), attr("style:vertical-rel").as_deref(), pt(fr.attr("svg:y"))),
             behind: attr("style:run-through").as_deref() == Some("background"),
             wrap: geo::Wrap::None,
+            side: Default::default(),
             room: [0.0; 4],
         };
         self.floats.push(float);

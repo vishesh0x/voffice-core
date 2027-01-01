@@ -2,6 +2,7 @@
 //! older VML both become the shapes of the slides module, so that one program draws them all.
 use super::*;
 use crate::doc::art::{Art, Drawing, Float, Inline, Part, Spot, TextLink, Wrap};
+use crate::doc::around::Side;
 use crate::slides::pptx::drawing_shapes;
 use std::sync::Arc;
 
@@ -163,8 +164,9 @@ impl<'a> Reader<'a> {
         } else {
             Wrap::None
         };
+        let side = side_of(d.children.iter().find(|c| matches!(c.name.as_str(), "wp:wrapSquare" | "wp:wrapTight" | "wp:wrapThrough")).and_then(|w| w.attr("wrapText")));
         let room = ["distL", "distT", "distR", "distB"].map(|a| emu(d, a).unwrap_or(0.0).clamp(0.0, 400.0));
-        Some(Shown::Page(Float { art, w, h, x: spot("wp:positionH"), y: spot("wp:positionV"), behind: (wrap == Wrap::None || d.child("wp:wrapThrough").is_some()) && matches!(d.attr("behindDoc"), Some("1" | "true")), wrap, room, kept: None }))
+        Some(Shown::Page(Float { art, w, h, x: spot("wp:positionH"), y: spot("wp:positionV"), behind: (wrap == Wrap::None || d.child("wp:wrapThrough").is_some()) && matches!(d.attr("behindDoc"), Some("1" | "true")), wrap, side, room, kept: None }))
     }
 
     /// The width or the height of a drawing that is a share of the page or of a part of it.
@@ -429,10 +431,11 @@ impl<'a> Reader<'a> {
             Some("square" | "tight" | "through") => Wrap::Square,
             _ => Wrap::None,
         };
+        let side = side_of(top.child("w10:wrap").and_then(|w| w.attr("side")));
         let far = |k: &str, usual: f32| style.len(k).unwrap_or(usual).clamp(0.0, 400.0);
         let room = [far("mso-wrap-distance-left", 9.0), far("mso-wrap-distance-top", 0.0), far("mso-wrap-distance-right", 9.0), far("mso-wrap-distance-bottom", 0.0)];
         let behind = wrap == Wrap::None && style.get("z-index").is_some_and(|z| z.starts_with('-'));
-        Some(Shown::Page(Float { art, w, h, x: spot("horizontal", x), y: spot("vertical", y), behind, wrap, room, kept: None }))
+        Some(Shown::Page(Float { art, w, h, x: spot("horizontal", x), y: spot("vertical", y), behind, wrap, side, room, kept: None }))
     }
 
     /// A VML shape in its box (points from the corner of the drawing) under the names of a slide.
@@ -612,6 +615,16 @@ fn first_drawing(n: &Node, depth: usize) -> Option<&Node> {
 }
 
 /// A place that counts from the margin at the near side of the page, which starts at the edge of the page and is `room` wide.
+/// Where the text stands beside an object.
+fn side_of(name: Option<&str>) -> Side {
+    match name {
+        Some("left") => Side::Left,
+        Some("right") => Side::Right,
+        Some("largest") => Side::Larger,
+        _ => Side::Both,
+    }
+}
+
 fn near_margin(s: Spot, room: f32, size: f32) -> Spot {
     let by = match s.align {
         2 => (room - size) / 2.0,
