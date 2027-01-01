@@ -203,7 +203,7 @@ pub(super) fn format_value(p: &Para, l: &Look, n: &str) -> Res<Value> {
         "keepwithnext" => yes(keeps.0),
         "keeptogether" => yes(keeps.1),
         "widowcontrol" => yes(keeps.2),
-        "pagebreakbefore" => yes(p.page_break),
+        "pagebreakbefore" => yes(p.page_break && !p.col_break),
         "nolinenumber" => yes(p.no_line_numbers || l.no_line_numbers),
         "outlinelevel" => Value::Long(match p.style.outline() {
             0 => 10,
@@ -294,7 +294,7 @@ fn format_change(n: &str, v: &Value) -> Res<Option<Change>> {
         }
         "pagebreakbefore" => {
             let b = on(v)?;
-            make!(move |p: &mut Para, _: &Look| p.page_break = b)
+            make!(move |p: &mut Para, _: &Look| (p.page_break, p.col_break) = (b, false))
         }
         "nolinenumber" => {
             let b = on(v)?;

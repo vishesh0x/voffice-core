@@ -848,8 +848,8 @@ impl OdtLooks {
         look.geo.map_or((0.0, 0.0), |g| (g.left.unwrap_or(0.0), g.first.unwrap_or(0.0)))
     }
 
-    /// True when the style (or a parent) starts a new page.
-    fn breaks_before(&self, name: Option<&str>) -> bool {
+    /// The break of a style (or a parent) before or after its paragraph: a new page (false), or a new column (true).
+    fn breaks(&self, name: Option<&str>, side: &str) -> Option<bool> {
         let mut cur = name.and_then(|n| self.by_name.get(n));
         let mut guard = 0;
         while let Some(st) = cur {
@@ -857,12 +857,12 @@ impl OdtLooks {
                 break;
             }
             guard += 1;
-            if let Some(b) = st.child("style:paragraph-properties").and_then(|pp| pp.attr("fo:break-before")) {
-                return b == "page";
+            if let Some(b) = st.child("style:paragraph-properties").and_then(|pp| pp.attr(side)) {
+                return break_of(b);
             }
             cur = st.attr("style:parent-style-name").and_then(|p| self.by_name.get(p));
         }
-        false
+        None
     }
 
     fn looks(&self) -> Looks {
@@ -1133,6 +1133,8 @@ struct Reader<'a> {
     hides: HashMap<String, bool>,
     /// The paragraphs that start a page because their style names a page style.
     master_breaks: Vec<usize>,
+    /// The next paragraph or table starts a new page (false) or column (true), as the one before it says.
+    break_after: Option<bool>,
     /// The recorded changes of the file by their id, when they are kept.
     changes: HashMap<String, Change>,
     /// The insertions and deletions that go on at this place of the text.
@@ -1511,6 +1513,7 @@ impl<'a> Reader<'a> {
             concealed: false,
             hides: HashMap::new(),
             master_breaks: Vec::new(),
+            break_after: None,
             changes: HashMap::new(),
             within: Vec::new(),
             flips: Vec::new(),
@@ -1872,8 +1875,8 @@ impl<'a> Reader<'a> {
                     }
                 })
                 .unwrap_or(0);
-            if reader.looks.breaks_before(Some(sn)) && !reader.paras.is_empty() {
-                p.page_break = true;
+            if let Some(col) = reader.looks.breaks(Some(sn), "fo:break-before").filter(|_| !reader.paras.is_empty()) {
+                (p.page_break, p.col_break) = (true, col);
             }
             if reader.lineage(sn).iter().any(|n| reader.para_props.get(n).map_or(false, |pp| pp.child("style:drop-cap").is_some())) {
                 p.drop_cap = true;
@@ -1953,6 +1956,17 @@ impl<'a> Reader<'a> {
         if master.is_some() {
             self.master_breaks.push(first);
         }
+        // The break of a paragraph that is only a picture, and the one after the paragraph before.
+        let before = self.looks.breaks(Some(sn), "fo:break-before").filter(|_| first > 0);
+        if let Some(col) = before.or(self.break_after) {
+            let real = created.iter().position(|p| !p.stand_in);
+            for k in [Some(0), real].into_iter().flatten() {
+                if let Some(p) = created.get_mut(k).filter(|p| !p.page_break) {
+                    (p.page_break, p.col_break) = (true, col);
+                }
+            }
+        }
+        self.break_after = self.looks.breaks(Some(sn), "fo:break-after");
         // Bookmarks belong to the paragraph itself, not to a stand-in the caller may drop.
         let first_real = created.iter().position(|p| !p.stand_in).map(|k| first + k).or(if created.is_empty() { None } else { Some(first) });
         for (k, p) in created.into_iter().enumerate() {
@@ -1986,6 +2000,10 @@ impl<'a> Reader<'a> {
     }
 
     fn table(&mut self, c: &Node) {
+        let props = c.attr("table:style-name").and_then(|sn| self.table_props.get(sn));
+        let own = |side: &str| props.and_then(|p| p.attr(side)).and_then(break_of);
+        let (before, after) = (own("fo:break-before").filter(|_| !self.paras.is_empty()).or(self.break_after), own("fo:break-after"));
+        self.break_after = None;
         let saved_orphans = std::mem::take(&mut self.orphan_bookmarks); // a bookmark before the table is the table's, not a cell's
         // Each cell's paragraphs are read like body paragraphs (keeping their look), then taken back out of the body.
         let mut rich: Vec<((u32, u32), Vec<Para>)> = Vec::new();
@@ -2121,6 +2139,8 @@ impl<'a> Reader<'a> {
             let mut tp = Para::default();
             tp.table = Some(td);
             tp.hidden = self.concealed;
+            (tp.page_break, tp.col_break) = (before.is_some(), before == Some(true));
+            self.break_after = after;
             let idx = self.paras.len();
             self.paras.push(tp);
             if let Some(m) = c.attr("table:style-name").and_then(|sn| self.style_master.get(sn).cloned()).filter(|m| !m.is_empty()) {
@@ -2129,6 +2149,15 @@ impl<'a> Reader<'a> {
             }
             self.attach_bookmarks(&saved_orphans, Some(idx));
         }
+    }
+}
+
+/// What a value of `fo:break-before` or `fo:break-after` means: a new page (false) or a new column (true).
+fn break_of(v: &str) -> Option<bool> {
+    match v {
+        "page" | "even-page" | "odd-page" => Some(false),
+        "column" => Some(true),
+        _ => None,
     }
 }
 
@@ -2602,7 +2631,7 @@ impl Writer {
         };
         let size = p.geo.as_ref().map_or(0.0, |g| g.end_size);
         let size = if size > 0.0 && p.runs.is_empty() { size } else { l.size_pt };
-        let props = with_numbers(with_keeps(para_props(&l, &at, p.align, space, margins, self.used, p.page_break, p.drop_cap), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
+        let props = with_numbers(with_keeps(para_props(&l, &at, p.align, space, margins, self.used, place_xml::break_xml(p), p.drop_cap), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
             + &with_kern(self.text_props(Some(Script::of(&l)), Some(&l.font.clone()), size, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), &l).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
         let parent = p
             .style_id
@@ -3442,7 +3471,7 @@ fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &L
 /// The properties of a named style.
 fn look_props(w: &mut Writer, l: &Look) -> String {
     let at = super::geo::place(&Para::default(), l);
-    with_numbers(with_keeps(para_props(l, &at, l.align.max(0), (l.before, l.after), Margins::Own, w.used, false, false), look_keeps(l, w.keeps_used)), l.no_line_numbers)
+    with_numbers(with_keeps(para_props(l, &at, l.align.max(0), (l.before, l.after), Margins::Own, w.used, "", false), look_keeps(l, w.keeps_used)), l.no_line_numbers)
         + &with_kern(w.text_props(Some(Script::of(l)), Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), l)
 }
 
@@ -3469,7 +3498,9 @@ fn joined(ps: &[Para], at: usize) -> (usize, Para) {
         return (at, ps[at].clone());
     }
     let mut p = if kept(&ps[at]) { ps[at].clone() } else { ps[end].clone() };
-    p.page_break |= ps[at].page_break;
+    if ps[at].page_break {
+        (p.page_break, p.col_break) = (true, ps[at].col_break);
+    }
     p.section_break = ps[end].section_break;
     (end, p)
 }
@@ -3488,7 +3519,7 @@ fn write_table(w: &mut Writer, m: &Doc, pi: Option<usize>, t: &Table) {
         None => (text, format!(" style:width=\"{}\" table:align=\"margins\"", n_pt(text))),
     };
     w.table_pages.push(width);
-    w.table_styles.push(style);
+    w.table_styles.push(style + pi.and_then(|pi| m.paras.get(pi)).map_or("", place_xml::break_xml));
     w.table_masters.push(pi.and_then(|pi| w.section_start.get(&pi)).map(|s| format!("VofficeSection{}", s + 1)).unwrap_or_default());
     let bookmarks = pi.map_or(String::new(), |pi| w.bookmarks_xml(m, pi));
     w.body.push_str(&bookmarks); // between blocks: it belongs to the table that follows

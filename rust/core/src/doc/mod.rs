@@ -657,10 +657,13 @@ pub struct Para {
     pub line: Option<f32>,
     pub indent: f32,
     pub first_line: f32,
+    /// It starts a new page, or with `col_break` a new column.
     pub page_break: bool,
+    /// With `page_break`: it starts at the top of the next column (a new page only where no column is left).
+    pub col_break: bool,
     pub level: i32,
     /// It goes on with the paragraph before it: a piece of a very long line of a text file, or (with `page_break`) the text after a page
-    /// break in a paragraph of a Word file. A save makes one line or one paragraph of them again.
+    /// or column break in a paragraph of a Word file. A save makes one line or one paragraph of them again.
     pub joined: bool,
     /// An empty paragraph that stands for the pictures right after it. A reader adds it where a picture may still be left out
     /// later (a picture that only the platform can decode): keep it only when none of those pictures is kept, and drop it otherwise.
@@ -738,6 +741,7 @@ impl Para {
             indent: 0.0,
             first_line: 0.0,
             page_break: false,
+            col_break: false,
             level: 0,
             joined: false,
             stand_in: false,

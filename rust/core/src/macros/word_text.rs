@@ -489,7 +489,7 @@ impl State {
             for n in pages {
                 let at = if i.cell.is_some() { Addr { sub: i.sub + n, ..i } } else { Addr::body(i.para + n) };
                 if at.cell.is_none() {
-                    self.ed.borrow_mut().change_para(at.para, Kind::Other, |p| p.page_break = true);
+                    self.ed.borrow_mut().change_para(at.para, Kind::Other, |p| (p.page_break, p.col_break) = (true, false));
                 }
             }
         }

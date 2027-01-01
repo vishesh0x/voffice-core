@@ -19,8 +19,8 @@ pub fn join(ps: Vec<Para>, gone: &[bool]) -> (Vec<Para>, Vec<usize>) {
                 let (section_break, section_page) = (p.section_break, p.section_page.clone());
                 let floats: Vec<_> = first.floats().iter().chain(p.floats()).cloned().collect();
                 if runs::plain(&first.runs).is_empty() {
-                    let page_break = first.page_break || p.page_break;
-                    *first = Para { page_break, ..p };
+                    let (page_break, col_break) = if first.page_break { (true, first.col_break) } else { (p.page_break, p.col_break) };
+                    *first = Para { page_break, col_break, ..p };
                 } else {
                     let mut l = std::mem::take(&mut first.runs);
                     l.extend(p.runs);

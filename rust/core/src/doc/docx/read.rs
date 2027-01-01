@@ -401,6 +401,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
         section_src: Vec::new(),
         section_widths: body.all("w:sectPr").iter().map(|s| page_of_section(Some(s)).text_width() * EMU_PER_PT).collect(),
         break_next: false,
+        col_next: false,
         table_depth: 0,
         cell_fmt: None,
         weak: weak_defaults(&z, &looks),
@@ -772,6 +773,7 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         section_src: Vec::new(),
         section_widths: vec![text_emu],
         break_next: false,
+        col_next: false,
         table_depth: 0,
         cell_fmt: None,
         weak: Default::default(),
@@ -1035,6 +1037,8 @@ pub(super) struct Reader<'a> {
     /// The width of the text in each section, in EMU: pictures are a share of it.
     pub(super) section_widths: Vec<f32>,
     pub(super) break_next: bool,
+    /// The break of `break_next` is one to the next column.
+    col_next: bool,
     pub(super) table_depth: usize,
     /// What the table style says of the text in the cell that is read now.
     pub(super) cell_fmt: Option<Arc<CellStyle<'a>>>,
@@ -1445,13 +1449,16 @@ impl<'a> Reader<'a> {
                     "w:br" => {
                         if c.attr("w:type") == Some("page") {
                             if !drawn && sb.is_empty() && run_list.is_empty() && pieces.is_empty() {
-                                self.break_next = true;
+                                (self.break_next, self.col_next) = (true, false);
                             } else if parts_here && self.codes.code().is_none() {
                                 sb.push(PAGE_END);
                                 float_cuts.push(floats.len());
                             } else {
                                 break_after = true;
                             }
+                        } else if c.attr("w:type") == Some("column") && parts_here && self.codes.code().is_none() {
+                            sb.push(COLUMN_END);
+                            float_cuts.push(floats.len());
                         } else {
                             sb.push('\n');
                         }
@@ -1551,20 +1558,29 @@ impl<'a> Reader<'a> {
         }
 
         let mut parts = at_page_ends(run_list);
+        let own_break = on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
+        // A column break at the start is where the paragraph itself starts. After a page break it leaves an empty line there.
+        let starts_column = !own_break && !self.break_next && parts.get(1).is_some_and(|p| p.1) && parts.first().is_some_and(|p| p.0.is_empty()) && float_cuts.first() == Some(&0);
+        if starts_column {
+            parts.remove(0);
+            float_cuts.remove(0);
+        }
+        let mut column_after = false;
         // With nothing after the last break the next paragraph starts the page. Word keeps a picture on the page that stands alone
         // there on the page before the break, but not a shape.
         let pictures = |l: &[crate::doc::geo::Float]| l.iter().all(|f| f.art.picture().is_some());
-        if parts.len() > 1 && parts.last().is_some_and(Vec::is_empty) && pictures(&floats[float_cuts.last().map_or(0, |c| *c).min(floats.len())..]) {
+        if parts.len() > 1 && parts.last().is_some_and(|p| p.0.is_empty() && !p.1) && pictures(&floats[float_cuts.last().map_or(0, |c| *c).min(floats.len())..]) {
             parts.pop();
             float_cuts.pop();
             break_after = true;
         }
         let mut next_parts = parts.split_off(1);
-        let mut run_list = parts.pop().unwrap_or_default();
+        let mut run_list = parts.pop().unwrap_or_default().0;
         let numbered = num_pr.and_then(|n| n.child("w:numId")).is_some_and(|n| n.attr("w:val") != Some("0")) || styled.is_some() || matches!(style, PStyle::Bullet | PStyle::Number);
         if !next_parts.is_empty() && numbered {
             // The second part of a list item would get a number of its own.
-            run_list.extend(next_parts.drain(..).flatten());
+            column_after = next_parts.iter().all(|p| p.1);
+            run_list.extend(next_parts.drain(..).flat_map(|p| p.0));
             float_cuts.clear();
             break_after = true;
         }
@@ -1606,7 +1622,8 @@ impl<'a> Reader<'a> {
             let on_page = |i: &(Image, Option<Held>)| i.1.as_ref().is_some_and(|h| h.object.floating);
             pictures(&floats) && images.iter().all(on_page) && !(floats.is_empty() && images.is_empty())
         };
-        let page_break = self.break_next && !stays || on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
+        let col_break = starts_column || !own_break && !stays && self.break_next && self.col_next;
+        let page_break = self.break_next && !stays || own_break || starts_column;
         let mut first_index: Option<usize> = None;
         let mut last_index: Option<usize> = None;
         let text_emitted = !run_list.is_empty() || (images.is_empty() && boxes.is_empty());
@@ -1715,7 +1732,7 @@ impl<'a> Reader<'a> {
             geo.floats = std::mem::take(&mut floats);
             para.geo = geo.packed();
             if page_break {
-                para.page_break = true;
+                (para.page_break, para.col_break) = (true, col_break);
                 self.break_next = stays;
             }
             if ppr.and_then(|x| x.child("w:framePr")).and_then(|n| n.attr("w:dropCap")).is_some_and(|v| v != "none") {
@@ -1739,9 +1756,9 @@ impl<'a> Reader<'a> {
             para.no_line_numbers = on(ppr.and_then(|x| x.child("w:suppressLineNumbers")));
             first_index = Some(self.out.len());
             self.out.push(para);
-            for runs in next_parts {
+            for (runs, column) in next_parts {
                 let Some(before) = self.out.last_mut() else { break };
-                let mut next = Para { runs: runs::norm(runs), page_break: true, joined: true, before: Some(0.0), first_line: 0.0, drop_cap: false, objects: Vec::new(), ..before.clone() };
+                let mut next = Para { runs: runs::norm(runs), page_break: true, col_break: column, joined: true, before: Some(0.0), first_line: 0.0, drop_cap: false, objects: Vec::new(), ..before.clone() };
                 // The end of the paragraph is that of its last part.
                 (before.end_rev, before.end_by) = (0, None);
                 next.set_floats(next_floats.pop().unwrap_or_default());
@@ -1756,7 +1773,7 @@ impl<'a> Reader<'a> {
         for (tb, object) in boxes {
             let mut para = Para { text_box: Some(tb), objects: object.into_iter().collect(), ..Default::default() };
             if first_index.is_none() && page_break {
-                para.page_break = true;
+                (para.page_break, para.col_break) = (true, col_break);
                 self.break_next = false;
             }
             if first_index.is_none() {
@@ -1794,7 +1811,7 @@ impl<'a> Reader<'a> {
                 let mut stand = Para::new(style, Vec::new());
                 stand.stand_in = true;
                 stand.style_id = style_raw.map(|s| self.looks.remap_id(s));
-                stand.page_break = page_break;
+                (stand.page_break, stand.col_break) = (page_break, col_break);
                 self.out.push(stand);
             }
             // A picture before the text of its paragraph (a mark before a label) comes first, and every picture takes the
@@ -1811,7 +1828,7 @@ impl<'a> Reader<'a> {
                 para.image = Some(im);
                 para.align = align;
                 if k == 0 && first_index.is_none() && page_break {
-                    para.page_break = true;
+                    (para.page_break, para.col_break) = (true, col_break);
                     self.break_next = false;
                 }
                 if first_index.is_none() {
@@ -1831,9 +1848,9 @@ impl<'a> Reader<'a> {
         if let (Some(t), true) = (first_index.filter(|_| text_emitted && !has_text_box), picture_first(p)) {
             let n = self.out.len() - t - 1;
             if n > 0 && self.out.len() > t + 1 && self.out[t + 1..].iter().all(|q| q.image.is_some()) {
-                let page_break = std::mem::take(&mut self.out[t].page_break);
+                let starts = (std::mem::take(&mut self.out[t].page_break), std::mem::take(&mut self.out[t].col_break));
                 self.out[t..].rotate_right(n);
-                self.out[t].page_break = page_break;
+                (self.out[t].page_break, self.out[t].col_break) = starts;
             }
         }
         if sect_pr.is_some() && self.table_depth == 0 {
@@ -1849,7 +1866,7 @@ impl<'a> Reader<'a> {
             self.bookmark_src.push((name, p as *const Node as usize));
         }
         if break_after {
-            self.break_next = true;
+            (self.break_next, self.col_next) = (true, column_after);
         }
     }
 
@@ -1967,6 +1984,7 @@ impl<'a> Reader<'a> {
         let start = self.out.len();
         // A page break before the table is that of the table, and not of the first paragraph in it.
         let page_break = std::mem::take(&mut self.break_next);
+        let col_break = page_break && self.col_next;
         self.table_depth += 1;
         let trs = rows_of(t);
         let tbl_pr = t.child("w:tblPr");
@@ -2268,7 +2286,7 @@ impl<'a> Reader<'a> {
         }
         table.place = Some(Arc::new(place));
         let mut para = Para::default();
-        para.page_break = page_break;
+        (para.page_break, para.col_break) = (page_break, col_break);
         para.table = Some(table);
         let table_index = self.out.len();
         self.out.push(para);
@@ -2388,21 +2406,25 @@ fn weak_defaults(z: &HashMap<String, Vec<u8>>, looks: &DocxLooks) -> (bool, bool
 
 /// Stands in the text of a run for a page break while a paragraph is read. No XML file can hold this character.
 const PAGE_END: char = '\u{C}';
+/// The same for a column break.
+const COLUMN_END: char = '\u{B}';
 
-/// The runs of a paragraph, apart at its page breaks.
-fn at_page_ends(runs: Vec<Run>) -> Vec<Vec<Run>> {
-    let mut out = vec![Vec::new()];
+/// The runs of a paragraph, apart at its page and column breaks. With each part, whether it starts a column.
+fn at_page_ends(runs: Vec<Run>) -> Vec<(Vec<Run>, bool)> {
+    let mut out = vec![(Vec::new(), false)];
     for r in runs {
-        if !r.text.contains(PAGE_END) {
-            out.last_mut().into_iter().for_each(|l| l.push(r.clone()));
+        if !r.text.contains([PAGE_END, COLUMN_END]) {
+            out.last_mut().into_iter().for_each(|l| l.0.push(r.clone()));
             continue;
         }
-        for (k, text) in r.text.split(PAGE_END).enumerate() {
-            if k > 0 {
-                out.push(Vec::new());
-            }
+        for text in r.text.split_inclusive([PAGE_END, COLUMN_END]) {
+            let end = text.chars().next_back().filter(|c| matches!(*c, PAGE_END | COLUMN_END));
+            let text = text.trim_end_matches([PAGE_END, COLUMN_END]);
             if !text.is_empty() {
-                out.last_mut().into_iter().for_each(|l| l.push(Run { text: text.to_string(), ..r.clone() }));
+                out.last_mut().into_iter().for_each(|l| l.0.push(Run { text: text.to_string(), ..r.clone() }));
+            }
+            if let Some(end) = end {
+                out.push((Vec::new(), end == COLUMN_END));
             }
         }
     }

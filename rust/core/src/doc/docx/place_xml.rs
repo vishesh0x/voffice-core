@@ -300,7 +300,7 @@ pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, 
     let mut sb = if p.is_block() { String::new() } else { format!("<w:pStyle w:val=\"{}\"/>", esc(&style_id_for(m, p))) };
     let (keep_lines, widow) = keeps_xml(p);
     sb.push_str(&keep_lines);
-    if p.page_break {
+    if p.page_break && !p.col_break {
         sb.push_str("<w:pageBreakBefore/>");
     }
     if p.drop_cap {

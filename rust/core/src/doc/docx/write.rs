@@ -1189,12 +1189,21 @@ fn cell_stories(p: &Para) -> Vec<&Para> {
 }
 
 /// The objects of a paragraph that stand on the page.
-/// Whether `p` is the text after a page break in the paragraph of `before`, with the same look as there.
+/// The break at the start of a paragraph or of a part of one, as a run.
+fn break_run(p: &Para) -> &'static str {
+    if p.col_break {
+        "<w:r><w:br w:type=\"column\"/></w:r>"
+    } else {
+        "<w:r><w:br w:type=\"page\"/></w:r>"
+    }
+}
+
+/// Whether `p` is the text after a page or column break in the paragraph of `before`, with the same look as there.
 fn goes_on(before: &Para, p: &Para) -> bool {
     let plain = |q: &Para| !q.is_block() && !q.section_break && q.end_rev == 0;
     let look = |q: &Para| {
         let geo = q.geo.as_deref().map(|g| crate::doc::geo::Geo { floats: Vec::new(), first: None, ..g.clone() }).unwrap_or_default();
-        let bare = Para { runs: Vec::new(), objects: Vec::new(), geo: None, before: None, first_line: 0.0, page_break: false, joined: false, drop_cap: false, mark: None, start: 0, ..q.clone() };
+        let bare = Para { runs: Vec::new(), objects: Vec::new(), geo: None, before: None, first_line: 0.0, page_break: false, col_break: false, joined: false, drop_cap: false, mark: None, start: 0, ..q.clone() };
         (bare, geo)
     };
     p.joined && p.page_break && plain(before) && plain(p) && p.mark.is_none() && look(before) == look(p)
@@ -1549,7 +1558,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
         // Bookmark and comment markers of this paragraph (a comment covers its whole paragraph).
         let my_bookmarks: Vec<(usize, &Bookmark)> = m.bookmarks.iter().enumerate().filter(|(_, b)| b.para == Some(pi) && !now.around.1.contains(&b.name)).collect();
         let mine: Vec<usize> = comments.iter().enumerate().filter(|(_, c)| c.para == Some(pi)).map(|(k, _)| k).collect();
-        let mut marker_pre = String::new();
+        let part = pi > 0 && goes_on(&m.paras[pi - 1], p);
+        // A paragraph has no mark for a column break before it: the break is its first run.
+        let mut marker_pre = if p.page_break && p.col_break && !part { break_run(p).to_string() } else { String::new() };
         for (bi, b) in &my_bookmarks {
             marker_pre.push_str(&format!("<w:bookmarkStart w:id=\"{}\" w:name=\"{}\"/>", 700 + bi, esc(&b.name)));
         }
@@ -1597,7 +1608,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         }
         if let Some(t) = &p.table {
             if p.page_break {
-                sb.push_str("<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>");
+                sb.push_str(&format!("<w:p>{}</w:p>", break_run(p)));
             }
             // A bookmark in the table that has no text there stands before the table.
             for (bi, b) in &my_bookmarks {
@@ -1618,9 +1629,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
         } else {
             String::new()
         };
-        if pi > 0 && goes_on(&m.paras[pi - 1], p) && sb.ends_with("</w:p>") {
+        if part && sb.ends_with("</w:p>") {
             sb.truncate(sb.len() - "</w:p>".len());
-            sb.push_str("<w:r><w:br w:type=\"page\"/></w:r>");
+            sb.push_str(break_run(p));
         } else {
             sb.push_str(&format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, p, nums.get(p), false, &sect, &now)));
         }

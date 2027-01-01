@@ -797,7 +797,7 @@ impl WordEdit {
         // The text before the caret keeps its own paragraph format.
         if !out[0].is_block() && !(a.is_empty() && p.style == PStyle::Body) {
             let runs = std::mem::take(&mut out[0].runs);
-            out[0] = Para { runs, ..Para { page_break: p.page_break, ..p.clone() } };
+            out[0] = Para { runs, ..Para { page_break: p.page_break, col_break: p.col_break, ..p.clone() } };
             out[0].section_break = false;
         }
         let first_block = out[0].is_block();
@@ -816,7 +816,7 @@ impl WordEdit {
         let last = out.len() - 1;
         if out[last].is_block() {
             end_off = 0;
-            let mut tail = Para { runs: b, page_break: false, drop_cap: false, ..p.clone() };
+            let mut tail = Para { runs: b, page_break: false, col_break: false, drop_cap: false, ..p.clone() };
             if tail.runs.is_empty() && p.style.is_heading() {
                 tail.style = PStyle::Body;
                 tail.style_id = None;
@@ -919,7 +919,7 @@ impl WordEdit {
             match (head, tail) {
                 (Some(x), Some(y)) => {
                     // An empty start takes the look of the text that comes up to it.
-                    let look = if x.is_empty() && !y.is_empty() { Para { page_break: p.page_break, ..q.clone() } } else { p.clone() };
+                    let look = if x.is_empty() && !y.is_empty() { Para { page_break: p.page_break, col_break: p.col_break, ..q.clone() } } else { p.clone() };
                     let mut one = Para {
                         runs: runs::norm(x.into_iter().chain(y).collect()),
                         section_break: q.section_break,
@@ -986,7 +986,7 @@ impl WordEdit {
                 });
             }
             if p.page_break {
-                return self.format_paras(Kind::Other, |p| p.page_break = false);
+                return self.format_paras(Kind::Other, |p| (p.page_break, p.col_break) = (false, false));
             }
         }
         let to = self.step_in(at, forward, word);
@@ -1105,7 +1105,7 @@ impl WordEdit {
                 over.style_id = None;
             }
             let mut p = p;
-            p.page_break = false;
+            (p.page_break, p.col_break) = (false, false);
             p.start = 0;
             let to = Pos::new(Self::addr(&at.at, i + 1), 0);
             return self.put(&at.at, i, i + 1, vec![over, p], (to, to), Kind::Other);
@@ -1671,7 +1671,7 @@ impl WordEdit {
             if e.head.off > 0 || p.runs.is_empty() || e.has_selection() {
                 e.enter();
             }
-            e.format_paras(Kind::Other, |p| p.page_break = true);
+            e.format_paras(Kind::Other, |p| (p.page_break, p.col_break) = (true, false));
         });
     }
 
@@ -2180,6 +2180,7 @@ fn next_like(p: &Para) -> Para {
     let mut next = Para {
         runs: Vec::new(),
         page_break: false,
+        col_break: false,
         drop_cap: false,
         section_break: false,
         hidden: false,

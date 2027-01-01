@@ -313,6 +313,7 @@ impl Reader<'_> {
         let (flips, cuts) = (std::mem::take(&mut self.flips), std::mem::take(&mut self.cuts));
         let (depth, item, region) = (std::mem::take(&mut self.list_depth), std::mem::take(&mut self.item), self.region.take());
         let (masters, breaks, page) = (std::mem::take(&mut self.para_master), std::mem::take(&mut self.master_breaks), self.page_now.clone());
+        let after = self.break_after.take();
         let (marks, comments) = (self.bookmarks.len(), self.comments.len());
         self.block(host, None, false);
         let mut own = std::mem::replace(&mut self.paras, paras);
@@ -322,6 +323,7 @@ impl Reader<'_> {
         (self.flips, self.cuts) = (flips, cuts);
         (self.list_depth, self.item, self.region) = (depth, item, region);
         (self.para_master, self.master_breaks, self.page_now) = (masters, breaks, page);
+        self.break_after = after;
         // What stands in the box belongs to the paragraph that has the box.
         self.pending_bookmarks.extend(self.bookmarks.drain(marks..).map(|b| b.name));
         self.comments.iter_mut().skip(comments).for_each(|c| c.para = None);

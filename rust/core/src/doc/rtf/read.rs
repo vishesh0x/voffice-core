@@ -198,6 +198,8 @@ struct Story {
     ahead: usize,
     pics: Vec<Inline>,
     page_break: bool,
+    /// The break of `page_break` is one to the next column.
+    col_break: bool,
     label: Option<String>,
     max_fs: i32,
     levels: Vec<Level>,
@@ -208,7 +210,7 @@ struct Story {
 
 impl Story {
     fn new(kind: Kind, depth: usize) -> Story {
-        Story { kind, depth, out: Vec::new(), runs: Vec::new(), sb: String::new(), ch: Ch::default(), link: None, blocks: Vec::new(), ahead: 0, pics: Vec::new(), page_break: false, label: None, max_fs: 0, levels: Vec::new(), row_from: None, anchors: Vec::new() }
+        Story { kind, depth, out: Vec::new(), runs: Vec::new(), sb: String::new(), ch: Ch::default(), link: None, blocks: Vec::new(), ahead: 0, pics: Vec::new(), page_break: false, col_break: false, label: None, max_fs: 0, levels: Vec::new(), row_from: None, anchors: Vec::new() }
     }
 
     fn no_text(&self) -> bool {
@@ -877,6 +879,7 @@ impl Reader {
         let pf = self.st.pf.clone();
         let deep = if pf.in_table || pf.depth > 0 { pf.depth.clamp(1, 20) as usize } else { 0 };
         let Some(st) = self.stories.last_mut() else { return };
+        p.col_break = std::mem::take(&mut st.col_break) && st.page_break;
         p.page_break = std::mem::take(&mut st.page_break) || pf.page_break;
         let mut blocks = std::mem::take(&mut st.blocks);
         let after = blocks.split_off(std::mem::take(&mut st.ahead).min(blocks.len()));
@@ -890,7 +893,7 @@ impl Reader {
             if all.iter().filter_map(|b| b.image.as_ref()).any(|im| !im.ready()) {
                 all.insert(0, Para { stand_in: true, ..p });
             } else if let Some(b) = all.first_mut() {
-                b.page_break = p.page_break;
+                (b.page_break, b.col_break) = (p.page_break, p.col_break);
             }
         } else if !(empty && cell_end && self.cell_has_more(deep)) {
             all.push(p);
@@ -949,8 +952,11 @@ impl Reader {
             }
             let Some(mut l) = st.levels.pop() else { return };
             l.end_row(if deep == 0 { &self.def } else { &self.inner });
+            // A break before the first paragraph of a table is that of the table.
+            let first = l.rows.first_mut().and_then(|r| r.1.first_mut()).and_then(|c| c.first_mut());
+            let (page_break, col_break) = first.map_or((false, false), |p| (std::mem::take(&mut p.page_break), std::mem::take(&mut p.col_break)));
             let Some(t) = l.table(self, width) else { continue };
-            let p = Para { table: Some(t), ..Para::default() };
+            let p = Para { table: Some(t), page_break, col_break, ..Para::default() };
             let above = self.stories.last().map_or(0, |s| s.levels.len());
             let body = self.body();
             let Some(st) = self.stories.last_mut() else { return };

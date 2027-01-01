@@ -38,16 +38,15 @@ impl Reader {
             }
             "uc" => self.st.uc = n.unwrap_or(1).clamp(0, 16),
             "par" => self.end_para(false),
-            // A new page in the middle of a paragraph: the text before it is a paragraph of its own.
-            "page" if self.st.dest == Dest::Text => {
+            // A new page or column in the middle of a paragraph: the text before it is a paragraph of its own.
+            "page" | "column" if self.st.dest == Dest::Text => {
                 if self.stories.last().is_some_and(|s| !s.no_text()) {
                     self.end_para(false);
                 }
                 if let Some(s) = self.stories.last_mut() {
-                    s.page_break = true;
+                    (s.page_break, s.col_break) = (true, w == "column");
                 }
             }
-            "column" if self.stories.last().is_some_and(|s| !s.no_text()) => self.end_para(false),
             "chpgn" if self.in_head() => self.put(notes::PAGE),
             // The parts of an equation as plain text.
             "mden" => self.put("/"),

@@ -345,7 +345,9 @@ impl super::Doc {
                 if !q.text().trim().is_empty() || more.is_empty() || q.section_break {
                     more.insert(0, q);
                 } else {
-                    more[0].page_break |= q.page_break;
+                    if q.page_break {
+                        (more[0].page_break, more[0].col_break) = (true, q.col_break);
+                    }
                 }
                 out.extend(more);
             }

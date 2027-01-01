@@ -44,7 +44,16 @@ pub(super) enum Margins {
 }
 
 /// style:paragraph-properties with everything about the place of a paragraph.
-pub(super) fn para_props(l: &Look, at: &Place, align: i32, (before, after): (f32, f32), margins: Margins, used: Used, break_before: bool, drop_cap: bool) -> String {
+/// The break before a paragraph or a table.
+pub(super) fn break_xml(p: &Para) -> &'static str {
+    match (p.page_break, p.col_break) {
+        (true, true) => " fo:break-before=\"column\"",
+        (true, false) => " fo:break-before=\"page\"",
+        _ => "",
+    }
+}
+
+pub(super) fn para_props(l: &Look, at: &Place, align: i32, (before, after): (f32, f32), margins: Margins, used: Used, before_it: &str, drop_cap: bool) -> String {
     let mut sb = format!("<style:paragraph-properties fo:margin-top=\"{}\" fo:margin-bottom=\"{}\"", n_pt(before), n_pt(after));
     match at.line {
         Some(LineRule::Exact(v)) => sb.push_str(&format!(" fo:line-height=\"{}\"", n_pt(v))),
@@ -81,9 +90,7 @@ pub(super) fn para_props(l: &Look, at: &Place, align: i32, (before, after): (f32
     } else if used.shade {
         sb.push_str(" fo:background-color=\"transparent\"");
     }
-    if break_before {
-        sb.push_str(" fo:break-before=\"page\"");
-    }
+    sb.push_str(before_it);
     let mut inner = String::new();
     if !at.stops.is_empty() {
         inner.push_str("<style:tab-stops>");

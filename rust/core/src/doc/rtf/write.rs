@@ -306,25 +306,27 @@ impl Writer<'_> {
     fn block(&mut self, p: &Para, list: Option<&(usize, usize, String)>, ins: Inserts, depth: usize, end: End) {
         let in_table = if depth > 0 { format!("\\intbl{}", if depth > 1 { format!("\\itap{depth}") } else { String::new() }) } else { String::new() };
         let align = ["\\ql", "\\qc", "\\qr", "\\qj"][p.align.clamp(0, 3) as usize];
-        let page = if p.page_break && depth == 0 { "\\pagebb" } else { "" };
+        let breaks = p.page_break && depth == 0;
+        let page = if breaks && !p.col_break { "\\pagebb" } else { "" };
+        let column = if breaks && p.col_break { "\\column " } else { "" };
         let extra: String = ins.iter().map(|i| i.1.as_str()).collect();
         let close = if end == End::Cell { if depth > 1 { "\\nestcell{\\nonesttables\\par}\n" } else { "\\cell\n" } } else { "\\par\n" };
         if let Some(im) = &p.image {
-            let _ = write!(self.out, "\\pard{in_table}{align}{page}\\sa120 {extra}");
+            let _ = write!(self.out, "\\pard{in_table}{align}{page}\\sa120 {column}{extra}");
             self.picture(im);
             self.put(close);
         } else if let Some(t) = &p.table {
             if t.col_count() > 0 {
-                if !page.is_empty() {
-                    // A table has no page break of its own.
-                    self.put("\\pard\\plain\\fs2\\page ");
+                if breaks {
+                    // A table has no break of its own.
+                    self.put(if p.col_break { "\\pard\\plain\\fs2\\column " } else { "\\pard\\plain\\fs2\\page " });
                 }
                 self.put(&extra);
                 self.table(t, depth + 1);
                 self.put(if depth == 0 { "\\pard\n" } else { "" });
             }
         } else if let Some(b) = &p.text_box {
-            let _ = write!(self.out, "\\pard\\plain{in_table}{page} {extra}");
+            let _ = write!(self.out, "\\pard\\plain{in_table}{page} {column}{extra}");
             self.text_box(b);
             self.put(close);
         } else {
@@ -346,6 +348,9 @@ impl Writer<'_> {
         if let Some((_, _, label)) = list {
             // For a program that does not know lists.
             let _ = write!(self.out, "{{\\listtext {}\\tab}}", esc(label));
+        }
+        if p.page_break && p.col_break && in_table.is_empty() {
+            self.put("\\column ");
         }
         if let Some(im) = &p.mark {
             self.picture(im);
