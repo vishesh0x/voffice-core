@@ -46,6 +46,7 @@ pub(super) const DOCX_NS: &[(&str, &str)] = &[
 pub(super) fn parse_part(b: &[u8]) -> Result<xml::Node, String> {
     let mut n = xml::parse(b)?;
     xml::canon_prefixes(&mut n, DOCX_NS);
+    units::plain(&mut n);
     select_alternates(&mut n, 0);
     Ok(n)
 }
@@ -170,6 +171,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
     // The main part is read even when it is damaged: the text up to the fault is shown, and the document is marked damaged.
     let (document, bad_xml) = xml::parse_marked(document_xml).map(|(mut n, bad)| {
         xml::canon_prefixes(&mut n, DOCX_NS);
+        units::plain(&mut n);
         select_alternates(&mut n, 0);
         (n, bad)
     }).map_err(|_| DocError("This file is damaged: its main part cannot be read".into()))?;
