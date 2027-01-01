@@ -418,7 +418,9 @@ fn kid<'a>(n: &'a Node, local: &str) -> Option<&'a Node> {
 }
 
 fn int(n: &Node, a: &str) -> Option<i64> {
-    n.attr(a)?.trim().parse().ok()
+    let v = n.attr(a)?.trim();
+    // A file of the strict kind writes "60%" for 60000.
+    v.parse().ok().or_else(|| v.strip_suffix('%')?.trim().parse::<f64>().ok().filter(|p| p.abs() < 1e6).map(|p| (p * 1000.0).round() as i64))
 }
 
 /// Reads a DrawingML colour: a colour element (srgbClr, schemeClr, sysClr, prstClr, scrgbClr) or a node holding

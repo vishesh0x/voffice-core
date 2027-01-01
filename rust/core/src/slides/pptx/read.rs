@@ -709,7 +709,17 @@ impl<'a> Reader<'a> {
             let v = |n: &str, a: &str| t.child(n).and_then(|n| attr_f(n, a));
             if let (Some(x), Some(y), Some(w), Some(h), true) = (v("a:off", "x"), v("a:off", "y"), v("a:ext", "cx"), v("a:ext", "cy"), b[2] > 0.0 && b[3] > 0.0) {
                 let (bw, bh) = (b[2] * self.w_e, b[3] * self.h_e);
-                sh.text_box = Some([(xf.x(x) - b[0] * self.w_e) / bw, (xf.y(y) - b[1] * self.h_e) / bh, w * xf.sx / bw, h * xf.sy / bh]);
+                let (mut w, mut h) = (w * xf.sx, h * xf.sy);
+                // The place is that on the page. The one in the shape turns with the shape.
+                let (sx, sy) = ((b[0] * self.w_e) + bw / 2.0, (b[1] * self.h_e) + bh / 2.0);
+                let (dx, dy) = (xf.x(x) + w / 2.0 - sx, xf.y(y) + h / 2.0 - sy);
+                let (sin, cos) = (-b[4]).to_radians().sin_cos();
+                let (cx, cy) = (bw / 2.0 + dx * cos - dy * sin, bh / 2.0 + dx * sin + dy * cos);
+                let turn = (attr_f(t, "rot").unwrap_or(0.0) / 60_000.0).rem_euclid(180.0);
+                if (turn - 90.0).abs() < 45.0 {
+                    (w, h) = (h, w);
+                }
+                sh.text_box = Some([(cx - w / 2.0) / bw, (cy - h / 2.0) / bh, w / bw, h / bh]);
             }
             sh.text_turn += attr_f(t, "rot").unwrap_or(0.0) / 60_000.0;
         }

@@ -317,7 +317,7 @@ impl<'a> Reader<'a> {
         let mut rels = String::from("<Relationships>");
         fn ids<'n>(n: &'n Node, out: &mut Vec<&'n str>, depth: usize) {
             if depth < 400 {
-                out.extend(n.attrs.iter().filter(|(k, _)| k == "r:embed" || k == "r:id" || k == "r:dm").map(|(_, v)| v.as_str()));
+                out.extend(n.attrs.iter().filter(|(k, _)| k == "r:embed" || k == "r:id" || k == "r:dm" || k == "r:cs").map(|(_, v)| v.as_str()));
                 n.children.iter().for_each(|c| ids(c, out, depth + 1));
             }
         }

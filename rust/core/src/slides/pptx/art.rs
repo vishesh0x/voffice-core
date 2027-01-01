@@ -12,6 +12,26 @@ fn with_prefix(n: &mut Node, from: &str, to: &str) {
     n.children.iter_mut().for_each(|c| with_prefix(c, from, to));
 }
 
+/// The text of a shape has the colour that the colours of the SmartArt give its kind: the saved drawing always says white.
+fn text_colors(n: &mut Node, data: &Node, colors: &Node, depth: usize) {
+    if depth > 50 {
+        return;
+    }
+    if n.name == "p:sp" {
+        let point = n.attr("modelId").and_then(|id| data.all_local("pt").into_iter().find(|p| p.attr("modelId") == Some(id)));
+        let kind = point.and_then(|p| p.children.iter().find(|c| c.name.ends_with(":prSet"))).and_then(|s| s.attr("presStyleLbl"));
+        let label = kind.and_then(|k| colors.all_local("styleLbl").into_iter().find(|l| l.attr("name") == Some(k)));
+        let color = label.and_then(|l| l.all_local("txFillClrLst").first().and_then(|l| l.children.first()).cloned());
+        let font = n.children.iter_mut().find(|c| c.name == "p:style").and_then(|s| s.children.iter_mut().find(|c| c.name == "a:fontRef"));
+        if let (Some(color), Some(font)) = (color, font) {
+            font.children = vec![color];
+            font.order.clear();
+        }
+        return;
+    }
+    n.children.iter_mut().for_each(|c| text_colors(c, data, colors, depth + 1));
+}
+
 impl Reader<'_> {
     /// A SmartArt: the drawing that PowerPoint saved with it, or a box for each of its texts when there is none.
     pub(super) fn smart_art(&mut self, ids: &Node, part: &str, th: &ThemeInfo, b: [f32; 5], out: &mut Vec<SShape>) {
@@ -39,6 +59,10 @@ impl Reader<'_> {
         let at = Xf { ox: b[0] * self.w_e, oy: b[1] * self.h_e, sx: 1.0, sy: 1.0 };
         if let Some(mut d) = self.xml(key.as_deref()) {
             with_prefix(&mut d, "dsp:", "p:");
+            let colors = self.rel_target(part, ids.attr("r:cs"));
+            if let (Some(data), Some(colors)) = (&data, self.xml(colors.as_deref())) {
+                text_colors(&mut d, data, &colors, 0);
+            }
             if let (Some(tree), Some(key), true) = (d.child("p:spTree"), key, self.group_depth < MAX_GROUP_DEPTH) {
                 let from = out.len();
                 self.group_depth += 1;

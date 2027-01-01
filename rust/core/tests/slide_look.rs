@@ -115,6 +115,18 @@ fn a_smart_art_shows_its_drawing_and_without_it_its_texts() {
     assert!((s.x * d.w_pt - 110.0).abs() < 0.1 && (s.y * d.h_pt - 100.0).abs() < 0.1, "{} {}", s.x * d.w_pt, s.y * d.h_pt);
     let b = s.text_box.unwrap();
     assert!((b[0] - 0.1).abs() < 0.001 && (b[1] - 0.1).abs() < 0.001 && (b[2] - 0.8).abs() < 0.001 && (b[3] - 0.5).abs() < 0.001, "{b:?}");
+    // In a shape that is turned a quarter to the left the text stands upright at its place, in the colour of its kind.
+    let turned = drawing.replacen("<a:xfrm>", "<a:xfrm rot=\"16200000\">", 1).replace("<dsp:txXfrm>", "<dsp:txXfrm rot=\"5400000\">").replace("<dsp:sp>", "<dsp:sp modelId=\"9\">")
+        .replace("</dsp:spPr>", "</dsp:spPr><dsp:style><a:fontRef idx=\"minor\"><a:srgbClr val=\"FFFFFF\"/></a:fontRef></dsp:style>");
+    let kinds = data.replace("</dgm:ptLst>", "<dgm:pt modelId=\"9\" type=\"pres\"><dgm:prSet presStyleLbl=\"node1\"/></dgm:pt></dgm:ptLst>");
+    let colors = format!("<dgm:colorsDef xmlns:dgm=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\" xmlns:a=\"{A}\"><dgm:styleLbl name=\"node1\"><dgm:txFillClrLst><a:srgbClr val=\"AA0000\"/></dgm:txFillClrLst></dgm:styleLbl></dgm:colorsDef>");
+    let more = [rels[0], rels[1], ("rId92", "diagramColors", "../diagrams/colors1.xml")];
+    let d = deck(&frame.replace("r:dm=\"rId90\"", "r:dm=\"rId90\" r:cs=\"rId92\""), &more, &[("ppt/diagrams/data1.xml", kinds.as_bytes()), ("ppt/diagrams/drawing1.xml", turned.as_bytes()), ("ppt/diagrams/colors1.xml", colors.as_bytes())]);
+    let s = shape(&d, 8);
+    assert_eq!((s.rotation.rem_euclid(360.0), s.text_turn, s.lines[0].color), (270.0, 90.0, Some(0xFFAA_0000u32 as i32)));
+    // On the page its middle is at (50, 35) of the shape of 100 x 100, in the shape at (65, 50), and it is 50 wide and 80 high there.
+    let b = s.text_box.unwrap();
+    assert!([0.4, 0.1, 0.5, 0.8].iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001), "{b:?}");
     let d = deck(&frame, &rels[..1], &[("ppt/diagrams/data1.xml", data.as_bytes())]);
     let words: Vec<_> = d.slides[0].shapes.iter().flat_map(|s| &s.lines).map(|l| l.text.as_str()).collect();
     assert_eq!(words, ["One", "Two"]);
