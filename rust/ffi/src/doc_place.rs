@@ -1,7 +1,7 @@
 //! Where the text of a paragraph stands, as its file says it: indents, tab stops, line heights, lines and colours around it, and
 //! the number of a list. The app asks for the paragraphs that it shows.
 
-use crate::doc::DocKept;
+use crate::doc::{DocEdge, DocKept};
 use documents_core::doc as d;
 use documents_core::doc::geo;
 
@@ -76,6 +76,55 @@ pub struct DocAsk {
     pub indent: f32,
     pub first_line: f32,
     pub line: Option<f32>,
+}
+
+/// A cell of a table of the file, as far as it is not as the table says.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocCellPlace {
+    pub row: u32,
+    pub col: u32,
+    /// The room around its text: top, left, bottom, right. Empty: that of the table.
+    pub pads: Vec<f32>,
+    /// Its own lines: top, left, bottom, right; one with a width below 0 is that of the table. Empty: all are.
+    pub edges: Vec<DocEdge>,
+    /// The places of its paragraphs, in step with `DocRichCell::paras`, and their numbers.
+    pub paras: Vec<DocParaPlace>,
+    pub labels: Vec<String>,
+}
+
+/// A row with a height of its own.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocRowHeight {
+    pub row: u32,
+    pub height: f32,
+    /// Not higher, also for more text.
+    pub exact: bool,
+}
+
+/// Where a table of the file stands, and the room in its cells. Lengths are in points.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocTablePlace {
+    /// The size that `cells` and `heights` count in.
+    pub rows: u32,
+    pub cols: u32,
+    /// From the left edge of the text to the table (for `align` 0).
+    pub x: f32,
+    pub align: i32,
+    /// 0: the width of the text.
+    pub width: f32,
+    /// The room in its cells: top, left, bottom, right.
+    pub pads: Vec<f32>,
+    /// `DocTable::cell_pad` of the file: with another one, the user has set the room.
+    pub cell_pad: f32,
+    /// The space over and under it.
+    pub over: f32,
+    pub under: f32,
+    /// The first column is at the right.
+    pub rtl: bool,
+    pub heights: Vec<DocRowHeight>,
+    /// Rows that do not go on over two pages.
+    pub whole: Vec<u32>,
+    pub cells: Vec<DocCellPlace>,
 }
 
 /// What holds for all paragraphs of a document.
@@ -153,6 +202,13 @@ fn now(old: &d::Para, ask: &DocAsk) -> d::Para {
     p
 }
 
+impl DocKept {
+    /// The mark of a bullet list at a level.
+    fn bullet(&self, level: i32) -> String {
+        self.doc.looks.bullets.get(level.max(0) as usize).filter(|m| !m.is_empty()).cloned().unwrap_or_else(|| d::lists::bullet(level).to_string())
+    }
+}
+
 #[uniffi::export]
 impl DocKept {
     /// The place of a paragraph of the file, or of a part of one, as the app has it now.
@@ -185,8 +241,57 @@ impl DocKept {
                 p
             })
             .collect();
-        let marks = &self.doc.looks.bullets;
-        geo::labels(&paras, &|l| marks.get(l.max(0) as usize).filter(|m| !m.is_empty()).cloned().unwrap_or_else(|| d::lists::bullet(l).to_string()))
+        geo::labels(&paras, &|l| self.bullet(l))
+    }
+
+    /// The place of a table of the file (`DocPara::kept`). None: the rules of the app.
+    pub fn table_place(&self, kept: u32) -> Option<DocTablePlace> {
+        let mut t = self.doc.paras.get((kept as usize).wrapping_sub(1))?.table.clone()?;
+        // The app has no tables in cells: it shows their text.
+        t.flatten_cells();
+        let g = t.place.clone()?;
+        let looks = &self.doc.looks;
+        let mut cells: Vec<DocCellPlace> = t
+            .rich
+            .iter()
+            .map(|((row, col), ps)| DocCellPlace {
+                row: *row,
+                col: *col,
+                pads: Vec::new(),
+                edges: Vec::new(),
+                paras: ps.iter().map(|p| place_out(geo::place(p, &looks.of(p)))).collect(),
+                labels: geo::labels(ps, &|l| self.bullet(l)),
+            })
+            .collect();
+        let mut at = |row: u32, col: u32, set: &dyn Fn(&mut DocCellPlace)| match cells.iter_mut().find(|c| (c.row, c.col) == (row, col)) {
+            Some(c) => set(c),
+            None => {
+                let mut c = DocCellPlace { row, col, pads: Vec::new(), edges: Vec::new(), paras: Vec::new(), labels: Vec::new() };
+                set(&mut c);
+                cells.push(c);
+            }
+        };
+        for ((r, c), p) in &g.cell_pads {
+            at(*r, *c, &|x| x.pads = p.to_vec());
+        }
+        for ((r, c), e) in &g.edges {
+            at(*r, *c, &|x| x.edges = e.iter().map(|e| e.map_or(DocEdge { width: -1.0, color: 0 }, |e| DocEdge { width: e.width, color: e.color })).collect());
+        }
+        Some(DocTablePlace {
+            rows: t.rows.len() as u32,
+            cols: t.col_count() as u32,
+            x: g.x,
+            align: g.align,
+            width: g.width,
+            pads: g.pads.to_vec(),
+            cell_pad: t.cell_pad,
+            over: g.over,
+            under: g.under,
+            rtl: g.rtl,
+            heights: g.heights.iter().map(|h| DocRowHeight { row: h.0, height: h.1, exact: h.2 }).collect(),
+            whole: g.whole.clone(),
+            cells,
+        })
     }
 
     pub fn spacing(&self) -> DocSpacing {
@@ -284,6 +389,31 @@ mod tests {
         assert_eq!((m.after, m.color, m.bold), (0, 0xFFFF_0000u32 as i32, Some(true)));
         assert_eq!(place(&d, 1).mark.unwrap().after, 1);
         assert!(place(&d, 4).mark.is_some() && place(&d, 2).mark.is_none());
+    }
+
+    #[test]
+    fn a_table_has_its_place_and_its_cells_theirs() {
+        let side = |n: &str, w: u32| format!("<w:{n} w:w=\"{w}\" w:type=\"dxa\"/>");
+        let t = format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/><w:tblInd w:w=\"600\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblCellMar>{}{}</w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"1000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>\
+             <w:tr><w:trPr><w:cantSplit/><w:trHeight w:val=\"800\" w:hRule=\"exact\"/></w:trPr><w:tc><w:tcPr><w:tcW w:w=\"1000\" w:type=\"dxa\"/><w:tcBorders><w:top w:val=\"single\" w:sz=\"16\" w:color=\"FF0000\"/></w:tcBorders><w:tcMar>{}</w:tcMar></w:tcPr>{}</w:tc><w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{}{}</w:tc></w:tr></w:tbl>",
+            side("left", 200), side("right", 100), side("top", 240), p(ITEM, "a"), p("<w:ind w:left=\"300\"/>", "b"), p("", "c")
+        );
+        let d = docx("", LIST, &(p("", "x") + &t + &p("", "y")));
+        let k = d.kept.as_ref().unwrap();
+        let g = k.table_place(d.paras[1].kept).unwrap();
+        assert_eq!((g.rows, g.cols, g.width, g.align), (1, 2, 200.0, 0));
+        assert_eq!(g.cell_pad, d.paras[1].table.as_ref().unwrap().cell_pad);
+        assert_eq!(g.heights, [DocRowHeight { row: 0, height: 40.0, exact: true }]);
+        assert_eq!((g.pads[1], g.pads[3], g.whole.clone()), (10.0, 5.0, vec![0]));
+        let a = g.cells.iter().find(|c| c.col == 0).unwrap();
+        assert_eq!((a.pads[0], a.pads[1]), (12.0, 10.0));
+        assert_eq!(a.edges[0], DocEdge { width: 2.0, color: 0xFFFF_0000u32 as i32 });
+        assert_eq!((a.labels.clone(), a.paras[0].left), (vec!["(III)".to_string()], 72.0));
+        let b = g.cells.iter().find(|c| c.col == 1).unwrap();
+        assert_eq!(b.paras.iter().map(|p| p.left).collect::<Vec<_>>(), [15.0, 0.0]);
+        assert!(b.pads.is_empty() && b.edges.is_empty());
+        assert!(k.table_place(d.paras[0].kept).is_none() && k.table_place(0).is_none());
     }
 
     #[test]
