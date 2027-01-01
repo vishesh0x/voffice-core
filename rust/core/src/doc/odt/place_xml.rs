@@ -44,6 +44,25 @@ pub(super) enum Margins {
 }
 
 /// style:paragraph-properties with everything about the place of a paragraph.
+/// The columns of a page.
+pub(super) fn columns_xml(pg: &crate::doc::PageSetup) -> String {
+    let all = pg.columns();
+    if all.len() < 2 {
+        return String::new();
+    }
+    let line = if pg.column_line() { "<style:column-sep style:width=\"0.5pt\" style:color=\"#000000\" style:height=\"100%\" style:style=\"solid\" style:vertical-align=\"top\"/>" } else { "" };
+    if pg.own_columns().is_none_or(|c| c.each.is_empty()) {
+        let head = format!("<style:columns fo:column-count=\"{}\" fo:column-gap=\"{}\"", all.len(), n_pt(all[0][1]));
+        return if line.is_empty() { head + "/>" } else { format!("{head}>{line}</style:columns>") };
+    }
+    let mut sb = format!("<style:columns fo:column-count=\"{}\">{line}", all.len());
+    for (k, [w, gap]) in all.iter().enumerate() {
+        let (before, after) = (if k > 0 { all[k - 1][1] / 2.0 } else { 0.0 }, gap / 2.0);
+        sb.push_str(&format!("<style:column style:rel-width=\"{}*\" fo:start-indent=\"{}\" fo:end-indent=\"{}\"/>", kt::round((w + before + after) * 20.0), n_pt(before), n_pt(after)));
+    }
+    sb + "</style:columns>"
+}
+
 /// The break before a paragraph or a table.
 pub(super) fn break_xml(p: &Para) -> &'static str {
     match (p.page_break, p.col_break) {

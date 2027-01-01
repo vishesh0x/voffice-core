@@ -639,7 +639,7 @@ pub fn page_sane(page: &PageSetup) -> PageSetup {
     }
     let c = page.cols.clamp(1, 4);
     let gap = ok(page.col_gap, 36.0, 0.0, PageSetup::widest_gap(w - l - r, c));
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols: c, col_gap: gap, line_numbers: page.line_numbers, line_step: page.line_step, line_restart: page.line_restart, color: page.color, head_at: ok(page.head_at, 36.0, 0.0, h), foot_at: ok(page.foot_at, 36.0, 0.0, h), head_gap: page.head_gap, foot_gap: page.foot_gap, more: page.more.clone() }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols: c, col_gap: gap, line_numbers: page.line_numbers, line_step: page.line_step, line_restart: page.line_restart, color: page.color, head_at: ok(page.head_at, 36.0, 0.0, h), foot_at: ok(page.foot_at, 36.0, 0.0, h), head_gap: page.head_gap, foot_gap: page.foot_gap, more: page.more.clone(), columns: page.columns.clone() }
 }
 
 // ------------------------------------------------------------------ Html (Html.kt)

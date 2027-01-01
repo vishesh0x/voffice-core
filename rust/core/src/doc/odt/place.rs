@@ -622,3 +622,28 @@ impl Reader<'_> {
         place
     }
 }
+
+/// The columns of a page of `text` points: their widths are shares of it, with room at the sides of each.
+pub(super) fn columns_of(c: &Node, text: f32) -> Option<Arc<crate::doc::Columns>> {
+    let count = c.attr("fo:column-count").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(1);
+    let line = c.child("style:column-sep").is_some_and(|s| s.attr("style:style") != Some("none"));
+    let all: Vec<[f32; 3]> = c
+        .kids("style:column")
+        .take(crate::doc::Columns::MOST as usize)
+        .map(|k| {
+            let share = k.attr("style:rel-width").and_then(|v| v.trim_end_matches('*').parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+            [share, pt(k.attr("fo:start-indent")).unwrap_or(0.0), pt(k.attr("fo:end-indent")).unwrap_or(0.0)]
+        })
+        .collect();
+    let sum: f32 = all.iter().map(|k| k[0]).sum();
+    let mut each: Vec<[f32; 2]> = Vec::new();
+    if sum > 0.0 {
+        each = all.iter().enumerate().map(|(k, [share, a, b])| [share / sum * text - a - b, b + all.get(k + 1).map_or(0.0, |n| n[1])]).collect();
+    }
+    // Columns of one width, as most files have them, are known by their number and gap.
+    let same = each.windows(2).all(|w| (w[0][0] - w[1][0]).abs() < 0.5);
+    if same && c.attr("fo:column-gap").is_some() {
+        each.clear();
+    }
+    crate::doc::Columns::of(count, each, line)
+}

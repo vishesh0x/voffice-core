@@ -594,7 +594,7 @@ fn sane_page(p: PageSetup) -> PageSetup {
     }
     let cols = p.cols.clamp(1, 4);
     let gap = ok(p.col_gap, 36.0, 0.0, PageSetup::widest_gap(w - l - r, cols));
-    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: ok(p.head_gap, 0.0, 0.0, h), foot_gap: ok(p.foot_gap, 0.0, 0.0, h), more: p.more }
+    PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols, col_gap: gap, line_numbers: p.line_numbers, line_step: p.line_step, line_restart: p.line_restart, color: p.color, head_at: ok(p.head_at, 36.0, 0.0, h), foot_at: ok(p.foot_at, 36.0, 0.0, h), head_gap: ok(p.head_gap, 0.0, 0.0, h), foot_gap: ok(p.foot_gap, 0.0, 0.0, h), more: p.more, columns: p.columns }
 }
 
 /// Reads the looks of an OpenDocument text: the default paragraph style, named and automatic paragraph styles
@@ -681,6 +681,7 @@ impl OdtLooks {
         let (head, head_gap) = if header { place::hf_room(layout, "style:header-style", "fo:margin-bottom") } else { (0.0, 0.0) };
         let (foot, foot_gap) = if footer { place::hf_room(layout, "style:footer-style", "fo:margin-top") } else { (0.0, 0.0) };
         let cols_node = props.and_then(|p| p.child("style:columns"));
+        let (width, left, right) = (pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(d.w), margin("fo:margin-left", d.left), margin("fo:margin-right", d.right));
         sane_page(PageSetup {
             w: pt(props.and_then(|p| p.attr("fo:page-width"))).unwrap_or(d.w),
             h: pt(props.and_then(|p| p.attr("fo:page-height"))).unwrap_or(d.h),
@@ -694,6 +695,7 @@ impl OdtLooks {
             foot_gap,
             cols: cols_node.and_then(|c| c.attr("fo:column-count")).and_then(|v| v.parse::<i32>().ok()).map(|v| v.clamp(1, 4)).unwrap_or(1),
             col_gap: pt(cols_node.and_then(|c| c.attr("fo:column-gap"))).unwrap_or(d.col_gap),
+            columns: cols_node.and_then(|c| place::columns_of(c, (width - left - right).max(72.0))),
             line_numbers: false,
             line_step: 1,
             line_restart: true,
@@ -3416,11 +3418,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
                 n_pt(pg.left),
                 n_pt(pg.right),
                 if pg.color != 0 { format!(" fo:background-color=\"{}\"", c_hex(pg.color)) } else { String::new() },
-                if pg.cols > 1 {
-                    format!("<style:columns fo:column-count=\"{}\" fo:column-gap=\"{}\"/>", pg.cols, n_pt(pg.col_gap))
-                } else {
-                    String::new()
-                },
+                place_xml::columns_xml(pg),
                 if *head { room("header", "bottom", pg.top - top, pg.head_gap) } else { String::new() },
                 if *foot { room("footer", "top", pg.bottom - bottom, pg.foot_gap) } else { String::new() },
             )

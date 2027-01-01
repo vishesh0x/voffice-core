@@ -45,6 +45,16 @@ pub struct DocSheet {
     pub foot_gap: f32,
     /// Where the section starts: 0 on a new page, 1 where the one before it ends, 2 on an even page, 3 on an odd one.
     pub starts: u8,
+    /// The width of each column of text, from the left, and the gap after it. There can be more of them than `page.cols`.
+    pub columns: Vec<DocColumn>,
+    /// A line stands between the columns.
+    pub column_line: bool,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocColumn {
+    pub w: f32,
+    pub gap: f32,
 }
 
 fn sheet_out(p: &d::PageSetup) -> DocSheet {
@@ -55,6 +65,8 @@ fn sheet_out(p: &d::PageSetup) -> DocSheet {
         head_gap: p.head_gap,
         foot_gap: p.foot_gap,
         starts: p.starts(),
+        columns: p.columns().into_iter().map(|[w, gap]| DocColumn { w, gap }).collect(),
+        column_line: p.column_line(),
     }
 }
 
@@ -225,6 +237,7 @@ pub(crate) mod tests {
         let s = k.section_sheet(end).unwrap();
         assert_eq!((s.page.w, s.page.cols, s.page.col_gap, k.last_sheet().page.w), (1000.0, 2, 20.0, 600.0));
         assert_eq!((s.starts, k.last_sheet().starts), (0, 1));
+        assert_eq!((s.columns.iter().map(|c| (c.w, c.gap)).collect::<Vec<_>>(), s.column_line, k.last_sheet().columns.len()), (vec![(440.0, 20.0), (440.0, 0.0)], false, 1));
         assert!(k.section_sheet(0).is_none() && k.section_sheet(d.paras.last().unwrap().kept).is_none());
         assert_eq!(k.page_numbers(vec![0, 0, 1, 1]), ["i", "ii", "1", "2"]);
         let text = |page, section| k.head(heads(&d), false, page, section, false).text;

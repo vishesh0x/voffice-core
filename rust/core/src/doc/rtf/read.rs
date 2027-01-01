@@ -10,6 +10,7 @@ use super::list_table::{Lists, Pn};
 use super::table::{Def, Level};
 use crate::doc::geo::{self, Geo, HfBody, Inline, LineRule, Rule, Stop, StopKind};
 use crate::doc::{
+    Columns,
     codepage, endnotes, kt, lists, notes, runs, Bookmark, Comment, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, RevBy, Run, SectionHeads, SectionProps, TextBox,
 };
 use std::collections::HashMap;
@@ -314,6 +315,8 @@ pub(super) struct Reader {
     states: geo::States,
     page: PageSetup,
     sec: PageSetup,
+    /// The column that `\\colw` and `\\colsr` speak of.
+    col_no: usize,
     /// Where the sections end that are complete.
     ends: Vec<(usize, PageSetup)>,
     same_section: bool,
@@ -391,6 +394,7 @@ pub fn read(bytes: &[u8]) -> Result<Doc, DocError> {
         states: Default::default(),
         page: PageSetup::default(),
         sec: PageSetup::default(),
+        col_no: 0,
         ends: Vec::new(),
         same_section: false,
         heads: Heads::default(),

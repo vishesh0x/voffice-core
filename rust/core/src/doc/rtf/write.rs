@@ -256,8 +256,20 @@ impl Writer<'_> {
     /// The settings that a section has beside its paper.
     fn section(&mut self, pg: &PageSetup) {
         let d = PageSetup::default();
-        if pg.cols > 1 {
-            let _ = write!(self.out, "\\cols{}\\colsx{}", pg.cols, tw(pg.col_gap));
+        let all = pg.columns();
+        if all.len() > 1 {
+            let _ = write!(self.out, "\\cols{}\\colsx{}", all.len(), tw(pg.col_gap));
+            if pg.column_line() {
+                self.put("\\linebetcol");
+            }
+            if pg.own_columns().is_some_and(|c| !c.each.is_empty()) {
+                for (k, [w, gap]) in all.iter().enumerate() {
+                    let _ = write!(self.out, "\\colno{}\\colw{}", k + 1, tw(*w));
+                    if k + 1 < all.len() {
+                        let _ = write!(self.out, "\\colsr{}", tw(*gap));
+                    }
+                }
+            }
         }
         if (pg.head_at, pg.foot_at) != (d.head_at, d.foot_at) {
             let _ = write!(self.out, "\\headery{}\\footery{}", tw(pg.head_at), tw(pg.foot_at));

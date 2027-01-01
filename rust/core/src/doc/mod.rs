@@ -1051,15 +1051,70 @@ pub struct PageSetup {
     pub foot_gap: f32,
     /// What a Word file says of the section and the app does not show (how it starts, borders, the first page number).
     pub more: Option<std::sync::Arc<str>>,
+    /// What the file says of the columns beside `cols` and `col_gap`. It holds while `cols` is the number that it came with.
+    pub columns: Option<std::sync::Arc<Columns>>,
+}
+
+/// Columns of text that are not just up to four of one width.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Columns {
+    /// How many there are. The app shows and sets at most four (`PageSetup::cols`).
+    pub count: u16,
+    /// The width of each and the gap after it. Empty: all have one width, with `PageSetup::col_gap` between them.
+    pub each: Vec<[f32; 2]>,
+    /// A line stands between the columns.
+    pub line: bool,
+}
+
+impl Columns {
+    /// Word has no more columns than this.
+    pub const MOST: i32 = 45;
+
+    /// The columns of a file, or nothing where the page says all of it. Widths that are not for all columns are left out.
+    pub(crate) fn of(count: i32, each: Vec<[f32; 2]>, line: bool) -> Option<std::sync::Arc<Columns>> {
+        let count = count.clamp(1, Columns::MOST);
+        let sane = |v: f32, lo: f32| if v.is_finite() { v.clamp(lo, 4320.0) } else { lo };
+        let mut each: Vec<[f32; 2]> = if each.len() == count as usize { each.into_iter().map(|[w, gap]| [sane(w, 1.0), sane(gap, 0.0)]).collect() } else { Vec::new() };
+        if let Some(last) = each.last_mut() {
+            last[1] = 0.0;
+        }
+        (count > 4 || line || !each.is_empty()).then(|| std::sync::Arc::new(Columns { count: count as u16, each, line }))
+    }
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0, head_at: 36.0, foot_at: 36.0, head_gap: 0.0, foot_gap: 0.0, more: None }
+        PageSetup { w: 595.3, h: 841.9, left: 72.0, right: 72.0, top: 72.0, bottom: 72.0, cols: 1, col_gap: 36.0, line_numbers: false, line_step: 1, line_restart: true, color: 0, head_at: 36.0, foot_at: 36.0, head_gap: 0.0, foot_gap: 0.0, more: None, columns: None }
     }
 }
 
 impl PageSetup {
+    /// What the file says of the columns, while the number of them is that of the file.
+    pub(crate) fn own_columns(&self) -> Option<&Columns> {
+        self.columns.as_deref().filter(|c| i32::from(c.count).clamp(1, 4) == self.cols.clamp(1, 4))
+    }
+
+    /// The width of each column of text and the gap after it.
+    pub fn columns(&self) -> Vec<[f32; 2]> {
+        let own = self.own_columns();
+        let n = own.map_or(self.cols.clamp(1, 4), |c| i32::from(c.count).clamp(1, Columns::MOST)) as usize;
+        let text = self.text_width();
+        if n < 2 {
+            return vec![[text, 0.0]];
+        }
+        if let Some(c) = own.filter(|c| c.each.len() == n) {
+            return c.each.clone();
+        }
+        let gap = self.col_gap.clamp(0.0, PageSetup::widest_gap(text, n as i32));
+        let w = (text - gap * (n - 1) as f32) / n as f32;
+        (0..n).map(|k| [w, if k + 1 < n { gap } else { 0.0 }]).collect()
+    }
+
+    /// Whether a line stands between the columns.
+    pub fn column_line(&self) -> bool {
+        self.own_columns().is_some_and(|c| c.line && c.count > 1)
+    }
+
     pub fn text_width(&self) -> f32 {
         (self.w - self.left - self.right).max(72.0)
     }

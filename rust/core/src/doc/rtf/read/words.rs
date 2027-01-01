@@ -430,12 +430,26 @@ impl Reader {
         true
     }
 
+    /// What the section says of its columns.
+    fn columns(&mut self) -> &mut Columns {
+        Arc::make_mut(self.sec.columns.get_or_insert_with(Default::default))
+    }
+
+    /// The section as it is known at its end.
+    pub(super) fn section_now(&self) -> PageSetup {
+        let columns = self.sec.columns.as_ref().and_then(|c| Columns::of(i32::from(c.count), c.each.clone(), c.line));
+        PageSetup { columns, ..self.sec.clone() }
+    }
+
     /// The document and its sections.
     fn page_word(&mut self, w: &str, n: Option<i32>) -> bool {
         let v = tw(n);
         match w {
             "sect" => self.end_section_mark(),
-            "sectd" => self.sec = self.page.clone(),
+            "sectd" => {
+                self.sec = self.page.clone();
+                self.col_no = 0;
+            }
             // The section goes on on the same page: the two are one here.
             "sbknone" => {
                 if self.body() && self.ends.last().is_some_and(|e| e.0 == self.stories[0].out.len()) {
@@ -451,7 +465,21 @@ impl Reader {
             "margbsxn" => self.sec.bottom = v.abs(),
             "headery" => self.sec.head_at = v,
             "footery" => self.sec.foot_at = v,
-            "cols" => self.sec.cols = n.unwrap_or(1).clamp(1, 4),
+            "cols" => {
+                let n = n.unwrap_or(1).clamp(1, Columns::MOST);
+                self.sec.cols = n.min(4);
+                self.columns().count = n as u16;
+            }
+            "linebetcol" => self.columns().line = true,
+            "colno" => self.col_no = n.unwrap_or(1).clamp(1, Columns::MOST) as usize - 1,
+            "colw" | "colsr" => {
+                let at = self.col_no;
+                let c = self.columns();
+                if c.each.len() <= at {
+                    c.each.resize(at + 1, [0.0; 2]);
+                }
+                c.each[at][usize::from(w == "colsr")] = v;
+            }
             "colsx" => self.sec.col_gap = v,
             "linemod" => {
                 self.sec.line_numbers = n.unwrap_or(0) > 0;

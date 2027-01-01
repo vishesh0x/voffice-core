@@ -734,11 +734,6 @@ pub(super) fn covered_by(t: &Table, r: usize, c: usize) -> Option<(usize, usize)
 /// The settings of a section, after those of its headers and footers. `first`: its first page has headers of its own.
 fn page_xml(pg: &PageSetup, first: bool) -> String {
     let tw = |v: f32| round(v * 20.0);
-    // Columns with widths of their own hold while their number is the same.
-    let own_cols = pg.more.as_deref().and_then(|m| m.split_once("<w:cols")).is_some_and(|(_, c)| {
-        let c = &c[..c.find('>').unwrap_or(c.len())];
-        c.split_once("w:num=\"").and_then(|(_, n)| n.split('"').next()?.parse::<i32>().ok()).unwrap_or(1).clamp(1, 4) == pg.cols
-    });
     let mut out = format!(
         "<w:pgSz w:w=\"{}\" w:h=\"{}\"{} /><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{}{}",
         tw(pg.w),
@@ -755,22 +750,37 @@ fn page_xml(pg: &PageSetup, first: bool) -> String {
         } else {
             String::new()
         },
-        if pg.cols > 1 && !own_cols { format!("<w:cols w:num=\"{}\" w:space=\"{}\"/>", pg.cols, tw(pg.col_gap)) } else { String::new() },
+        cols_xml(pg),
     );
     if first {
         out.push_str("<w:titlePg/>");
     }
-    match &pg.more {
-        Some(m) if own_cols || !m.contains("<w:cols") => out.push_str(m),
-        Some(m) => {
-            let from = m.find("<w:cols").unwrap_or(0);
-            let to = m[from..].find("</w:cols>").map(|k| from + k + 9).or_else(|| m[from..].find("/>").map(|k| from + k + 2)).unwrap_or(m.len());
-            out.push_str(&m[..from]);
-            out.push_str(&m[to..]);
-        }
-        None => return out,
-    }
+    let Some(more) = &pg.more else { return out };
+    out.push_str(more);
     in_order(out, &SECT)
+}
+
+/// The columns of a section. One column over the whole text needs no word.
+fn cols_xml(pg: &PageSetup) -> String {
+    let (own, tw) = (pg.own_columns(), |v: f32| round(v * 20.0));
+    let n = own.map_or(pg.cols, |c| i32::from(c.count));
+    if n < 2 && own.is_none() {
+        return String::new();
+    }
+    let mut sb = format!("<w:cols w:num=\"{n}\" w:space=\"{}\"", tw(pg.col_gap));
+    if own.is_some_and(|c| c.line) {
+        sb.push_str(" w:sep=\"1\"");
+    }
+    let Some(c) = own.filter(|c| !c.each.is_empty()) else { return sb + "/>" };
+    sb.push_str(" w:equalWidth=\"0\">");
+    for (k, [w, gap]) in c.each.iter().enumerate() {
+        sb.push_str(&format!("<w:col w:w=\"{}\"", tw(*w)));
+        if k + 1 < c.each.len() {
+            sb.push_str(&format!(" w:space=\"{}\"", tw(*gap)));
+        }
+        sb.push_str("/>");
+    }
+    sb + "</w:cols>"
 }
 
 pub(super) fn table_xml(m: &Doc, nums: &Numbering, t: &Table, page: &PageSetup, pics: &Pics, now: &controls::Now) -> String {

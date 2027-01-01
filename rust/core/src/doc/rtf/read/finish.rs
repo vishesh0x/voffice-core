@@ -18,7 +18,7 @@ impl Reader {
         self.stories[0].row_from = None;
         self.settle(0);
         self.end_section();
-        self.ends.push((self.stories[0].out.len(), self.sec.clone()));
+        self.ends.push((self.stories[0].out.len(), self.section_now()));
     }
 
     fn end_section(&mut self) {
@@ -50,7 +50,7 @@ impl Reader {
         // A section that ends where the text ends has no section after it.
         let page = match self.ends.iter().find(|e| e.0 >= paras.len()) {
             Some(e) => e.1.clone(),
-            None => self.sec.clone(),
+            None => self.section_now(),
         };
         self.ends.retain(|e| e.0 > 0 && e.0 < paras.len());
         for (i, own) in &self.ends {
