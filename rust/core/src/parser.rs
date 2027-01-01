@@ -134,13 +134,8 @@ impl Grid {
         if !work_charge(rows as u64 * cols as u64) {
             return Grid { rows: 1, cols: 1, cells: vec![Some(Val::Err("#CALC!".into()))].into() };
         }
-        let mut cells = Vec::with_capacity(rows * cols);
-        for r in 0..rows {
-            for c in 0..cols {
-                cells.push(Some(f(r, c)));
-            }
-        }
-        Grid { rows, cols, cells: cells.into() }
+        // Collected in place: a list that is copied to its shared memory afterwards costs twice.
+        Grid { rows, cols, cells: (0..rows * cols).map(|i| Some(f(i / cols, i % cols))).collect() }
     }
     /// Cell (r, c) as a value: an empty cell is Blank.
     pub(crate) fn get(&self, r: usize, c: usize) -> Val {
@@ -181,10 +176,23 @@ pub(crate) fn lift2(a: &Val, b: &Val, f: &dyn Fn(&Val, &Val) -> R<Val>) -> R<Val
         Some((rows, cols)) => {
             // The elements are borrowed, not cloned: a range compared with one text ("=A:Z=\"x\"") would otherwise copy that
             // text once per cell, which made a 1.6 million cell comparison take 0.4 s.
+            // Most cells of a whole column are empty, and next to one value they all give the same: that is calculated once.
             let (blank, na) = (Val::Blank, Val::Err("#N/A".into()));
+            let single = |v: &Val| !matches!(v, Val::Grid(_));
+            let mut empty: Option<Val> = None;
             Ok(Val::Grid(Grid::build(rows, cols, |r, c| {
                 let (x, y) = (spread_ref(a, r, c, &blank, &na), spread_ref(b, r, c, &blank, &na));
-                f(x, y).unwrap_or_else(Val::Err)
+                let plain = (matches!(x, Val::Blank) || single(a)) && (matches!(y, Val::Blank) || single(b));
+                match &empty {
+                    Some(v) if plain => v.clone(),
+                    _ => {
+                        let v = f(x, y).unwrap_or_else(Val::Err);
+                        if plain {
+                            empty = Some(v.clone());
+                        }
+                        v
+                    }
+                }
             })))
         }
     }
@@ -209,7 +217,14 @@ fn spread_ref<'v>(v: &'v Val, r: usize, c: usize, blank: &'v Val, na: &'v Val) -
 /// Applies `f` to `a`, element by element when it is a grid.
 pub(crate) fn lift1(a: &Val, f: &dyn Fn(&Val) -> R<Val>) -> R<Val> {
     match a {
-        Val::Grid(g) => Ok(Val::Grid(Grid::build(g.rows, g.cols, |r, c| f(&g.get(r, c)).unwrap_or_else(Val::Err)))),
+        Val::Grid(g) => {
+            // As in [lift2]: all empty cells give the same.
+            let mut empty: Option<Val> = None;
+            Ok(Val::Grid(Grid::build(g.rows, g.cols, |r, c| match g.at(r, c) {
+                Some(v) => f(v).unwrap_or_else(Val::Err),
+                None => empty.get_or_insert_with(|| f(&Val::Blank).unwrap_or_else(Val::Err)).clone(),
+            })))
+        }
         x => f(x),
     }
 }
@@ -558,13 +573,21 @@ impl<'a> Parser<'a> {
         if !work_charge(rows as u64 * cols as u64) {
             return err("#CALC!");
         }
-        let mut cells = Vec::with_capacity(rows * cols);
-        for r in a.r1..=a.r2 {
-            for c in a.c1..=a.c2 {
-                cells.push(match on.cell_val(r, c, self.book) { Val::Blank => None, v => Some(v) });
+        let value = |r: u32, c: u32| match on.cell_val(r, c, self.book) {
+            Val::Blank => None,
+            v => Some(v),
+        };
+        let cells: std::sync::Arc<[Option<Val>]> = if let Some(filled) = on.filled_in(a) {
+            // A big area with few filled cells: only those are looked at.
+            let filled: Vec<(usize, Option<Val>)> = filled.into_iter().map(|(r, c)| ((r - a.r1) as usize * cols + (c - a.c1) as usize, value(r, c))).collect();
+            let mut cells: std::sync::Arc<[Option<Val>]> = std::iter::repeat_n(None, rows * cols).collect();
+            if let Some(room) = std::sync::Arc::get_mut(&mut cells) {
+                filled.into_iter().for_each(|(i, v)| room[i] = v);
             }
-        }
-        let cells: std::sync::Arc<[Option<Val>]> = cells.into();
+            cells
+        } else {
+            (a.r1..=a.r2).flat_map(|r| (a.c1..=a.c2).map(move |c| (r, c))).map(|(r, c)| value(r, c)).collect()
+        };
         on.keep_area(a, &cells);
         Ok(Val::Grid(Grid { rows, cols, cells }))
     }

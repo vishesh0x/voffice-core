@@ -371,7 +371,7 @@ pub struct Sheet {
     /// Arrays that formulas spilled (=SEQUENCE(5), =FILTER(...)): each array by the cell of its formula, and each other cell it
     /// covers with that formula's cell. Part of the evaluation cache.
     arrays: RefCell<CellMap<Grid>>,
-    spills: RefCell<CellMap<(u32, u32)>>,
+    spills: RefCell<Spills>,
     /// Workbook names (named ranges, constants, LAMBDAs) as (name, formula text such as "Sheet1!$A$1:$A$9"); the same list on every
     /// sheet of a workbook (see `Book::set_names`).
     pub names: std::sync::Arc<Vec<(String, String)>>,
@@ -383,6 +383,76 @@ pub struct Sheet {
     pub rules: crate::sheet_calc::Shared,
     /// The names that only this sheet has; here they come before workbook names, and other sheets write "Sheet1!Name".
     pub own_names: Vec<(String, String)>,
+}
+
+/// Which cells the arrays of formulas cover. A small array has an entry for each cell; a big one is one entry, because an array
+/// can cover millions of cells.
+#[derive(Clone, Default, PartialEq)]
+struct Spills {
+    /// The cell of the formula, by each other cell that its array covers.
+    small: CellMap<(u32, u32)>,
+    /// The cell of the formula and the rows and columns of its array, in the order of the cells.
+    big: Vec<((u32, u32), (u32, u32))>,
+}
+
+impl Spills {
+    const SMALL: u64 = 4096;
+
+    fn get(&self, k: &(u32, u32)) -> Option<(u32, u32)> {
+        if let Some(a) = self.small.get(k) {
+            return Some(*a);
+        }
+        let covers = |((r, c), (rows, cols)): &&((u32, u32), (u32, u32))| *k != (*r, *c) && k.0 >= *r && k.0 - r < *rows && k.1 >= *c && k.1 - c < *cols;
+        self.big.iter().find(covers).map(|b| b.0)
+    }
+
+    fn others((r, c): (u32, u32), (rows, cols): (u32, u32)) -> impl Iterator<Item = (u32, u32)> {
+        (0..rows).flat_map(move |i| (0..cols).map(move |j| (r + i, c + j))).skip(1)
+    }
+
+    fn put(&mut self, at: (u32, u32), size: (u32, u32)) {
+        if u64::from(size.0) * u64::from(size.1) <= Self::SMALL {
+            self.small.extend(Self::others(at, size).map(|k| (k, at)));
+        } else {
+            let i = self.big.partition_point(|b| b.0 < at);
+            self.big.insert(i, (at, size));
+        }
+    }
+
+    fn remove(&mut self, at: (u32, u32), size: (u32, u32)) {
+        if u64::from(size.0) * u64::from(size.1) <= Self::SMALL {
+            for k in Self::others(at, size) {
+                if self.small.get(&k) == Some(&at) {
+                    self.small.remove(&k);
+                }
+            }
+        } else {
+            self.big.retain(|b| b.0 != at);
+        }
+    }
+
+    /// Whether another array than the one of `at` covers a cell of this area.
+    fn meets(&self, at: (u32, u32), size: (u32, u32)) -> bool {
+        let inside = |k: &(u32, u32)| k.0 >= at.0 && k.0 - at.0 < size.0 && k.1 >= at.1 && k.1 - at.1 < size.1;
+        let crosses = |((r, c), (rows, cols)): &((u32, u32), (u32, u32))| (*r, *c) != at && *r < at.0 + size.0 && at.0 < r + rows && *c < at.1 + size.1 && at.1 < c + cols;
+        if self.big.iter().any(crosses) {
+            return true;
+        }
+        if u64::from(size.0) * u64::from(size.1) > self.small.len() as u64 {
+            self.small.iter().any(|(k, a)| *a != at && *k != at && inside(k))
+        } else {
+            Self::others(at, size).any(|k| self.small.get(&k).is_some_and(|a| *a != at))
+        }
+    }
+
+    fn cells(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.small.keys().copied().chain(self.big.iter().flat_map(|(at, size)| Self::others(*at, *size)))
+    }
+
+    fn clear(&mut self) {
+        self.small.clear();
+        self.big.clear();
+    }
 }
 
 /// Map keyed by (row, column). Formula evaluation reads cells millions of times, and the default hasher (SipHash, built to resist
@@ -416,7 +486,7 @@ pub(crate) struct CacheOut {
     memo: CellMap<Val>,
     areas: (AreaMap, usize),
     arrays: CellMap<Grid>,
-    spills: CellMap<(u32, u32)>,
+    spills: Spills,
     warm: bool,
 }
 
@@ -766,7 +836,7 @@ impl Sheet {
         if let Some(v) = crate::sheet_whatif::other(self, r, c) {
             return v;
         }
-        if !self.has(r, c) && !self.spills.borrow().contains_key(&(r, c)) && !self.saved_values.contains_key(&(r, c)) {
+        if !self.has(r, c) && self.spills.borrow().get(&(r, c)).is_none() && !self.saved_values.contains_key(&(r, c)) {
             return Val::Blank;
         }
         self.eval_in(r, c, book)
@@ -786,10 +856,10 @@ impl Sheet {
 
     /// The value an array puts in the empty cell (r, c), if one covers it.
     fn spilled(&self, r: u32, c: u32, book: Option<&[Sheet]>) -> Option<Val> {
-        let anchor = self.spills.borrow().get(&(r, c)).copied()?;
+        let anchor = self.spills.borrow().get(&(r, c))?;
         self.eval_in(anchor.0, anchor.1, book);
         // The formula may have spilled elsewhere on this evaluation.
-        if self.spills.borrow().get(&(r, c)) != Some(&anchor) {
+        if self.spills.borrow().get(&(r, c)) != Some(anchor) {
             return None;
         }
         let arrays = self.arrays.borrow();
@@ -804,53 +874,60 @@ impl Sheet {
         // The cells that the array covers get other values.
         *self.areas.borrow_mut() = Default::default();
         if let Some(old) = self.arrays.borrow_mut().remove(&(r, c)) {
-            let mut spills = self.spills.borrow_mut();
-            for i in 0..old.rows as u32 {
-                for j in 0..old.cols as u32 {
-                    if spills.get(&(r + i, c + j)) == Some(&(r, c)) {
-                        spills.remove(&(r + i, c + j));
-                    }
-                }
-            }
+            self.spills.borrow_mut().remove((r, c), (old.rows as u32, old.cols as u32));
         }
         if r as u64 + g.rows as u64 > 1_048_576 || c as u64 + g.cols as u64 > 16_384 {
             return Val::Err("#SPILL!".into());
         }
-        // Each covered cell is looked at and noted: that is work of the size of the array too.
-        if !crate::parser::work_charge(g.rows as u64 * g.cols as u64) {
-            return Val::Err("#CALC!".into());
-        }
-        {
-            let spills = self.spills.borrow();
-            for i in 0..g.rows as u32 {
-                for j in 0..g.cols as u32 {
-                    if (i, j) == (0, 0) {
-                        continue;
-                    }
-                    let k = (r + i, c + j);
-                    if self.has(k.0, k.1) || spills.get(&k).is_some_and(|a| *a != (r, c)) {
-                        return Val::Err("#SPILL!".into());
-                    }
-                }
-            }
+        let size = (g.rows as u32, g.cols as u32);
+        if self.any_cell_in((r, c), size) || self.spills.borrow().meets((r, c), size) {
+            return Val::Err("#SPILL!".into());
         }
         let first = g.cells.first().cloned().flatten().unwrap_or(Val::Num(0.0));
-        let mut spills = self.spills.borrow_mut();
-        for i in 0..g.rows as u32 {
-            for j in 0..g.cols as u32 {
-                if (i, j) != (0, 0) {
-                    spills.insert((r + i, c + j), (r, c));
-                }
-            }
-        }
-        drop(spills);
+        self.spills.borrow_mut().put((r, c), size);
         self.arrays.borrow_mut().insert((r, c), g);
         first
     }
 
+    /// Whether a cell of this area has content, other than its first one.
+    fn any_cell_in(&self, at: (u32, u32), size: (u32, u32)) -> bool {
+        if u64::from(size.0) * u64::from(size.1) > self.cells.len() as u64 {
+            self.cells.keys().any(|k| *k != at && k.0 >= at.0 && k.0 - at.0 < size.0 && k.1 >= at.1 && k.1 - at.1 < size.1)
+        } else {
+            Spills::others(at, size).any(|(r, c)| self.has(r, c))
+        }
+    }
+
+    /// The cells of an area that can have a value, in the order of the rows, when they are few next to the size of the area.
+    /// None: the caller looks at each cell.
+    pub(crate) fn filled_in(&self, a: &crate::parser::Area) -> Option<Vec<(u32, u32)>> {
+        let size = u64::from(a.r2 - a.r1 + 1) * u64::from(a.c2 - a.c1 + 1);
+        let spills = self.spills.borrow();
+        let known = self.cells.len() + spills.small.len() + self.saved_values.len();
+        if size < 4096 || size / 4 < known as u64 || crate::sheet_whatif::on() {
+            return None;
+        }
+        // The part of each big array in the area.
+        let parts: Vec<[u32; 4]> = spills
+            .big
+            .iter()
+            .map(|((r, c), (rows, cols))| [(*r).max(a.r1), (*c).max(a.c1), (r + rows - 1).min(a.r2), (c + cols - 1).min(a.c2)])
+            .filter(|p| p[0] <= p[2] && p[1] <= p[3])
+            .collect();
+        if parts.iter().map(|p| u64::from(p[2] - p[0] + 1) * u64::from(p[3] - p[1] + 1)).sum::<u64>() > size / 4 {
+            return None;
+        }
+        let inside = |k: &&(u32, u32)| (a.r1..=a.r2).contains(&k.0) && (a.c1..=a.c2).contains(&k.1);
+        let mut out: Vec<(u32, u32)> = self.cells.keys().chain(spills.small.keys()).chain(self.saved_values.keys()).filter(inside).copied().collect();
+        out.extend(parts.iter().flat_map(|p| (p[0]..=p[2]).flat_map(|r| (p[1]..=p[3]).map(move |c| (r, c)))));
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
+
     /// Every cell an array covers, with the cell of its formula.
     pub(crate) fn spilled_cells(&self) -> Vec<(u32, u32)> {
-        self.spills.borrow().keys().copied().collect()
+        self.spills.borrow().cells().collect()
     }
 
     /// The cells (rows, columns) that the formula in (r, c) fills now: the size that the file gives, else the array it spilled.
@@ -865,7 +942,7 @@ impl Sheet {
 
     /// The cell with the formula that spilled a value into this one.
     pub(crate) fn spill_start(&self, r: u32, c: u32) -> Option<(u32, u32)> {
-        self.spills.borrow().get(&(r, c)).copied()
+        self.spills.borrow().get(&(r, c))
     }
 
     /// The cell with the formula of the array that was typed with Ctrl+Shift+Enter and that covers this cell.

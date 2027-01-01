@@ -18,6 +18,11 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether some cells have other values than their own now.
+pub(crate) fn on() -> bool {
+    ON.with(Cell::get)
+}
+
 /// The value that a cell has in the calculation of a what-if table, when that is another one.
 pub(crate) fn other(s: &Sheet, r: u32, c: u32) -> Option<Val> {
     if !ON.with(Cell::get) {
