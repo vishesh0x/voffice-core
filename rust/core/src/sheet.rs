@@ -552,6 +552,9 @@ impl Sheet {
     }
 
     pub fn chart_data(&self, spec: &ChartSpec) -> ChartData {
+        let int = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+        let [_, _, r2, c2] = crate::core_more::chart_rect(int(spec.r1), int(spec.c1), int(spec.r2), int(spec.c2), int(self.rows()), int(self.cols()));
+        let spec = ChartSpec { r2: r2.max(0) as u32, c2: c2.max(0) as u32, ..spec.clone() };
         let first = spec.r1 + u32::from(spec.header);
         let multi = spec.c2 > spec.c1;
         let ser_cols: Vec<u32> = if multi { (spec.c1 + 1..=spec.c2).collect() } else { vec![spec.c1] };

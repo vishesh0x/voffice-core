@@ -522,6 +522,11 @@ pub struct ChartDataRec {
     pub series_values: Vec<Vec<f64>>,
 }
 
+/// The part of a chart's range that the chart reads, as `[r1, c1, r2, c2]` (see the core).
+#[uniffi::export]
+pub fn chart_rect(r1: i32, c1: i32, r2: i32, c2: i32, rows: i32, cols: i32) -> Vec<i32> {
+    cm::chart_rect(r1, c1, r2, c2, rows, cols).to_vec()
+}
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
 pub fn chart_data_plan(

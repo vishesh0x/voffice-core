@@ -2112,6 +2112,20 @@ pub fn row_visible_decision(
                 .all(|(i, e)| color_actual.get(i) == Some(e)))
 }
 
+/// The part of a chart's range that the chart reads, `[r1, c1, r2, c2]`: a range from a file can name whole columns, or billions
+/// of cells. A range of up to 1,000 rows and 100 columns stays as it is, with its empty cells. A larger one stops at the last
+/// of the sheet's `rows` and `cols` in use, at the 32,000 points of a series and the 255 series that Excel draws, and at a
+/// million cells.
+pub fn chart_rect(r1: i32, c1: i32, r2: i32, c2: i32, rows: i32, cols: i32) -> [i32; 4] {
+    let end = |a: i32, b: i32, keep: i32, used: i32, most: i32| {
+        if b.saturating_sub(a) < keep { b } else { b.min(used.saturating_sub(1)).max(a).min(a.saturating_add(most)) }
+    };
+    let c2 = end(c1, c2, 100, cols, 255);
+    let wide = c2.saturating_sub(c1).saturating_add(1).max(1);
+    let r2 = end(r1, r2, 1000, rows, 32_000.min(1_000_000 / wide - 1));
+    [r1, c1, r2, c2]
+}
+
 /// `Sheet.chartData` over the shown texts and numeric values (NaN = not a number) of the
 /// spec's rectangle. Returns (categories, series names, series values).
 pub fn chart_data_plan(
@@ -2130,7 +2144,11 @@ pub fn chart_data_plan(
             .cloned()
             .unwrap_or_default()
     };
-    let first = r1 + if header { 1 } else { 0 };
+    // No more rows and columns than the cells that came with it.
+    let size = |n: usize, a: i32, b: i32| b.min(a.saturating_add(i32::try_from(n).unwrap_or(i32::MAX)).saturating_sub(1));
+    let r2 = size(shown.len().max(values.len()), r1, r2);
+    let c2 = size(shown.iter().map(Vec::len).chain(values.iter().map(Vec::len)).max().unwrap_or(0).max(1), c1, c2);
+    let first = r1.saturating_add(i32::from(header));
     let multi = c2 > c1;
     let ser_cols: Vec<i32> = if multi { (c1 + 1..=c2).collect() } else { vec![c1] };
     let cats: Vec<String> = (first..=r2)
