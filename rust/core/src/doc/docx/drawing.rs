@@ -95,7 +95,7 @@ impl<'a> Reader<'a> {
         // A size can be a share of the page, or of a part of it.
         let (w, h) = (sized(self.share_of(d, true).unwrap_or(w)), sized(self.share_of(d, false).unwrap_or(h)));
         let doc_pr = d.child("wp:docPr");
-        if doc_pr.is_some_and(|p| matches!(p.attr("hidden"), Some("1" | "true"))) {
+        if doc_pr.is_some_and(not_shown) {
             return None;
         }
         let data = d.child("a:graphic")?.child("a:graphicData")?;
@@ -909,4 +909,19 @@ fn numbers(s: &str) -> Vec<f32> {
         cut(&mut out, &part[from..]);
     }
     out
+}
+
+/// Whether the properties of a drawing say that it does not show.
+fn not_shown(doc_pr: &Node) -> bool {
+    matches!(doc_pr.attr("hidden"), Some("1" | "true"))
+}
+
+/// Whether a drawing or a shape of the older form does not show.
+pub(super) fn is_hidden(n: &Node) -> bool {
+    match n.name.as_str() {
+        "mc:AlternateContent" => n.children.first().and_then(|c| c.children.first()).is_some_and(is_hidden),
+        "w:drawing" => n.children.first().and_then(|c| c.child("wp:docPr")).is_some_and(not_shown),
+        "w:pict" => n.children.iter().find(|c| is_vml(c)).is_some_and(|c| Style::of(c).get("visibility") == Some("hidden")),
+        _ => false,
+    }
 }

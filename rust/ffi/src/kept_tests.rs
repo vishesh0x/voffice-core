@@ -235,9 +235,35 @@ fn the_app_draws_the_shapes_of_a_document_and_a_save_keeps_them() {
     let mut d = read_docx(file, false, false).unwrap();
     let [one] = &d.paras[0].drawings[..] else { panic!("one drawing") };
     assert_eq!((one.w, one.h, one.align, one.alt.as_str(), one.shapes[0].geom.as_str()), (100.0, 50.0, 1, "An arrow", "rightArrow"));
+    assert!(d.paras[0].piece.is_none());
     let before = d.paras[0].drawings.clone();
     d.paras[0].runs[0].text = "Other text".into();
     d.paras[0].drawings.clear();
     let again = read_docx(write_docx(d), false, false).unwrap();
     assert_eq!((again.paras[0].runs[0].text.as_str(), &again.paras[0].drawings), ("Other text", &before));
+}
+
+/// A text box: the app has its words, and the look of the whole box to draw in their place.
+#[test]
+fn the_app_draws_a_text_box_as_the_file_has_it() {
+    let (w, wps) = ("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape");
+    let shape = format!(
+        "<w:r><w:drawing><wp:anchor behindDoc=\"0\"><wp:positionH relativeFrom=\"margin\"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV>\
+         <wp:extent cx=\"1270000\" cy=\"635000\"/><wp:wrapNone/><wp:docPr id=\"1\" name=\"x\" descr=\"An arrow\"/><a:graphic><a:graphicData uri=\"{wps}\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>\
+         <a:ext cx=\"1270000\" cy=\"635000\"/></a:xfrm><a:prstGeom prst=\"rightArrow\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"
+    );
+    let file = zip(&[
+        ("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"),
+        ("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"a\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"),
+        ("word/document.xml", &format!("<w:document xmlns:w=\"{w}\" xmlns:wps=\"{wps}\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><w:body><w:p>{shape}<w:r><w:t>Text</w:t></w:r></w:p></w:body></w:document>")),
+    ]);
+    let d = read_docx(file, false, false).unwrap();
+    let k = d.paras.iter().position(|p| p.text_box.is_some()).unwrap();
+    let Some(DocPiece { object: 0, pieces: 1, look: Some(look) }) = d.paras[k].piece.clone() else { panic!("the look of the box") };
+    assert_eq!((look.shapes[0].geom.as_str(), look.shapes[0].lines[0].text.as_str(), look.align), ("rightArrow", "In the box", 1));
+    // The app sends no look back: a save has the box as it was.
+    let mut back = d.clone();
+    back.paras[k].piece = None;
+    let again = read_docx(write_docx(back), false, false).unwrap();
+    assert_eq!(again.paras[k].piece, d.paras[k].piece);
 }

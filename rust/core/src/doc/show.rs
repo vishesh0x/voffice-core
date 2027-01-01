@@ -2,6 +2,7 @@
 //! slide with a size of its own.
 
 use super::art::{Art, Float, Inline, Part, Spot, Wrap};
+use super::object::Shown;
 use super::{Look, Looks, PStyle, PageSetup, Para, Run};
 use crate::slides::model::{Picture, SCrop, SLine, SPara, SRun, SShape};
 use std::sync::Arc;
@@ -20,6 +21,8 @@ pub struct Scene {
     pub in_text: bool,
     /// For an object that the text does not see (in front of it or behind it): where it is. All others take room in the text.
     pub place: Option<Place>,
+    /// For an object on the page that takes room: how far its left edge is from that of the sheet.
+    pub x: Option<f32>,
 }
 
 /// Where an object lies on the sheet, in points.
@@ -42,26 +45,50 @@ pub enum Sight {
 
 /// The objects of a paragraph that an app with text, pictures and text boxes alone does not show.
 pub fn scenes(p: &Para, looks: &Looks) -> Vec<Scene> {
-    let line = |i: &Inline| scene(&i.art, i.w, i.h, looks).map(|s| Scene { align: match p.align { 1 | 2 => p.align, _ => 0 }, in_text: true, ..s });
-    let page = |f: &Float| {
-        let x = left(&f.x, f.w, &looks.page);
-        let middle = (x + f.w / 2.0) / looks.page.w;
-        let align = if middle < 0.4 { 0 } else if middle > 0.6 { 2 } else { 1 };
-        let align = if f.x.align > 0 { i32::from(f.x.align.min(3)) - 1 } else { align };
-        scene(&f.art, f.w, f.h, looks).map(|s| Scene { align, place: (f.wrap == Wrap::None).then(|| place(f, x, &looks.page)), ..s })
-    };
-    let sight = |s: &Arc<Sight>| match &**s {
-        Sight::Line(i) => line(i),
-        Sight::Page(f) => page(f),
-    };
-    let on_page = p.floats().iter().map(page);
-    let held = p.objects.iter().filter_map(|h| h.object.sight.as_ref()).map(sight);
+    let on_page = p.floats().iter().map(|f| on_page(f, looks));
+    let held = p.objects.iter().filter(|h| h.shown == Shown::Not).filter_map(|h| h.object.sight.as_deref()).map(|s| seen(s, p, looks));
     let in_text = p.runs.iter().filter_map(|r| match (&r.art, &r.object) {
-        (Some(i), _) => Some(line(i)),
-        (None, Some(o)) => o.sight.as_ref().map(sight),
+        (Some(i), _) => Some(in_line(i, p, looks)),
+        (None, Some(o)) => o.sight.as_deref().map(|s| seen(s, p, looks)),
         _ => None,
     });
     on_page.chain(held).chain(in_text).flatten().collect()
+}
+
+/// The object of the file that a paragraph with a picture or a text box is a piece of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WholeScene {
+    /// The same for all pieces of one object, and for no other object of the document.
+    pub key: usize,
+    /// How many paragraphs are pieces of it. As long as all of them are there and as they were, the object shows in their place.
+    pub pieces: usize,
+    pub scene: Scene,
+}
+
+/// The look that the file gives the picture or the text box of this paragraph, as long as the app did not change it.
+pub fn whole(p: &Para, looks: &Looks) -> Option<WholeScene> {
+    let o = p.intact()?;
+    Some(WholeScene { key: Arc::as_ptr(o) as usize, pieces: o.pieces.max(1), scene: seen(o.sight.as_deref()?, p, looks)? })
+}
+
+fn seen(s: &Sight, p: &Para, looks: &Looks) -> Option<Scene> {
+    match s {
+        Sight::Line(i) => in_line(i, p, looks),
+        Sight::Page(f) => on_page(f, looks),
+    }
+}
+
+fn in_line(i: &Inline, p: &Para, looks: &Looks) -> Option<Scene> {
+    let align = match p.align { 1 | 2 => p.align, _ => 0 };
+    scene(&i.art, i.w, i.h, looks).map(|s| Scene { align, in_text: true, ..s })
+}
+
+fn on_page(f: &Float, looks: &Looks) -> Option<Scene> {
+    let x = left(&f.x, f.w, &looks.page);
+    let middle = (x + f.w / 2.0) / looks.page.w;
+    let align = if middle < 0.4 { 0 } else if middle > 0.6 { 2 } else { 1 };
+    let align = if f.x.align > 0 { i32::from(f.x.align.min(3)) - 1 } else { align };
+    scene(&f.art, f.w, f.h, looks).map(|s| Scene { align, place: (f.wrap == Wrap::None).then(|| place(f, x, &looks.page)), x: (f.wrap != Wrap::None).then_some(x), ..s })
 }
 
 /// The start of a thing of this size in the room from `a` to `b`.

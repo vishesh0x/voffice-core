@@ -1,5 +1,5 @@
 //! What an app that has no objects in its text (Android) draws for the charts, shapes and groups of a document.
-use documents_core::doc::show::{scenes, Scene};
+use documents_core::doc::show::{scenes, whole, Scene};
 use documents_core::doc::{docx, Doc};
 use std::io::{Cursor, Write};
 
@@ -139,11 +139,11 @@ fn an_object_that_the_text_does_not_see_has_a_place_on_the_sheet() {
     assert_eq!(got(at(&v("margin", 20), "<wp:wrapNone/>")), Some((30.0, 92.0, true, true)));
     // The page is 841.9 points high, and the object 50.
     assert_eq!(got(at("<wp:positionV relativeFrom=\"page\"><wp:align>bottom</wp:align></wp:positionV>", "<wp:wrapNone/>")), Some((30.0, 792.0, true, true)));
-    // The text goes around it: it takes room.
+    // The text goes around it: it takes room, and its left edge is where the file has it.
     let round = at(&v("page", 20), "<wp:wrapSquare wrapText=\"bothSides\"/>");
-    assert_eq!((round.place, round.in_text), (None, false));
+    assert_eq!((round.place, round.in_text, round.x), (None, false, Some(30.0)));
     let line = of(&read(&p(&drawing(true, CHART_DATA))), 0)[0].clone();
-    assert_eq!((line.place, line.in_text), (None, true));
+    assert_eq!((line.place, line.in_text, line.x), (None, true, None));
 }
 
 #[test]
@@ -158,4 +158,72 @@ fn the_words_of_a_shape_are_lines_with_their_looks() {
     assert_eq!((l.text.as_str(), l.align, l.size_pt, l.bold), ("Big é small", 1, 20.0, true));
     let ends: Vec<(usize, bool, bool, Option<i32>)> = l.runs.iter().map(|r| (r.end, r.bold, r.italic, r.color)).collect();
     assert_eq!(ends, [(3, true, false, Some(0xFF00_FF00_u32 as i32)), ("Big é small".len(), false, true, None)]);
+}
+
+const PICTURE: &str = "<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:blipFill><a:blip r:embed=\"rIdP\"/></pic:blipFill>\
+    <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"635000\"/></a:xfrm><a:prstGeom prst=\"rect\"/></pic:spPr></pic:pic></a:graphicData>";
+
+#[test]
+fn a_text_box_and_a_picture_on_the_page_have_their_look_and_their_place() {
+    let words = p("<w:r><w:rPr><w:sz w:val=\"40\"/></w:rPr><w:t>Words</w:t></w:r>");
+    let free = |s: String| s.replace("<wp:wrapSquare wrapText=\"bothSides\"/>", "<wp:wrapNone/>");
+    let d = read(&p(&(free(drawing(false, &shape(&words))) + &free(drawing(false, PICTURE)) + &t("Text"))));
+    let boxes: Vec<_> = d.paras.iter().filter_map(|q| whole(q, &d.looks)).collect();
+    assert_eq!(boxes.iter().map(|w| w.pieces).collect::<Vec<_>>(), [1, 1]);
+    assert_ne!(boxes[0].key, boxes[1].key);
+    for w in &boxes {
+        assert_eq!((w.scene.w, w.scene.h, w.scene.place.map(|q| (q.x, q.behind))), (100.0, 50.0, Some((30.0, true))));
+    }
+    let find = |f: &dyn Fn(&&documents_core::doc::Para) -> bool| d.paras.iter().find(f).cloned().unwrap();
+    let text = find(&|q| q.text_box.is_some());
+    let s = whole(&text, &d.looks).unwrap().scene;
+    assert_eq!((s.shapes[0].geom.as_str(), s.shapes[0].lines[0].text.as_str(), s.shapes[0].lines[0].size_pt), ("rightArrow", "Words", 20.0));
+    assert!(whole(&find(&|q| q.image.is_some()), &d.looks).unwrap().scene.shapes[0].image.is_some());
+    // Words that the app changed have no look of the file.
+    let mut other = text.clone();
+    other.text_box.as_mut().unwrap().text = "New".into();
+    assert!(whole(&other, &d.looks).is_none());
+    // Nothing of this shows two times, and a save has all.
+    assert!((0..d.paras.len()).all(|k| of(&d, k).is_empty()));
+    let again = docx::read(&docx::write(&d), false, false).unwrap();
+    assert_eq!(again.paras.iter().filter_map(|q| whole(q, &again.looks)).map(|w| w.scene).collect::<Vec<_>>(), boxes.into_iter().map(|w| w.scene).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_pieces_of_a_group_have_one_look() {
+    let part = |x: i32, text: &str| {
+        let s = shape(text);
+        let s = &s[s.find("<wps:wsp>").unwrap()..s.find("</a:graphicData>").unwrap()];
+        s.replace("<a:off x=\"0\" y=\"0\"/>", &format!("<a:off x=\"{x}\" y=\"0\"/>"))
+    };
+    let pic = PICTURE[PICTURE.find("<pic:pic>").unwrap()..PICTURE.find("</a:graphicData>").unwrap()].replace("<a:off x=\"0\"", "<a:off x=\"2540000\"");
+    let group = format!(
+        "<a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\"><wpg:wgp xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\"><wpg:cNvGrpSpPr/><wpg:grpSpPr>\
+         <a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"3810000\" cy=\"635000\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"3810000\" cy=\"635000\"/></a:xfrm></wpg:grpSpPr>{}{}{pic}</wpg:wgp></a:graphicData>",
+        part(0, &p(&t("One"))),
+        part(1_270_000, &p(&t("Two")))
+    );
+    let d = read(&p(&(drawing(false, &group) + &t("Text"))));
+    let got: Vec<_> = d.paras.iter().filter_map(|q| whole(q, &d.looks)).collect();
+    assert_eq!(got.iter().map(|w| (w.pieces, w.key == got[0].key, w.scene.shapes.len())).collect::<Vec<_>>(), [(2, true, 3), (2, true, 3)]);
+}
+
+#[test]
+fn a_picture_in_the_text_stays_a_picture() {
+    let d = read(&p(&(drawing(true, PICTURE) + &t("Text"))));
+    assert!(d.paras.iter().any(|q| q.image.is_some()) && d.paras.iter().all(|q| whole(q, &d.looks).is_none()));
+}
+
+#[test]
+fn a_hidden_object_does_not_show_and_a_save_has_it() {
+    for art in [PICTURE.to_string(), shape(&p(&t("Words"))), shape("")] {
+        let body = p(&(drawing(false, &art).replace("<wp:docPr ", "<wp:docPr hidden=\"1\" ") + &t("Text")));
+        let mut d = read(&body);
+        for _ in 0..2 {
+            assert_eq!(d.paras.iter().map(|q| (q.text(), q.image.is_some(), q.text_box.is_some())).collect::<Vec<_>>(), [("Text".to_string(), false, false)]);
+            assert!(of(&d, 0).is_empty() && whole(&d.paras[0], &d.looks).is_none());
+            assert!(d.paras[0].objects[0].object.xml.contains("hidden=\"1\""));
+            d = docx::read(&docx::write(&d), false, false).unwrap();
+        }
+    }
 }

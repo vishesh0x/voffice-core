@@ -154,6 +154,20 @@ pub struct DocPara {
     /// only come from a file: a save takes them from `DocData::kept`.
     #[uniffi(default = [])]
     pub drawings: Vec<DocDrawing>,
+    /// The object of the file that the picture or the text box of this paragraph is a piece of. It only comes from a file.
+    #[uniffi(default = None)]
+    pub piece: Option<DocPiece>,
+}
+
+/// An object of the file whose pictures and texts are paragraphs of the app.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocPiece {
+    /// The number of the object in the document: the same for all its pieces.
+    pub object: u32,
+    /// How many paragraphs are pieces of it. As long as all of them are there and as they were, the app draws the object in their place.
+    pub pieces: u32,
+    /// How it looks: the first piece has it.
+    pub look: Option<DocDrawing>,
 }
 
 /// An object of a document as a small slide, `w` by `h` points.
@@ -172,6 +186,9 @@ pub struct DocDrawing {
     /// For an object that the text does not see: where it is. All others take room in the text.
     #[uniffi(default = None)]
     pub place: Option<DocPlace>,
+    /// For an object on the page that takes room: how far its left edge is from that of the sheet.
+    #[uniffi(default = None)]
+    pub x: Option<f32>,
 }
 
 /// Where an object lies on the sheet, in points: from the left edge of the sheet, and from its top edge or the top of the paragraph.
@@ -184,10 +201,27 @@ pub struct DocPlace {
 }
 
 fn drawings_out(p: &d::Para, looks: &d::Looks) -> Vec<DocDrawing> {
-    d::show::scenes(p, looks)
-        .into_iter()
-        .map(|s| DocDrawing { shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) })
+    d::show::scenes(p, looks).into_iter().map(drawing_out).collect()
+}
+
+/// The pieces of the objects of the paragraphs.
+fn pieces_out(ps: &[d::Para], looks: &d::Looks) -> Vec<Option<DocPiece>> {
+    let mut keys: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+    ps.iter()
+        .map(|p| {
+            let w = d::show::whole(p, looks)?;
+            let n = keys.len() as u32;
+            let (object, first) = match keys.entry(w.key) {
+                std::collections::hash_map::Entry::Occupied(e) => (*e.get(), false),
+                std::collections::hash_map::Entry::Vacant(e) => (*e.insert(n), true),
+            };
+            Some(DocPiece { object, pieces: w.pieces as u32, look: first.then(|| drawing_out(w.scene)) })
+        })
         .collect()
+}
+
+fn drawing_out(s: d::show::Scene) -> DocDrawing {
+    DocDrawing { shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -481,6 +515,7 @@ fn para_out(p: d::Para) -> DocPara {
         hidden: p.hidden,
         kept: 0,
         drawings: Vec::new(),
+        piece: None,
     }
 }
 
@@ -552,10 +587,11 @@ fn look_in(l: DocLook) -> d::Look {
 
 pub(crate) fn doc_out(m: d::Doc) -> DocData {
     let drawings: Vec<Vec<DocDrawing>> = m.paras.iter().map(|p| drawings_out(p, &m.looks)).collect();
+    let pieces = pieces_out(&m.paras, &m.looks);
     let bullets = m.looks.bullets;
     let p = m.looks.page;
     DocData {
-        paras: m.paras.into_iter().zip(drawings).map(|(p, drawings)| DocPara { drawings, ..para_out(p) }).collect(),
+        paras: m.paras.into_iter().zip(drawings).zip(pieces).map(|((p, drawings), piece)| DocPara { drawings, piece, ..para_out(p) }).collect(),
         by_style: m.looks.by_style.into_iter().map(|(s, l)| DocStyleLook { style: s.index(), look: look_out(l) }).collect(),
         by_id: m.looks.by_id.into_iter().map(|(id, l)| DocIdLook { id, look: look_out(l) }).collect(),
         page: DocPage { w: p.w, h: p.h, left: p.left, right: p.right, top: p.top, bottom: p.bottom, cols: p.cols, col_gap: p.col_gap, line_numbers: p.line_numbers, color: p.color },

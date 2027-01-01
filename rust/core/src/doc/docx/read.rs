@@ -1390,6 +1390,8 @@ impl<'a> Reader<'a> {
         let parts_here = self.table_depth == 0 && self.art_depth == 0 && !self.in_header;
         let came = self.break_next;
         let mut float_cuts: Vec<usize> = Vec::new();
+        // An object on the page stands before the next break of the paragraph.
+        let mut drawn = false;
         let (all_fmt, style_fmt) = self.looks.para_fmt(style_raw);
         let style_look = self.looks.look(style_raw);
         let mut style_fmt = style_fmt;
@@ -1462,7 +1464,7 @@ impl<'a> Reader<'a> {
                     "w:tab" => sb.push('\t'),
                     "w:br" => {
                         if c.attr("w:type") == Some("page") {
-                            if sb.is_empty() && run_list.is_empty() && pieces.is_empty() {
+                            if !drawn && sb.is_empty() && run_list.is_empty() && pieces.is_empty() {
                                 self.break_next = true;
                             } else if parts_here && self.codes.code().is_none() {
                                 sb.push(PAGE_END);
@@ -1491,6 +1493,7 @@ impl<'a> Reader<'a> {
                         let both = both_branches(c);
                         let c = if both.is_some() { c.children[0].children.first().unwrap_or(c) } else { c };
                         let art = Art::of(c, rev).with(both);
+                        drawn |= !art.in_text() && !is_watermark(c);
                         if self.objects {
                             let shown = self.shown(c);
                             // What stands in the text of a shape goes back with the shape.
@@ -1874,6 +1877,11 @@ impl<'a> Reader<'a> {
             if !self.rev_visible(art.rev) || art.in_text() {
                 continue;
             }
+            if drawing::is_hidden(art.node) {
+                let o = (self.art_depth == 0).then(|| self.source.object(&art, &self.looks.lists, false, 1)).flatten();
+                objects.extend(held(o, object::Shown::Not));
+                continue;
+            }
             let text = art.text();
             let pics: Vec<Image> = art.pictures().iter().filter_map(|id| self.picture(&art, id)).collect();
             let pieces = pics.len() + usize::from(!text.is_empty());
@@ -1884,6 +1892,8 @@ impl<'a> Reader<'a> {
                 objects.extend(held(o, object::Shown::Not));
                 continue;
             }
+            // A picture in the text that stands alone is one of the app's own.
+            let o = if art.floating || !own { o.map(|o| self.with_sight(o, art.node)) } else { o };
             if !text.is_empty() {
                 let (shape, fill) = art.look();
                 let tb = TextBox { text, shape, fill };

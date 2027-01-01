@@ -498,6 +498,19 @@ fn a_box_can_grow_with_its_text() {
     }
 }
 
+#[test]
+fn objects_before_a_page_break_stay_on_their_page() {
+    for art in [drawing(false, &shape("In the box")), drawing(false, PICTURE)] {
+        let body = p(&t("Zero")) + &p(&(art + BREAK)) + &p(&t("Two"));
+        for d in thrice(&body) {
+            let seen: Vec<(String, bool, usize)> = d.paras.iter().map(|q| (q.text(), q.page_break, q.floats().len())).collect();
+            assert_eq!(seen, [("Zero".into(), false, 0), (String::new(), false, 1), ("Two".into(), true, 0)]);
+        }
+        let d = docx::read(&file(&body), false, false).unwrap();
+        assert_eq!(d.paras.iter().filter(|q| q.page_break).map(|q| q.text()).collect::<Vec<_>>(), ["Two"]);
+    }
+}
+
 // ------------------------------------------------------------------ a page break in a paragraph, and a save
 
 /// The text of word/document.xml.
