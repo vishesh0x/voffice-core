@@ -522,6 +522,12 @@ pub struct ChartDataRec {
     pub series_values: Vec<Vec<f64>>,
 }
 
+/// The pages of a sheet with something on them, as `[row page, column page]` (see the core).
+#[uniffi::export]
+pub fn sheet_pages_in_use(rows: Vec<i32>, cols: Vec<i32>, cells: Vec<i64>) -> Vec<Vec<i32>> {
+    documents_core::sheet_print::pages_in_use(&rows, &cols, &cells).into_iter().map(|p| p.to_vec()).collect()
+}
+
 /// The part of a chart's range that the chart reads, as `[r1, c1, r2, c2]` (see the core).
 #[uniffi::export]
 pub fn chart_rect(r1: i32, c1: i32, r2: i32, c2: i32, rows: i32, cols: i32) -> Vec<i32> {

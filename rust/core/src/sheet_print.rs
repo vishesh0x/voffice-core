@@ -511,6 +511,15 @@ fn used_pages(marks: &[[u32; 4]], rows: &[(u32, u32)], cols: &[(u32, u32)]) -> H
     out
 }
 
+/// The pages with something on them as `[row page, column page]`, rows first, for an app that cuts a sheet itself: `rows` and
+/// `cols` are the first row and column of each page, `cells` the cells in use (row in the high bits, column in the low 20). At
+/// least the first page.
+pub fn pages_in_use(rows: &[i32], cols: &[i32], cells: &[i64]) -> Vec<[i32; 2]> {
+    let page = |l: &[i32], at: i64| l.partition_point(|f| i64::from(*f) <= at).saturating_sub(1) as i32;
+    let used: std::collections::BTreeSet<[i32; 2]> = cells.iter().map(|k| [page(rows, k >> 20), page(cols, k & 0xF_FFFF)]).collect();
+    if used.is_empty() { vec![[0, 0]] } else { used.into_iter().collect() }
+}
+
 /// Cuts sheets into pages, each with its own page setup. Hidden sheets print only when no other sheet is asked for. There
 /// is always at least one page.
 pub fn paper(book: &Book, sheets: &[usize], measure: Measure) -> Paper {

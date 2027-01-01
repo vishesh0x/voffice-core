@@ -616,7 +616,7 @@ pub fn font_is_light(name: Option<&str>) -> bool {
 }
 
 /// The same page with values a renderer can use (`PageSetup.sane`): sizes within 1–60 inches, margins leave at
-/// least an inch of text, the column gap at most a third of it.
+/// least an inch of text, the column gap at most a third of it, and the columns keep half of it.
 pub fn page_sane(page: &PageSetup) -> PageSetup {
     fn ok(v: f32, d: f32, lo: f32, hi: f32) -> f32 {
         if v.is_nan() || v.is_infinite() { d } else { v.clamp(lo, hi) }
@@ -638,7 +638,7 @@ pub fn page_sane(page: &PageSetup) -> PageSetup {
         b *= k;
     }
     let c = page.cols.clamp(1, 4);
-    let gap = ok(page.col_gap, 36.0, 0.0, (w - l - r) / 3.0);
+    let gap = ok(page.col_gap, 36.0, 0.0, PageSetup::widest_gap(w - l - r, c));
     PageSetup { w, h, left: l, right: r, top: t, bottom: b, cols: c, col_gap: gap, line_numbers: page.line_numbers, line_step: page.line_step, line_restart: page.line_restart, color: page.color, head_at: ok(page.head_at, 36.0, 0.0, h), foot_at: ok(page.foot_at, 36.0, 0.0, h), head_gap: page.head_gap, foot_gap: page.foot_gap, more: page.more.clone() }
 }
 

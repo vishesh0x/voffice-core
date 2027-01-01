@@ -1024,6 +1024,12 @@ impl PageSetup {
     pub fn text_width(&self) -> f32 {
         (self.w - self.left - self.right).max(72.0)
     }
+
+    /// The widest gap between `cols` text columns on `text` points: a third of the text, and the columns keep half of it (four
+    /// columns with a gap of a third each had no width left).
+    pub(crate) fn widest_gap(text: f32, cols: i32) -> f32 {
+        (text / 3.0).min(text / 2.0 / (cols - 1).max(1) as f32)
+    }
 }
 
 /// The looks of a document: by the file's style ids and by app style, and the page.
