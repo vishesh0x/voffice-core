@@ -89,3 +89,33 @@ fn a_picture_in_a_cell_stays() {
     assert!(l.contains("XLRICHVALUE") && l.contains("XLDAPR") && l.contains("<rc t=\"2\" v=\"0\"") && l.find("cellMetadata") < l.find("valueMetadata"), "{l}");
     assert!(p["xl/_rels/workbook.xml.rels"].contains("richValueRel"));
 }
+
+/// A picture that only the platform can read has an empty paragraph before it in the model, for an app that cannot show it. A save
+/// does not write it: a file had one more empty line after each save.
+#[test]
+fn a_save_writes_no_empty_line_before_a_picture() {
+    let w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    let pic = |pr: &str| format!("<w:p>{pr}<w:r><w:drawing><wp:inline><wp:extent cx=\"127000\" cy=\"127000\"/><wp:docPr id=\"1\" name=\"p\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"1\" name=\"p\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"g\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:prstGeom prst=\"rect\"/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>");
+    let word = |s: &str| format!("<w:p><w:r><w:t>{s}</w:t></w:r></w:p>");
+    let table = |s: &str| format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"6000\"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{s}</w:tc></w:tr></w:tbl>");
+    let inner = table(&(pic("") + &word("deep")));
+    let body = word("one") + &pic("<w:pPr><w:pageBreakBefore/></w:pPr>") + &word("two") + &table(&(word("a") + &pic("") + &word("b") + &inner + &word("c"))) + &word("end");
+    let file = zip(&[
+        ("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"gif\" ContentType=\"image/gif\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"),
+        ("_rels/.rels", &rels(&[("a", "officeDocument", "word/document.xml")])),
+        ("word/_rels/document.xml.rels", &rels(&[("g", "image", "media/g.gif")])),
+        ("word/media/g.gif", "GIF89a\n\0\n\0\0\0\0"),
+        ("word/document.xml", &format!("<w:document {w}><w:body>{body}<w:sectPr/></w:body></w:document>")),
+    ]);
+    let lines = |x: &str| x.matches("<w:p>").count() + x.matches("<w:p ").count() + x.matches("<w:p/>").count();
+    let d = doc::docx::read(&file, false, false).unwrap();
+    assert!(d.paras[1].stand_in && d.paras[2].image.is_some());
+    let x = parts(&doc::docx::write(&d))["word/document.xml"].clone();
+    assert_eq!((lines(&x), x.matches("<w:drawing").count(), x.matches("pageBreakBefore").count()), (lines(&body), 3, 1), "{x}");
+    let at = |s: &str| x.find(s).unwrap();
+    assert!(at(">a<") < at(">b<") && at(">b<") < at(">deep<") && at(">deep<") < at(">c<"));
+    // The same file saved as text of other kinds.
+    let back = |d: doc::Doc| d.paras.iter().filter(|p| p.image.is_none() && p.table.is_none() && p.text().is_empty() && !p.stand_in).count();
+    assert_eq!(back(doc::odt::read(&doc::odt::write(&d), false).unwrap()), 0);
+    assert_eq!(back(doc::rtf::read(&doc::rtf::write(&d)).unwrap()), 0);
+}

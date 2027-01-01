@@ -1239,6 +1239,8 @@ pub(crate) fn now_iso() -> String {
 
 /// Writes a .docx file, with the same parts and structure as the Kotlin writer.
 pub fn write(m: &Doc) -> Vec<u8> {
+    let whole = m.without_stand_ins();
+    let m = &*whole;
     let nums = Numbering::new(m);
     let mut now = controls::Now::of(m);
     now.keeper = Keeper::of(KEPT, &m.paras, nums.of_boxes());

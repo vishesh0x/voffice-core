@@ -67,6 +67,9 @@ pub struct DocCellPara {
     pub first_line: f32,
     pub page_break: bool,
     pub level: i32,
+    /// As `DocPara::stand_in`: it only shows where the app cannot show the picture before it.
+    #[uniffi(default = false)]
+    pub stand_in: bool,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -417,6 +420,7 @@ fn cell_para_out(p: d::Para) -> DocCellPara {
         first_line: p.first_line,
         page_break: p.page_break,
         level: p.level,
+        stand_in: p.stand_in,
     }
 }
 
@@ -442,6 +446,7 @@ fn cell_para_in(p: DocCellPara) -> d::Para {
     q.first_line = p.first_line;
     q.page_break = p.page_break;
     q.level = p.level;
+    q.stand_in = p.stand_in;
     q
 }
 

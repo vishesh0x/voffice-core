@@ -76,6 +76,8 @@ struct Writer<'a> {
 
 /// Writes an RTF file. It has only plain letters: every other character is written as its number.
 pub fn write(m: &Doc) -> Vec<u8> {
+    let whole = m.without_stand_ins();
+    let m = &*whole;
     let body = m.looks.body();
     let mut w = Writer {
         m,

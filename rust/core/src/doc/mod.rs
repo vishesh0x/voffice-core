@@ -543,6 +543,24 @@ impl Table {
         });
     }
 
+    fn has_stand_ins(&self) -> bool {
+        self.rich.iter().any(|(_, ps)| seen(ps).contains(&false) || ps.iter().any(|p| p.table.as_ref().is_some_and(Self::has_stand_ins)))
+    }
+
+    fn drop_stand_ins(&mut self) {
+        for ((r, c), ps) in &mut self.rich {
+            let Some(text) = self.rows.get_mut(*r as usize).and_then(|row| row.get_mut(*c as usize)) else { continue };
+            // The paragraphs count only as long as the text of the cell is theirs.
+            let same = *text == rich_text(ps);
+            let mut keep = seen(ps).into_iter();
+            ps.retain(|_| keep.next().unwrap_or(true));
+            ps.iter_mut().filter_map(|p| p.table.as_mut()).for_each(Self::drop_stand_ins);
+            if same {
+                *text = rich_text(ps);
+            }
+        }
+    }
+
     /// Puts the paragraphs of a table in a cell into the cell itself, for an app that shows no tables in cells.
     pub fn flatten_cells(&mut self) {
         for ((r, c), ps) in self.rich.iter_mut().filter(|(_, ps)| ps.iter().any(|p| p.table.is_some())) {
@@ -1227,7 +1245,49 @@ pub struct SectionHeads {
     pub even: [String; 2],
 }
 
+/// Which paragraphs are not stand-ins of a picture that comes right after them.
+fn seen(ps: &[Para]) -> Vec<bool> {
+    ps.iter().enumerate().map(|(i, p)| !(p.stand_in && ps.get(i + 1).is_some_and(|q| q.image.is_some()))).collect()
+}
+
 impl Doc {
+    /// A document with its stand-in paragraphs (for pictures written right after them) taken out and comment /
+    /// bookmark paragraph indexes moved onto the picture paragraph, as the app model holds it.
+    pub(crate) fn without_stand_ins(&self) -> std::borrow::Cow<'_, Doc> {
+        let (doc, keep) = (self, seen(&self.paras));
+        let in_cells = |p: &Para| p.table.as_ref().is_some_and(Table::has_stand_ins);
+        if keep.iter().all(|k| *k) && !doc.paras.iter().any(in_cells) {
+            return std::borrow::Cow::Borrowed(doc);
+        }
+        let mut out = doc.clone();
+        // Old index -> new index; a dropped stand-in points at the picture that follows it.
+        let mut map: Vec<Option<usize>> = vec![None; doc.paras.len()];
+        let mut next = 0usize;
+        for (i, k) in keep.iter().enumerate() {
+            if *k {
+                map[i] = Some(next);
+                next += 1;
+            }
+        }
+        for i in 0..doc.paras.len() {
+            if map[i].is_none() {
+                map[i] = (i + 1..doc.paras.len()).find_map(|j| map[j]);
+            }
+        }
+        out.paras = doc.paras.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| p.clone()).collect();
+        out.paras.iter_mut().filter(|p| in_cells(p)).filter_map(|p| p.table.as_mut()).for_each(Table::drop_stand_ins);
+        if out.paras.is_empty() {
+            out.paras.push(Para::default());
+        }
+        for b in &mut out.bookmarks {
+            b.para = b.para.and_then(|i| map.get(i).copied().flatten());
+        }
+        for c in &mut out.comments {
+            c.para = c.para.and_then(|i| map.get(i).copied().flatten());
+        }
+        std::borrow::Cow::Owned(out)
+    }
+
     /// A document of these paragraphs (one empty paragraph when there are none).
     pub fn new(mut paras: Vec<Para>, looks: Looks) -> Doc {
         if paras.is_empty() {

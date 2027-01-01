@@ -3037,51 +3037,11 @@ fn hf_xml(tag: &str, text: &str, force: bool) -> String {
     sb
 }
 
-/// A document with its stand-in paragraphs (for pictures written right after them) taken out and comment /
-/// bookmark paragraph indexes moved onto the picture paragraph, as the app model holds it.
-fn without_stand_ins(doc: &Doc) -> Doc {
-    let mut out = doc.clone();
-    let keep: Vec<bool> = doc
-        .paras
-        .iter()
-        .enumerate()
-        .map(|(i, p)| !(p.stand_in && doc.paras.get(i + 1).map_or(false, |q| q.image.is_some())))
-        .collect();
-    if keep.iter().all(|k| *k) {
-        return out;
-    }
-    // Old index -> new index; a dropped stand-in points at the picture that follows it.
-    let mut map: Vec<Option<usize>> = vec![None; doc.paras.len()];
-    let mut next = 0usize;
-    for (i, k) in keep.iter().enumerate() {
-        if *k {
-            map[i] = Some(next);
-            next += 1;
-        }
-    }
-    for i in 0..doc.paras.len() {
-        if map[i].is_none() {
-            map[i] = (i + 1..doc.paras.len()).find_map(|j| map[j]);
-        }
-    }
-    out.paras = doc.paras.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| p.clone()).collect();
-    if out.paras.is_empty() {
-        out.paras.push(Para::default());
-    }
-    for b in &mut out.bookmarks {
-        b.para = b.para.and_then(|i| map.get(i).copied().flatten());
-    }
-    for c in &mut out.comments {
-        c.para = c.para.and_then(|i| map.get(i).copied().flatten());
-    }
-    out
-}
-
 /// Writes an .odt that looks like the document: named styles with the document's looks and its page in
 /// styles.xml, one automatic paragraph style per distinct look / alignment / spacing / page break, text styles
 /// for run formatting, tables and pictures. Recorded changes go into the regions of the file.
 pub fn write(doc: &Doc) -> Vec<u8> {
-    let m = without_stand_ins(doc);
+    let m = doc.without_stand_ins();
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let pages = m.section_pages();
