@@ -1512,6 +1512,26 @@ impl DeckEditor for PptxDoc {
         self.set_notes_impl(slide, text)
     }
 
+    fn slide_count(&self) -> usize {
+        self.slides.len()
+    }
+
+    fn comments(&self, slide: i32) -> Vec<crate::slides::comments::SlideComment> {
+        self.comments_impl(slide)
+    }
+
+    fn put_comment(&mut self, slide: i32, c: &crate::slides::comments::SlideComment) -> Option<String> {
+        self.put_comment_impl(slide, c)
+    }
+
+    fn remove_comment(&mut self, slide: i32, id: &str) -> bool {
+        self.remove_comment_impl(slide, id)
+    }
+
+    fn comment_states(&self, slide: i32) -> bool {
+        self.comment_states_impl(slide)
+    }
+
     fn set_transition(&mut self, slide: i32, kind: i32) {
         self.set_transition_impl(slide, kind)
     }
@@ -1662,6 +1682,7 @@ impl DeckEditor for PptxDoc {
 mod art;
 mod guides;
 mod clip;
+mod comments;
 mod edit_layouts;
 mod edit_objects;
 mod edit_slides;

@@ -7,10 +7,37 @@ use crate::slides::{
     SlideFill, SlideLine, SlideShapeStyle, SlideTheme, SlideTransition,
 };
 use crate::CoreError;
+use documents_core::slides::comments::SlideComment;
 use documents_core::slides::model as m;
 use documents_core::edit::text::{bytes, units};
 use documents_core::slides::{odp, places, pptx, textbox};
 use std::sync::{Arc, Mutex};
+
+/// A comment on a slide, or an answer to one (`slides::comments::SlideComment`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DeckComment {
+    /// Empty: a new one.
+    pub id: String,
+    /// The comment that this one answers. Empty: none.
+    pub parent: String,
+    pub author: String,
+    pub initials: String,
+    /// "2027-01-02T08:00:00": the time of the clock on the wall where it was written. With "Z" or "+05:30" at its end the zone is known.
+    pub date: String,
+    pub text: String,
+    /// The place of its mark, as parts of the slide.
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    pub done: bool,
+}
+
+fn comment_out(c: SlideComment) -> DeckComment {
+    DeckComment { id: c.id, parent: c.parent, author: c.author, initials: c.initials, date: c.date, text: c.text, x: c.x, y: c.y, done: c.done }
+}
+
+fn comment_in(c: DeckComment) -> SlideComment {
+    SlideComment { id: c.id, parent: c.parent, author: c.author, initials: c.initials, date: c.date, text: c.text, x: c.x, y: c.y, done: c.done }
+}
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct DeckEntry {
@@ -1152,6 +1179,26 @@ impl DeckHandle {
     pub fn set_notes(&self, slide: i32, text: String) {
         self.editor().set_notes(slide, &text)
     }
+    /// The comments on a slide, each with its answers after it.
+    pub fn comments(&self, slide: i32) -> Vec<DeckComment> {
+        self.editor().comments(slide).into_iter().map(comment_out).collect()
+    }
+    /// Adds a comment (empty `id`) or changes the text, the place and the state of one. Gives its id; None: nothing is changed.
+    pub fn put_comment(&self, slide: i32, comment: DeckComment) -> Option<String> {
+        self.editor().put_comment(slide, &comment_in(comment))
+    }
+    /// Removes a comment with its answers.
+    pub fn remove_comment(&self, slide: i32, id: String) -> bool {
+        self.editor().remove_comment(slide, &id)
+    }
+    /// `package`, the same deck in the other format (`odp`: an .odp file), with the comments of this one.
+    pub fn with_comments(&self, package: Vec<u8>, odp: bool) -> Vec<u8> {
+        documents_core::slides::comments::carry(self.editor().as_ref(), package, odp)
+    }
+    /// Whether the file can say that a comment on this slide is done.
+    pub fn comment_states(&self, slide: i32) -> bool {
+        self.editor().comment_states(slide)
+    }
     pub fn reorder_object(&self, slide: i32, id: i32, forward: bool) {
         self.editor().reorder_object(slide, id, forward)
     }
@@ -1452,5 +1499,19 @@ mod go_tests {
         let go = |l: &str, at, before| deck_go(l.into(), at, before, vec![false, true, false]);
         assert_eq!((go("#next", 0, None), go("#2", 0, None), go("#back", 2, Some(0))), (DeckGo::Slide { index: 2 }, DeckGo::Slide { index: 1 }, DeckGo::Slide { index: 0 }));
         assert_eq!((go("#next", 2, None), go("https://example.org", 0, None), go("#Somewhere", 0, None), go(" ", 0, None)), (DeckGo::End, DeckGo::Outside, DeckGo::Nowhere, DeckGo::Nowhere));
+    }
+
+    #[test]
+    fn comments_go_over_and_come_back() {
+        let deck = m::Deck { slides: vec![m::SlideM::default(); 2], ..Default::default() };
+        let h = DeckHandle::pptx(m::read_entries(&pptx::write_deck(&deck)).unwrap().into_iter().map(|(name, bytes)| DeckEntry { name, bytes }).collect()).unwrap();
+        let c = DeckComment { id: String::new(), parent: String::new(), author: "Asha".into(), initials: String::new(), date: "2027-01-02T08:00:00".into(), text: "Hi".into(), x: None, y: None, done: false };
+        let id = h.put_comment(1, c.clone()).unwrap();
+        h.put_comment(1, DeckComment { parent: id.clone(), text: "Yes".into(), ..c }).unwrap();
+        let odp = h.with_comments(odp::write_deck(&deck), true);
+        let b = odp::OdpDoc::new(m::read_entries(&odp).unwrap());
+        let of = |all: Vec<SlideComment>| all.into_iter().map(|c| (c.text, c.parent.is_empty())).collect::<Vec<_>>();
+        assert_eq!(of(m::DeckEditor::comments(&b, 1)), [("Hi".to_string(), true), ("Yes".to_string(), false)]);
+        assert!(h.remove_comment(1, id) && h.comments(1).is_empty() && !h.comment_states(1));
     }
 }

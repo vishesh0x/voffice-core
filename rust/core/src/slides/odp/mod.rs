@@ -1221,6 +1221,26 @@ impl DeckEditor for OdpDoc {
         self.set_notes_impl(slide, text)
     }
 
+    fn slide_count(&self) -> usize {
+        self.page_count()
+    }
+
+    fn comments(&self, slide: i32) -> Vec<crate::slides::comments::SlideComment> {
+        self.comments_impl(slide)
+    }
+
+    fn put_comment(&mut self, slide: i32, c: &crate::slides::comments::SlideComment) -> Option<String> {
+        self.put_comment_impl(slide, c)
+    }
+
+    fn remove_comment(&mut self, slide: i32, id: &str) -> bool {
+        self.remove_comment_impl(slide, id)
+    }
+
+    fn comment_states(&self, _slide: i32) -> bool {
+        true
+    }
+
     fn reorder_object(&mut self, slide: i32, id: i32, forward: bool) {
         self.reorder_object_impl(slide, id, forward)
     }
@@ -1418,6 +1438,7 @@ impl DeckEditor for OdpDoc {
 // ------------------------------------------------------------------ writing from scratch (Odp.write)
 
 mod clip;
+mod comments;
 mod edit_objects;
 mod edit_slides;
 mod edit_text;

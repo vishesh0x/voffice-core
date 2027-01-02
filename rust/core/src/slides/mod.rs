@@ -5,6 +5,7 @@
 
 pub mod click;
 pub mod arrange;
+pub mod comments;
 mod cells;
 mod date;
 pub mod export;

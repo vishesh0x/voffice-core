@@ -259,6 +259,7 @@ impl PptxDoc {
         if self.slides.len() <= 1 || i >= self.slides.len() {
             return;
         }
+        self.drop_comments(i);
         let s = self.slides.remove(i);
         let rid = s.id_node.attr("r:id").map(|r| r.to_string());
         self.pres_rels.retain_children(|c| Some(c.attr("Id").map(|x| x.to_string())) != Some(rid.clone()) || rid.is_none());
@@ -289,6 +290,7 @@ impl PptxDoc {
             if let Ok(mut r) = xml::parse(&b) {
                 r.retain_children(|c| !c.attr("Type").is_some_and(|t| t.ends_with("/notesSlide")));
                 set_entry(&mut self.entries, &format!("ppt/slides/_rels/slide{n}.xml.rels"), head(&r).into_bytes());
+                PptxDoc::own_comments(&mut self.entries, &key);
             }
         }
         ct_add(&mut self.entries, &key, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml");

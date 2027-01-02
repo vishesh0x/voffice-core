@@ -4,7 +4,7 @@ use super::Problem;
 use crate::slides::model::{Deck, DeckEditor, SlideM};
 use crate::slides::odp::{self, OdpDoc};
 use crate::slides::pptx::{self, PptxDoc};
-use crate::slides::{layout, places, theme};
+use crate::slides::{comments, layout, places, theme};
 use crate::{legacy, office_logic, office_more};
 
 pub struct DeckFile {
@@ -101,10 +101,10 @@ impl DeckFile {
     /// The bytes in the format that `name` asks for. Another package kind than the open one goes through the plain deck.
     pub fn write(&mut self, name: &str) -> Result<Vec<u8>, Problem> {
         let odp = office_logic::format_ext(name) == "odp";
-        Ok(match (odp, self.package == "odp") {
-            (true, false) => odp::write_deck(&places::without(self.editor.deck())),
-            (false, true) => pptx::write_deck(&places::without(self.editor.deck())),
-            _ => self.editor.write(),
-        })
+        if odp == (self.package == "odp") {
+            return Ok(self.editor.write());
+        }
+        let deck = places::without(self.editor.deck());
+        Ok(comments::carry(self.editor.as_ref(), if odp { odp::write_deck(&deck) } else { pptx::write_deck(&deck) }, odp))
     }
 }

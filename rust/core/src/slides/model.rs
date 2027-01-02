@@ -688,6 +688,25 @@ pub trait DeckEditor {
     fn format_line(&mut self, _ref_id: i64, _f: &LineFmt) {}
     fn set_background(&mut self, _slide: i32, _color: Option<i32>) {}
     fn set_notes(&mut self, _slide: i32, _text: &str) {}
+    fn slide_count(&self) -> usize {
+        0
+    }
+    /// The comments on a slide, each with its answers after it.
+    fn comments(&self, _slide: i32) -> Vec<super::comments::SlideComment> {
+        Vec::new()
+    }
+    /// Adds a comment (no `id`), or changes the text, the place and the state of one. Gives its id. None: it cannot be.
+    fn put_comment(&mut self, _slide: i32, _c: &super::comments::SlideComment) -> Option<String> {
+        None
+    }
+    /// Removes a comment with its answers.
+    fn remove_comment(&mut self, _slide: i32, _id: &str) -> bool {
+        false
+    }
+    /// Whether the file can say that a comment on this slide is done.
+    fn comment_states(&self, _slide: i32) -> bool {
+        false
+    }
     fn reorder_object(&mut self, _slide: i32, _id: i32, _forward: bool) {}
     fn duplicate_object(&mut self, _slide: i32, _id: i32) -> Option<i32> {
         None

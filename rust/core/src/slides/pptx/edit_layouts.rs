@@ -50,7 +50,7 @@ fn is_empty(n: &Node) -> bool {
 }
 
 impl PptxDoc {
-    fn part(&self, key: &str) -> Option<Node> {
+    pub(super) fn part(&self, key: &str) -> Option<Node> {
         entry(&self.entries, key).and_then(|b| xml::parse_lenient(b).ok()).map(canonical_prefixes)
     }
 
