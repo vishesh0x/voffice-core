@@ -466,6 +466,7 @@ pub fn read_doc(bytes: &[u8]) -> Result<Doc, String> {
     let broken = || "Broken Word document".to_string();
     match u16_at(&wd, 0).ok_or_else(broken)? {
         0xA5EC => {}
+        0xA59B | 0xA5DB => return read_doc2(&wd),
         // Word 6 and 95, and those for East Asia.
         0xA5DC | 0xA697 | 0xA699 => {
             let mut d = read_doc6(&wd)?;
@@ -702,8 +703,36 @@ fn sprm6_size(op: u8) -> Option<usize> {
     })
 }
 
-/// Reads the text of a Word 1 or Word 2 document, which is one plain stream.
+/// The code page of a document before Word 97, where the font of its text says none. Word 1 has the telephone code of a
+/// country where later versions have a language.
+pub(crate) fn usual_page(b: &[u8]) -> u32 {
+    let v = u16_at(b, 6).unwrap_or(0x409);
+    if u16_at(b, 0) == Some(0xA59B) && v < 0x400 {
+        return match v {
+            7 => 1251,
+            30 => 1253,
+            90 => 1254,
+            36 | 42 | 48 => 1250,
+            _ => 1252,
+        };
+    }
+    lid_code_page(v)
+}
+
+/// Reads a Word 1 or Word 2 document, which is one plain stream.
 fn read_doc2(b: &[u8]) -> Result<Doc, String> {
+    let d = read_words2(b)?;
+    if !d.paras.iter().all(|p| p.text().trim().is_empty()) {
+        if let Some(mut n) = crate::ww8::package(b, b, b).and_then(|p| crate::doc::docx::read_whole(&p, false, true).ok()) {
+            n.damaged |= d.damaged;
+            return Ok(n);
+        }
+    }
+    Ok(d)
+}
+
+/// Only the words of such a document, for one without its other parts.
+fn read_words2(b: &[u8]) -> Result<Doc, String> {
     let broken = || DOC_DAMAGED.to_string();
     if u16_at(b, 0x0A).ok_or_else(broken)? & 0x0100 != 0 {
         return Err(PASSWORD.into());
@@ -712,7 +741,7 @@ fn read_doc2(b: &[u8]) -> Result<Doc, String> {
     let count = usize::try_from(i32_at(b, 0x34).ok_or_else(broken)?).map_err(|_| broken())?.min(MAX_DOC_CHARS as usize);
     let text = b.get(from..).ok_or_else(broken)?;
     let damaged = text.len() < count;
-    let page = lid_code_page(u16_at(b, 6).unwrap_or(0x409));
+    let page = usual_page(b);
     // The codes of fields go away, and their results stay.
     let (mut out, mut open) = (String::new(), 0i32);
     for c in &text[..count.min(text.len())] {

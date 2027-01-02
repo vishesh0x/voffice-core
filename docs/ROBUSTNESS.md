@@ -11,7 +11,7 @@ notes, not in this repository.
 - Files cut short, bad checksums, other letter case or slashes in part names, a main part in another
   place, and a missing content.xml or mimetype are read or give a plain message.
 - Password-protected .docx, .odt and .doc files give a password message.
-- Word 6 and Word 95 .doc files, Word 2003 XML and Word 2007 flat XML are read.
+- .doc files of Word 1, 2, 6 and 95, Word 2003 XML and Word 2007 flat XML are read.
 - RTF reads the one-byte code pages (1250 to 1258, 874, Mac Roman, DOS 437, 850, 866) and Japanese,
   Chinese and Korean code pages (932, 936, 949, 950).
 - Limits: very deep nesting is kept at 256 levels, very large spans and counts are capped, a 200 MB cap.

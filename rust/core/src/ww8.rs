@@ -45,8 +45,10 @@ enum Story {
 }
 
 struct Ww8<'a> {
-    /// Word 6 or 95: one stream, letters of one byte, and shorter settings.
+    /// Word 6 or 95, or one before it: one stream, letters of one byte, and shorter settings.
     old: bool,
+    /// Word 1 or 2, with the same order of things in other forms; 0 for all after it.
+    early: u8,
     main: &'a [u8],
     table: &'a [u8],
     data: &'a [u8],
@@ -149,6 +151,240 @@ fn new_border(v: &[u8]) -> [u8; 4] {
     [width, if w & 0x1F == 0 { 0 } else { kind }, (w >> 6 & 31) as u8, (w >> 11 & 31) as u8]
 }
 
+/// Writes one setting of Word 97.
+fn put(out: &mut Vec<u8>, op: u16, v: &[u8]) {
+    out.extend(op.to_le_bytes());
+    if op >> 13 == 6 {
+        if op == 0xD608 {
+            out.extend((v.len() as u16 + 1).to_le_bytes());
+        } else {
+            out.push(v.len().min(255) as u8);
+        }
+    }
+    out.extend_from_slice(v);
+}
+
+/// The cells of a row with the shorter borders of older files, as Word 97 has them.
+fn cells(v: &[u8], border: fn(&[u8]) -> [u8; 4]) -> Vec<u8> {
+    let n = usize::from(v.first().copied().unwrap_or(0));
+    let head = 1 + (n + 1) * 2;
+    let mut t = v.get(..head).unwrap_or(v).to_vec();
+    for k in 0..n {
+        let c = v.get(head + k * 10..head + k * 10 + 10).unwrap_or(&[0; 10]);
+        t.extend([c[0] & 3, 0, 0, 0]);
+        t.extend(c[2..].chunks_exact(2).flat_map(border));
+    }
+    t
+}
+
+/// The settings of Word 1 and 2 as Word 97 has them. Those without a counterpart go away.
+fn early(b: &[u8]) -> Vec<u8> {
+    /// Old number, bytes, new number (0: none).
+    const SAME: &[(u8, u8, u16)] = &[
+        (0, 0, 0), (2, 1, 0), (4, 1, 0), (5, 1, 0x2403), (6, 1, 0), (7, 1, 0x2405), (8, 1, 0x2406), (9, 1, 0x2407), (10, 1, 0), (11, 1, 0), (12, 1, 0), (13, 1, 0), (14, 1, 0x240C), (16, 2, 0x840E), (17, 2, 0x840F),
+        (18, 2, 0), (19, 2, 0x8411), (20, 2, 0), (21, 2, 0xA413), (22, 2, 0xA414), (24, 1, 0x2416), (25, 1, 0x2417), (26, 2, 0x8418), (27, 2, 0x8419), (28, 2, 0x841A), (29, 1, 0x261B), (30, 2, 0), (31, 2, 0),
+        (32, 2, 0), (33, 2, 0), (34, 2, 0), (35, 2, 0), (36, 2, 0x842F), (37, 1, 0x2423), (38, 2, 0), (39, 2, 0), (40, 2, 0), (41, 2, 0), (42, 2, 0), (43, 2, 0), (44, 1, 0), (45, 2, 0x442B), (46, 2, 0x442C),
+        (47, 2, 0x442D), (48, 2, 0x842E), (49, 2, 0x842F), (50, 1, 0), (51, 1, 0x2431), (52, 0, 0), (53, 1, 0x0800), (54, 1, 0x0801), (55, 1, 0), (58, 0, 0x2A33), (60, 1, 0x0835), (61, 1, 0x0836), (62, 1, 0x0837),
+        (63, 1, 0x0838), (64, 1, 0x0839), (65, 1, 0x083A), (66, 1, 0x083B), (67, 1, 0x083C), (68, 2, 0x4A4F), (69, 1, 0x2A3E), (70, 3, 0), (71, 2, 0x8840), (72, 2, 0), (73, 1, 0x2A42), (74, 1, 0), (75, 1, 0),
+        (76, 1, 0), (77, 1, 0), (80, 1, 0), (81, 1, 0), (82, 2, 0), (83, 2, 0), (84, 1, 0), (85, 1, 0), (86, 1, 0), (87, 1, 0), (94, 1, 0), (96, 2, 0), (97, 2, 0), (98, 2, 0), (99, 2, 0), (112, 1, 0),
+        (114, 1, 0), (115, 2, 0), (116, 2, 0), (117, 1, 0x3009), (118, 1, 0x300A), (119, 2, 0x500B), (120, 2, 0x900C), (121, 1, 0), (122, 1, 0x300E), (123, 2, 0), (124, 2, 0), (125, 1, 0x3011), (126, 1, 0),
+        (127, 1, 0), (128, 1, 0x31FF), (129, 2, 0), (130, 2, 0), (131, 2, 0xB017), (132, 2, 0xB018), (133, 1, 0x3019), (134, 1, 0x301A), (135, 2, 0), (136, 2, 0x501C), (137, 1, 0x301D), (138, 1, 0),
+        (139, 2, 0xB01F), (140, 2, 0xB020), (141, 2, 0xB021), (142, 2, 0xB022), (143, 2, 0x9023), (144, 2, 0x9024), (145, 2, 0xB025), (146, 2, 0x5400), (147, 2, 0), (148, 2, 0x9602), (149, 1, 0),
+        (153, 2, 0x9407), (157, 5, 0), (158, 4, 0), (159, 2, 0), (160, 4, 0), (161, 2, 0), (162, 2, 0), (163, 5, 0), (164, 4, 0),
+    ];
+    let mut out = Vec::new();
+    let mut q = 0;
+    while let Some(op) = b.get(q) {
+        q += 1;
+        let (n, new) = match SAME.binary_search_by_key(op, |s| s.0) {
+            Ok(k) => (usize::from(SAME[k].1), SAME[k].2),
+            Err(_) => match op {
+                3 | 15 | 23 | 57 | 78 | 95 | 155 => {
+                    let Some(n) = b.get(q) else { break };
+                    q += 1;
+                    (usize::from(*n), 0)
+                }
+                152 | 154 => {
+                    let Some(n) = u16_at(b, q) else { break };
+                    q += 2;
+                    (usize::from(n).saturating_sub(1), 0)
+                }
+                _ => break,
+            },
+        };
+        let Some(v) = b.get(q..q + n) else { break };
+        q += n;
+        if new != 0 {
+            put(&mut out, new, if n == 0 { &[0] } else { v });
+        }
+        match op {
+            2 => put(&mut out, 0x4600, &[v[0], 0]),
+            15 => put(&mut out, 0xC60D, v),
+            23 => put(&mut out, 0xC615, v),
+            // Below 0: that high; above: at least that high.
+            20 if word(v) != 0 => put(&mut out, 0x6412, &[v[0], v[1], 0, 0]),
+            30..=34 => put(&mut out, 0x6424 + u16::from(op - 30), &first_border(v)),
+            38..=42 => put(&mut out, 0x6424 + u16::from(op - 38), &new_border(v)),
+            68 => put(&mut out, 0x4A51, v),
+            70 => {
+                put(&mut out, 0x4A43, &[v[0], 0]);
+                put(&mut out, 0x2A48, &[raised(v[2])]);
+            }
+            74 => put(&mut out, 0x4A43, &[v[0], 0]),
+            76 => put(&mut out, 0x2A48, &[raised(v[0])]),
+            152 | 154 => {
+                let t = cells(v, if *op == 152 { first_border } else { new_border });
+                put(&mut out, 0xD608, &t);
+            }
+            155 => put(&mut out, 0xD609, v),
+            157 | 163 => {
+                let mut t = v[..3].to_vec();
+                t.extend(if *op == 163 { first_border(&v[3..]) } else { new_border(&v[3..]) });
+                put(&mut out, 0xD620, &t);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Letters over the line (1) or under it (2). Word 1 and 2 have no other way to say that they are an exponent or an index.
+fn raised(v: u8) -> u8 {
+    match v as i8 {
+        0 => 0,
+        1.. => 1,
+        _ => 2,
+    }
+}
+
+/// A border of Word 1, which can be two lines with a space between them, as one of Word 97.
+fn first_border(v: &[u8]) -> [u8; 4] {
+    let w = word(v);
+    let (inner, outer) = ((w & 7) as u8, (w >> 6 & 7) as u8);
+    match inner.max(outer) {
+        0 => [0; 4],
+        n => [n * 6, if inner > 0 && outer > 0 { 3 } else { 1 }, 0, (w >> 9 & 31) as u8],
+    }
+}
+
+/// The looks of letters in Word 1 and 2, which are the start of a list of all looks, as settings. What a file says of bold letters
+/// and the like turns what the style says.
+fn early_letters(b: &[u8], version: u8) -> Vec<u8> {
+    let at = |k: usize| b.get(k).copied().unwrap_or(0);
+    let mut out = Vec::new();
+    // Where things are: the flags, what the file tells, font, size, space between letters, colour and underline, place, picture.
+    let (flags, told, colors, place, picture) = if version == 1 {
+        // (flags of the first byte; the third is a line through the letters)
+        let w = word(&[at(6), at(7)]);
+        ([0x0835, 0x0836, 0x0837, 0x0838, 0, 0x083A, 0x083B, 0x083C, 0x0801, 0x0855, 0, 0], at(1) >> 2, (w >> 8 & 15, w >> 12 & 7), 5, 8)
+    } else {
+        ([0x0835, 0x0836, 0x0800, 0x0838, 0, 0x083A, 0x083B, 0x083C, 0x0801, 0x0855, 0x0837, 0], at(2), (i32::from(at(9) & 31), i32::from(at(9) >> 5)), 10, 14)
+    };
+    for (k, op) in flags.into_iter().enumerate().filter(|(_, op)| *op != 0) {
+        if at(k / 8) >> (k % 8) & 1 != 0 {
+            put(&mut out, op, &[if matches!(op, 0x0800 | 0x0801 | 0x0855) { 1 } else { 0x81 }]);
+        }
+    }
+    let (font, size, space) = if version == 1 { (2, 4, at(6)) } else { (4, 6, at(8)) };
+    let has = |k: u8| told >> k & 1 != 0;
+    if has(0) {
+        put(&mut out, 0x2A42, &[colors.0 as u8]);
+    }
+    if has(1) {
+        put(&mut out, 0x4A4F, &[at(font), at(font + 1)]);
+        put(&mut out, 0x4A51, &[at(font), at(font + 1)]);
+    }
+    if has(2) && at(size) != 0 {
+        put(&mut out, 0x4A43, &[at(size), 0]);
+    }
+    if has(3) {
+        put(&mut out, 0x2A3E, &[colors.1 as u8]);
+    }
+    if has(4) {
+        put(&mut out, 0x2A48, &[raised(at(place))]);
+    }
+    if has(5) {
+        // In quarters of a point; from 57 on, closer together.
+        let q = i16::from(space & 63);
+        put(&mut out, 0x8840, &((if q > 56 { q - 64 } else { q }) * 5).to_le_bytes());
+    }
+    if let Some(v) = b.get(picture..picture + 4).filter(|v| at(1) & 2 != 0 && **v != [0; 4]) {
+        put(&mut out, 0x6A03, v);
+    }
+    out
+}
+
+/// The styles of Word 1 and 2, by the number that paragraphs have for them: 0 the usual one, from 222 on those of the program.
+fn early_styles(b: &[u8], version: u8) -> Vec<Option<Style>> {
+    const NAMES: [&str; 34] = [
+        "", "annotation reference", "annotation text", "toc 8", "toc 7", "toc 6", "toc 5", "toc 4", "toc 3", "toc 2", "toc 1", "index 7", "index 6", "index 5", "index 4", "index 3", "index 2", "index 1", "line number",
+        "index heading", "footer", "header", "footnote reference", "footnote text", "heading 9", "heading 8", "heading 7", "heading 6", "heading 5", "heading 4", "heading 3", "heading 2", "heading 1", "Normal Indent",
+    ];
+    let mut out: Vec<Option<Style>> = (0..256).map(|_| None).collect();
+    let first = usize::from(u16_at(b, 0).unwrap_or(0));
+    let code = |k: usize| k.wrapping_sub(first) & 255;
+    // Three lists of entries, each with its length in front; then the next style and the one below for each.
+    let mut q = 2;
+    for list in 0..3 {
+        let size = usize::from(u16_at(b, q).unwrap_or(2)).max(2);
+        let all = b.get(q + 2..(q + size).min(b.len())).unwrap_or(&[]);
+        q += size;
+        let mut at = 0;
+        for k in 0..256 {
+            let Some(n) = all.get(at) else { break };
+            at += 1;
+            if *n == 255 {
+                continue;
+            }
+            let v = all.get(at..(at + usize::from(*n)).min(all.len())).unwrap_or(&[]);
+            at += usize::from(*n);
+            let c = code(k);
+            if list == 0 {
+                let name = if !v.is_empty() {
+                    v.iter().map(|c| crate::office_logic::cp1252(*c)).collect()
+                } else if c == 0 {
+                    "Normal".to_string()
+                } else {
+                    NAMES.get(c.wrapping_sub(222)).filter(|n| !n.is_empty()).map_or_else(|| format!("Style {c}"), |n| n.to_string())
+                };
+                let usual = if (246..=254).contains(&c) { 255 - c as u16 } else if c == 0 { 0 } else { 0xFFE };
+                out[c] = Some(Style { kind: 1, usual, base: 222, next: c, name, para: Props::new(), text: Props::new() });
+            } else if let Some(s) = &mut out[c] {
+                if list == 1 {
+                    settings(&early_letters(v, version), &mut s.text);
+                } else {
+                    settings(&early(v.get(7..).unwrap_or(&[])), &mut s.para);
+                }
+            }
+        }
+    }
+    let n = usize::from(u16_at(b, q).unwrap_or(0)).min(256);
+    for k in 0..n {
+        let (Some(next), Some(base)) = (b.get(q + 2 + k * 2), b.get(q + 3 + k * 2)) else { break };
+        if let Some(s) = &mut out[code(k)] {
+            (s.next, s.base) = (usize::from(*next), if *base == 222 { 0xFFF } else { usize::from(*base) });
+        }
+    }
+    // A style turns what the one below says, so the whole row below counts.
+    for op in [0x0835, 0x0836, 0x0837, 0x0838, 0x083A, 0x083B, 0x083C] {
+        let own: Vec<bool> = out.iter().map(|s| s.as_ref().is_some_and(|s| s.text.contains_key(&op))).collect();
+        for k in (0..256).filter(|k| own[*k]) {
+            let (mut at, mut on) = (k, false);
+            for _ in 0..12 {
+                on ^= own[at];
+                match out[at].as_ref().map(|s| s.base).filter(|b| *b < 256) {
+                    Some(b) => at = b,
+                    None => break,
+                }
+            }
+            if let Some(s) = &mut out[k] {
+                s.text.insert(op, vec![u8::from(on)]);
+            }
+        }
+    }
+    out
+}
+
 /// The settings of Word 6 and 95 as Word 97 has them. Those without a counterpart go away.
 fn newer(b: &[u8]) -> Vec<u8> {
     /// Old number, bytes, new number (0: none).
@@ -166,17 +402,6 @@ fn newer(b: &[u8]) -> Vec<u8> {
         (199, 5, 0), (200, 4, 0),
     ];
     let mut out = Vec::new();
-    let put = |out: &mut Vec<u8>, op: u16, v: &[u8]| {
-        out.extend(op.to_le_bytes());
-        if op >> 13 == 6 {
-            if op == 0xD608 {
-                out.extend((v.len() as u16 + 1).to_le_bytes());
-            } else {
-                out.push(v.len().min(255) as u8);
-            }
-        }
-        out.extend_from_slice(v);
-    };
     let mut q = 0;
     while let Some(op) = b.get(q) {
         q += 1;
@@ -236,15 +461,7 @@ fn newer(b: &[u8]) -> Vec<u8> {
             }
             187 => put(&mut out, 0xD605, &v.chunks_exact(2).flat_map(new_border).collect::<Vec<u8>>()),
             190 => {
-                // The cells have shorter borders.
-                let n = usize::from(v.first().copied().unwrap_or(0));
-                let head = 1 + (n + 1) * 2;
-                let mut t = v.get(..head).unwrap_or(v).to_vec();
-                for k in 0..n {
-                    let c = v.get(head + k * 10..head + k * 10 + 10).unwrap_or(&[0; 10]);
-                    t.extend([c[0] & 3, 0, 0, 0]);
-                    t.extend(c[2..].chunks_exact(2).flat_map(new_border));
-                }
+                let t = cells(v, new_border);
                 put(&mut out, 0xD608, &t);
             }
             191 => put(&mut out, 0xD609, v),
@@ -436,7 +653,7 @@ pub(crate) fn package(main: &[u8], table: &[u8], data: &[u8]) -> Option<Vec<u8>>
     if dop.first().is_some_and(|b| b & 1 != 0) {
         settings += "<w:evenAndOddHeaders/>";
     }
-    let _ = write!(settings, "<w:defaultTabStop w:val=\"{}\"/></w:settings>", u16_at(dop, 10).filter(|t| (100..=20_000).contains(t)).unwrap_or(720));
+    let _ = write!(settings, "<w:defaultTabStop w:val=\"{}\"/></w:settings>", u16_at(dop, if w.early == 1 { 24 } else { 10 }).filter(|t| (100..=20_000).contains(t)).unwrap_or(720));
     part(&mut parts, "rSe", "settings", "settings.xml", settings, "settings");
     for (k, (name, tag, mime)) in [("footnotes", "footnote", "footnotes"), ("endnotes", "endnote", "endnotes"), ("comments", "comment", "comments")].into_iter().enumerate() {
         if let Some(x) = w.notes_xml(k, name, tag) {
@@ -508,6 +725,11 @@ impl<'a> Ww8<'a> {
     fn new(main: &'a [u8], table: &'a [u8], data: &'a [u8], old: bool) -> Option<Ww8<'a>> {
         let mut w = Ww8 {
             old,
+            early: match u16_at(main, 0)? {
+                0xA59B => 1,
+                0xA5DB => 2,
+                _ => 0,
+            },
             main,
             table,
             data,
@@ -549,6 +771,9 @@ impl<'a> Ww8<'a> {
         w.starts[8] = at;
         w.chars = w.ranges(12, false);
         w.paras = w.ranges(13, true);
+        if w.early > 0 && w.paras.is_empty() {
+            return None;
+        }
         w.read_styles();
         w.ids_of = w.style_ids();
         w.read_fonts();
@@ -558,7 +783,16 @@ impl<'a> Ww8<'a> {
         if old {
             w.read_letters();
         }
-        for (k, (i, size)) in [(2, 2), (46, 2), (4, if old { 20 } else { 30 })].into_iter().enumerate() {
+        if w.early > 0 {
+            // A paragraph ends with two signs. The second one is the end now, as later files have only one.
+            for i in 1..w.text.len() {
+                if w.text[i - 1] == 13 && w.text[i] == 10 {
+                    (w.text[i - 1], w.text[i]) = (NOTHING, 13);
+                }
+            }
+        }
+        let atom = w.comment_size();
+        for (k, (i, size)) in [(2, 2), (46, 2), (4, atom)].into_iter().enumerate() {
             if let Some(b) = w.pointer(i) {
                 let mut l = places(b, size).0;
                 l.pop();
@@ -570,8 +804,36 @@ impl<'a> Ww8<'a> {
         Some(w)
     }
 
+    /// How many bytes the list of comments has for each one, after its place.
+    fn comment_size(&self) -> usize {
+        match self.early {
+            0 if self.old => 20,
+            0 => 30,
+            _ => {
+                let n = (self.pointer(5).map_or(0, <[u8]>::len) / 4).saturating_sub(2).max(1);
+                (self.pointer(4).map_or(0, <[u8]>::len).saturating_sub(4) / n).saturating_sub(4)
+            }
+        }
+    }
+
     /// The bytes of the table stream that entry `i` of the header speaks of.
     fn pointer(&self, i: usize) -> Option<&'a [u8]> {
+        if self.early > 0 {
+            // The name of the printer and its settings for wide pages are not in Word 1.
+            let i = match i {
+                27 | 29 if self.early == 1 => return None,
+                0..=36 if self.early == 1 => i - usize::from(i > 27) - usize::from(i > 29),
+                0..=36 => i,
+                _ => return None,
+            };
+            let at = |i: usize| i32_at(self.main, 0x58 + i * 6).and_then(|v| usize::try_from(v).ok());
+            let (from, mut len) = (at(i)?, usize::from(u16_at(self.main, 0x5C + i * 6)?));
+            if i == 15 && len == 0 {
+                // Some programs write the fonts and not how long their list is.
+                len = at(16)?.saturating_sub(from).min(0xFFFF);
+            }
+            return self.main.get(from..from.checked_add(len)?).filter(|b| !b.is_empty());
+        }
         if self.old {
             // The same list with fewer entries.
             let o = match i {
@@ -589,12 +851,18 @@ impl<'a> Ww8<'a> {
 
     /// The settings as the newer files have them.
     fn new_form(&self, b: &[u8]) -> Vec<u8> {
-        if self.old { newer(b) } else { b.to_vec() }
+        if self.early > 0 {
+            early(b)
+        } else if self.old {
+            newer(b)
+        } else {
+            b.to_vec()
+        }
     }
 
     fn read_text(&mut self) -> Option<()> {
         // Word 95 of the Far East has letters of two bytes.
-        let long = self.old && u16_at(self.main, 0x0A)? & 0x1000 != 0;
+        let long = self.old && self.early == 0 && u16_at(self.main, 0x0A)? & 0x1000 != 0;
         if self.old && self.pointer(33).is_none_or(|c| c.first() != Some(&1) && c.first() != Some(&2)) {
             // Not saved in pieces: the text is in one row.
             let at = usize::try_from(i32_at(self.main, 0x18)?).ok()?;
@@ -617,8 +885,9 @@ impl<'a> Ww8<'a> {
         if clx.get(q) != Some(&2) {
             return None;
         }
-        let list = clx.get(q + 5..)?;
-        let list = &list[..list.len().min(usize::try_from(i32_at(clx, q + 1)?).ok()?)];
+        let (head, size) = if self.early > 0 { (3, usize::from(u16_at(clx, q + 1)?)) } else { (5, usize::try_from(i32_at(clx, q + 1)?).ok()?) };
+        let list = clx.get(q + head..)?;
+        let list = &list[..list.len().min(size)];
         let (cps, rest) = places(list, 8);
         const MOST: usize = 10_000_000;
         for (k, c) in cps.windows(2).enumerate() {
@@ -643,7 +912,7 @@ impl<'a> Ww8<'a> {
             let props = if prm & 1 != 0 {
                 groups.get(usize::from(prm >> 1)).map(|g| self.new_form(g)).unwrap_or_default()
             } else if self.old {
-                newer(&[(prm >> 1 & 0x7F) as u8, (prm >> 8) as u8])
+                self.new_form(&[(prm >> 1 & 0x7F) as u8, (prm >> 8) as u8])
             } else {
                 let v = (prm >> 8) as u8;
                 match prm >> 1 & 0x7F {
@@ -679,7 +948,7 @@ impl<'a> Ww8<'a> {
             let n = usize::from(page[511]);
             for k in 0..n {
                 let (Some(from), Some(to)) = (i32_at(page, k * 4), i32_at(page, k * 4 + 4)) else { break };
-                let step = if !paragraphs { 1 } else if self.old { 7 } else { 13 };
+                let step = if !paragraphs || self.early > 0 { 1 } else if self.old { 7 } else { 13 };
                 let o = usize::from(page.get((n + 1) * 4 + k * step).copied().unwrap_or(0)) * 2;
                 let mut r = Range { from: from.max(0) as usize, to: to.max(0) as usize, style: 0, data: Vec::new() };
                 if o != 0 {
@@ -688,10 +957,17 @@ impl<'a> Ww8<'a> {
                         // Odd lengths count words after this byte; 0 means that the next byte has the length.
                         let (from, len) = if self.old { (o + 1, size * 2) } else if size == 0 { (o + 2, usize::from(page.get(o + 1).copied().unwrap_or(0)) * 2) } else { (o + 1, size * 2 - 1) };
                         let g = page.get(from..(from + len).min(511)).unwrap_or(&[]);
-                        r.style = u16_at(g, 0).unwrap_or(0);
-                        r.data = self.new_form(g.get(2..).unwrap_or(&[]));
+                        if self.early > 0 {
+                            // The style in one byte, then how high the paragraph was.
+                            r.style = g.first().map_or(0, |s| u16::from(*s));
+                            r.data = early(g.get(7..).unwrap_or(&[]));
+                        } else {
+                            r.style = u16_at(g, 0).unwrap_or(0);
+                            r.data = self.new_form(g.get(2..).unwrap_or(&[]));
+                        }
                     } else {
-                        r.data = self.new_form(page.get(o + 1..(o + 1 + size).min(511)).unwrap_or(&[]));
+                        let g = page.get(o + 1..(o + 1 + size).min(511)).unwrap_or(&[]);
+                        r.data = if self.early > 0 { early_letters(g, self.early) } else { self.new_form(g) };
                     }
                 }
                 out.push(r);
@@ -703,6 +979,10 @@ impl<'a> Ww8<'a> {
 
     fn read_styles(&mut self) {
         let Some(b) = self.pointer(1) else { return };
+        if self.early > 0 {
+            self.styles = early_styles(b, self.early);
+            return;
+        }
         let head = usize::from(u16_at(b, 0).unwrap_or(0));
         let (count, base_size) = (usize::from(u16_at(b, 2).unwrap_or(0)), usize::from(u16_at(b, 4).unwrap_or(10)));
         let mut q = 2 + head;
@@ -756,8 +1036,14 @@ impl<'a> Ww8<'a> {
             let mut q = 2;
             while let Some(n) = b.get(q).map(|n| usize::from(*n) + 1) {
                 let f = b.get(q..q + n).unwrap_or(&[]);
-                self.fonts.push(f.get(6..).unwrap_or(&[]).iter().take_while(|c| **c != 0).map(|c| crate::office_logic::cp1252(*c)).collect());
-                self.sets.push(f.get(4).copied().unwrap_or(0));
+                // Where the name is, and the character set.
+                let (name, set) = match self.early {
+                    1 => (2, None),
+                    2 => (3, f.get(2)),
+                    _ => (6, f.get(4)),
+                };
+                self.fonts.push(f.get(name..).unwrap_or(&[]).iter().take_while(|c| **c != 0).map(|c| crate::office_logic::cp1252(*c)).collect());
+                self.sets.push(set.copied().unwrap_or(0));
                 q += n;
             }
             return;
@@ -773,16 +1059,33 @@ impl<'a> Ww8<'a> {
     }
 
     fn read_sections(&mut self) {
-        let Some(b) = self.pointer(6) else { return };
-        let (cps, rest) = places(b, 12);
+        let list = self.pointer(6).unwrap_or(&[]);
+        let size = if self.early > 0 { 6 } else { 12 };
+        let (cps, rest) = places(list, size);
         for (k, c) in cps.iter().skip(1).enumerate() {
-            let mut p = Props::new();
-            if let Some(at) = i32_at(rest, k * 12 + 2).and_then(|v| usize::try_from(v).ok()) {
-                let n = usize::from(u16_at(self.main, at).unwrap_or(0));
-                settings(&self.new_form(self.main.get(at + 2..at + 2 + n).unwrap_or(&[])), &mut p);
+            let mut p = self.early_page();
+            if let Some(at) = i32_at(rest, k * size + 2).and_then(|v| usize::try_from(v).ok()) {
+                let (head, n) = if self.early > 0 { (1, self.main.get(at).map_or(0, |n| usize::from(*n))) } else { (2, usize::from(u16_at(self.main, at).unwrap_or(0))) };
+                settings(&self.new_form(self.main.get(at + head..at + head + n).unwrap_or(&[])), &mut p);
             }
             self.sections.push((*c, p));
         }
+        if self.sections.is_empty() && self.early == 1 {
+            self.sections.push((self.starts[1], self.early_page()));
+        }
+    }
+
+    /// In Word 1 the page is a setting of the document: its height and width, and the space over, left, under and right of the text.
+    fn early_page(&self) -> Props {
+        let mut p = Props::new();
+        let d = self.pointer(31).unwrap_or(&[]);
+        let v = |k: usize| u16_at(d, 10 + k * 2).unwrap_or(0);
+        if self.early == 1 && (1_000..32_000).contains(&v(0)) && (1_000..32_000).contains(&v(1)) {
+            for (k, op) in [0xB020, 0xB01F, 0x9023, 0xB021, 0x9024, 0xB022, 0xB025].into_iter().enumerate() {
+                p.insert(op, v(k).to_le_bytes().to_vec());
+            }
+        }
+        p
     }
 
     fn read_headers(&mut self) {
@@ -810,7 +1113,7 @@ impl<'a> Ww8<'a> {
         if self.pieces.iter().any(|p| p.wide) {
             return;
         }
-        let usual = crate::legacy::lid_code_page(u16_at(self.main, 6).map_or(0x409, i32::from));
+        let usual = crate::legacy::usual_page(self.main);
         let page = |f: Option<&Vec<u8>>| f.and_then(|v| self.sets.get(word(v) as usize)).filter(|s| !matches!(s, 0 | 1)).and_then(|s| crate::doc::codepage::of_charset(i32::from(*s)));
         let mut out = self.text.clone();
         let mut cp = 0;
@@ -1217,7 +1520,7 @@ impl<'a> Ww8<'a> {
     fn styles_xml(&self) -> String {
         let mut x = format!("<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr>");
         let head = self.pointer(1).unwrap_or(&[]);
-        let font = |k: usize| u16_at(head, 2 + k).and_then(|f| self.fonts.get(usize::from(f))).filter(|f| !f.is_empty()).map_or("Times New Roman", |f| f.as_str());
+        let font = |k: usize| if self.early > 0 { Some(0) } else { u16_at(head, 2 + k) }.and_then(|f| self.fonts.get(usize::from(f))).filter(|f| !f.is_empty()).map_or("Times New Roman", |f| f.as_str());
         let _ = write!(x, "<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{1}\" w:eastAsia=\"{2}\" w:cs=\"{0}\"/><w:sz w:val=\"20\"/>", esc(font(12)), esc(font(16)), esc(font(14)));
         x += "</w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>";
         for (k, s) in self.styles.iter().enumerate().filter_map(|(k, s)| Some((k, s.as_ref()?))) {
@@ -1229,7 +1532,7 @@ impl<'a> Ww8<'a> {
             };
             // Styles that the program has get their usual names again; other names can follow a comma.
             let name = s.name.split(',').next().unwrap_or("");
-            let _ = write!(x, "<w:style w:type=\"{kind}\" w:styleId=\"{}\"{}><w:name w:val=\"{}\"/>", self.style_id(k), if matches!(k, 0 | 10 | 11) { " w:default=\"1\"" } else { "" }, esc(&if k == 0 { "Normal".into() } else if (1..=9).contains(&s.usual) { format!("heading {}", s.usual) } else { name.to_string() }));
+            let _ = write!(x, "<w:style w:type=\"{kind}\" w:styleId=\"{}\"{}><w:name w:val=\"{}\"/>", self.style_id(k), if k == 0 || self.early == 0 && matches!(k, 10 | 11) { " w:default=\"1\"" } else { "" }, esc(&if k == 0 { "Normal".into() } else if (1..=9).contains(&s.usual) { format!("heading {}", s.usual) } else { name.to_string() }));
             if s.base < 0xFFF && s.base != k && matches!(self.styles.get(s.base), Some(Some(_))) {
                 let _ = write!(x, "<w:basedOn w:val=\"{}\"/>", self.style_id(s.base));
             }
@@ -1808,7 +2111,7 @@ impl<'a> Ww8<'a> {
     fn notes_xml(&mut self, k: usize, all: &str, one: &str) -> Option<String> {
         let start = self.starts[[1, 5, 4][k]];
         let ends = places(self.pointer([3, 47, 5][k])?, 0).0;
-        let atom = if self.old { 20 } else { 30 };
+        let atom = self.comment_size();
         let (initials, who) = if k == 2 { (self.pointer(4).map(|b| places(b, atom).1).unwrap_or(&[]), self.pointer(36).unwrap_or(&[])) } else { (&[][..], &[][..]) };
         let mut names = Vec::new();
         let mut q = 0;
@@ -1860,8 +2163,14 @@ impl<'a> Ww8<'a> {
         let own = self.headers.get(k).copied().unwrap_or_default();
         for (n, (foot, kind)) in [(false, "even"), (false, "default"), (true, "even"), (true, "default"), (false, "first"), (true, "first")].into_iter().enumerate() {
             let Some((a, b)) = own[n] else { continue };
-            // The last paragraph mark is only a guard.
-            let list = self.split(self.starts[2] + a, self.starts[2] + b - 1, Story::Other);
+            // The last paragraph mark is only a guard. Word 1 and 2 have it only after an empty paragraph.
+            let (from, mut to) = (self.starts[2] + a, self.starts[2] + b);
+            if self.early == 0 {
+                to -= 1;
+            } else if to > from + 2 && self.text.get(to - 4..to) == Some(&[NOTHING, 13, NOTHING, 13]) {
+                to -= 2;
+            }
+            let list = self.split(from, to, Story::Other);
             let tag = if foot { "ftr" } else { "hdr" };
             let inner = self.blocks(&list, 0, Story::Other, &mut Vec::new());
             let id = format!("{}{}", if foot { "footer" } else { "header" }, heads.len() + 1);
@@ -1947,7 +2256,7 @@ impl<'a> Ww8<'a> {
                 blip = Some(k);
             }
         }
-        if blip.is_none() && kind == 8 {
+        if blip.is_none() && matches!(kind, 1..=8) {
             // An old drawing without a head of its own.
             let d = b.get(head..)?;
             let mut f = vec![0xD7, 0xCD, 0xC6, 0x9A, 0, 0, 0, 0, 0, 0];
