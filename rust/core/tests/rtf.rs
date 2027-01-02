@@ -149,7 +149,8 @@ fn styles_tabs_lines_and_colours_of_paragraphs() {
         assert_eq!((g.right, g.stops.len(), g.stops[0].kind, g.stops[0].lead), (Some(20.0), 2, StopKind::Right, Some('.')));
         assert_eq!(g.line, Some(documents_core::doc::geo::LineRule::Exact(15.0)));
         let r = g.rules[2].unwrap();
-        assert_eq!((r.width, r.kind, r.space, r.color), (1.0, 1, 2.0, 0xFF0000FFu32 as i32));
+        // Two lines of one point with a point between them.
+        assert_eq!((r.width, r.kind, r.space, r.color), (3.0, 1, 2.0, 0xFF0000FFu32 as i32));
         assert_eq!((g.shade, d.paras[3].line), (Some(0xFF0000FFu32 as i32), Some(1.5)));
     });
 }

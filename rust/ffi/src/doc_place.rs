@@ -453,7 +453,7 @@ mod tests {
         let a = place(&d, 0);
         assert_eq!((a.left, a.right, a.first, a.line_kind, a.line, a.shade, a.rtl), (10.0, 20.0, 5.0, 1, 15.0, 0xFFFF_FF00u32 as i32, None));
         assert_eq!(a.stops, [DocStop { at: 450.0, kind: 2, lead: ".".into() }]);
-        assert_eq!(a.rules[2], DocRule { width: 1.0, color: 0xFF00_FF00u32 as i32, space: 4.0, kind: 1 });
+        assert_eq!(a.rules[2], DocRule { width: 3.0, color: 0xFF00_FF00u32 as i32, space: 4.0, kind: 1 });
         assert!(a.rules[0].width == 0.0 && a.mark.is_none());
         let b = place(&d, 1);
         assert_eq!((b.line_kind, b.line, b.rtl), (2, 25.0, Some(true)));
@@ -463,7 +463,7 @@ mod tests {
         assert_eq!((c.left, c.first, c.right, c.line_kind), (36.0, 5.0, 20.0, 0));
         // Another style: what only the style said is gone.
         let c = k.place(DocAsk { style_id: None, ..ask(&d, 0) }).unwrap();
-        assert_eq!((c.right, c.shade, c.rules[2].width), (0.0, 0, 1.0));
+        assert_eq!((c.right, c.shade, c.rules[2].width), (0.0, 0, 3.0));
         assert!(k.place(DocAsk { kept: 0, ..ask(&d, 0) }).is_none() && k.place(DocAsk { kept: 9, ..ask(&d, 0) }).is_none());
     }
 
