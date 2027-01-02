@@ -64,6 +64,38 @@ pub struct DocParaPlace {
     pub rtl: Option<bool>,
     /// The list of the file that gives the number. None: a list of the app, or no list.
     pub mark: Option<DocMark>,
+    /// Its large first letters, where `DocPara::drop_cap` says that it has them.
+    pub drop: DocDrop,
+}
+
+/// The large first letters of a paragraph. Those that the app makes are as `doc_drop` says.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct DocDrop {
+    /// As high as so many lines.
+    pub lines: u8,
+    /// How many letters; 0: the first word.
+    pub letters: u8,
+    /// The room between them and the text, in points.
+    pub gap: f32,
+    /// They stand in the margin, and the lines keep their width.
+    pub margin: bool,
+}
+
+fn drop_out(d: geo::DropCap) -> DocDrop {
+    DocDrop { lines: d.lines, letters: d.letters, gap: d.gap, margin: d.margin }
+}
+
+/// The large first letters of a paragraph that no file gives.
+#[uniffi::export]
+pub fn doc_drop() -> DocDrop {
+    drop_out(geo::DropCap::default())
+}
+
+/// How many UTF-16 units at the start of `text` are large.
+#[uniffi::export]
+pub fn doc_drop_len(drop: DocDrop, text: String) -> u32 {
+    let n = geo::DropCap { letters: drop.letters, ..Default::default() }.len(&text);
+    text.chars().take(n).map(|c| c.len_utf16() as u32).sum()
 }
 
 /// A paragraph as the app has it now.
@@ -190,7 +222,7 @@ fn stop_in(s: &DocStop) -> geo::Stop {
     }
 }
 
-fn place_out(p: geo::Place) -> DocParaPlace {
+fn place_out(p: geo::Place, drop: Option<geo::DropCap>) -> DocParaPlace {
     let (line_kind, line) = match p.line {
         None => (0, 0.0),
         Some(geo::LineRule::Exact(v)) => (1, v),
@@ -207,6 +239,7 @@ fn place_out(p: geo::Place) -> DocParaPlace {
         shade: p.shade,
         rtl: p.rtl,
         mark: p.level.map(|l| DocMark { after: l.after, align: l.align, gap: l.gap, font: l.font, size: l.size, color: l.color, bold: l.bold, italic: l.italic }),
+        drop: drop_out(drop.unwrap_or_default()),
     }
 }
 
@@ -244,7 +277,7 @@ impl DocKept {
     pub fn place(&self, ask: DocAsk) -> Option<DocParaPlace> {
         let old = self.doc.paras.get((ask.kept as usize).wrapping_sub(1))?;
         let p = now(old, &ask);
-        (!p.is_block()).then(|| place_out(geo::place(&p, &self.doc.looks.of(&p))))
+        (!p.is_block()).then(|| place_out(geo::place(&p, &self.doc.looks.of(&p)), p.drop()))
     }
 
     /// The number or the bullet of each paragraph, "" where it has none. The lists go in step: the style, the level, whether it is a
@@ -311,7 +344,7 @@ impl DocKept {
             col,
             pads: Vec::new(),
             edges: Vec::new(),
-            paras: ps.iter().map(|p| place_out(geo::place(p, &self.doc.looks.of(p)))).collect(),
+            paras: ps.iter().map(|p| place_out(geo::place(p, &self.doc.looks.of(p)), p.drop())).collect(),
             labels: geo::labels(ps, &|l| self.bullet(l)),
             art: Vec::new(),
         }
@@ -442,6 +475,17 @@ mod tests {
 
     const LIST: &str = "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"3\"/><w:numFmt w:val=\"upperRoman\"/><w:lvlText w:val=\"(%1)\"/><w:pPr><w:ind w:left=\"1440\" w:hanging=\"720\"/></w:pPr><w:rPr><w:b/><w:color w:val=\"FF0000\"/></w:rPr></w:lvl><w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:suff w:val=\"space\"/><w:lvlText w:val=\"%1.%2\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
     const ITEM: &str = "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>";
+
+    #[test]
+    fn a_paragraph_has_its_large_first_letters() {
+        let d = docx("", "", &(p("<w:framePr w:dropCap=\"margin\" w:lines=\"4\" w:hSpace=\"60\" w:wrap=\"around\"/>", "Sm") + &p("", "all") + &p("", "b")));
+        let a = place(&d, 0).drop;
+        assert_eq!((d.paras.len(), d.paras[0].drop_cap, a.clone()), (2, true, DocDrop { lines: 4, letters: 2, gap: 3.0, margin: true }));
+        assert_eq!((place(&d, 1).drop, d.paras[1].drop_cap), (doc_drop(), false));
+        assert_eq!(doc_drop_len(a, "\u{1F600}x y".into()), 3);
+        assert_eq!(doc_drop_len(DocDrop { letters: 0, ..doc_drop() }, "\u{1F600}x y".into()), 3);
+        assert_eq!(doc_drop_len(doc_drop(), String::new()), 0);
+    }
 
     #[test]
     fn a_paragraph_has_its_indents_stops_lines_and_colour() {

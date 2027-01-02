@@ -168,8 +168,14 @@ impl Para {
     /// How many characters of the text are its large first letters.
     pub fn drop_len(&self) -> usize {
         let Some(d) = self.drop() else { return 0 };
-        let text = self.text();
-        match d.letters {
+        d.len(&self.text())
+    }
+}
+
+impl DropCap {
+    /// How many characters at the start of `text` are large.
+    pub fn len(&self, text: &str) -> usize {
+        match self.letters {
             0 => text.chars().take_while(|c| !c.is_whitespace()).count(),
             n => text.chars().count().min(n as usize),
         }
