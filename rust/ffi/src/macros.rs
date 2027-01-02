@@ -491,14 +491,11 @@ fn talk(t: Talk) -> MacroTalk {
         Talk::Status(text) => MacroTalk::Status { text },
         Talk::Print(text) => MacroTalk::Print { text },
         Talk::Open(id, d) => MacroTalk::Open { id, dialog: dialog_out(*d) },
-        Talk::Change(id, c) => MacroTalk::Change {
-            id,
-            change: MacroDialogChange {
-                dialog: dialog_out(c.dialog),
-                controls: c.controls.into_iter().map(|(at, c)| MacroControlAt { at: at as u32, control: control_out(c) }).collect(),
-                focus: c.focus.map(|f| f as u32),
-            },
-        },
+        Talk::Change(id, c) => {
+            let basic = !c.dialog.library.is_empty();
+            let controls = c.controls.into_iter().map(|(at, c)| MacroControlAt { at: at as u32, control: control_out(c, basic) }).collect();
+            MacroTalk::Change { id, change: MacroDialogChange { dialog: dialog_out(c.dialog), controls, focus: c.focus.map(|f| f as u32) } }
+        }
         Talk::Close(id) => MacroTalk::Close { id },
     }
 }
@@ -636,10 +633,67 @@ pub struct MacroDialogEvent {
 }
 
 fn dialog_out(d: dl::Dialog) -> MacroDialog {
-    MacroDialog { name: d.name, title: d.title, w: d.w, h: d.h, fill: d.fill.map(|c| c as i32), controls: d.controls.into_iter().map(control_out).collect(), page: d.page }
+    let basic = !d.library.is_empty();
+    MacroDialog { name: d.name, title: d.title, w: d.w, h: d.h, fill: d.fill.map(|c| c as i32), controls: d.controls.into_iter().map(|c| control_out(c, basic)).collect(), page: d.page }
 }
 
-fn control_out(c: dl::Control) -> MacroControl {
+/// A control of a dialog, or a group of some, on a narrow screen (see `flow` in the core).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroPiece {
+    /// The piece that holds this one, by its place in the list.
+    pub parent: Option<u32>,
+    /// A group whose pieces stand side by side.
+    pub across: bool,
+    /// The left side and the width, as parts of the width of what holds it.
+    pub from: f32,
+    pub share: f32,
+    pub control: Option<u32>,
+}
+
+/// The controls of a dialog that show now, in lines and columns.
+#[uniffi::export]
+pub fn macro_flow(dialog: MacroDialog) -> Vec<MacroPiece> {
+    let back = |c: MacroControl| dl::Control {
+        kind: kind_in(c.kind),
+        parent: c.parent.map(|p| p as usize),
+        x: c.x,
+        y: c.y,
+        w: c.w,
+        h: c.h,
+        visible: c.visible,
+        now: c.now,
+        page: c.page,
+        ..dl::Control::new(&c.name, dl::Kind::Label)
+    };
+    let d = dl::Dialog { w: dialog.w, h: dialog.h, page: dialog.page, controls: dialog.controls.into_iter().map(back).collect(), ..Default::default() };
+    let n = |v: Option<usize>| v.map(|v| v as u32);
+    m::flow::flow(&d).into_iter().map(|p| MacroPiece { parent: n(p.parent), across: p.across, from: p.from, share: p.share, control: n(p.control) }).collect()
+}
+
+fn kind_in(k: MacroControlKind) -> dl::Kind {
+    match k {
+        MacroControlKind::Label => dl::Kind::Label,
+        MacroControlKind::Text => dl::Kind::Text,
+        MacroControlKind::Button => dl::Kind::Button,
+        MacroControlKind::Check => dl::Kind::Check,
+        MacroControlKind::Radio => dl::Kind::Radio,
+        MacroControlKind::Toggle => dl::Kind::Toggle,
+        MacroControlKind::List => dl::Kind::List,
+        MacroControlKind::Combo => dl::Kind::Combo,
+        MacroControlKind::Frame => dl::Kind::Frame,
+        MacroControlKind::Page => dl::Kind::Page,
+        MacroControlKind::Tabs => dl::Kind::Tabs,
+        MacroControlKind::Picture => dl::Kind::Picture,
+        MacroControlKind::Spin => dl::Kind::Spin,
+        MacroControlKind::Scroll => dl::Kind::Scroll,
+        MacroControlKind::Progress => dl::Kind::Progress,
+        MacroControlKind::Line => dl::Kind::Line,
+    }
+}
+
+/// In a dialog of LibreOffice (`basic`) "~" stands before the letter that opens a control with Alt.
+fn control_out(c: dl::Control, basic: bool) -> MacroControl {
+    let words = |t: String| if basic && matches!(c.kind, dl::Kind::Button | dl::Kind::Toggle | dl::Kind::Check | dl::Kind::Radio | dl::Kind::Label) { t.replacen('~', "", 1) } else { t };
     let kind = match c.kind {
         dl::Kind::Label => MacroControlKind::Label,
         dl::Kind::Text => MacroControlKind::Text,
@@ -667,7 +721,7 @@ fn control_out(c: dl::Control) -> MacroControl {
         y: c.y,
         w: c.w,
         h: c.h,
-        text: c.text,
+        text: words(c.text),
         value: c.value,
         on: c.on,
         three: c.three,
@@ -823,6 +877,37 @@ mod tests {
         assert!(d.paras[0].runs[0].b && d.paras[0].runs[0].text == "One");
         assert_eq!(d.paras[1].runs.iter().map(|r| r.text.as_str()).collect::<String>(), "Two end");
         assert!(window().0.on_doc(p, y, start("Look"), "a.docm".into(), doc()).doc.is_none(), "a macro that only reads changes nothing");
+    }
+
+    #[test]
+    fn a_dialog_goes_to_the_window_and_back() {
+        let c = |n: &str, k, y| dl::Control { x: 100, y, w: 800, h: 300, text: format!("~{n}"), ..dl::Control::new(n, k) };
+        let form = |library: &str| dl::Dialog { name: "Form1".into(), library: library.into(), title: "T".into(), w: 1000, h: 2000, controls: vec![c("Ok", dl::Kind::Button, 900), c("Name", dl::Kind::Text, 100)], ..Default::default() };
+        assert_eq!((dialog_out(form("Standard")).controls[0].text.as_str(), dialog_out(form("")).controls[0].text.as_str()), ("Ok", "~Ok"));
+        // The field is over the button, though the file names it last.
+        let l = macro_flow(dialog_out(form("")));
+        assert_eq!(l.iter().map(|p| p.control).collect::<Vec<_>>(), [Some(1), Some(0)]);
+        let mut p = m::Project { name: "VBAProject".into(), ..Default::default() };
+        p.modules = vec![
+            m::Module { name: "Module1".into(), text: "Sub Main()\n  Form1.Show\nEnd Sub\n".into(), ..Default::default() },
+            m::Module { name: "Form1".into(), kind: m::ModuleKind::Form, text: "Private Sub Ok_Click()\n  Range(\"A1\").Value = Name.Text\n  Unload Me\nEnd Sub\n".into(), ..Default::default() },
+        ];
+        p.dialogs = vec![form("")];
+        let p = Arc::new(MacroProject { inner: p });
+        let y = MacroPolicy::new(String::new());
+        y.allow(p.clone(), false);
+        let (run, talk) = window();
+        let r = run.clone();
+        let t = std::thread::spawn(move || r.on_book(p, y, start("Main"), "a.xlsm".into(), sheets(), AT));
+        let id = match talk.recv().unwrap() {
+            MacroTalk::Open { id, dialog } if dialog.controls.len() == 2 => id,
+            x => panic!("{x:?}"),
+        };
+        run.event(MacroDialogEvent { dialog: id, control: Some(1), act: MacroAct::Change, given: Some(MacroGiven::Text { before: String::new(), now: "Eve".into() }) });
+        run.event(MacroDialogEvent { dialog: id, control: Some(0), act: MacroAct::Click, given: None });
+        assert!(matches!(talk.recv().unwrap(), MacroTalk::Close { .. }));
+        let out = t.join().unwrap();
+        assert_eq!((out.failure, out.sheets[0].raw(0, 0)), (None, "Eve".into()));
     }
 
     #[test]
