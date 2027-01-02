@@ -1962,12 +1962,13 @@ pub fn write(m: &Doc) -> Vec<u8> {
     put!(
         "word/settings.xml",
         format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{}{}{}{}<w:compat>{}\
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{}{}{}{}<w:compat>{}{}\
              <w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>",
             if page_color != 0 { "<w:displayBackgroundShape/>" } else { "" },
             if m.fonts.is_empty() { "" } else { "<w:embedTrueTypeFonts/>" },
             if m.looks.tab > 0.0 { format!("<w:defaultTabStop w:val=\"{}\"/>", round(m.looks.tab * 20.0)) } else { String::new() },
             if even { "<w:evenAndOddHeaders/>" } else { "" },
+            if m.looks.grid_cells { "<w:adjustLineHeightInTable/>" } else { "" },
             if m.looks.add_space { "<w:doNotUseHTMLParagraphAutoSpacing/>" } else { "" }
         )
     );

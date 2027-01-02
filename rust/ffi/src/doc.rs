@@ -273,7 +273,7 @@ fn drawing_out(mut s: d::show::Scene, looks: &d::Looks) -> DocDrawing {
     let words = (!words.is_empty()).then(|| {
         let mut doc = d::Doc::new(Vec::new(), looks.clone());
         doc.hf_bodies = words.into_iter().map(|(_, paras)| d::geo::HfBody { footer: false, kind: 0, section: 0, text: String::new(), paras }).collect();
-        std::sync::Arc::new(DocKept { doc })
+        std::sync::Arc::new(DocKept { doc, grids: Default::default() })
     });
     let links = s.links.iter().map(|(i, l)| DocBoxLink { shape: *i as u32, name: l.name.clone(), next: l.next.clone() }).collect();
     let press = s.press.as_ref().map(|p| {
@@ -395,6 +395,8 @@ pub struct DocData {
 #[derive(uniffi::Object)]
 pub struct DocKept {
     pub(crate) doc: d::Doc,
+    /// The last paragraph of each section and the height of the lines of its pages, where a page has such.
+    pub(crate) grids: std::sync::OnceLock<Vec<(usize, f32)>>,
 }
 
 impl std::fmt::Debug for DocKept {
@@ -756,7 +758,7 @@ pub(crate) fn doc_out_kept(m: d::Doc) -> DocData {
     for (i, p) in data.paras.iter_mut().enumerate() {
         p.kept = i as u32 + 1;
     }
-    data.kept = Some(std::sync::Arc::new(DocKept { doc: m }));
+    data.kept = Some(std::sync::Arc::new(DocKept { doc: m, grids: Default::default() }));
     data
 }
 

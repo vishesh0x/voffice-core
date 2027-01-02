@@ -137,6 +137,9 @@ pub(super) fn add_geo(g: &mut Geo, p: &Node) {
     if let Some(v) = on_opt(p.child("w:contextualSpacing")) {
         g.tight = Some(v);
     }
+    if let Some(v) = on_opt(p.child("w:snapToGrid")) {
+        g.on_grid = Some(v);
+    }
     if let Some(sp) = p.child("w:spacing") {
         for (k, name) in ["w:beforeAutospacing", "w:afterAutospacing"].into_iter().enumerate() {
             g.auto[k] = sp.attr(name).map(|v| !matches!(v, "0" | "false" | "off")).or(g.auto[k]);

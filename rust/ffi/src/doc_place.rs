@@ -66,6 +66,8 @@ pub struct DocParaPlace {
     pub mark: Option<DocMark>,
     /// Its large first letters, where `DocPara::drop_cap` says that it has them.
     pub drop: DocDrop,
+    /// Each line is as high as one or more lines of a grid of this height, in points, with its letters in the middle (0: no grid).
+    pub grid: f32,
 }
 
 /// The large first letters of a paragraph. Those that the app makes are as `doc_drop` says.
@@ -222,7 +224,8 @@ fn stop_in(s: &DocStop) -> geo::Stop {
     }
 }
 
-fn place_out(p: geo::Place, drop: Option<geo::DropCap>) -> DocParaPlace {
+/// `grid`: that of the page.
+fn place_out(p: geo::Place, drop: Option<geo::DropCap>, grid: f32) -> DocParaPlace {
     let (line_kind, line) = match p.line {
         None => (0, 0.0),
         Some(geo::LineRule::Exact(v)) => (1, v),
@@ -240,6 +243,7 @@ fn place_out(p: geo::Place, drop: Option<geo::DropCap>) -> DocParaPlace {
         rtl: p.rtl,
         mark: p.level.map(|l| DocMark { after: l.after, align: l.align, gap: l.gap, font: l.font, size: l.size, color: l.color, bold: l.bold, italic: l.italic }),
         drop: drop_out(drop.unwrap_or_default()),
+        grid: if p.on_grid { grid } else { 0.0 },
     }
 }
 
@@ -277,7 +281,7 @@ impl DocKept {
     pub fn place(&self, ask: DocAsk) -> Option<DocParaPlace> {
         let old = self.doc.paras.get((ask.kept as usize).wrapping_sub(1))?;
         let p = now(old, &ask);
-        (!p.is_block()).then(|| place_out(geo::place(&p, &self.doc.looks.of(&p)), p.drop()))
+        (!p.is_block()).then(|| place_out(geo::place(&p, &self.doc.looks.of(&p)), p.drop(), self.grid_at(ask.kept as usize - 1)))
     }
 
     /// The number or the bullet of each paragraph, "" where it has none. The lists go in step: the style, the level, whether it is a
@@ -338,13 +342,23 @@ impl DocKept {
     }
 
     /// The places of the paragraphs of a cell, without its objects.
+    /// The height of the lines of the page that paragraph `i` of the file stands on (0: they have none).
+    fn grid_at(&self, i: usize) -> f32 {
+        let all = self.grids.get_or_init(|| {
+            let pages = self.doc.section_pages();
+            let ends = self.doc.paras.iter().enumerate().filter(|(_, p)| p.section_break).map(|(i, _)| i).chain([usize::MAX]);
+            if pages.iter().all(|p| p.grid() == 0.0) { Vec::new() } else { ends.zip(pages.iter().map(|p| p.grid())).collect() }
+        });
+        all.iter().find(|(end, _)| i <= *end).map_or(0.0, |g| g.1)
+    }
+
     pub(crate) fn cell_of(&self, row: u32, col: u32, ps: &[d::Para]) -> DocCellPlace {
         DocCellPlace {
             row,
             col,
             pads: Vec::new(),
             edges: Vec::new(),
-            paras: ps.iter().map(|p| place_out(geo::place(p, &self.doc.looks.of(p)), p.drop())).collect(),
+            paras: ps.iter().map(|p| place_out(geo::place(p, &self.doc.looks.of(p)), p.drop(), if self.doc.looks.grid_cells { self.grid_at(0) } else { 0.0 })).collect(),
             labels: geo::labels(ps, &|l| self.bullet(l)),
             art: Vec::new(),
         }
@@ -475,6 +489,25 @@ mod tests {
 
     const LIST: &str = "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"3\"/><w:numFmt w:val=\"upperRoman\"/><w:lvlText w:val=\"(%1)\"/><w:pPr><w:ind w:left=\"1440\" w:hanging=\"720\"/></w:pPr><w:rPr><w:b/><w:color w:val=\"FF0000\"/></w:rPr></w:lvl><w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:suff w:val=\"space\"/><w:lvlText w:val=\"%1.%2\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
     const ITEM: &str = "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>";
+
+    #[test]
+    fn lines_stand_on_the_grid_of_their_page() {
+        let sect = |grid: &str| format!("<w:sectPr>{grid}</w:sectPr>");
+        let on = "<w:docGrid w:type=\"lines\" w:linePitch=\"312\"/>";
+        let style = "<w:style w:type=\"paragraph\" w:styleId=\"N\"><w:name w:val=\"N\"/><w:pPr><w:snapToGrid w:val=\"0\"/></w:pPr></w:style>";
+        let body = p("", "a") + &p("<w:snapToGrid w:val=\"0\"/>", "b") + &p("<w:pStyle w:val=\"N\"/>", "c") + &p("<w:pStyle w:val=\"N\"/><w:snapToGrid/>", "d") + &p(&sect(on), "e") + &p(&sect("<w:docGrid w:linePitch=\"360\"/>"), "f") + &p("", "g");
+        let d = docx(style, "", &body);
+        assert_eq!((0..7).map(|i| place(&d, i).grid).collect::<Vec<_>>(), [15.6, 0.0, 0.0, 15.6, 15.6, 0.0, 0.0]);
+        // Lines in a table do not, where the file does not ask for it.
+        let table = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr></w:tbl>".to_string() + &p(&sect(on), "") + &p("", "g");
+        let d = docx("", "", &table);
+        let grid = |k: &DocKept| k.cell_of(0, 0, d.paras[0].table.as_ref().map(|_| k.doc.paras[0].table.as_ref().unwrap().rich_at(0, 0).unwrap()).unwrap()).paras[0].grid;
+        let k = d.kept.as_ref().unwrap();
+        assert_eq!(grid(k), 0.0);
+        let mut doc = k.doc.clone();
+        doc.looks.grid_cells = true;
+        assert_eq!(grid(&DocKept { doc, grids: Default::default() }), 15.6);
+    }
 
     #[test]
     fn a_paragraph_has_its_large_first_letters() {

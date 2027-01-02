@@ -107,7 +107,8 @@ mod tests {
         assert_eq!(of(1).around.as_ref().map(|a| (a.x, a.side)), Some((spot(0, 10.0), 4)));
         assert_eq!((of(2).around.clone(), of(2).place.as_ref().map(|p| p.x)), (None, Some(560.0)));
         let t = d.paras.iter().find(|p| p.table.is_some()).unwrap();
-        assert_eq!(d.kept.as_ref().unwrap().table_place(t.kept).unwrap().around, Some(DocAround { x: spot(0, 30.0), y: spot(2, 2.0), room: vec![5.0, 0.0, 10.0, 0.0], side: 0 }));
+        // The file is of Word 2007: the text of its first cell stands at 30, and the edge 5.4 before it.
+        assert_eq!(d.kept.as_ref().unwrap().table_place(t.kept).unwrap().around, Some(DocAround { x: spot(0, 24.6), y: spot(2, 2.0), room: vec![5.0, 0.0, 10.0, 0.0], side: 0 }));
     }
 
     /// The text of a shape with a picture and a table in it.

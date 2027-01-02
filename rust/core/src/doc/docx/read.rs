@@ -524,6 +524,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
     doc.looks.bullets = file_bullets(&bullet_uses, &abstract_fmt, &abstract_text);
     if let Some(s) = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()) {
         doc.looks.skip_top = !old_tables(&z);
+        doc.looks.grid_cells = on(s.child("w:compat").and_then(|c| c.child("w:adjustLineHeightInTable")));
         doc.looks.add_space = on(s.child("w:compat").and_then(|c| c.child("w:doNotUseHTMLParagraphAutoSpacing")));
         doc.looks.tab = s.child("w:defaultTabStop").and_then(|t| f32_of(t.attr("w:val"))).filter(|v| *v > 0.0).map_or(0.0, |v| (v / 20.0).clamp(1.0, 1000.0));
     }
@@ -2487,11 +2488,18 @@ impl<'a> Reader<'a> {
             place.x -= default_pads[1];
         }
         let known = ["tblStyle", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblInd", "tblBorders", "tblLayout", "tblCellMar", "tblLook", "tblPrChange"];
+        // A saved file has the rules of Word 2013, where the place of a floating table is that of its edge.
+        let known: Vec<&str> = known.into_iter().chain(self.old_tables.then_some("tblpPr")).collect();
         place.more = rest(tbl_pr, &known).map_or(String::new(), |x| x.to_string());
         if let Some(p) = tbl_pr.and_then(|x| x.child("w:tblpPr")).filter(|_| self.table_depth == 0 && !self.in_header) {
             let tw = |a: &str| f32_of(p.attr(a)).unwrap_or(0.0).clamp(-40_000.0, 40_000.0) / 20.0;
+            let mut x = spot_of(p, ["w:horzAnchor", "w:tblpX", "w:tblpXSpec"], 2);
+            if self.old_tables && x.align == 0 {
+                // Until Word 2010 the text of the first cell stood there, and not the edge of the table.
+                x.by -= default_pads[1];
+            }
             place.float = Some(TableFloat {
-                x: spot_of(p, ["w:horzAnchor", "w:tblpX", "w:tblpXSpec"], 2),
+                x,
                 y: spot_of(p, ["w:vertAnchor", "w:tblpY", "w:tblpYSpec"], 0),
                 room: [tw("w:leftFromText"), tw("w:topFromText"), tw("w:rightFromText"), tw("w:bottomFromText")],
             });

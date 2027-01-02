@@ -97,3 +97,12 @@ fn a_paragraph_alone_can_leave_out_the_space_between_one_style() {
         assert_eq!(room(&back, &back.paras), want);
     }
 }
+
+#[test]
+fn a_floating_table_of_an_older_word_stands_by_its_text() {
+    let t = "<w:tbl><w:tblPr><w:tblpPr w:horzAnchor=\"page\" w:tblpX=\"2000\" w:vertAnchor=\"page\" w:tblpY=\"600\"/><w:tblCellMar><w:left w:w=\"140\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>";
+    let mode = |n: u8| format!("<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{n}\"/></w:compat>");
+    let x = |d: &Doc| d.paras[0].table.as_ref().unwrap().place.as_ref().unwrap().float.unwrap().x.by;
+    assert_eq!([x(&read(t, "")), x(&read(t, &mode(14))), x(&read(t, &mode(15)))], [93.0, 93.0, 100.0]);
+    assert_eq!(x(&docx::read_whole(&docx::write(&read(t, &mode(14))), false, true).unwrap()), 93.0);
+}

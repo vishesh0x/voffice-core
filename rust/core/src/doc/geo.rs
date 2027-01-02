@@ -133,6 +133,8 @@ pub struct Geo {
     pub auto: [Option<bool>; 2],
     /// Whether it leaves out the space between two paragraphs of its style; a style says that in `Look::contextual`.
     pub tight: Option<bool>,
+    /// Its lines stand on the grid of the page, where that has one.
+    pub on_grid: Option<bool>,
 }
 
 /// The large first letters of a paragraph, with its first lines beside them.
@@ -377,6 +379,8 @@ pub struct Place {
     pub rtl: Option<bool>,
     /// No space between this paragraph and one of the same style.
     pub tight: bool,
+    /// The lines stand on the grid of the page, where that has one.
+    pub on_grid: bool,
 }
 
 /// The level that numbers a paragraph: that of its list, or of a numbered heading.
@@ -426,6 +430,7 @@ pub fn place(p: &Para, look: &Look) -> Place {
         level,
         rtl: own.rtl.or(style.rtl),
         tight: own.tight.unwrap_or(look.contextual),
+        on_grid: own.on_grid.or(style.on_grid).unwrap_or(true),
     }
 }
 

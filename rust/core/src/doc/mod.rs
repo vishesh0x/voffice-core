@@ -1188,6 +1188,14 @@ impl PageSetup {
         if kind.contains("\"continuous\"") { 1 } else if kind.contains("\"evenPage\"") { 2 } else if kind.contains("\"oddPage\"") { 3 } else { 0 }
     }
 
+    /// The height of the lines of the grid that text stands on, in points (0: none).
+    pub fn grid(&self) -> f32 {
+        let Some(x) = self.more.as_deref().and_then(|m| m.split("<w:docGrid").nth(1)).and_then(|t| t.split('>').next()) else { return 0.0 };
+        let attr = |k: &str| x.split(&format!("{k}=\"")).nth(1).and_then(|v| v.split('"').next());
+        let high = attr("w:linePitch").and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).map_or(0.0, |v| (v / 20.0).clamp(1.0, 500.0));
+        if matches!(attr("w:type"), Some("lines" | "linesAndChars" | "snapToChars")) { high } else { 0.0 }
+    }
+
     /// The number of the first page of the section, where the file says it.
     pub fn first_number(&self) -> Option<i32> {
         hf::numbering(self).0
@@ -1219,6 +1227,8 @@ pub struct Looks {
     /// The space between two paragraphs is that under the first and that over the second together. Without it the larger of the
     /// two counts, as in Word since 2013.
     pub add_space: bool,
+    /// The lines in tables stand on the grid of the page too.
+    pub grid_cells: bool,
     /// The space under the last paragraph of a cell is left out, as in old text files.
     pub tight_cells: bool,
     /// Only the file says which paragraphs start at the right, not the letters in them.
