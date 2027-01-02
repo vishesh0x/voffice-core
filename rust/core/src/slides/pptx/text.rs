@@ -212,6 +212,7 @@ impl Reader<'_> {
                     strike: attr_of(r_pr, "strike").is_some_and(|u| u != "noStrike"),
                     letter_pt: attr_of(r_pr, "spc").and_then(|v| ooxml_num(&v)).map_or(0.0, |v| (v / 100.0).clamp(-100.0, 400.0)),
                     back: r_pr.and_then(|r| r.child("a:highlight")).and_then(|h| h.children.first()).and_then(|e| color_el(e, c.th, None)),
+                    link: None,
                 }
             };
             let first = look(r_pr, 0);
@@ -220,7 +221,8 @@ impl Reader<'_> {
             for (end, r) in pieces {
                 match r {
                     Some(r) => {
-                        let l = look(r.child("a:rPr").or(if r.name.starts_with("a:") { None } else { r_pr }), end);
+                        let mut l = look(r.child("a:rPr").or(if r.name.starts_with("a:") { None } else { r_pr }), end);
+                        l.link = c.parts.first().and_then(|p| self.click(p, r.child("a:rPr").and_then(|r| r.child("a:hlinkClick"))));
                         match parts.last_mut() {
                             Some(last) if (SRun { end, ..last.clone() }) == l => last.end = end,
                             _ if end > from => parts.push(l),

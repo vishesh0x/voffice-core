@@ -206,43 +206,14 @@ impl PptxDoc {
         let mut reader = Reader::new(entries, w_e, h_e, imgs, Some(refs));
         reader.exact = *exact;
         reader.count = slides.len();
+        reader.order = slides.iter().map(|s| s.key.clone()).collect();
         let mut out = Vec::new();
         let first = attr_i(pres, "firstSlideNum").unwrap_or(1);
         for (i, s) in slides.iter().enumerate().filter(|x| one.is_none_or(|k| k == x.0)) {
             reader.number = first + i as i32;
             reader.cur_slide = s.key.clone();
             reader.set_ptr_map(&s.root);
-            let mut m = reader.slide(&s.key, &s.root);
-            // Hyperlinks are resolved through the slide's relationships.
-            let rels: HashMap<String, (String, Option<String>)> = entry(entries, &rel_key_of(&s.key))
-                .and_then(|b| xml::parse(b).ok())
-                .map(|root| {
-                    root.kids("Relationship")
-                        .filter_map(|r| {
-                            Some((
-                                r.attr("Id")?.to_string(),
-                                (r.attr("Target").unwrap_or("").to_string(), r.attr("Type").map(|t| t.to_string())),
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            // Shape id to its node, made once: a search per shape took minutes on a slide with 30,000 shapes.
-            let mut by_id: HashMap<i32, &Node> = HashMap::new();
-            if let Some(t) = first_all(&s.root, "p:spTree") {
-                for n in t.children.iter().filter(|n| editable(n)) {
-                    if let Some(id) = id_of(n) {
-                        by_id.entry(id).or_insert(n);
-                    }
-                }
-            }
-            for sh in &mut m.shapes {
-                if let Some(id) = sh.key {
-                    if let Some(n) = by_id.get(&id) {
-                        sh.link = link_of_node(&rels, n);
-                    }
-                }
-            }
+            let m = reader.slide(&s.key, &s.root);
             let fx = pptx_transition(&s.root);
             let transition = fx.map_or_else(|| Self::transition_of(&s.root), |t| t.kind.id() as i32);
             let notes = {

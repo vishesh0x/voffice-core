@@ -158,6 +158,7 @@ impl Reader<'_> {
             strike: t("style:text-line-through-style").is_some_and(|v| v != "none"),
             letter_pt: pt(t("fo:letter-spacing")).map_or(0.0, |v| v.clamp(-100.0, 400.0)),
             back: color(t("fo:background-color")),
+            link: None,
         }
     }
 
@@ -267,7 +268,8 @@ impl Reader<'_> {
                     for q in &pieces {
                         end += q.text.len();
                         let spans = q.span_styles();
-                        let l = self.run_of(&with(&spans), &q.text, from.usual, end.min(text.len()));
+                        let mut l = self.run_of(&with(&spans), &q.text, from.usual, end.min(text.len()));
+                        l.link = self.words_link(&q.data.shells);
                         match parts.last_mut() {
                             Some(last) if (q.atom && q.text == "\n") || (SRun { end: l.end, ..last.clone() }) == l => last.end = l.end,
                             _ if !q.text.is_empty() => parts.push(l),

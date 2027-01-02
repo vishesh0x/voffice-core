@@ -3,6 +3,7 @@
 //! Positions and sizes are fractions of the slide (0..1) unless a function says otherwise. Colours are ARGB `u32`.
 //! The `.pptx` and `.odp` codecs (`pptx`, `odp`, over the `model` contract) read and write whole packages in place.
 
+pub mod click;
 pub mod arrange;
 mod cells;
 mod date;

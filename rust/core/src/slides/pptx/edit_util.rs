@@ -3,14 +3,37 @@
 use super::*;
 
 /// The hyperlink of a shape: a:hlinkClick inside its p:cNvPr, resolved through the slide's relationships.
-/// A click that jumps to another slide is not a web link and gives null.
-pub(super) fn link_of_node(rels: &HashMap<String, (String, Option<String>)>, n: &Node) -> Option<String> {
-    let rid = first_all(n, "p:cNvPr")?.child("a:hlinkClick")?.attr("r:id")?;
+/// A click that jumps to another slide is a link like "#3" (see [`crate::slides::click`]). `key`: the part of the slide, `order`: those
+/// of all slides.
+pub(super) fn link_of_node(rels: &HashMap<String, (String, Option<String>)>, n: &Node, key: &str, order: &[String]) -> Option<String> {
+    let h = first_all(n, "p:cNvPr")?.child("a:hlinkClick")?;
+    let rid = h.attr("r:id").unwrap_or("");
+    if let Some(l) = click_of(h, || {
+        let to = resolve(key, &rels.get(rid)?.0);
+        order.iter().position(|k| *k == to)
+    }) {
+        return l;
+    }
     let (target, ty) = rels.get(rid)?;
     if !target.trim().is_empty() && (ty.is_none() || ty.as_deref().is_some_and(|t| t.ends_with("/hyperlink"))) {
         Some(target.clone())
     } else {
         None
+    }
+}
+
+/// What the action of an a:hlinkClick says: a jump, or a click that goes nowhere here (a program, a macro, a sound). None: it has no
+/// action, and its address counts. `slide`: the slide that it names, counted from 0.
+pub(super) fn click_of(h: &Node, slide: impl FnOnce() -> Option<usize>) -> Option<Option<String>> {
+    use crate::slides::click::Jump;
+    let action = h.attr("action").unwrap_or("").trim();
+    let Some(a) = action.strip_prefix("ppaction://") else { return None };
+    let (name, rest) = a.split_once('?').unwrap_or((a, ""));
+    match name {
+        "hlinkshowjump" => Some(rest.split('&').find_map(|p| p.strip_prefix("jump=")).and_then(Jump::of_pptx).map(Jump::link)),
+        "hlinksldjump" => Some(slide().map(|i| Jump::Slide(i).link())),
+        "hlinkfile" | "hlinkpres" => None,
+        _ => Some(None),
     }
 }
 

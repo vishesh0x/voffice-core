@@ -36,6 +36,8 @@ pub(super) struct Reader<'a> {
     pub(super) borders: std::cell::Cell<[f32; 4]>,
     /// LibreOffice or OpenOffice wrote the file.
     pub(super) libre: bool,
+    /// The names of the slides, for links from slide to slide.
+    names: Vec<Option<String>>,
     /// The words of headers, footers and dates, by kind and name.
     pub(super) decls: HashMap<String, String>,
     /// The format codes of the dates and times, by the name of their style.
@@ -78,6 +80,7 @@ impl<'a> Reader<'a> {
                 let names = |n: &Node| n.all("meta:generator").iter().any(|g| ["LibreOffice", "OpenOffice", "Collabora", "NeoOffice"].iter().any(|k| g.text.contains(k)));
                 meta.as_ref().is_some_and(names) || names(content)
             },
+            names: names_of(content),
             decls: HashMap::new(),
             dates: HashMap::new(),
             page: RefCell::new(PageInfo::default()),
@@ -483,17 +486,27 @@ impl<'a> Reader<'a> {
         if n.attr_local("display") == Some("none") {
             return;
         }
+        let from = out.len();
+        self.drawn(n, path, w, h, out);
+        // A click on an object in a group goes where that object says, else where the group says.
+        if let Some(link) = click_of(n, &self.names) {
+            for s in &mut out[from..] {
+                s.link.get_or_insert_with(|| link.clone());
+            }
+        }
+    }
+
+    /// Where the words in a text:a go.
+    pub(super) fn words_link(&self, shells: &[Node]) -> Option<String> {
+        inside(shells.iter().rev().find(|s| s.name == "text:a")?.attr("xlink:href")?, &self.names)
+    }
+
+    fn drawn(&self, n: &Node, path: &Option<Vec<usize>>, w: f32, h: f32, out: &mut Vec<SShape>) {
         match n.name.as_str() {
             // Groups deeper than MAX_GROUP_DEPTH are left out (each level is one more call on a small stack).
             "draw:g" | "draw:a" if self.group_depth.get() < MAX_GROUP_DEPTH => {
                 self.group_depth.set(self.group_depth.get() + 1);
-                let from = out.len();
                 self.children(n, path, w, h, out);
-                if let Some(href) = n.attr("xlink:href").filter(|_| n.name == "draw:a") {
-                    for s in &mut out[from..] {
-                        s.link.get_or_insert_with(|| href.to_string());
-                    }
-                }
                 self.group_depth.set(self.group_depth.get() - 1);
             }
             s if is_drawn(s) => self.element(n, path, w, h, out),
@@ -1240,4 +1253,50 @@ pub(super) fn chart_of_doc(root: &Node, outer_style: impl Fn(Option<&str>) -> Op
         .map(|t| t.all("text:p").iter().map(|p| plain(p)).collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
     Some(SChart { kind, categories: cats, series, title, look: None })
+}
+
+/// The names of the slides of a document.
+pub(super) fn names_of(root: &Node) -> Vec<Option<String>> {
+    root.all("draw:page").iter().map(|p| p.attr("draw:name").filter(|n| !n.is_empty()).map(str::to_string)).collect()
+}
+
+/// An address of the file as a link (see [`crate::slides::click`]): "#Name" goes to the slide with that name.
+fn inside(href: &str, names: &[Option<String>]) -> Option<String> {
+    use crate::slides::click::Jump;
+    let href = href.trim();
+    let Some(name) = href.strip_prefix('#') else { return (!href.is_empty()).then(|| href.to_string()) };
+    let at = names.iter().position(|n| n.as_deref() == Some(name)).or_else(|| {
+        // A slide without a name has the one that LibreOffice gives: "page3", "Slide 3".
+        let digits = name.len() - name.bytes().rev().take_while(u8::is_ascii_digit).count();
+        let n: usize = name[digits..].parse().ok()?;
+        let free = names.get(n.checked_sub(1)?)?.is_none();
+        (free && matches!(name[..digits].trim(), "page" | "Page" | "Slide" | "slide")).then(|| n - 1)
+    });
+    at.map(|i| Jump::Slide(i).link())
+}
+
+/// The listeners of an object, in their holder or (in files of older versions of this program) without it.
+fn listeners(n: &Node) -> impl Iterator<Item = &Node> {
+    n.kids("office:event-listeners").flat_map(|l| l.kids("presentation:event-listener")).chain(n.kids("presentation:event-listener"))
+}
+
+/// Whether the listener is a click that goes somewhere.
+pub(super) fn is_click(l: &Node) -> bool {
+    matches!(l.attr("script:event-name"), None | Some("dom:click" | "on-click"))
+        && match l.attr("presentation:action") {
+            None | Some("show") => l.attr("xlink:href").is_some_and(|h| !h.trim().is_empty()),
+            Some(a) => crate::slides::click::Jump::of_odp(a).is_some(),
+        }
+}
+
+/// Where a click on the object goes.
+pub(super) fn click_of(n: &Node, names: &[Option<String>]) -> Option<String> {
+    if n.name == "draw:a" {
+        return inside(n.attr("xlink:href")?, names);
+    }
+    let l = listeners(n).find(|l| is_click(l))?;
+    match l.attr("presentation:action").and_then(crate::slides::click::Jump::of_odp) {
+        Some(j) => Some(j.link()),
+        None => inside(l.attr("xlink:href")?, names),
+    }
 }

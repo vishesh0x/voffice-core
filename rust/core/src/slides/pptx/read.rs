@@ -29,6 +29,10 @@ pub(super) struct Reader<'a> {
     pub(super) rel_cache: HashMap<String, Vec<Rel>>,
     pub(super) refs: Option<&'a mut RefRegistry>,
     pub(super) cur_slide: String,
+    /// The parts of the slides in their order, for links from slide to slide.
+    pub(super) order: Vec<String>,
+    /// The addresses outside the file that a part names.
+    pub(super) outside: HashMap<String, HashMap<String, String>>,
     /// Every paragraph is a line, also an empty one (see `DeckEditor::set_exact`).
     pub(super) exact: bool,
     /// Shape node address -> (cNvPr id, occurrence among shapes with that id) on the current slide.
@@ -66,6 +70,8 @@ impl<'a> Reader<'a> {
             rel_cache: HashMap::new(),
             refs,
             cur_slide: String::new(),
+            order: Vec::new(),
+            outside: HashMap::new(),
             exact: false,
             ptr_map: HashMap::new(),
             cell: None,
@@ -108,6 +114,23 @@ impl<'a> Reader<'a> {
             self.rel_cache.insert(part.to_string(), rels);
         }
         self.rel_cache.get(part).cloned().unwrap_or_default()
+    }
+    /// Where a click on the words or the shape with this a:hlinkClick goes (see [`crate::slides::click`]).
+    pub(super) fn click(&mut self, part: &str, h: Option<&Node>) -> Option<String> {
+        let h = h?;
+        let id = h.attr("r:id").unwrap_or("");
+        let found = click_of(h, || {
+            let to = self.rel_target(part, Some(id))?;
+            self.order.iter().position(|k| *k == to)
+        });
+        if let Some(l) = found {
+            return l;
+        }
+        if !self.outside.contains_key(part) {
+            let all = self.xml(Some(&rel_key_of(part))).map(|r| r.kids("Relationship").filter(|r| r.attr("Type").is_none_or(|t| t.ends_with("/hyperlink"))).filter_map(|r| Some((r.attr("Id")?.to_string(), r.attr("Target")?.to_string()))).collect());
+            self.outside.insert(part.to_string(), all.unwrap_or_default());
+        }
+        self.outside[part].get(id).filter(|t| !t.trim().is_empty()).cloned()
     }
     pub(super) fn rel_target(&mut self, part: &str, id: Option<&str>) -> Option<String> {
         let id = id?;
@@ -493,6 +516,13 @@ impl<'a> Reader<'a> {
                     }
                 }
                 _ => {}
+            }
+            // A click on an object in a group goes where that object says, else where the group says.
+            let about = n.children.first().and_then(|c| c.child("p:cNvPr")).and_then(|p| p.child("a:hlinkClick"));
+            if let Some(link) = self.click(part, about) {
+                for sh in &mut out[from..] {
+                    sh.link.get_or_insert_with(|| link.clone());
+                }
             }
             if let Some(builds) = builds {
                 let id = first_all(n, "p:cNvPr").and_then(|p| attr_i(p, "id"));

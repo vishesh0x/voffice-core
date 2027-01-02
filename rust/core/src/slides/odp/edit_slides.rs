@@ -52,7 +52,6 @@ impl OdpDoc {
             for sh in &mut slide.shapes {
                 if let Some(k) = sh.key {
                     if let Some(n) = page.children.get(k as usize) {
-                        sh.link = Self::link_of_node(n);
                         if let Some(conn) = Self::connector_of_node(page, n) {
                             sh.connector = Some(conn);
                         }

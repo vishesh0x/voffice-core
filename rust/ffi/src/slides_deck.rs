@@ -86,6 +86,9 @@ pub struct DeckRun {
     pub letter_pt: f32,
     /// The colour behind the letters.
     pub back: Option<i32>,
+    /// Where a tap on the words goes (see `deck_jump`).
+    #[uniffi(default = None)]
+    pub link: Option<String>,
 }
 
 /// The measures of a paragraph, in points.
@@ -535,6 +538,7 @@ fn line_out(l: m::SLine) -> DeckLine {
             strike: r.strike,
             letter_pt: r.letter_pt,
             back: r.back,
+            link: r.link.clone(),
         })
         .collect();
     let para = l.para.as_deref().map(|p| DeckPara {
@@ -589,6 +593,7 @@ fn line_in(l: &DeckLine) -> m::SLine {
             strike: r.strike,
             letter_pt: r.letter_pt,
             back: r.back,
+            link: r.link.clone(),
         })
         .collect();
     let para = l.para.as_ref().map(|p| {
@@ -1411,5 +1416,41 @@ mod tests {
         // Later calls still work on the same deck.
         assert_eq!(h.version(), 2);
         assert_eq!(h.write(), vec![1, 2, 3]);
+    }
+}
+
+/// Where a tap on a linked shape or on linked words goes in a show.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
+pub enum DeckGo {
+    Slide { index: i32 },
+    /// The show ends.
+    End,
+    /// Out of the file: to a page of the web or a mail address.
+    Outside,
+    /// The file has no such place.
+    Nowhere,
+}
+
+/// `link`: that of a shape or of a part of a line. `at`: the slide that shows, `before`: the one before it, `hidden`: for each slide
+/// whether the show leaves it out.
+#[uniffi::export]
+pub fn deck_go(link: String, at: i32, before: Option<i32>, hidden: Vec<bool>) -> DeckGo {
+    use documents_core::slides::click::Jump;
+    let Some(j) = Jump::of(&link) else { return if link.trim().is_empty() || link.trim().starts_with('#') { DeckGo::Nowhere } else { DeckGo::Outside } };
+    match j.to(at.max(0) as usize, before.and_then(|b| b.try_into().ok()), &hidden) {
+        Some(i) => DeckGo::Slide { index: i as i32 },
+        None => DeckGo::End,
+    }
+}
+
+#[cfg(test)]
+mod go_tests {
+    use super::*;
+
+    #[test]
+    fn a_link_goes_to_a_slide_or_out_of_the_file() {
+        let go = |l: &str, at, before| deck_go(l.into(), at, before, vec![false, true, false]);
+        assert_eq!((go("#next", 0, None), go("#2", 0, None), go("#back", 2, Some(0))), (DeckGo::Slide { index: 2 }, DeckGo::Slide { index: 1 }, DeckGo::Slide { index: 0 }));
+        assert_eq!((go("#next", 2, None), go("https://example.org", 0, None), go("#Somewhere", 0, None), go(" ", 0, None)), (DeckGo::End, DeckGo::Outside, DeckGo::Nowhere, DeckGo::Nowhere));
     }
 }

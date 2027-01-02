@@ -207,6 +207,7 @@ fn words(p: &Para, look: &Look) -> SLine {
             strike: r.strike,
             letter_pt: r.spacing,
             back: Some(r.hl).filter(|c| *c != 0),
+            link: None,
         });
     }
     let first = runs.first().cloned();

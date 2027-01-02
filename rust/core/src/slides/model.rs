@@ -69,12 +69,14 @@ pub struct SRun {
     pub letter_pt: f32,
     /// The colour behind the letters.
     pub back: Option<i32>,
+    /// Where a click on the words goes (see [`super::click`]).
+    pub link: Option<String>,
 }
 
 impl SRun {
     /// Whether the part has a look that the fields of an [`SLine`] cannot say.
     pub fn special(&self) -> bool {
-        self.caps != 0 || self.rise != 0 || self.strike || self.letter_pt != 0.0 || self.back.is_some()
+        self.caps != 0 || self.rise != 0 || self.strike || self.letter_pt != 0.0 || self.back.is_some() || self.link.is_some()
     }
 }
 
@@ -327,6 +329,7 @@ pub struct SShape {
     /// Outline width in points (0: the default hairline).
     pub line_w: f32,
     pub name: Option<String>,
+    /// Where a click goes (see [`super::click`]).
     pub link: Option<String>,
     pub media: Option<SMedia>,
     pub alt_text: Option<String>,

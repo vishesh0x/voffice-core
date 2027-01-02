@@ -6,7 +6,7 @@ use super::*;
 /// Where words are: the spans and links around them, outermost first and without their content.
 #[derive(Clone, Default)]
 pub(super) struct At {
-    shells: Vec<Node>,
+    pub(super) shells: Vec<Node>,
     /// The element itself, for something that is not words.
     node: Option<Node>,
     /// Which element holds the words, so that two texts of one element become one piece.

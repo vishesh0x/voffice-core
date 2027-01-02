@@ -1,6 +1,7 @@
 //! In-place edits of the objects on a slide: pictures, shapes, lines, groups, order, links, fills, crops and connectors.
 
 use super::*;
+use crate::slides::click::Jump;
 
 
 impl OdpDoc {
@@ -35,7 +36,7 @@ impl OdpDoc {
                             flip_v: false,
                             head: 0,
                             tail: 0,
-                            link: Self::link_of_node(n),
+                            link: self.link_of_node(n),
                             media: None,
                             alt_text: None,
                             crop: None,
@@ -67,7 +68,7 @@ impl OdpDoc {
                         flip_v: y2 < y1,
                         head: 0,
                         tail: 0,
-                        link: Self::link_of_node(n),
+                        link: self.link_of_node(n),
                         media: None,
                         alt_text: alt_of(n),
                         crop: None,
@@ -126,7 +127,7 @@ impl OdpDoc {
                     flip_v: n.child("draw:enhanced-geometry").and_then(|e| e.attr("draw:mirror-vertical")) == Some("true"),
                     head: line_end("draw:marker-start"),
                     tail: line_end("draw:marker-end"),
-                    link: Self::link_of_node(n),
+                    link: self.link_of_node(n),
                     media: self.media_of_node(n),
                     alt_text: alt_of(n),
                     crop: if n.child("draw:image").is_some() { self.crop_of_node(n) } else { None },
@@ -385,13 +386,26 @@ impl OdpDoc {
     }
 
     pub(super) fn link_of_impl(&mut self, slide: i32, id: i32) -> Option<String> {
-        self.node_at_id(slide, id).and_then(|(_, n)| Self::link_of_node(n))
+        self.node_at_id(slide, id).and_then(|(_, n)| self.link_of_node(n))
     }
 
     pub(super) fn set_link_impl(&mut self, slide: i32, id: i32, url: Option<&str>) {
         let Some(page) = self.page(slide).cloned() else { return };
         let Some(i) = Self::index_of(&page, id) else { return };
-        let link = url.map(|u| u.trim()).filter(|u| !u.is_empty()).map(|u| u.to_string());
+        let link = url.map(|u| u.trim()).filter(|u| !u.is_empty());
+        let jump = link.and_then(Jump::of);
+        let to = match jump {
+            Some(Jump::Slide(k)) => match self.page_mut(k as i32) {
+                Some(p) => {
+                    let name = p.attr("draw:name").filter(|n| !n.is_empty()).map_or_else(|| format!("page{}", k + 1), str::to_string);
+                    p.set_attr("draw:name", Some(&name));
+                    Some(format!("#{name}"))
+                }
+                None => return,
+            },
+            Some(_) => None,
+            None => link.map(str::to_string),
+        };
         if link.is_some() {
             declare_ns(
                 &mut self.root,
@@ -405,26 +419,26 @@ impl OdpDoc {
         if let Some(page) = self.page_mut(slide) {
             let n = &mut page.children[i];
             // Only the link interaction goes; other click actions on the shape stay.
-            remove_children(n, false, |l| {
-                l.name == "presentation:event-listener"
-                    && matches!(l.attr("script:event-name"), None | Some("dom:click"))
-                    && matches!(l.attr("presentation:action"), None | Some("show"))
-                    && l.attr("xlink:href").map(|h| !h.trim().is_empty()).unwrap_or(false)
-            });
-            if let Some(link) = link {
-                n.insert(
-                    0,
-                    Node::new(
-                        "presentation:event-listener",
-                        &[
-                            ("script:event-name", "dom:click"),
-                            ("presentation:action", "show"),
-                            ("xlink:href", &link),
-                            ("xlink:type", "simple"),
-                            ("xlink:show", "new"),
-                        ],
-                    ),
-                );
+            remove_children(n, false, read::is_click);
+            if let Some(l) = n.child_mut("office:event-listeners") {
+                remove_children(l, false, read::is_click);
+            }
+            remove_children(n, false, |l| l.name == "office:event-listeners" && l.children.is_empty());
+            if link.is_some() {
+                let mut l = Node::new("presentation:event-listener", &[("script:event-name", "dom:click"), ("presentation:action", jump.and_then(Jump::odp).unwrap_or("show"))]);
+                if let Some(to) = &to {
+                    for (k, v) in [("xlink:href", to.as_str()), ("xlink:type", "simple"), ("xlink:show", "embed"), ("xlink:actuate", "onRequest")] {
+                        l.set_attr(k, Some(v));
+                    }
+                }
+                match n.child_mut("office:event-listeners") {
+                    Some(all) => all.insert(0, l),
+                    None => {
+                        let mut all = Node::new("office:event-listeners", &[]);
+                        all.add(l);
+                        n.insert(0, all);
+                    }
+                }
             }
         }
         self.bump();

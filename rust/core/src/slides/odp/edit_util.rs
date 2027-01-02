@@ -356,18 +356,8 @@ impl OdpDoc {
 
     // -------------------------------------------------------------- links, connectors, media details
 
-    pub(super) fn link_of_node(n: &Node) -> Option<String> {
-        if n.name == "draw:a" {
-            return n.attr("xlink:href").filter(|h| !h.trim().is_empty()).map(|h| h.to_string());
-        }
-        n.kids("presentation:event-listener")
-            .find(|l| {
-                matches!(l.attr("script:event-name"), None | Some("dom:click"))
-                    && matches!(l.attr("presentation:action"), None | Some("show"))
-                    && l.attr("xlink:href").map(|h| !h.trim().is_empty()).unwrap_or(false)
-            })
-            .and_then(|l| l.attr("xlink:href"))
-            .map(|h| h.to_string())
+    pub(super) fn link_of_node(&self, n: &Node) -> Option<String> {
+        read::click_of(n, &read::names_of(&self.root))
     }
 
     pub(super) fn media_of_node(&self, n: &Node) -> Option<SMedia> {

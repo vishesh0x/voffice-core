@@ -1,6 +1,7 @@
 //! In-place edits of the objects on a slide: pictures, shapes, lines, groups, order, links, fills, crops and connectors.
 
 use super::*;
+use crate::slides::click::Jump;
 
 
 impl PptxDoc {
@@ -11,6 +12,7 @@ impl PptxDoc {
             let Self { entries, imgs, slides, w_e, h_e, .. } = self;
             let (w_e, h_e) = (*w_e, *h_e);
             let Some(s) = slides.get(slide) else { return Vec::new() };
+            let order: Vec<String> = slides.iter().map(|s| s.key.clone()).collect();
             let Some(tree) = first_all(&s.root, "p:spTree") else { return Vec::new() };
             let nodes: Vec<Node> = tree.children.iter().filter(|n| editable(n)).cloned().collect();
             let needs_drawn = nodes.iter().any(|n| {
@@ -116,7 +118,7 @@ impl PptxDoc {
                     flip_v: xf.is_some_and(|x| x.attr("flipV") == Some("1")),
                     head: line_end(sp_pr.and_then(|p| p.child("a:ln")).and_then(|l| l.child("a:headEnd"))),
                     tail: line_end(sp_pr.and_then(|p| p.child("a:ln")).and_then(|l| l.child("a:tailEnd"))),
-                    link: link_of_node(&rels, n),
+                    link: link_of_node(&rels, n, &s.key, &order),
                     media,
                     alt_text: alt_of(n),
                     crop: if n.name == "p:pic" { crop_of_node(n) } else { None },
@@ -441,11 +443,24 @@ impl PptxDoc {
     pub(super) fn link_of_impl(&mut self, slide: i32, id: i32) -> Option<String> {
         let slide = slide as usize;
         let rels = self.slide_rels(slide);
-        link_of_node(&rels, self.node_of(slide, id)?)
+        link_of_node(&rels, self.node_of(slide, id)?, &self.slides.get(slide)?.key, &self.order())
+    }
+
+    /// The parts of the slides in their order.
+    pub(super) fn order(&self) -> Vec<String> {
+        self.slides.iter().map(|s| s.key.clone()).collect()
     }
 
     pub(super) fn set_link_impl(&mut self, slide: i32, id: i32, url: Option<&str>) {
         let slide = slide as usize;
+        let jump = url.and_then(Jump::of);
+        let to = match jump {
+            Some(Jump::Slide(i)) => match self.slides.get(i) {
+                Some(s) => Some(s.key.clone()),
+                None => return,
+            },
+            _ => None,
+        };
         let Some(s_key) = self.slides.get(slide).map(|s| s.key.clone()) else { return };
         let Some(n) = self.node_of(slide, id) else { return };
         let Some(c_nv_pr) = first_all(n, "p:cNvPr") else { return };
@@ -456,7 +471,7 @@ impl PptxDoc {
             }
         }
         if let Some(old_rid) = &old_rid {
-            if self.slide_rels(slide).get(old_rid).and_then(|(_, t)| t.as_deref()).is_some_and(|t| t.ends_with("/hyperlink")) {
+            if self.slide_rels(slide).get(old_rid).and_then(|(_, t)| t.as_deref()).is_some_and(|t| t.ends_with("/hyperlink") || t.ends_with("/slide")) {
                 // The old relationship goes too, unless another shape still clicks through it.
                 let mut used: HashSet<String> = HashSet::new();
                 walk_ref(&self.slides[slide].root, &mut |x| {
@@ -478,11 +493,22 @@ impl PptxDoc {
             }
         }
         if let Some(link) = url.map(|u| u.trim()).filter(|u| !u.is_empty()) {
-            let rid = self.add_slide_rel(slide, "hyperlink", link, &format!("rIdVofLink{id}"), true);
+            let action = match jump {
+                Some(Jump::Slide(_)) => Some("ppaction://hlinksldjump".to_string()),
+                Some(j) => j.pptx().map(|n| format!("ppaction://hlinkshowjump?jump={n}")),
+                None => None,
+            };
+            let rid = match (jump, &to) {
+                (_, Some(key)) => self.add_slide_rel(slide, "slide", key.rsplit('/').next().unwrap_or(key), &format!("rIdVofLink{id}"), false),
+                (Some(_), None) => String::new(),
+                _ => self.add_slide_rel(slide, "hyperlink", link, &format!("rIdVofLink{id}"), true),
+            };
             if let Some(n) = self.node_of_mut(slide, id) {
                 if let Some(c) = first_all_mut(n, "p:cNvPr") {
                     // Schema order inside p:cNvPr: a:hlinkClick, a:hlinkMouseOver, a:extLst.
-                    c.insert(0, Node::new("a:hlinkClick", &[("r:id", &rid)]));
+                    let mut h = Node::new("a:hlinkClick", &[("r:id", &rid)]);
+                    h.set_attr("action", action.as_deref());
+                    c.insert(0, h);
                 }
             }
         }
