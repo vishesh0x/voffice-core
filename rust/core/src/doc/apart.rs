@@ -136,7 +136,7 @@ fn alone(f: &Float, order: usize, shown: Shown, of: &Para) -> Para {
         _ => (None, None, ObjectKind::Shape),
     };
     let object = Object { kind, floating: true, w: f.w, h: f.h, pieces: 1, order, sight: Some(Arc::new(Sight::Page(f.clone()))), ..Object::default() };
-    Para { image, text_box, region: of.region.clone(), objects: vec![Held { object: Arc::new(object), shown }], ..Para::default() }
+    Para { image, text_box, region: of.region.clone(), objects: vec![Held { object: Arc::new(object), shown }], of_last: true, ..Para::default() }
 }
 
 /// Where the object stands on the page, when it goes back. An object with the XML of a Word file goes only to another kind of file.

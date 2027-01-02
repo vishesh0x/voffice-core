@@ -268,3 +268,17 @@ fn boxes_say_where_their_text_goes_on() {
     let next = |n: &str| Some(n.to_string());
     assert_eq!(boxes, [(0, "3.0".to_string(), next("3.1"), true), (0, "3.1".to_string(), next("3.2"), false)]);
 }
+
+#[test]
+fn an_object_of_the_page_says_whether_it_belongs_to_the_paragraph_before() {
+    let pic = PICTURE;
+    let words = &p(&t("In"));
+    let of_last = |body: &str| read(body).paras.iter().map(|q| (if q.text_box.is_some() { 'b' } else if q.image.is_some() { 'i' } else { 't' }, q.of_last)).collect::<Vec<_>>();
+    // With text in its paragraph it comes after that; alone it stands for its paragraph, after another one.
+    assert_eq!(of_last(&p(&(drawing(false, &shape(words)) + &t("Text")))), [('t', false), ('b', true)]);
+    assert_eq!(of_last(&(p(&t("One")) + &p(&drawing(false, &shape(words))) + &p(&t("Two")))), [('t', false), ('b', false), ('t', false)]);
+    assert_eq!(of_last(&(p(&t("One")) + &p(&drawing(false, pic)))), [('t', false), ('i', false)]);
+    assert_eq!(of_last(&p(&(t("Text") + &drawing(false, pic) + &drawing(false, &shape(words))))).iter().filter(|q| q.1).count(), 2);
+    // Two in one paragraph without text: the first one stands for it.
+    assert_eq!(of_last(&(p(&t("One")) + &p(&(drawing(false, pic) + &drawing(false, pic))))), [('t', false), ('i', false), ('i', true)]);
+}

@@ -1948,7 +1948,7 @@ impl<'a> Reader<'a> {
             last_index = self.out.len().checked_sub(1);
         }
         for (tb, object) in boxes {
-            let mut para = Para { text_box: Some(tb), objects: object.into_iter().collect(), ..Default::default() };
+            let mut para = Para { text_box: Some(tb), objects: object.into_iter().collect(), of_last: first_index.is_some(), ..Default::default() };
             if first_index.is_none() && page_break {
                 (para.page_break, para.col_break) = (true, col_break);
                 self.break_next = false;
@@ -1998,7 +1998,7 @@ impl<'a> Reader<'a> {
             let space = |a: &str| f32_of(ppr.and_then(|x| x.child("w:spacing")).and_then(|s| s.attr(a))).map(|v| v / 20.0);
             let count = images.len();
             for (k, (im, object)) in images.into_iter().enumerate() {
-                let mut para = Para { objects: object.into_iter().collect(), ..Default::default() };
+                let mut para = Para { objects: object.into_iter().collect(), of_last: first_index.is_some(), ..Default::default() };
                 // The space of the paragraph goes over its first and under its last part.
                 para.before = Some(if k == 0 && !text_emitted { space("w:before").unwrap_or(look.before) } else { 0.0 });
                 para.after = Some(if k + 1 == count && !text_emitted { space("w:after").unwrap_or(look.after) } else { 0.0 });
@@ -2027,6 +2027,7 @@ impl<'a> Reader<'a> {
             if n > 0 && self.out.len() > t + 1 && self.out[t + 1..].iter().all(|q| q.image.is_some()) {
                 let starts = (std::mem::take(&mut self.out[t].page_break), std::mem::take(&mut self.out[t].col_break));
                 self.out[t..].rotate_right(n);
+                self.out[t].of_last = false;
                 (self.out[t].page_break, self.out[t].col_break) = starts;
             }
         }

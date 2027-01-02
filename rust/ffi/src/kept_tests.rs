@@ -259,7 +259,7 @@ fn the_app_draws_a_text_box_as_the_file_has_it() {
     ]);
     let d = read_docx(file, false, false).unwrap();
     let k = d.paras.iter().position(|p| p.text_box.is_some()).unwrap();
-    let Some(DocPiece { object: 0, pieces: 1, look: Some(look) }) = d.paras[k].piece.clone() else { panic!("the look of the box") };
+    let Some(DocPiece { object: 0, pieces: 1, look: Some(look), .. }) = d.paras[k].piece.clone() else { panic!("the look of the box") };
     assert_eq!((look.shapes[0].geom.as_str(), look.shapes[0].lines[0].text.as_str(), look.align), ("rightArrow", "In the box", 1));
     // The app sends no look back: a save has the box as it was.
     let mut back = d.clone();

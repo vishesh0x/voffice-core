@@ -676,6 +676,8 @@ pub struct Para {
     /// An empty paragraph that stands for the pictures right after it. A reader adds it where a picture may still be left out
     /// later (a picture that only the platform can decode): keep it only when none of those pictures is kept, and drop it otherwise.
     pub stand_in: bool,
+    /// Its picture or text box belongs to the paragraph before it, in the app: in the file it is an object of that one.
+    pub of_last: bool,
     pub drop_cap: bool,
     pub section_break: bool,
     /// The page of the section that this paragraph ends. None: the page of the document (`Looks::page`), which is that of
@@ -753,6 +755,7 @@ impl Para {
             level: 0,
             joined: false,
             stand_in: false,
+            of_last: false,
             drop_cap: false,
             section_break: false,
             section_page: None,

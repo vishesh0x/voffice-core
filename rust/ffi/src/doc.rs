@@ -190,6 +190,9 @@ pub struct DocPiece {
     pub pieces: u32,
     /// How it looks: the first piece has it.
     pub look: Option<DocDrawing>,
+    /// In the file it is an object of the paragraph before this one, and its place counts from the start of that.
+    #[uniffi(default = false)]
+    pub of_last: bool,
 }
 
 /// A box of a drawing whose text goes on in the box with the name `next`, where the document has one.
@@ -262,7 +265,7 @@ pub(crate) fn pieces_out(ps: &[d::Para], looks: &d::Looks) -> Vec<Option<DocPiec
                 std::collections::hash_map::Entry::Occupied(e) => (*e.get(), false),
                 std::collections::hash_map::Entry::Vacant(e) => (*e.insert(n), true),
             };
-            Some(DocPiece { object, pieces: w.pieces as u32, look: first.then(|| drawing_out(w.scene, looks)) })
+            Some(DocPiece { object, pieces: w.pieces as u32, look: first.then(|| drawing_out(w.scene, looks)), of_last: p.of_last })
         })
         .collect()
 }
