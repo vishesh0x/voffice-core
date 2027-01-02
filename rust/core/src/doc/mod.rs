@@ -1188,6 +1188,17 @@ impl PageSetup {
         if kind.contains("\"continuous\"") { 1 } else if kind.contains("\"evenPage\"") { 2 } else if kind.contains("\"oddPage\"") { 3 } else { 0 }
     }
 
+    /// The number of the first page of the section, where the file says it.
+    pub fn first_number(&self) -> Option<i32> {
+        hf::numbering(self).0
+    }
+
+    /// Where the text stands on a page that it does not fill: 0 at the top, 1 in the middle, 2 from the top to the bottom, 3 at the bottom.
+    pub fn stands(&self) -> u8 {
+        let at = self.more.as_deref().and_then(|m| m.split("<w:vAlign").nth(1)).and_then(|t| t.split('>').next()).unwrap_or("");
+        if at.contains("\"center\"") { 1 } else if at.contains("\"both\"") { 2 } else if at.contains("\"bottom\"") { 3 } else { 0 }
+    }
+
     /// The widest gap between `cols` text columns on `text` points: a third of the text, and the columns keep half of it (four
     /// columns with a gap of a third each had no width left).
     pub(crate) fn widest_gap(text: f32, cols: i32) -> f32 {

@@ -51,6 +51,10 @@ pub struct DocSheet {
     pub column_line: bool,
     /// The lines around the page.
     pub borders: Option<DocPageBorders>,
+    /// The number of its first page (None: it counts on).
+    pub first: Option<i32>,
+    /// Where the text stands on a page that it does not fill: 0 at the top, 1 in the middle, 2 from the top to the bottom, 3 at the bottom.
+    pub stands: u8,
 }
 
 /// The lines around the pages of a section.
@@ -82,6 +86,8 @@ fn sheet_out(p: &d::PageSetup) -> DocSheet {
         starts: p.starts(),
         columns: p.columns().into_iter().map(|[w, gap]| DocColumn { w, gap }).collect(),
         column_line: p.column_line(),
+        first: p.first_number(),
+        stands: p.stands(),
         borders: p.border_box().zip(p.borders.as_deref()).map(|(c, b)| DocPageBorders { corners: c.to_vec(), rules: b.sides.iter().map(|r| DocRule { width: r.width, color: r.color, space: r.space, kind: r.kind }).collect(), pages: b.pages, behind: b.behind }),
     }
 }
@@ -111,7 +117,7 @@ impl DocKept {
 
 #[uniffi::export]
 impl DocKept {
-    /// The header or the footer on page `page` (from 1), which is in section `section` (from 0). `opens`: the section begins on it.
+    /// The header or the footer on the page with the number `page`, which is in section `section` (from 0). `opens`: the section begins on it.
     pub fn head(&self, heads: DocHeads, footer: bool, page: u32, section: u32, opens: bool) -> DocHeadShown {
         let doc = self.heads_only(heads);
         let kind = hf::kind_at(&doc, page, section as usize, opens);
@@ -245,7 +251,7 @@ pub(crate) mod tests {
     fn each_section_has_its_page_its_headers_and_its_numbers() {
         let sect = |h: &str, w: u32, more: &str| format!("<w:sectPr><w:headerReference w:type=\"default\" r:id=\"{h}\"/><w:pgSz w:w=\"{w}\" w:h=\"16000\"/><w:pgMar w:left=\"1000\" w:right=\"1000\" w:top=\"1000\" w:bottom=\"1000\" w:header=\"400\" w:footer=\"300\"/>{more}</w:sectPr>");
         let d = docx(
-            &(p(&sect("h1", 20000, "<w:pgNumType w:fmt=\"lowerRoman\"/><w:cols w:num=\"2\" w:space=\"400\"/>"), &t("one")) + &p("", &t("two")) + &sect("h2", 12000, "<w:pgNumType w:start=\"1\"/>").replace("<w:pgSz", "<w:type w:val=\"continuous\"/><w:pgSz")),
+            &(p(&sect("h1", 20000, "<w:pgNumType w:fmt=\"lowerRoman\"/><w:cols w:num=\"2\" w:space=\"400\"/>"), &t("one")) + &p("", &t("two")) + &sect("h2", 12000, "<w:pgNumType w:start=\"1\"/><w:vAlign w:val=\"center\"/>").replace("<w:pgSz", "<w:type w:val=\"continuous\"/><w:pgSz")),
             &[("h1", &p("", &t("First"))), ("h2", &p("", &t("Second")))],
         );
         let k = d.kept.as_ref().unwrap();
@@ -255,6 +261,7 @@ pub(crate) mod tests {
         assert_eq!((s.starts, k.last_sheet().starts), (0, 1));
         assert_eq!((s.columns.iter().map(|c| (c.w, c.gap)).collect::<Vec<_>>(), s.column_line, k.last_sheet().columns.len()), (vec![(440.0, 20.0), (440.0, 0.0)], false, 1));
         assert!(k.section_sheet(0).is_none() && k.section_sheet(d.paras.last().unwrap().kept).is_none());
+        assert_eq!([(s.first, s.stands), (k.last_sheet().first, k.last_sheet().stands)], [(None, 0), (Some(1), 1)]);
         assert_eq!(k.page_numbers(vec![0, 0, 1, 1]), ["i", "ii", "1", "2"]);
         let text = |page, section| k.head(heads(&d), false, page, section, false).text;
         assert_eq!((text(1, 0), text(3, 1)), ("First".to_string(), "Second".to_string()));

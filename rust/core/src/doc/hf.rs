@@ -22,13 +22,14 @@ pub fn kind_on_page(page: u32, first_page: bool, even_odd: bool) -> i32 {
     }
 }
 
-/// The kind of header and footer on page `page` (1-based), which is in section `section` (0-based). `opens`: the section begins
+/// The kind of header and footer on the page with the number `page`, which is in section `section` (0-based). `opens`: the section begins
 /// on this page.
 pub fn kind_at(doc: &Doc, page: u32, section: usize, opens: bool) -> i32 {
     match section.checked_sub(1).and_then(|k| doc.sections.get(k)).and_then(|s| s.heads.as_deref()) {
         Some(h) if h.first_page && opens => FIRST,
         Some(_) => kind_on_page(page, false, doc.even_odd),
-        None => kind_on_page(page, doc.first_page, doc.even_odd),
+        None if doc.first_page && opens && section == 0 => FIRST,
+        None => kind_on_page(page, false, doc.even_odd),
     }
 }
 
@@ -99,6 +100,14 @@ mod tests {
         assert_eq!([at(6, 2, true), at(7, 2, false)], ["even", "one"]);
     }
 
+    /// The side of a page follows its number, also where the file starts to count at another number than 1.
+    #[test]
+    fn the_first_page_is_the_one_that_opens() {
+        let mut d = Doc::new(Vec::new(), crate::doc::Looks::default_looks());
+        (d.first_page, d.even_odd) = (true, true);
+        assert_eq!([(5, true), (6, false), (7, false), (1, false), (0, true)].map(|(n, opens)| kind_at(&d, n, 0, opens)), [FIRST, EVEN, DEFAULT, DEFAULT, FIRST]);
+    }
+
     #[test]
     fn pages_take_their_header() {
         assert_eq!((1..=4).map(|p| kind_on_page(p, false, false)).collect::<Vec<_>>(), [0, 0, 0, 0]);
@@ -123,7 +132,7 @@ pub struct PageFacts {
 }
 
 /// The number and the number format that a section gives its pages: `<w:pgNumType w:fmt="lowerRoman" w:start="1"/>`.
-fn numbering(p: &super::PageSetup) -> (Option<i32>, String) {
+pub(super) fn numbering(p: &super::PageSetup) -> (Option<i32>, String) {
     let Some(x) = p.more.as_deref().and_then(|m| m.split("<w:pgNumType").nth(1)).and_then(|x| x.split('>').next()) else { return (None, String::new()) };
     let attr = |k: &str| x.split(&format!("{k}=\"")).nth(1).and_then(|v| v.split('"').next());
     (attr("w:start").and_then(|v| v.parse().ok()), attr("w:fmt").unwrap_or("").to_string())
