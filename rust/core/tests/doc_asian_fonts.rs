@@ -1,6 +1,6 @@
 //! A Word file names a font for Chinese, Japanese and Korean letters beside that of the other letters.
 
-use documents_core::doc::docx;
+use documents_core::doc::{docx, odt, Doc, Looks, PStyle, Para, Run};
 use std::io::{Cursor, Write};
 
 const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
@@ -68,4 +68,40 @@ fn each_kind_of_font() {
     let k = |n: &str| documents_core::office_more::font_family(Some(n));
     assert_eq!(["MS Mincho", "ＭＳ 明朝", "SimSun", "宋体", "PMingLiU", "Batang", "Noto Serif CJK JP"].map(k), [1; 7]);
     assert_eq!(["MS Gothic", "ＭＳ ゴシック", "SimHei", "Microsoft YaHei", "Malgun Gothic", "Gulim"].map(k), [0; 6]);
+}
+
+fn part(file: &[u8], name: &str) -> String {
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut zip::ZipArchive::new(Cursor::new(file)).unwrap().by_name(name).unwrap(), &mut s).unwrap();
+    s
+}
+
+#[test]
+fn writer_has_settings_of_their_own_for_them() {
+    let run = Run { text: "日本 and".into(), b: true, size: 20.0, font: Some("MS Gothic".into()), ..Default::default() };
+    let d = Doc::new(vec![Para::new(PStyle::H1, vec![Run { text: "中文".into(), ..Default::default() }]), Para::new(PStyle::Body, vec![run])], Looks::default_looks());
+    let f = odt::write(&d);
+    let x = part(&f, "content.xml");
+    assert!(["style:font-name-asian=\"MS Gothic\"", "style:font-size-asian=\"20.00pt\"", "style:font-weight-asian=\"bold\""].iter().all(|a| x.contains(a)), "{x}");
+    let h = part(&f, "styles.xml");
+    let h = h.split("style:name=\"Heading_20_1\"").nth(1).unwrap().split("</style:style>").next().unwrap();
+    assert!(h.contains("style:font-size-asian") && h.contains("style:font-weight-asian"), "{h}");
+    // Without such letters the file says nothing of them.
+    let plain = odt::write(&Doc::new(vec![Para::text_para(PStyle::Body, "x")], Looks::default_looks()));
+    assert!(!(part(&plain, "styles.xml") + &part(&plain, "content.xml")).contains("-asian"));
+    // What holds only for them is not for the others.
+    let only = x.replace(" fo:font-weight=\"bold\"", "").replace(" fo:font-size=\"20.00pt\"", "").replace("style:font-name=\"MS Gothic\"", "");
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut from = zip::ZipArchive::new(Cursor::new(&f)).unwrap();
+    for i in 0..from.len() {
+        let mut e = from.by_index(i).unwrap();
+        let name = e.name().unwrap().into_owned();
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut e, &mut b).unwrap();
+        z.start_file(&name, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(if name == "content.xml" { only.as_bytes() } else { &b }).unwrap();
+    }
+    let back = odt::read_whole(&z.finish().unwrap().into_inner()).unwrap();
+    let got: Vec<_> = back.paras[1].runs.iter().map(|r| (r.text.as_str(), r.b, r.size, r.font.as_deref())).collect();
+    assert_eq!(got, [("日本 ", true, 20.0, Some("MS Gothic")), ("and", false, 0.0, None)]);
 }

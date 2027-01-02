@@ -720,6 +720,19 @@ impl OdtLooks {
         }
     }
 
+    /// What text properties say for Chinese, Japanese and Korean letters.
+    fn asian_of(&self, t: &Node) -> Script {
+        Script {
+            b: t.attr("style:font-weight-asian").map(|w| w == "bold" || w.parse::<i32>().unwrap_or(0) >= 600),
+            i: t.attr("style:font-style-asian").map(|s| s == "italic" || s == "oblique"),
+            size: t.attr("style:font-size-asian").filter(|v| !v.ends_with('%')).and_then(|v| pt(Some(v))).unwrap_or(0.0).clamp(0.0, 1638.0),
+            font: t
+                .attr("style:font-name-asian")
+                .map(|n| self.faces.get(n).cloned().unwrap_or_else(|| n.to_string()))
+                .or_else(|| t.attr("style:font-family-asian").map(|f| f.trim_matches(|c| c == '\'' || c == '"').to_string())),
+        }
+    }
+
     /// What text properties say for the letters of complex scripts.
     fn complex_of(&self, t: &Node) -> Script {
         Script {
@@ -926,6 +939,8 @@ struct F {
     off: u8,
     /// The same for letters of complex scripts.
     complex: Script,
+    /// The same for Chinese, Japanese and Korean letters, where the file says it.
+    asian: Script,
 }
 
 /// The settings that a style has for the letters of one kind of script.
@@ -949,11 +964,28 @@ impl F {
     /// Adds text, in parts where its letters are of different kinds of script.
     fn push(&self, t: &str, out: &mut Vec<Run>) {
         for (at, complex) in super::geo::scripts(t) {
-            let mut r = self.run(t[at].to_string());
+            let mut r = self.run(t[at.clone()].to_string());
             if complex {
                 let c = &self.complex;
                 (r.b, r.i, r.size, r.font) = (c.b == Some(true), c.i == Some(true), c.size, c.font.clone());
                 r.off = r.off & Run::NOT_COLOR | if c.b == Some(false) { Run::NOT_BOLD } else { 0 } | if c.i == Some(false) { Run::NOT_ITALIC } else { 0 };
+            } else if super::geo::has_asian(&t[at.clone()]) {
+                let c = &self.asian;
+                let first = out.len();
+                for (at, asian) in super::geo::asian_parts(t, at) {
+                    let mut q = Run { text: t[at].to_string(), ..r.clone() };
+                    if asian {
+                        (q.b, q.i) = (c.b.unwrap_or(q.b), c.i.unwrap_or(q.i));
+                        q.size = if c.size > 0.0 { c.size } else { q.size };
+                        q.font = c.font.clone().or(q.font);
+                        q.off = q.off & Run::NOT_COLOR | if c.b.map_or(q.off & Run::NOT_BOLD != 0, |b| !b) { Run::NOT_BOLD } else { 0 } | if c.i.map_or(q.off & Run::NOT_ITALIC != 0, |i| !i) { Run::NOT_ITALIC } else { 0 };
+                    }
+                    match out[first..].last_mut() {
+                        Some(l) if Run { text: String::new(), ..l.clone() } == Run { text: String::new(), ..q.clone() } => l.text.push_str(&q.text),
+                        _ => out.push(q),
+                    }
+                }
+                continue;
             }
             out.push(r);
         }
@@ -1015,6 +1047,7 @@ impl F {
             hidden: o.hidden.or(self.hidden),
             off: self.off | o.off,
             complex: Script { b: o.complex.b.or(self.complex.b), i: o.complex.i.or(self.complex.i), size: if o.complex.size > 0.0 { o.complex.size } else { self.complex.size }, font: o.complex.font.clone().or_else(|| self.complex.font.clone()) },
+            asian: Script { b: o.asian.b.or(self.asian.b), i: o.asian.i.or(self.asian.i), size: if o.asian.size > 0.0 { o.asian.size } else { self.asian.size }, font: o.asian.font.clone().or_else(|| self.asian.font.clone()) },
         }
     }
 }
@@ -1678,6 +1711,7 @@ impl<'a> Reader<'a> {
                     ds: tp.attr("style:text-line-through-style").unwrap_or("none") != "none" && tp.attr("style:text-line-through-type") == Some("double"),
                     caps: tp.attr("fo:text-transform") == Some("uppercase"),
                     complex: self.looks.complex_of(tp),
+                    asian: self.looks.asian_of(tp),
                 },
             );
         }
@@ -2634,6 +2668,8 @@ struct Writer {
     /// Numbered paragraphs have a named style of their own (else they share that of the bulleted ones).
     notes_kept: (Vec<Option<std::sync::Arc<NoteBody>>>, Vec<Option<std::sync::Arc<NoteBody>>>),
     numbers_apart: bool,
+    /// The document has Chinese, Japanese or Korean letters, so the styles say what holds for them.
+    asian: bool,
     /// The regions of recorded changes, and the insertion that is open.
     regions: Vec<String>,
     inserting: Option<(String, RevBy)>,
@@ -2643,10 +2679,11 @@ struct Writer {
 }
 
 impl Writer {
-    fn text_props(&mut self, complex: Option<Script>, font: Option<&str>, size: f32, color: i32, b: Option<bool>, i: Option<bool>, u: bool, strike: bool, hl: i32, va: i32, u_style: i32, spacing: f32, small_caps: bool) -> String {
+    /// `asian`: the same holds for Chinese, Japanese and Korean letters, which have settings of their own.
+    fn text_props(&mut self, asian: bool, complex: Option<Script>, font: Option<&str>, size: f32, color: i32, b: Option<bool>, i: Option<bool>, u: bool, strike: bool, hl: i32, va: i32, u_style: i32, spacing: f32, small_caps: bool) -> String {
         let mut sb = String::from("<style:text-properties");
         let complex = complex.unwrap_or(Script { b, i, size, font: font.map(str::to_string) });
-        for (f, attr) in [(font, "font-name"), (complex.font.as_deref(), "font-name-complex")] {
+        for (f, attr) in [(font, "font-name"), (font.filter(|_| asian), "font-name-asian"), (complex.font.as_deref(), "font-name-complex")] {
             let Some(f) = f else { continue };
             if !self.fonts.iter().any(|x| x == f) {
                 self.fonts.push(f.to_string());
@@ -2655,6 +2692,16 @@ impl Writer {
         }
         if size > 0.0 {
             sb.push_str(&format!(" fo:font-size=\"{}\"", n_pt(size)));
+            if asian {
+                sb.push_str(&format!(" style:font-size-asian=\"{}\"", n_pt(size)));
+            }
+        }
+        if asian {
+            for (on, attr, yes) in [(b, "weight", "bold"), (i, "style", "italic")] {
+                if let Some(on) = on {
+                    sb.push_str(&format!(" style:font-{attr}-asian=\"{}\"", if on { yes } else { "normal" }));
+                }
+            }
         }
         if complex.size > 0.0 {
             sb.push_str(&format!(" style:font-size-complex=\"{}\"", n_pt(complex.size)));
@@ -2741,7 +2788,7 @@ impl Writer {
         let size = p.geo.as_ref().map_or(0.0, |g| g.end_size);
         let size = if size > 0.0 && p.runs.is_empty() { size } else { l.size_pt };
         let props = with_numbers(with_keeps(para_props(&l, &at, p.align, space, margins, self.used, place_xml::break_xml(p), p.drop()), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
-            + &with_kern(self.text_props(Some(Script::of(&l)), Some(&l.font.clone()), size, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), &l).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
+            + &with_kern(self.text_props(self.asian, Some(Script::of(&l)), Some(&l.font.clone()), size, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), &l).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
         let parent = p
             .style_id
             .as_ref()
@@ -2770,6 +2817,7 @@ impl Writer {
         // Only letters of complex scripts need the settings for them.
         let complex = if super::geo::scripts(&r.text).iter().any(|p| p.1) { None } else { Some(Script::default()) };
         let props = self.text_props(
+            super::geo::has_asian(&r.text),
             complex,
             r.font.as_deref(),
             r.size,
@@ -3212,7 +3260,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let pages = m.section_pages();
-    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), numbers_apart: numbers_apart(&m), notes_kept: super::notes_kept::of(&m), now: crate::doc::docx::now_iso(), ..Writer::default() };
+    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), numbers_apart: numbers_apart(&m), asian: m.paras.iter().any(|p| super::geo::has_asian(&p.text()) || p.table.as_ref().is_some_and(|t| t.rows.iter().flatten().any(|c| super::geo::has_asian(c)))), notes_kept: super::notes_kept::of(&m), now: crate::doc::docx::now_iso(), ..Writer::default() };
     for l in lk.by_style.iter().map(|(_, l)| l).chain(lk.by_id.iter().map(|(_, l)| l)) {
         w.keeps_used = [w.keeps_used[0] || l.keep_next, w.keeps_used[1] || l.keep_lines, w.keeps_used[2] || l.widow];
     }
@@ -3482,7 +3530,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     };
     let body_of = |footer: bool, kind: u8, section: usize, text: &str| super::geo::hf_body(&m.hf_bodies, footer, kind, section, text);
     // The headers and footers are written by a writer of their own, because their styles go into the other part.
-    let mut hw = Writer { depth: -1, prefix: "M", page: pages[0].clone(), used: w.used, keeps_used: w.keeps_used, numbers_apart: w.numbers_apart, custom_name: w.custom_name.clone(), ..Writer::default() };
+    let mut hw = Writer { depth: -1, prefix: "M", page: pages[0].clone(), used: w.used, keeps_used: w.keeps_used, numbers_apart: w.numbers_apart, asian: w.asian, custom_name: w.custom_name.clone(), ..Writer::default() };
     // The first-page and left-page (even pages) parts have to follow their plain one, so a blank header is still written when
     // only the first or the even pages have one.
     let mut hf_part = |footer: bool, section: usize| -> String {
@@ -3577,7 +3625,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
 <style:style style:name=\"Footnote\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-size=\"9pt\"/></style:style>{endnote_style}{line_nums}</office:styles>\
 <office:automatic-styles>{hf_auto}{layouts}</office:automatic-styles>\
 <office:master-styles>{masters}</office:master-styles></office:document-styles>",
-        w.text_props(Some(Script::default()), Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
+        w.text_props(w.asian, Some(Script::default()), Some(&lk.body().font.clone()), lk.body().size_pt, 0, None, None, false, false, 0, 0, 0, 0.0, false),
     );
     let xml = format!(
         "{HDR}<office:document-content {NS}><office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{}{}{}{}</office:text></office:body></office:document-content>",
@@ -3607,7 +3655,7 @@ fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &L
 fn look_props(w: &mut Writer, l: &Look) -> String {
     let at = super::geo::place(&Para::default(), l);
     with_numbers(with_keeps(para_props(l, &at, l.align.max(0), (l.before, l.after), Margins::Own, w.used, "", None), look_keeps(l, w.keeps_used)), l.no_line_numbers)
-        + &with_kern(w.text_props(Some(Script::of(l)), Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), l)
+        + &with_kern(w.text_props(w.asian, Some(Script::of(l)), Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), l)
 }
 
 /// The name of style `key` in `list` (P1, T3, ...), added at the end when it is new. `index` finds it in constant time.
