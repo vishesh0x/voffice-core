@@ -33,6 +33,10 @@ chardetng = "1"
 spellbook = "0.4"
 # Letters as a reader sees them, for the caret and Backspace (edit/text.rs).
 unicode-segmentation = "1"
+# The order of right-to-left letters and the letters behind their joined shapes, for the text of PDF files (pdf_order.rs). The
+# versions that lopdf already uses.
+unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
+unicode-normalization = "0.1"
 # Raw deflate/inflate for ODF package encryption (odf_crypto.rs); already in the tree through zip.
 miniz_oxide = "0.9"
 # Wholesome ODF encryption (LibreOffice 24.8+): Argon2id key derivation and AES-256-GCM.

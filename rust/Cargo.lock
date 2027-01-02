@@ -531,6 +531,8 @@ dependencies = [
  "sha1",
  "sha2",
  "spellbook",
+ "unicode-bidi",
+ "unicode-normalization",
  "unicode-segmentation",
  "zip",
 ]

@@ -54,6 +54,8 @@ mod pdf_kept_text;
 mod pdf_redact;
 pub mod pdf_repair;
 pub mod pdf_sign;
+mod pdf_cid;
+mod pdf_order;
 pub mod pdf_text;
 mod pdf_widths;
 pub mod plot;

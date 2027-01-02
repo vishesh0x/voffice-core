@@ -1,10 +1,14 @@
 //! Text of PDF pages with the position of every character, for search highlighting and copying.
 //!
 //! A small content-stream interpreter: graphics and text state, the text-showing operators, form XObjects and font decoding
-//! (ToUnicode maps, WinAnsi / MacRoman with Differences, composite fonts with the default two-byte encoding). Text is kept in
-//! content-stream order, like PDFBox's default stripper; spaces and line breaks are inferred from gaps and baseline changes.
+//! (ToUnicode maps, WinAnsi / MacRoman with Differences, composite fonts with their code maps). Text is kept in content-stream
+//! order, like PDFBox's default stripper, but a line with letters that go from right to left is put in the order of its text
+//! (pdf_order.rs). Spaces and line breaks are inferred from gaps and baseline changes. Where the file says what a piece of the page
+//! reads (/ActualText), that counts and not the shapes.
 
 use crate::pdf::{deref, flat_page, load, number, sub_dict};
+use crate::pdf_cid::{CodeMap, Set};
+use crate::pdf_order::{self, Cluster};
 use crate::pdf_widths;
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId};
@@ -58,6 +62,9 @@ impl PageText {
         widths.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let typical = widths.get(widths.len() / 2).copied().unwrap_or(0.01);
         let gap = (typical * 2.5).max(0.012);
+        if self.chars.iter().any(|c| pdf_order::is_right(c.0)) {
+            return self.chars.split(|c| c.0 == '\n').map(|l| cells_by_place(l, gap)).filter(|l| !l.is_empty()).collect();
+        }
         let mut rows = Vec::new();
         let mut row: Vec<String> = Vec::new();
         let mut cell = String::new();
@@ -116,6 +123,38 @@ impl PageText {
         out.extend(cur);
         out
     }
+}
+
+/// The cells of one line by the gaps between its letters on the page, in the order of the text. In a line with letters from right to
+/// left, a letter can stand left of the one before it.
+fn cells_by_place(line: &[(char, Option<Rect>)], gap: f32) -> Vec<String> {
+    let mut places: Vec<Rect> = line.iter().filter_map(|c| c.1).collect();
+    places.sort_by(|a, b| a.l.total_cmp(&b.l));
+    // The left side of each cell.
+    let mut starts: Vec<f32> = Vec::new();
+    let mut end = f32::MIN;
+    for b in &places {
+        if b.l - end > gap {
+            starts.push(b.l);
+        }
+        end = end.max(b.r);
+    }
+    let mut cells: Vec<(usize, String)> = Vec::new();
+    for (c, b) in line {
+        let at = b.map(|b| starts.partition_point(|s| *s <= b.l));
+        match cells.last_mut() {
+            Some((k, t)) if at.is_none_or(|a| a == *k) => t.push(*c),
+            _ => match at {
+                Some(a) => match cells.iter().position(|(k, _)| *k == a) {
+                    // Back in a cell that began before: its text goes on.
+                    Some(k) => cells[k].1.push(*c),
+                    None => cells.push((a, String::from(*c))),
+                },
+                None => {}
+            },
+        }
+    }
+    cells.into_iter().map(|(_, t)| t.trim().to_string()).collect()
 }
 
 fn lower(c: char) -> char {
@@ -186,10 +225,16 @@ fn glyph_unicode(name: &str) -> Option<String> {
 
 #[derive(Default)]
 struct Font {
-    two_byte: bool,
-    widths: HashMap<u32, f64>, // in 1/1000 em
+    /// How the bytes of a string make codes, for a composite font. None: each byte is a code.
+    map: Option<CodeMap>,
+    /// In 1/1000 em, by the code, or for a composite font by the number of the sign.
+    widths: HashMap<u32, f64>,
     default_width: f64,
+    /// In text from top to bottom: how far a sign goes down.
+    drop: f64,
     to_unicode: HashMap<u32, String>,
+    /// The codes are the letters themselves (/ToUnicode /Identity-H).
+    told: Option<CodeMap>,
     encoding: Vec<Option<String>>, // 256 entries for simple fonts
     /// The places of the letters are a guess: the file gives no widths and names no standard font, or it has a letter code
     /// that this reader does not know.
@@ -197,20 +242,20 @@ struct Font {
 }
 
 impl Font {
-    fn width(&self, code: u32) -> f64 {
-        self.widths.get(&code).copied().unwrap_or(self.default_width)
+    fn width(&self, code: &[u8]) -> f64 {
+        let k = self.map.as_ref().map_or_else(|| be_int(code), |m| if self.widths.is_empty() { 0 } else { m.sign(code) });
+        self.widths.get(&k).copied().unwrap_or(self.default_width)
     }
 
-    fn unicode(&self, code: u32) -> String {
-        if let Some(s) = self.to_unicode.get(&code) {
-            return s.clone();
+    fn unicode(&self, code: &[u8]) -> String {
+        let value = be_int(code);
+        if let Some(s) = self.to_unicode.get(&value) {
+            return pdf_order::plain(s.clone());
         }
-        if !self.two_byte {
-            if let Some(Some(s)) = self.encoding.get(code as usize) {
-                return s.clone();
-            }
+        match &self.map {
+            Some(m) => self.told.as_ref().unwrap_or(m).text(code).unwrap_or_default(),
+            None => self.encoding.get(value as usize).cloned().flatten().map(pdf_order::plain).unwrap_or_default(),
         }
-        String::new()
     }
 }
 
@@ -220,14 +265,15 @@ fn hex_units(b: &[u8]) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+pub(crate) enum Tok {
     Hex(Vec<u8>),
     Open,
     Close,
     Word(String),
+    Number(u32),
 }
 
-fn cmap_tokens(d: &[u8]) -> Vec<Tok> {
+pub(crate) fn cmap_tokens(d: &[u8]) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < d.len() {
@@ -252,13 +298,18 @@ fn cmap_tokens(d: &[u8]) -> Vec<Tok> {
                 out.push(Tok::Word(String::from_utf8_lossy(&d[i..end]).into_owned()));
                 i = end;
             }
+            c if c.is_ascii_digit() => {
+                let end = d[i..].iter().position(|c| !c.is_ascii_digit()).map(|p| i + p).unwrap_or(d.len());
+                out.push(Tok::Number(std::str::from_utf8(&d[i..end]).ok().and_then(|n| n.parse().ok()).unwrap_or(0)));
+                i = end;
+            }
             _ => i += 1,
         }
     }
     out
 }
 
-fn be_int(b: &[u8]) -> u32 {
+pub(crate) fn be_int(b: &[u8]) -> u32 {
     b.iter().fold(0u32, |a, &x| (a << 8) | x as u32)
 }
 
@@ -346,14 +397,33 @@ fn load_font(doc: &Document, dict: &Dictionary) -> Font {
         }
     }
     if subtype == b"Type0" {
-        f.two_byte = true;
-        f.guessed = !matches!(dict.get(b"Encoding").map(|o| deref(doc, o)), Ok(Object::Name(n)) if n == b"Identity-H" || n.ends_with(b"UCS2-H") || n.ends_with(b"UTF16-H"));
         f.default_width = 1000.0;
+        f.drop = 1000.0;
+        if dict.get(b"ToUnicode").is_ok_and(|t| matches!(deref(doc, t), Object::Name(n) if n.starts_with(b"Identity"))) {
+            f.told = Some(CodeMap::named(b"UniJIS-UTF16-H", None));
+        }
         let desc = match dict.get(b"DescendantFonts").map(|o| deref(doc, o)) {
             Ok(Object::Array(a)) => a.first().map(|o| deref(doc, o).clone()),
             _ => None,
         };
+        let set = match &desc {
+            Some(Object::Dictionary(d)) => match d.get(b"CIDSystemInfo").map(|o| deref(doc, o)) {
+                Ok(Object::Dictionary(i)) => i.get(b"Ordering").ok().and_then(|o| deref(doc, o).as_str().ok()).and_then(Set::of),
+                _ => None,
+            },
+            _ => None,
+        };
+        let map = match dict.get(b"Encoding").map(|o| deref(doc, o)) {
+            Ok(Object::Name(n)) => CodeMap::named(n, set),
+            Ok(o @ Object::Stream(_)) => stream_bytes(doc, o).map(|t| CodeMap::of_file(&t, set)).unwrap_or_default(),
+            _ => CodeMap::unknown(),
+        };
+        f.guessed = map.guessed;
+        f.map = Some(map);
         if let Some(Object::Dictionary(d)) = desc {
+            if let Ok(Object::Array(a)) = d.get(b"DW2").map(|o| deref(doc, o)) {
+                f.drop = a.get(1).and_then(|o| number(deref(doc, o))).map_or(1000.0, |v| -f64::from(v)).max(1.0);
+            }
             if let Some(dw) = d.get(b"DW").ok().map(|o| deref(doc, o)).and_then(number) {
                 f.default_width = dw as f64;
             }
@@ -482,6 +552,204 @@ struct RawGlyph {
     end: (f64, f64),
     /// Not drawn (the text layer of a scan).
     unseen: bool,
+    /// The text is its share of what the file says of a piece, so it is only near this place.
+    near: bool,
+}
+
+impl RawGlyph {
+    /// The way of the line: from the start of this glyph to its end.
+    fn way(&self) -> (f64, f64) {
+        let (dx, dy) = (self.end.0 - self.origin.0, self.end.1 - self.origin.1);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len > 1e-9 { (dx / len, dy / len) } else { (1.0, 0.0) }
+    }
+
+    /// From the end of this glyph to the start of the next: along the line and across it. Measured in this glyph's own writing
+    /// direction, so that rotated text keeps its lines together.
+    fn step(&self, next: &RawGlyph) -> (f64, f64) {
+        let (ux, uy) = self.way();
+        let (vx, vy) = (next.origin.0 - self.end.0, next.origin.1 - self.end.1);
+        (vx * ux + vy * uy, -vx * uy + vy * ux)
+    }
+}
+
+/// A line with letters that go from right to left.
+enum Line {
+    /// Its cells, each from left to right on the page.
+    Cells(Vec<Vec<Cluster>>),
+    /// In the order of its text.
+    Ready(Vec<(Cluster, bool)>),
+}
+
+/// The lines of a page: the glyphs of each, and for a line with letters from right to left its text in order.
+fn lines_of(glyphs: &[&RawGlyph]) -> Vec<(Vec<usize>, Option<Vec<Cluster>>)> {
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    for k in 0..glyphs.len() {
+        let same = k > 0 && {
+            let (p, g) = (glyphs[k - 1], glyphs[k]);
+            let (along, across) = p.step(g);
+            let size = g.size.max(p.size).max(1.0);
+            across.abs() <= size * 0.5 && along >= -size
+        };
+        match lines.last_mut().filter(|_| same) {
+            Some(l) => l.push(k),
+            None => lines.push(vec![k]),
+        }
+    }
+    let right = |l: &[usize]| l.iter().any(|k| pdf_order::has_right(&glyphs[*k].text));
+    if !lines.iter().any(|l| right(l)) {
+        return lines.into_iter().map(|l| (l, None)).collect();
+    }
+    // Where a glyph is along the line that begins with glyph `a`, and how far from it.
+    let place = |a: usize, k: usize| {
+        let (a, g) = (glyphs[a], glyphs[k]);
+        let (ux, uy) = a.way();
+        let along = |p: (f64, f64)| (p.0 - a.origin.0) * ux + (p.1 - a.origin.1) * uy;
+        let (from, to) = (along(g.origin), along(g.end));
+        (from.min(to), from.max(to), -(g.origin.0 - a.origin.0) * uy + (g.origin.1 - a.origin.1) * ux)
+    };
+    // The words of such a line can come one by one, the first one at the right, or first the signs of one font and then those of
+    // another between them.
+    let mut whole: Vec<(Vec<usize>, Vec<(f64, f64)>, bool)> = Vec::new();
+    for l in lines {
+        let r = right(&l);
+        let taken = |a: usize| -> Vec<(f64, f64)> {
+            let of = l.iter().filter(|k| !glyphs[**k].text.trim().is_empty() && !pdf_order::is_mark(&glyphs[**k].text));
+            of.map(|k| place(a, *k)).map(|p| (p.0, p.1)).collect()
+        };
+        if let Some((before, there, was)) = whole.last_mut().filter(|w| w.2 || r) {
+            let (a, size) = (before[0], glyphs[before[0]].size.max(glyphs[l[0]].size).max(1.0));
+            if place(a, l[0]).2.abs() <= size * 0.5 && glyphs[l[0]].unseen == glyphs[a].unseen {
+                let mut own = taken(a);
+                own.sort_by(|a, b| a.0.total_cmp(&b.0));
+                // How much of the shorter one lies over the other.
+                let long = |l: &[(f64, f64)]| l.iter().map(|p| p.1 - p.0).sum::<f64>();
+                let (mut over, mut k) = (0.0, 0);
+                for (f, t) in &own {
+                    while k < there.len() && there[k].1 <= *f {
+                        k += 1;
+                    }
+                    over += there[k..].iter().take_while(|p| p.0 < *t).map(|p| (p.1.min(*t) - p.0.max(*f)).max(0.0)).sum::<f64>();
+                }
+                if over <= long(&own).min(long(there)) * 0.3 {
+                    before.extend(l);
+                    there.extend(own);
+                    there.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    *was |= r;
+                    continue;
+                }
+            }
+        }
+        let mut own = taken(l[0]);
+        own.sort_by(|a, b| a.0.total_cmp(&b.0));
+        whole.push((l, own, r));
+    }
+    let sorted: Vec<(Vec<usize>, Option<Line>)> = whole
+        .into_iter()
+        .map(|(l, _, r)| {
+            if !r {
+                return (l, None);
+            }
+            if glyphs[l[0]].unseen {
+                // A program that reads scans writes each word in the order of its letters, and the words in the order of the text.
+                let mut out: Vec<(Cluster, bool)> = Vec::new();
+                for k in &l {
+                    let (from, to, _) = place(l[0], *k);
+                    if let Some((p, _)) = out.last().filter(|(p, _)| (from - p.to).max(p.from - to) > glyphs[*k].size.max(1.0) * 0.2 && !p.text.ends_with(' ') && !glyphs[*k].text.starts_with(' ')) {
+                        let (from, to) = (p.from, p.to);
+                        out.push((Cluster { text: " ".into(), glyph: usize::MAX, from, to }, false));
+                    }
+                    out.push((Cluster { text: glyphs[*k].text.clone(), glyph: *k, from, to }, false));
+                }
+                return (l, Some(Line::Ready(out)));
+            }
+            let mut out: Vec<Cluster> = Vec::new();
+            let mut waiting: Vec<usize> = Vec::new();
+            for (i, k) in l.iter().enumerate() {
+                let (from, to, _) = place(l[0], *k);
+                if pdf_order::is_mark(&glyphs[*k].text) {
+                    // A mark belongs to the letter that it stands over; at a border, to the one right of it.
+                    let middle = (from + to) / 2.0;
+                    let edge = glyphs[*k].size * 0.02;
+                    let next = l[i + 1..].iter().find(|n| !pdf_order::is_mark(&glyphs[**n].text)).map(|n| place(l[0], *n));
+                    let over = out.last().is_some_and(|c| c.from + edge < middle && middle < c.to - edge);
+                    if !over && next.is_some_and(|n| n.0 - edge <= middle && middle <= n.1 + edge) {
+                        waiting.push(*k);
+                    } else if let Some(c) = out.last_mut() {
+                        c.text += &glyphs[*k].text;
+                    } else {
+                        waiting.push(*k);
+                    }
+                    continue;
+                }
+                let mut text = glyphs[*k].text.clone();
+                waiting.drain(..).rev().for_each(|m| text += &glyphs[m].text);
+                out.push(Cluster { text, glyph: *k, from, to });
+            }
+            out.sort_by(|a, b| (a.from + a.to).total_cmp(&(b.from + b.to)));
+            // Cells: wide gaps part a row of a table. Each cell has its own order, and they follow as the file has them.
+            let mut cells: Vec<Vec<Cluster>> = Vec::new();
+            for c in out {
+                let size = glyphs[c.glyph].size.max(1.0);
+                match cells.last_mut().and_then(|l| Some((l.last()?.to, l))).filter(|(to, _)| c.from - to <= size * 2.0) {
+                    Some((to, l)) => {
+                        if c.from - to > size * 0.2 && !l.last().is_some_and(|p| p.text.ends_with(' ')) && !c.text.starts_with(' ') {
+                            l.push(Cluster { text: " ".into(), glyph: usize::MAX, from: to, to: c.from });
+                        }
+                        l.push(c);
+                    }
+                    None => cells.push(vec![c]),
+                }
+            }
+            cells.sort_by_key(|l| l.iter().filter(|c| !c.text.trim().is_empty()).map(|c| c.glyph).min());
+            (l, Some(Line::Cells(cells)))
+        })
+        .collect();
+    // Which way most letters of the page go.
+    let (mut rights, mut lefts) = (0usize, 0usize);
+    for c in glyphs.iter().flat_map(|g| g.text.chars()).filter(|c| c.is_alphabetic()) {
+        if pdf_order::is_right(c) { rights += 1 } else { lefts += 1 }
+    }
+    let mut out: Vec<(Vec<usize>, Option<Vec<Cluster>>)> = Vec::new();
+    let mut ordered: Vec<Vec<(Cluster, bool)>> = Vec::new();
+    for (l, cells) in sorted {
+        if let Some(cells) = cells {
+            let cells = match cells {
+                Line::Cells(c) => c,
+                Line::Ready(c) => {
+                    ordered.push(c);
+                    out.push((l, Some(Vec::new())));
+                    continue;
+                }
+            };
+            let mut all = Vec::new();
+            for (n, c) in cells.into_iter().enumerate() {
+                if n > 0 {
+                    all.push((Cluster { text: " ".into(), glyph: usize::MAX, from: 0.0, to: 0.0 }, false));
+                }
+                let left = pdf_order::goes_left(&c, rights, lefts);
+                all.extend(pdf_order::in_order(c, left));
+            }
+            ordered.push(all);
+            out.push((l, Some(Vec::new())));
+        } else {
+            out.push((l, None));
+        }
+    }
+    pdf_order::turn_brackets(&mut ordered);
+    for (o, l) in out.iter_mut().filter_map(|o| o.1.as_mut()).zip(ordered) {
+        *o = l.into_iter().map(|c| c.0).collect();
+    }
+    out
+}
+
+#[derive(Default)]
+struct Marked {
+    /// It is in a hidden layer.
+    off: bool,
+    /// What its content reads, and the first letter of it.
+    reads: Option<String>,
+    from: usize,
 }
 
 struct Interp<'a> {
@@ -490,8 +758,8 @@ struct Interp<'a> {
     glyphs: Vec<RawGlyph>,
     /// Layers (optional content groups) that are off: their text is not shown, so it is not found or copied either.
     hidden: std::collections::BTreeSet<ObjectId>,
-    /// For each open marked-content section (BMC/BDC .. EMC): whether it is in a hidden layer.
-    marked: Vec<bool>,
+    /// The open marked-content sections (BMC/BDC .. EMC).
+    marked: Vec<Marked>,
     /// A letter came from a font whose widths are a guess.
     guessed: bool,
 }
@@ -634,17 +902,21 @@ impl<'a> Interp<'a> {
                     tlm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -ts.tl], tlm);
                     tm = tlm;
                 }
-                "BMC" => self.marked.push(false),
+                "BMC" => self.marked.push(Marked::default()),
                 "BDC" => {
-                    let off = a.first().and_then(|t| t.as_name().ok()) == Some(b"OC") && match a.get(1) {
-                        Some(Object::Name(p)) => sub_dict(self.doc, res, b"Properties").get(p).map(|o| self.layer_off(o)).unwrap_or(false),
-                        Some(o) => self.layer_off(o),
-                        None => false,
+                    let props = sub_dict(self.doc, res, b"Properties");
+                    let told = match a.get(1) {
+                        Some(Object::Name(p)) => props.get(p).ok(),
+                        o => o,
                     };
-                    self.marked.push(off);
+                    let off = a.first().and_then(|t| t.as_name().ok()) == Some(b"OC") && told.is_some_and(|o| self.layer_off(o));
+                    let reads = told.and_then(|o| deref(self.doc, o).as_dict().ok()).and_then(|d| deref(self.doc, d.get(b"ActualText").ok()?).as_str().ok()).map(crate::pdf::text_string);
+                    self.marked.push(Marked { off, reads, from: self.glyphs.len() });
                 }
                 "EMC" => {
-                    self.marked.pop();
+                    if let Some(Marked { reads: Some(t), from, .. }) = self.marked.pop() {
+                        self.guessed |= !reads_as(&mut self.glyphs[from..], &t);
+                    }
                 }
                 "Tj" => {
                     if let Some(Object::String(s, _)) = a.first() {
@@ -669,7 +941,9 @@ impl<'a> Interp<'a> {
                                 Object::String(s, _) => self.show(s, &ts, &mut tm, ctm),
                                 o => {
                                     if let Some(v) = number(o) {
-                                        tm = mul([1.0, 0.0, 0.0, 1.0, -(v as f64) / 1000.0 * ts.size * ts.th, 0.0], tm);
+                                        let step = -(v as f64) / 1000.0 * ts.size;
+                                        let down = ts.font.as_ref().is_some_and(|f| f.map.as_ref().is_some_and(|m| m.down));
+                                        tm = mul(if down { [1.0, 0.0, 0.0, 1.0, 0.0, step] } else { [1.0, 0.0, 0.0, 1.0, step * ts.th, 0.0] }, tm);
                                     }
                                 }
                             }
@@ -706,27 +980,76 @@ impl<'a> Interp<'a> {
 
     fn show(&mut self, s: &[u8], ts: &TextState, tm: &mut M, ctm: M) {
         let Some(font) = ts.font.clone() else { return };
-        let hidden = self.marked.iter().any(|&off| off);
-        let step = if font.two_byte { 2 } else { 1 };
-        for chunk in s.chunks(step) {
-            let code = be_int(chunk);
+        let hidden = self.marked.iter().any(|m| m.off);
+        // A piece with text of its own needs the places of all its shapes.
+        let told = self.marked.iter().any(|m| m.reads.is_some());
+        let down = font.map.as_ref().is_some_and(|m| m.down);
+        let mut rest = s;
+        while !rest.is_empty() {
+            let (code, next) = rest.split_at(font.map.as_ref().map_or(1, |m| m.length(rest)));
+            rest = next;
             let w0 = font.width(code) / 1000.0;
             let text = font.unicode(code);
             let trm = mul([ts.size * ts.th, 0.0, 0.0, ts.size, 0.0, ts.rise], mul(*tm, ctm));
-            let corners = [apply(trm, 0.0, -0.21), apply(trm, w0, -0.21), apply(trm, 0.0, 0.8), apply(trm, w0, 0.8)];
+            // The sides of the sign, and where the next one starts. From top to bottom, a sign hangs under the middle of its upper side.
+            let drop = font.drop / 1000.0;
+            let (l, r, b, t) = if down { (-w0 / 2.0, w0 / 2.0, -drop, 0.0) } else { (0.0, w0, -0.21, 0.8) };
+            let corners = [apply(trm, l, b), apply(trm, r, b), apply(trm, l, t), apply(trm, r, t)];
             let xs = corners.iter().map(|c| c.0);
             let ys = corners.iter().map(|c| c.1);
             let (x0, x1) = (xs.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max));
             let (y0, y1) = (ys.clone().fold(f64::MAX, f64::min), ys.fold(f64::MIN, f64::max));
-            if !text.is_empty() && !hidden {
+            if (told || !text.is_empty()) && !hidden {
                 self.guessed |= font.guessed;
                 let size = (trm[2] * trm[2] + trm[3] * trm[3]).sqrt();
-                self.glyphs.push(RawGlyph { text, bbox: (x0, y0, x1, y1), size, origin: apply(trm, 0.0, 0.0), end: apply(trm, w0, 0.0), unseen: ts.mode == 3.0 || ts.mode == 7.0 });
+                let end = if down { apply(trm, 0.0, -drop) } else { apply(trm, w0, 0.0) };
+                self.glyphs.push(RawGlyph { text, bbox: (x0, y0, x1, y1), size, origin: apply(trm, 0.0, 0.0), end, unseen: ts.mode == 3.0 || ts.mode == 7.0, near: false });
             }
-            let tx = (w0 * ts.size + ts.tc + if !font.two_byte && code == 32 { ts.tw } else { 0.0 }) * ts.th;
-            *tm = mul([1.0, 0.0, 0.0, 1.0, tx, 0.0], *tm);
+            let space = ts.tc + if code == b" " { ts.tw } else { 0.0 };
+            let step = if down { (0.0, -drop * ts.size - space) } else { ((w0 * ts.size + space) * ts.th, 0.0) };
+            *tm = mul([1.0, 0.0, 0.0, 1.0, step.0, step.1], *tm);
         }
     }
+}
+
+/// Gives glyphs the text that the file says they read, each its share of the letters. False: they stand in more than one line, so a
+/// share can be in the wrong one.
+fn reads_as(glyphs: &mut [RawGlyph], t: &str) -> bool {
+    let n = glyphs.len();
+    // The hyphen at the end of a line, which the page shows, is a soft one in the text: it stays as the page has it.
+    if n == 0 || t == "\u{AD}" {
+        return true;
+    }
+    let letters: Vec<char> = pdf_order::plain(t.chars().filter(|c| !c.is_control()).collect()).chars().collect();
+    if glyphs.iter().flat_map(|g| g.text.chars()).eq(letters.iter().copied()) {
+        return true;
+    }
+    let one_line = glyphs.iter().all(|g| glyphs[0].step(g).1.abs() <= g.size * 0.5);
+    for g in glyphs.iter_mut() {
+        g.text.clear();
+        g.near = true;
+    }
+    let right = letters.iter().any(|c| pdf_order::is_right(*c));
+    if right && letters.iter().any(|c| c.is_alphanumeric() && !pdf_order::is_right(*c)) {
+        // Two directions: in one piece, so that its order stays.
+        let (a, b) = glyphs.iter().fold((glyphs[0].bbox, glyphs[0].end), |(a, _), g| ((a.0.min(g.bbox.0), a.1.min(g.bbox.1), a.2.max(g.bbox.2), a.3.max(g.bbox.3)), g.end));
+        (glyphs[0].bbox, glyphs[0].end) = (a, b);
+        glyphs[0].text = letters.into_iter().collect();
+        return one_line;
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    if right && glyphs[n - 1].end.0 > glyphs[0].origin.0 {
+        order.reverse();
+    }
+    // Marks go with the letter before them.
+    let mut k = 0;
+    for (i, c) in letters.iter().enumerate() {
+        if i == 0 || !pdf_order::is_mark(c.encode_utf8(&mut [0; 4])) {
+            k = i * n / letters.len();
+        }
+        glyphs[order[k]].text.push(*c);
+    }
+    one_line
 }
 
 fn crop_rect(doc: &Document, page: &Dictionary) -> (f64, f64, f64, f64) {
@@ -764,7 +1087,8 @@ fn page_text(doc: &Document, id: ObjectId) -> PageText {
 #[derive(Default)]
 pub(crate) struct PageMarks {
     pub text: PageText,
-    /// For each character of `text`: the page does not draw it (the text layer of a scan).
+    /// For each character of `text`: its place is only near, as the page does not draw it (the text layer of a scan) or draws shapes
+    /// that the file has one text for.
     pub unseen: Vec<bool>,
     /// The places of some letters are a guess.
     pub guessed: bool,
@@ -788,34 +1112,42 @@ pub(crate) fn page_marks(doc: &Document, id: ObjectId) -> PageMarks {
         };
         (a.clamp(0.0, 1.0) as f32, b.clamp(0.0, 1.0) as f32)
     };
+    let glyphs: Vec<&RawGlyph> = it.glyphs.iter().filter(|g| !g.text.is_empty()).collect();
     let mut chars: Vec<(char, Option<Rect>)> = Vec::new();
     let mut unseen = Vec::new();
-    let mut prev: Option<&RawGlyph> = None;
-    for g in &it.glyphs {
-        if let Some(p) = prev {
-            // Measure along the previous glyph's own writing direction, so rotated text keeps its lines together.
-            let (dx, dy) = (p.end.0 - p.origin.0, p.end.1 - p.origin.1);
-            let len = (dx * dx + dy * dy).sqrt();
-            let (ux, uy) = if len > 1e-9 { (dx / len, dy / len) } else { (1.0, 0.0) };
-            let (vx, vy) = (g.origin.0 - p.end.0, g.origin.1 - p.end.1);
-            let (along, across) = (vx * ux + vy * uy, -vx * uy + vy * ux);
-            let size = g.size.max(p.size).max(1.0);
-            if across.abs() > size * 0.5 || along < -size {
-                if chars.last().map(|c| c.0) != Some('\n') {
-                    chars.push(('\n', None));
-                }
-            } else if along > size * 0.2 && chars.last().map(|c| c.0 != ' ').unwrap_or(false) && !g.text.starts_with(' ') {
-                chars.push((' ', None));
-            }
-        }
+    let mut put = |t: &str, g: Option<&RawGlyph>| {
+        let Some(g) = g else {
+            chars.extend(t.chars().map(|c| (c, None)));
+            return;
+        };
         let (a, b) = (norm(g.bbox.0, g.bbox.1), norm(g.bbox.2, g.bbox.3));
         let rect = Rect { l: a.0.min(b.0), t: a.1.min(b.1), r: a.0.max(b.0), b: a.1.max(b.1) };
-        for c in g.text.chars() {
-            chars.push((c, if c == ' ' { None } else { Some(rect) }));
+        chars.extend(t.chars().map(|c| (c, if c == ' ' { None } else { Some(rect) })));
+        unseen.resize(chars.len(), g.unseen || g.near);
+    };
+    for (n, (line, sorted)) in lines_of(&glyphs).into_iter().enumerate() {
+        if n > 0 {
+            put("\n", None);
         }
-        unseen.resize(chars.len(), g.unseen);
-        prev = Some(g);
+        if let Some(clusters) = sorted {
+            for c in clusters {
+                // The parts of a letter and its marks have the place of the letter.
+                put(&c.text, glyphs.get(c.glyph).copied());
+            }
+            continue;
+        }
+        let mut prev: Option<&RawGlyph> = None;
+        for g in line.into_iter().map(|k| glyphs[k]) {
+            if let Some(p) = prev {
+                if p.step(g).0 > g.size.max(p.size).max(1.0) * 0.2 && !p.text.ends_with(' ') && !g.text.starts_with(' ') {
+                    put(" ", None);
+                }
+            }
+            put(&g.text, Some(g));
+            prev = Some(g);
+        }
     }
+    unseen.resize(chars.len(), false);
     PageMarks { text: PageText { chars }, unseen, guessed: it.guessed }
 }
 
