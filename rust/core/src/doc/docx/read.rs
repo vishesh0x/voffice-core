@@ -2,7 +2,7 @@
 use super::*;
 use crate::doc::geo::{self, Geo, HfBody, Inline, TableFloat, TablePlace};
 use crate::doc::object::{self, Held, Object};
-use crate::doc::{Code, More, SectionHeads};
+use crate::doc::{Code, CommentBody, More, SectionHeads};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ reading
@@ -152,6 +152,25 @@ pub(super) struct Mark {
     pub(super) open: bool,
 }
 
+/// The paragraphs of a comment for the next save. Empty: they use other parts of the file, or names that the new part does not know.
+fn body_xml(c: &Node) -> String {
+    fn fits(n: &Node) -> bool {
+        let known = |k: &str| matches!(k.split_once(':').map_or("", |k| k.0), "w" | "w14" | "xml");
+        known(&n.name) && n.attrs.iter().all(|a| known(&a.0)) && n.children.iter().all(fits)
+    }
+    let mut out = String::new();
+    for p in c.kids("w:p") {
+        if !fits(p) {
+            return String::new();
+        }
+        let mut p = p.clone();
+        p.set_attr("w14:paraId", None);
+        p.set_attr("w14:textId", None);
+        p.to_xml(&mut out);
+    }
+    out
+}
+
 pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, marks: &mut Vec<Mark>) -> Result<Doc, DocError> {
     // A .docx with a password is not a zip: Word keeps it encrypted inside an OLE file (EncryptedPackage).
     if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
@@ -234,6 +253,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
         author: String,
         date: String,
         text: String,
+        body: CommentBody,
         /// The w14:paraId of the comment's last paragraph, which commentsExtended.xml names it by.
         para_id: Option<String>,
     }
@@ -255,6 +275,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
                         Src {
                             author: c.attr("w:author").unwrap_or("").to_string(),
                             date: c.attr("w:date").unwrap_or("").to_string(),
+                            body: CommentBody { text: trim(&text).to_string(), initials: c.attr("w:initials").unwrap_or("").to_string(), xml: body_xml(c) },
                             text: trim(&text).to_string(),
                             para_id: c.all("w:p").last().and_then(|p| p.attr("w14:paraId")).map(|v| v.to_ascii_uppercase()),
                         },
@@ -459,6 +480,8 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
             text: c.text.clone(),
             para,
             quote: quote_of.get(id).map(|q| trim(q).to_string()).unwrap_or_default(),
+            key: id.clone(),
+            body: Some(std::sync::Arc::new(c.body.clone())),
             ..Default::default()
         });
     }
@@ -1250,7 +1273,7 @@ impl<'a> Reader<'a> {
                 self.block = outer;
             }
             "w:sectPr" | "w:pPr" | "w:tblPr" | "w:sdtPr" | "mc:Fallback" => {}
-            "w:bookmarkStart" | "w:bookmarkEnd" => self.mark(n),
+            "w:bookmarkStart" | "w:bookmarkEnd" | "w:commentRangeStart" | "w:commentRangeEnd" => self.mark(n),
             _ => {
                 for c in &n.children {
                     self.walk(c, depth + 1);
@@ -1300,7 +1323,7 @@ impl<'a> Reader<'a> {
                 "w:ins" | "w:moveTo" => self.linked(c, link, self.change(c, 1), out, depth + 1),
                 "w:del" | "w:moveFrom" => self.linked(c, link, self.change(c, 2), out, depth + 1),
                 "w:pPr" | "w:rPr" | "w:sdtPr" => {}
-                "w:bookmarkStart" | "w:bookmarkEnd" => out.push(Item::Mark(c)),
+                "w:bookmarkStart" | "w:bookmarkEnd" | "w:commentRangeStart" | "w:commentRangeEnd" => out.push(Item::Mark(c)),
                 "w:fldSimple" => {
                     out.push(Item::Field(c));
                     self.linked(c, link, rev, out, depth + 1);

@@ -383,10 +383,12 @@ pub fn to_doc(doc: &Document, base: Option<&d::Doc>) -> d::Doc {
             quote: c.quote.clone(),
             parent: c.parent.map(|p| p as usize),
             done: c.resolved,
+            ..Default::default()
         })
         .collect();
     d::threads::fit(&mut out.comments);
     if let Some(b) = base {
+        d::comments::restore(&b.comments, &mut out.comments);
         out.tracked_changes = b.tracked_changes;
         out.rev_author = b.rev_author.clone();
     }

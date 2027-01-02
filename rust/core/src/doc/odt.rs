@@ -1047,6 +1047,7 @@ struct Pending {
     date: String,
     text: String,
     name: Option<String>,
+    initials: String,
     /// Writer's reply: the name of the annotation it answers (loext:parent-name), and loext:resolved.
     parent: Option<String>,
     done: bool,
@@ -1062,6 +1063,7 @@ impl Pending {
             date: c.child("dc:date").map(ptext).unwrap_or_default(),
             text: kt::trim(&c.kids("text:p").map(ptext).collect::<Vec<_>>().join("\n")).to_string(),
             name: c.attr("office:name").map(|v| v.to_string()),
+            initials: ["meta:creator-initials", "loext:sender-initials"].iter().find_map(|k| c.child(k)).map(ptext).unwrap_or_default(),
             parent: c.attr("loext:parent-name").map(|v| v.to_string()),
             done: c.attr("loext:resolved") == Some("true"),
         }
@@ -1150,6 +1152,12 @@ struct Reader<'a> {
     /// For the paragraph that is read now: the runs where a change starts (true) or ends, and where the end of a deleted
     /// paragraph stood.
     flips: Vec<(usize, String, bool)>,
+    /// The comments that start (true) or end before a run of the paragraph that is read, those that are open, and those that end.
+    notes_at: Vec<(usize, String, bool)>,
+    notes_open: Vec<String>,
+    notes_end: HashSet<String>,
+    /// The text of a cell is read: a comment at a point has to have its text there.
+    in_cell: bool,
     cuts: Vec<Cut>,
     /// The section that is read now, and the styles of sections.
     region: Option<std::sync::Arc<super::Region>>,
@@ -1224,7 +1232,7 @@ impl<'a> Reader<'a> {
     fn deleted(&mut self, id: &str, out: &mut Vec<Run>) {
         let Some(ch) = self.changes.get_mut(id) else { return };
         let (gone, by) = (std::mem::take(&mut ch.gone), ch.by.clone());
-        let flips = std::mem::take(&mut self.flips);
+        let (flips, notes) = (std::mem::take(&mut self.flips), self.notes_at.len());
         let marks = (self.pending.len(), self.pending_bookmarks.len());
         for (i, p) in gone.iter().enumerate() {
             if i > 0 {
@@ -1237,6 +1245,7 @@ impl<'a> Reader<'a> {
         self.pending.truncate(marks.0);
         self.pending_bookmarks.truncate(marks.1);
         self.flips = flips;
+        self.notes_at.truncate(notes);
     }
 
     /// A footnote or endnote: its mark in the text, its body in the notes. Kept out of `inline`, which calls itself once for each
@@ -1296,7 +1305,11 @@ impl<'a> Reader<'a> {
     #[inline(never)]
     fn leaf(&mut self, c: &Node, f: &F, out: &mut Vec<Run>) -> bool {
         match c.name.as_str() {
-            "office:annotation" => self.pending.push(Pending::of(c)),
+            "office:annotation" => {
+                self.pending.push(Pending::of(c));
+                self.notes_at.push((out.len(), c.attr("office:name").unwrap_or_default().to_string(), true));
+            }
+            "office:annotation-end" => self.notes_at.push((out.len(), c.attr("office:name").unwrap_or_default().to_string(), false)),
             "text:note" => self.note(c, f, out),
             "text:s" => out.push(f.run(" ".repeat(spaces(c)))),
             "text:tab" => out.push(f.run("\t".into())),
@@ -1525,6 +1538,10 @@ impl<'a> Reader<'a> {
             changes: HashMap::new(),
             within: Vec::new(),
             flips: Vec::new(),
+            notes_at: Vec::new(),
+            notes_open: Vec::new(),
+            notes_end: HashSet::new(),
+            in_cell: false,
             cuts: Vec::new(),
             region: None,
             section_styles: HashMap::new(),
@@ -1818,6 +1835,21 @@ impl<'a> Reader<'a> {
             || self.lineage(sn).iter().find_map(|n| self.hides.get(n).copied()) == Some(true)
             || c.all("text:hidden-paragraph").iter().any(|h| h.attr("text:is-hidden") == Some("true"));
         self.inline(c, &F { hidden: hidden.then_some(true), ..F::default() }, &mut runs); // the paragraph's own weight and slant are part of its look
+        // The words that comments are about.
+        let mut at = std::mem::take(&mut self.notes_at).into_iter().peekable();
+        for k in 0..=runs.len() {
+            while let Some((_, name, on)) = at.next_if(|f| f.0 <= k) {
+                self.notes_open.retain(|n| *n != name);
+                if on && self.notes_end.contains(&name) {
+                    self.notes_open.push(name);
+                } else if let Some(r) = runs.get_mut(k.saturating_sub(1)).filter(|_| on && self.in_cell && !name.is_empty()) {
+                    super::comments::add_mark(r, &super::comments::mark_of(&name));
+                }
+            }
+            if let Some(r) = runs.get_mut(k) {
+                self.notes_open.iter().for_each(|n| super::comments::add_mark(r, &super::comments::mark_of(n)));
+            }
+        }
         // Recorded changes: the insertion that goes on from the paragraph before, and those that start and end here.
         let mut flips = std::mem::take(&mut self.flips).into_iter().peekable();
         for k in 0..=runs.len() {
@@ -1990,7 +2022,7 @@ impl<'a> Reader<'a> {
             let quote = pc.name.as_deref().map(|name| quote_of(c, name)).unwrap_or_default();
             let para = if self.paras.is_empty() { None } else { Some(self.paras.len() - 1) };
             self.comment_names.push((pc.name.clone(), pc.parent.clone()));
-            self.comments.push(Comment { author: pc.author, date: pc.date, text: pc.text, para, quote, done: pc.done, ..Default::default() });
+            self.comments.push(Comment { author: pc.author, date: pc.date, para, quote, done: pc.done, key: pc.name.unwrap_or_default(), body: Some(std::sync::Arc::new(super::CommentBody { text: pc.text.clone(), initials: pc.initials, xml: String::new() })), text: pc.text, ..Default::default() });
         }
     }
 
@@ -2012,6 +2044,7 @@ impl<'a> Reader<'a> {
         let own = |side: &str| props.and_then(|p| p.attr(side)).and_then(break_of);
         let (before, after) = (own("fo:break-before").filter(|_| !self.paras.is_empty()).or(self.break_after), own("fo:break-after"));
         self.break_after = None;
+        let first_note = self.comments.len();
         let saved_orphans = std::mem::take(&mut self.orphan_bookmarks); // a bookmark before the table is the table's, not a cell's
         // Each cell's paragraphs are read like body paragraphs (keeping their look), then taken back out of the body.
         let mut rich: Vec<((u32, u32), Vec<Para>)> = Vec::new();
@@ -2092,11 +2125,12 @@ impl<'a> Reader<'a> {
                         });
                     }
                 }
-                let (n0, c0, b0) = (self.paras.len(), self.comments.len(), self.bookmarks.len());
+                let (n0, b0) = (self.paras.len(), self.bookmarks.len());
+                let outer = std::mem::replace(&mut self.in_cell, true);
                 self.cell_block(cell);
+                self.in_cell = outer;
                 let mut ps = plain_cell(self.paras.split_off(n0));
                 lists::drop_needless_starts(&mut ps);
-                self.comments.truncate(c0);
                 self.bookmarks.truncate(b0); // cell bookmarks have no body paragraph
                 self.para_master.retain(|&idx, _| idx < n0);
                 self.master_breaks.retain(|&idx| idx < n0);
@@ -2156,6 +2190,11 @@ impl<'a> Reader<'a> {
                 self.master_breaks.push(idx);
             }
             self.attach_bookmarks(&saved_orphans, Some(idx));
+            // The comments in its cells belong to the table.
+            self.comments[first_note..].iter_mut().for_each(|c| c.para = Some(idx));
+        } else {
+            self.comments.truncate(first_note);
+            self.comment_names.truncate(first_note);
         }
     }
 }
@@ -2257,6 +2296,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, 
     let roots: Vec<&Node> = [faces, auto, masters_node, named].into_iter().flatten().chain(own.iter().copied()).collect();
     let mut reader = Reader::new(&z, &roots, own.iter().find(|n| n.name == "office:automatic-styles").copied(), relative_tabs);
     reader.changes = changes;
+    reader.notes_end = root.all("office:annotation-end").iter().filter_map(|n| n.attr("office:name")).map(str::to_string).collect();
     // The parts for the reader of shapes, when the text has any.
     let has = |n: Option<&Node>| objects && n.is_some_and(drawing::any);
     let entries: Vec<(String, Vec<u8>)> = if has(Some(&root)) || has(styles_root.as_ref()) { z.iter().map(|(k, v)| (k.clone(), v.clone())).collect() } else { Vec::new() };
@@ -3100,6 +3140,8 @@ fn hf_xml(tag: &str, text: &str, force: bool) -> String {
 /// for run formatting, tables and pictures. Recorded changes go into the regions of the file.
 pub fn write(doc: &Doc) -> Vec<u8> {
     let m = doc.without_stand_ins();
+    let m = super::comments::placed(&m);
+    let (m, ranged) = super::comments::held(&m);
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let pages = m.section_pages();
@@ -3224,29 +3266,11 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             let tag = if level > 0 { "text:h" } else { "text:p" };
             let mut anns = String::new();
             let mut ann_ends = String::new();
-            for (k, c) in m.comments.iter().enumerate().filter(|(_, c)| c.para.is_some_and(|k| (pi..=ge).contains(&k))) {
-                // A comment in a thread (a reply, one that has replies, or a resolved one) is named, so that a reply can name
-                // it as Writer does (loext:parent-name), and covers its paragraph; other comments are written as before.
+            for (k, _) in m.comments.iter().enumerate().filter(|(k, c)| !ranged.contains(k) && c.para.is_some_and(|k| (pi..=ge).contains(&k))) {
+                anns.push_str(&note_xml(&m, k, threaded[k]));
                 if threaded[k] {
-                    anns.push_str(&format!("<office:annotation office:name=\"__Annotation__{k}\" xmlns:loext=\"{LOEXT}\""));
-                    if let Some(p) = c.parent {
-                        anns.push_str(&format!(" loext:parent-name=\"__Annotation__{p}\""));
-                    }
-                    if c.done {
-                        anns.push_str(" loext:resolved=\"true\"");
-                    }
-                    anns.push_str(&format!("><dc:creator>{}</dc:creator>", esc(&c.author)));
-                    ann_ends.push_str(&format!("<office:annotation-end office:name=\"__Annotation__{k}\"/>"));
-                } else {
-                    anns.push_str(&format!("<office:annotation><dc:creator>{}</dc:creator>", esc(&c.author)));
+                    ann_ends.push_str(&note_end(k));
                 }
-                if !kt::blank(&c.date) {
-                    anns.push_str(&format!("<dc:date>{}</dc:date>", esc(&c.date)));
-                }
-                for line in c.text.split('\n') {
-                    anns.push_str(&format!("<text:p>{}</text:p>", odf_line(line)));
-                }
-                anns.push_str("</office:annotation>");
             }
             let style_name = w.p_name(&m, &p, Some(pi));
             let bookmarks: String = (pi..=ge).map(|k| w.bookmarks_xml(&m, k)).collect();
@@ -3268,6 +3292,26 @@ pub fn write(doc: &Doc) -> Vec<u8> {
                 w.body.push_str(&format!("<text:section text:name=\"Section{sect_no}\" text:style-name=\"Sect{sect_no}\">"));
             }
         }
+    }
+    if !ranged.is_empty() {
+        // The comments take the places that their holders keep.
+        let mut body = String::with_capacity(w.body.len() + 300 * ranged.len());
+        let mut rest = w.body.as_str();
+        while let Some(at) = rest.find(['\u{FDD0}', '\u{FDD2}']) {
+            body.push_str(&rest[..at]);
+            let tail = &rest[at..];
+            let (on, tail) = (tail.starts_with('\u{FDD0}'), &tail['\u{FDD0}'.len_utf8()..]);
+            let k = tail.find('\u{FDD1}').and_then(|e| Some((e, tail[..e].parse::<usize>().ok().filter(|k| ranged.contains(k))?)));
+            rest = match k {
+                Some((e, k)) => {
+                    body.push_str(&if on { note_xml(&m, k, true) } else { note_end(k) });
+                    &tail[e + '\u{FDD1}'.len_utf8()..]
+                }
+                None => tail,
+            };
+        }
+        body.push_str(rest);
+        w.body = body;
     }
     w.close_list();
     w.body.push_str(&open.go_to(None, &mut region_styles));
@@ -3526,6 +3570,38 @@ fn joined(ps: &[Para], at: usize) -> (usize, Para) {
     }
     p.section_break = ps[end].section_break;
     (end, p)
+}
+
+/// A comment. In a thread (a reply, one that has replies, or a resolved one), or when it is about some words, it has a name, so that
+/// its end and a reply can name it as Writer does (loext:parent-name).
+fn note_xml(m: &Doc, k: usize, named: bool) -> String {
+    let c = &m.comments[k];
+    let mut out = String::from("<office:annotation");
+    if named {
+        out.push_str(&format!(" office:name=\"__Annotation__{k}\" xmlns:loext=\"{LOEXT}\""));
+        if let Some(p) = c.parent {
+            out.push_str(&format!(" loext:parent-name=\"__Annotation__{p}\""));
+        }
+        if c.done {
+            out.push_str(" loext:resolved=\"true\"");
+        }
+    }
+    out.push_str(&format!("><dc:creator>{}</dc:creator>", esc(&c.author)));
+    if !kt::blank(&c.date) {
+        out.push_str(&format!("<dc:date>{}</dc:date>", esc(&c.date)));
+    }
+    if let Some(b) = c.body.as_deref().filter(|b| !b.initials.is_empty()) {
+        out.push_str(&format!("<meta:creator-initials xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\">{}</meta:creator-initials>", esc(&b.initials)));
+    }
+    for line in c.text.split('\n') {
+        out.push_str(&format!("<text:p>{}</text:p>", odf_line(line)));
+    }
+    out.push_str("</office:annotation>");
+    out
+}
+
+fn note_end(k: usize) -> String {
+    format!("<office:annotation-end office:name=\"__Annotation__{k}\"/>")
 }
 
 fn write_table(w: &mut Writer, m: &Doc, pi: Option<usize>, t: &Table) {

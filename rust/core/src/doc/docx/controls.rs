@@ -377,7 +377,7 @@ pub(super) struct Now {
 impl Now {
     /// For a header or footer, which has no controls and links of its own.
     pub(super) fn with(keeper: super::objects::Keeper, paras: &[Para]) -> Now {
-        Now { keeper, around: super::codes::around(paras, &[]), ..Default::default() }
+        Now { keeper, around: super::codes::around(paras, &[], &[]), ..Default::default() }
     }
 
     pub(super) fn of(doc: &Doc) -> Now {
@@ -397,7 +397,8 @@ impl Now {
         }
         let mut l = Vec::new();
         links(&doc.paras, &mut l);
-        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l, keeper: Default::default(), around: super::codes::around(&doc.paras, &doc.bookmarks) }
+        let ids: Vec<(&str, u32)> = crate::doc::comments::numbers(doc).into_iter().map(|(i, n)| (doc.comments[i].key.as_str(), n)).filter(|c| !c.0.is_empty()).collect();
+        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l, keeper: Default::default(), around: super::codes::around(&doc.paras, &doc.bookmarks, &ids) }
     }
 
     /// Whether the controls use names of Word 2010 and later, which the main part must declare then.

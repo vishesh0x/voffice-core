@@ -1594,7 +1594,7 @@ impl WordEdit {
             para: parent.and_then(|p| self.doc.comments.get(p)?.para).or(Some(a.at.para)),
             quote: if parent.is_some() { String::new() } else { quote },
             parent,
-            done: false,
+            ..Default::default()
         };
         self.set_rest(Kind::Other, |d| d.comments.push(c));
     }

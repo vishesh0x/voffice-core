@@ -30,6 +30,7 @@ pub fn put_back(old: &Doc, mut new: Doc, from: &[u32], left_out: &[u32], seen: &
         })
         .collect();
     let (paras, place) = with_left_out(old, paras, from, left_out);
+    super::comments::restore(&old.comments, &mut new.comments);
     for c in &mut new.comments {
         c.para = c.para.and_then(|i| place.get(i).copied());
     }

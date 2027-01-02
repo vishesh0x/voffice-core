@@ -1321,6 +1321,7 @@ pub(crate) fn now_iso() -> String {
 /// Writes a .docx file, with the same parts and structure as the Kotlin writer.
 pub fn write(m: &Doc) -> Vec<u8> {
     let whole = m.without_stand_ins();
+    let whole = crate::doc::comments::placed(&whole);
     let m = &*whole;
     let nums = Numbering::new(m);
     let mut now = controls::Now::of(m);
@@ -1353,7 +1354,8 @@ pub fn write(m: &Doc) -> Vec<u8> {
     let has_header = (0..n_sec).any(|i| shows(false, i)) || !trim(&m.watermark).is_empty() || art_used(&m.header_art);
     let has_footer = (0..n_sec).any(|i| shows(true, i)) || art_used(&m.footer_art);
     let first = m.first_page;
-    let comments: Vec<&Comment> = m.comments.iter().filter(|c| c.para.is_some_and(|i| i < m.paras.len())).collect();
+    let numbers = crate::doc::comments::numbers(m);
+    let comments: Vec<(&Comment, u32)> = numbers.iter().map(|(i, n)| (&m.comments[*i], *n)).collect();
     // Threads (replies, resolved comments) go in commentsExtended.xml, as Word 2013 and later write them; each comment is named
     // there by the w14:paraId of its last paragraph. Without threads the comments are written as before.
     let threaded = !comments.is_empty() && threads::any(&m.comments);
@@ -1629,7 +1631,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
         };
         // Bookmark and comment markers of this paragraph (a comment covers its whole paragraph).
         let my_bookmarks: Vec<(usize, &Bookmark)> = m.bookmarks.iter().enumerate().filter(|(_, b)| b.para == Some(pi) && !now.around.1.contains(&b.name)).collect();
-        let mine: Vec<usize> = comments.iter().enumerate().filter(|(_, c)| c.para == Some(pi)).map(|(k, _)| k).collect();
+        let mine: Vec<u32> = comments.iter().filter(|(c, _)| c.para == Some(pi) && !now.around.1.contains(&crate::doc::comments::mark_of(&c.key))).map(|c| c.1).collect();
         let part = pi > 0 && goes_on(&m.paras[pi - 1], p);
         // A paragraph has no mark for a column break before it: the break is its first run.
         let mut marker_pre = if p.page_break && p.col_break && !part { break_run(p).to_string() } else { String::new() };
@@ -1775,20 +1777,30 @@ pub fn write(m: &Doc) -> Vec<u8> {
         entries.extend(parts);
     }
     if !comments.is_empty() {
-        let mut c = String::from(if threaded {
+        let mut c = String::from(if threaded || comments.iter().any(|(c, _)| c.body.is_some()) {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
              xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"w14\">"
         } else {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
         });
-        for (k, comment) in comments.iter().enumerate() {
+        for (k, (comment, number)) in comments.iter().enumerate() {
+            let kept = comment.body.as_deref().filter(|b| b.text == comment.text);
             let initials: String = comment.author.split(' ').filter(|s| !s.is_empty()).filter_map(|s| s.chars().next()).take(3).collect();
             c.push_str(&format!(
-                "<w:comment w:id=\"{k}\" w:author=\"{}\"{} w:initials=\"{}\">",
+                "<w:comment w:id=\"{number}\" w:author=\"{}\"{} w:initials=\"{}\">",
                 esc(&comment.author),
                 if trim(&comment.date).is_empty() { String::new() } else { format!(" w:date=\"{}\"", esc(&comment.date)) },
-                esc(&initials)
+                esc(comment.body.as_deref().map(|b| &b.initials).filter(|i| !i.is_empty()).unwrap_or(&initials))
             ));
+            if let Some(b) = kept.filter(|b| !b.xml.is_empty()) {
+                // The last paragraph has the name of the comment.
+                match b.xml.rfind("<w:p>").map(|a| (a, 4)).max(b.xml.rfind("<w:p ").map(|a| (a, 4))).filter(|_| threaded) {
+                    Some((a, n)) => c.push_str(&format!("{} w14:paraId=\"{}\"{}", &b.xml[..a + n], para_id(k), &b.xml[a + n..])),
+                    None => c.push_str(&b.xml),
+                }
+                c.push_str("</w:comment>");
+                continue;
+            }
             let lines: Vec<&str> = comment.text.split('\n').collect();
             for (li, line) in lines.iter().enumerate() {
                 let id = if threaded && li + 1 == lines.len() { format!(" w14:paraId=\"{}\"", para_id(k)) } else { String::new() };
@@ -1803,7 +1815,7 @@ pub fn write(m: &Doc) -> Vec<u8> {
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w15:commentsEx xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
                  xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" mc:Ignorable=\"w15\">",
             );
-            for (k, comment) in comments.iter().enumerate() {
+            for (k, (comment, _)) in comments.iter().enumerate() {
                 let parent = comment.parent.and_then(|p| comment_at.iter().position(|&i| i == p)).filter(|&pk| pk != k);
                 x.push_str(&format!(
                     "<w15:commentEx w15:paraId=\"{}\"{} w15:done=\"{}\"/>",

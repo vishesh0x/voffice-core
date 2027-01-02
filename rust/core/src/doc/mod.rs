@@ -7,6 +7,7 @@ pub mod apart;
 pub mod around;
 pub mod art;
 pub mod changes;
+pub mod comments;
 pub mod docx;
 pub mod endnotes;
 pub mod font_facts;
@@ -1269,6 +1270,20 @@ pub struct Comment {
     pub parent: Option<usize>,
     /// The comment is resolved (Word's "Resolve", Writer's "Resolved").
     pub done: bool,
+    /// Its name in the file. The runs that it is about have it among their marks (`doc::comments`). Empty: a new comment.
+    pub key: String,
+    /// The comment as the file has it, with its formats.
+    pub body: Option<std::sync::Arc<CommentBody>>,
+}
+
+/// What a file says of a comment and the app does not show, for the save.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CommentBody {
+    /// The text that the rest belongs to.
+    pub text: String,
+    pub initials: String,
+    /// The paragraphs of a Word file.
+    pub xml: String,
 }
 
 /// A whole document.

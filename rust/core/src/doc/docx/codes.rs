@@ -1,4 +1,5 @@
 //! Fields and bookmarks of a .docx file: which text is the result of which field, and which bookmarks it stands in; and back.
+use crate::doc::comments::{is_mark, mark_of};
 use super::*;
 use crate::doc::Code;
 use std::sync::Arc;
@@ -182,6 +183,7 @@ impl Codes {
                         _ => {}
                     },
                     "w:bookmarkEnd" => out.ends.extend(c.attr("w:id").map(str::to_string)),
+                    "w:commentRangeEnd" => out.ends.extend(c.attr("w:id").map(mark_of)),
                     // The text of a box is a story of its own.
                     "w:txbxContent" | "mc:Fallback" => {}
                     name if skip.contains(&name) => {}
@@ -222,7 +224,14 @@ impl Codes {
 
     pub(super) fn mark(&mut self, n: &Node) {
         let Some(id) = n.attr("w:id") else { return };
-        if n.name == "w:bookmarkStart" {
+        if matches!(n.name.as_str(), "w:commentRangeStart" | "w:commentRangeEnd") {
+            let mark = mark_of(id);
+            self.marks.retain(|m| m.0 != mark);
+            if n.name == "w:commentRangeStart" && self.ends.contains(&mark) {
+                self.used.insert(mark.clone());
+                self.marks.push((mark.clone(), mark));
+            }
+        } else if n.name == "w:bookmarkStart" {
             // Word's place of the last edit is no bookmark of a person or a field.
             let Some(name) = n.attr("w:name").filter(|name| *name != "_GoBack" && self.ends.contains(id)) else { return };
             self.marks.push((id.to_string(), name.to_string()));
@@ -386,8 +395,8 @@ pub(super) struct Around {
 }
 
 /// The fields and bookmarks of a story, by the address of the runs. `bookmarks`: those that the document has, with their
-/// paragraph (none in a header, where only the hidden ones stay).
-pub(super) fn around(ps: &[Para], bookmarks: &[Bookmark]) -> (HashMap<usize, Around>, HashSet<String>) {
+/// paragraph (none in a header, where only the hidden ones stay). `comments`: the key and the number of each.
+pub(super) fn around(ps: &[Para], bookmarks: &[Bookmark], comments: &[(&str, u32)]) -> (HashMap<usize, Around>, HashSet<String>) {
     let mut out = HashMap::new();
     let mut done = HashSet::new();
     let mut texts = HashMap::new();
@@ -470,6 +479,13 @@ pub(super) fn around(ps: &[Para], bookmarks: &[Bookmark]) -> (HashMap<usize, Aro
     }
     for runs in &all {
         for (name, a, b) in stretches(runs, &|r| r.marks.iter().flat_map(|m| m.iter().cloned()).collect()) {
+            if is_mark(&name) {
+                if let Some((_, id)) = comments.iter().find(|c| mark_of(c.0) == name).filter(|_| done.insert(name.clone())) {
+                    out.entry(address(runs[a].1)).or_insert_with(Around::default).before.push_str(&format!("<w:commentRangeStart w:id=\"{id}\"/>"));
+                    out.entry(address(runs[b].1)).or_insert_with(Around::default).after.push_str(&format!("<w:commentRangeEnd w:id=\"{id}\"/><w:r><w:commentReference w:id=\"{id}\"/></w:r>"));
+                }
+                continue;
+            }
             let there = name.starts_with('_') || bookmarks.iter().any(|m| m.name == name && m.para == Some(runs[a].0));
             if !there || !done.insert(name.clone()) {
                 continue;

@@ -326,3 +326,24 @@ fn large_first_letters_in_a_cell_stay_when_the_cell_changes() {
     let out = part(&write_docx(d), "word/document.xml");
     assert!(out.contains("w:dropCap=\"drop\"") && out.contains("w:lines=\"2\"") && out.contains("nce more"), "{out}");
 }
+
+#[test]
+fn comments_stay_on_their_words_when_the_app_changes_the_text() {
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let t = |t: &str| format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
+    let (from, to) = ("<w:commentRangeStart w:id=\"4\"/>", "<w:commentRangeEnd w:id=\"4\"/><w:r><w:commentReference w:id=\"4\"/></w:r>");
+    let body = format!("<w:document xmlns:w=\"{w}\"><w:body><w:p>{}{from}{}{to}{}</w:p></w:body></w:document>", t("The "), t("quick brown"), t(" fox and the quick brown dog"));
+    let notes = format!("<w:comments xmlns:w=\"{w}\"><w:comment w:id=\"4\" w:author=\"Ann\" w:initials=\"Q\"><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Why</w:t></w:r></w:p></w:comment></w:comments>");
+    let rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"c\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/></Relationships>";
+    let file = zip(&[("word/document.xml", &body), ("word/comments.xml", &notes), ("word/_rels/document.xml.rels", rels)]);
+    let d = read_docx(file, false, true).unwrap();
+    for (now, about) in [("The quick and brown fox and the quick brown dog", "quick and brown"), ("So, the quick brown fox and the quick brown dog", "quick brown"), ("The quick brown fox and the quick brown dog runs", "quick brown")] {
+        let mut m = d.clone();
+        m.paras[0].runs = vec![DocRun { text: now.into(), ..m.paras[0].runs[0].clone() }];
+        let out = write_docx(m);
+        let x = part(&out, "word/document.xml");
+        let (a, b) = (x.find("commentRangeStart").unwrap(), x.find("commentRangeEnd").unwrap());
+        assert!(part(&out, "word/comments.xml").contains("<w:b/>"));
+        assert_eq!(read_docx(out, false, true).unwrap().comments[0].quote, about, "{now}: {}", &x[a..b]);
+    }
+}
