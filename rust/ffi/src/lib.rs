@@ -30,6 +30,7 @@ mod office_more;
 pub use office_more::*;
 mod docs;
 mod pdf_more;
+mod macros;
 mod protect;
 mod save;
 mod scan;
@@ -449,6 +450,7 @@ pub struct SheetEngine {
 }
 
 impl SheetEngine {
+
     pub(crate) fn of(sheet: core::Sheet) -> SheetEngine {
         SheetEngine { inner: Mutex::new(sheet) }
     }

@@ -1,0 +1,843 @@
+//! Macros of a document for the apps: what the file has, the yes of the person, and a run that talks with the window.
+//!
+//! The engine and its limits are in the core: nothing starts by itself, and a macro has no way to files, the network or other
+//! programs. Here are only the types that go over to the apps.
+
+use crate::doc::{doc_out_kept, doc_whole, DocData};
+use crate::SheetEngine;
+use documents_core::edit::sheet::SheetEdit;
+use documents_core::edit::word::WordEdit;
+use documents_core::file::workbook::Workbook;
+use documents_core::macros as m;
+use m::dialog as dl;
+use m::policy::{Answered, Policy, Want};
+use m::remote::{remote, Remote, Reply, Talk};
+use std::sync::{Arc, Mutex};
+
+/// A macro that a person can start.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroItem {
+    pub library: String,
+    pub module: String,
+    pub name: String,
+    /// The key that starts it with Ctrl; a capital letter: with Shift too. Empty: none.
+    pub key: String,
+}
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroModuleKind {
+    Code,
+    Class,
+    /// The code of a sheet, of the workbook or of the document: it cannot be deleted.
+    Document,
+    /// The code of a dialog.
+    Form,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroModule {
+    pub library: String,
+    pub name: String,
+    pub kind: MacroModuleKind,
+    /// The text for the eye, without the lines that Office keeps for itself.
+    pub text: String,
+}
+
+/// Something outside the document that the text of the macros asks for. Voffice stops all of it, and the question shows it.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroWant {
+    Start,
+    Files,
+    Programs,
+    System,
+    Network,
+    Settings,
+    Keys,
+    Macros,
+    Hidden,
+}
+
+/// The macros of a file. It does not change: each change gives a new one.
+#[derive(uniffi::Object, Debug, PartialEq)]
+pub struct MacroProject {
+    pub(crate) inner: m::Project,
+}
+
+impl MacroProject {
+    fn with(&self, f: impl FnOnce(&mut m::Project) -> bool) -> Option<Arc<MacroProject>> {
+        let mut p = self.inner.clone();
+        f(&mut p).then(|| Arc::new(MacroProject { inner: p }))
+    }
+}
+
+/// The macros in the bytes of a file. None: it has none.
+#[uniffi::export]
+pub fn read_macros(data: Vec<u8>) -> Option<Arc<MacroProject>> {
+    m::read(&data).filter(|p| !p.modules.is_empty() || !p.others.is_empty()).map(|p| Arc::new(MacroProject { inner: p }))
+}
+
+/// Macros for a new document of this kind ("docx", "xlsm"...), without a module. None: such a file cannot hold macros.
+#[uniffi::export]
+pub fn no_macros(ext: String) -> Option<Arc<MacroProject>> {
+    m::store::empty(&ext).map(|p| Arc::new(MacroProject { inner: p }))
+}
+
+#[uniffi::export]
+impl MacroProject {
+    /// The macros that a person can start.
+    pub fn list(&self) -> Vec<MacroItem> {
+        m::list(&self.inner).into_iter().map(|x| MacroItem { library: x.library, module: x.module, name: x.name, key: x.key.map(String::from).unwrap_or_default() }).collect()
+    }
+
+    /// The modules with their text. Empty for a project with a password: its text stays closed.
+    pub fn modules(&self) -> Vec<MacroModule> {
+        let p = &self.inner;
+        if p.locked {
+            return Vec::new();
+        }
+        let kind = |k| match k {
+            m::ModuleKind::Code => MacroModuleKind::Code,
+            m::ModuleKind::Class => MacroModuleKind::Class,
+            m::ModuleKind::Document => MacroModuleKind::Document,
+            m::ModuleKind::Form => MacroModuleKind::Form,
+        };
+        p.modules.iter().map(|x| MacroModule { library: x.library.clone(), name: x.name.clone(), kind: kind(x.kind), text: m::edit::shown(p, x) }).collect()
+    }
+
+    /// Scripts in other languages, by their names in the file. They never run.
+    pub fn others(&self) -> Vec<String> {
+        self.inner.others.clone()
+    }
+
+    /// A password keeps the text closed.
+    pub fn locked(&self) -> bool {
+        self.inner.locked
+    }
+
+    /// Some text could not be read.
+    pub fn damaged(&self) -> bool {
+        self.inner.damaged
+    }
+
+    /// What the text of the macros asks for outside the document.
+    pub fn wants(&self) -> Vec<MacroWant> {
+        let one = |w| match w {
+            Want::Start => MacroWant::Start,
+            Want::Files => MacroWant::Files,
+            Want::Programs => MacroWant::Programs,
+            Want::System => MacroWant::System,
+            Want::Network => MacroWant::Network,
+            Want::Settings => MacroWant::Settings,
+            Want::Keys => MacroWant::Keys,
+            Want::Macros => MacroWant::Macros,
+            Want::Hidden => MacroWant::Hidden,
+        };
+        m::policy::wants(&self.inner).into_iter().map(one).collect()
+    }
+
+    /// The line of the text for the eye that stands for a line of the module. Both start at 1.
+    pub fn shown_line(&self, module: String, line: u32) -> u32 {
+        self.inner.modules.iter().find(|x| x.name.eq_ignore_ascii_case(&module)).map_or(line, |x| m::edit::shown_line(&self.inner, x, line))
+    }
+
+    /// The person can write in these macros.
+    pub fn can_change(&self) -> bool {
+        self.inner.can_change()
+    }
+
+    /// With the new text of a module. None: nothing changed.
+    pub fn change(&self, library: String, module: String, text: String) -> Option<Arc<MacroProject>> {
+        self.with(|p| p.change(&library, &module, &text))
+    }
+
+    /// With a new module, the last one in the list, that has an empty macro.
+    pub fn add(&self) -> Option<Arc<MacroProject>> {
+        self.with(|p| p.add().is_some())
+    }
+
+    /// Without a module.
+    pub fn remove(&self, library: String, module: String) -> Option<Arc<MacroProject>> {
+        self.with(|p| p.remove(&library, &module))
+    }
+
+    /// With another name for a module. None: the name is not good, or the module keeps its name.
+    pub fn rename(&self, library: String, module: String, to: String) -> Option<Arc<MacroProject>> {
+        self.with(|p| p.rename(&library, &module, &to))
+    }
+
+    /// The first letter of a text that the macros of this file cannot hold. Empty: all can stay.
+    pub fn foreign(&self, text: String) -> String {
+        self.inner.foreign(&text).map(String::from).unwrap_or_default()
+    }
+
+    /// The first fault in the text of the modules.
+    pub fn check(&self) -> Option<MacroFailure> {
+        m::check(&self.inner).map(failure)
+    }
+}
+
+/// What the app does with the macros of a file.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroAnswered {
+    /// There is nothing that Voffice could run.
+    Nothing,
+    Off,
+    Allowed,
+}
+
+/// Which files may run their macros. It starts empty: all macros are off.
+#[derive(uniffi::Object)]
+pub struct MacroPolicy {
+    inner: Mutex<Policy>,
+}
+
+impl MacroPolicy {
+    fn with<R>(&self, f: impl FnOnce(&mut Policy) -> R) -> R {
+        f(&mut self.inner.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[uniffi::export]
+impl MacroPolicy {
+    /// From the text that the app kept.
+    #[uniffi::constructor]
+    pub fn new(text: String) -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(Policy::from_text(&text)) })
+    }
+
+    /// What the app keeps for the next time. It holds no name of a file.
+    pub fn to_text(&self) -> String {
+        self.with(|p| p.to_text())
+    }
+
+    pub fn answered(&self, project: Arc<MacroProject>) -> MacroAnswered {
+        match self.with(|p| p.answered(&project.inner)) {
+            Answered::Nothing => MacroAnswered::Nothing,
+            Answered::Off => MacroAnswered::Off,
+            Answered::Allowed => MacroAnswered::Allowed,
+        }
+    }
+
+    /// The person said yes: until the file closes, or for always.
+    pub fn allow(&self, project: Arc<MacroProject>, always: bool) {
+        self.with(|p| _ = p.allow(&project.inner, always))
+    }
+
+    /// The person changed the macros: a yes for the old text holds for the new one.
+    pub fn changed(&self, old: Arc<MacroProject>, new: Arc<MacroProject>) {
+        self.with(|p| p.changed(&old.inner, &new.inner))
+    }
+
+    /// The file closed: a yes for this time ends.
+    pub fn closed(&self, project: Arc<MacroProject>) {
+        self.with(|p| p.closed(&project.inner))
+    }
+
+    /// The person takes the yes for one file back.
+    pub fn forget(&self, project: Arc<MacroProject>) {
+        self.with(|p| p.forget(&project.inner))
+    }
+
+    pub fn forget_all(&self) {
+        self.with(Policy::forget_all)
+    }
+
+    /// How many files may always run their macros.
+    pub fn kept(&self) -> u32 {
+        self.with(|p| p.kept() as u32)
+    }
+}
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroButtons {
+    Ok,
+    OkCancel,
+    AbortRetryIgnore,
+    YesNoCancel,
+    YesNo,
+    RetryCancel,
+}
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroAnswer {
+    Ok,
+    Cancel,
+    Abort,
+    Retry,
+    Ignore,
+    Yes,
+    No,
+}
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroSign {
+    None,
+    Stop,
+    Question,
+    Warning,
+    Info,
+}
+
+/// What a macro says to the window. It comes on the thread of the macro: the window takes it over to its own.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
+pub enum MacroTalk {
+    /// A message. The macro waits for [`MacroRun::answer`]. `first`: the button that Enter presses, from 0.
+    Message { text: String, title: String, buttons: MacroButtons, sign: MacroSign, first: u8 },
+    /// A question for a text. The macro waits for [`MacroRun::write`].
+    Ask { text: String, title: String, now: String },
+    /// A text for the status bar; empty: the usual one again.
+    Status { text: String },
+    /// A line of Debug.Print.
+    Print { text: String },
+    /// A dialog of the macro opens. What the person does in it goes to [`MacroRun::event`].
+    Open { id: u32, dialog: MacroDialog },
+    Change { id: u32, change: MacroDialogChange },
+    Close { id: u32 },
+}
+
+#[uniffi::export(callback_interface)]
+pub trait MacroWindow: Send + Sync {
+    fn say(&self, talk: MacroTalk);
+}
+
+/// Why a macro stopped. `number` below 0: a limit, or the person stopped it. `line` is a line of the module, from 1; 0: none.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroFailure {
+    pub number: i32,
+    pub text: String,
+    pub module: String,
+    pub procedure: String,
+    pub line: u32,
+}
+
+fn failure(f: m::Failure) -> MacroFailure {
+    MacroFailure { number: f.number, text: f.text, module: f.module, procedure: f.procedure, line: f.line }
+}
+
+/// Which macro starts. `module` empty: the first module that has it. `button`: the name and the words of the button.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroStart {
+    pub module: String,
+    pub name: String,
+    pub args: Vec<String>,
+    pub button: Vec<String>,
+}
+
+/// The selection of a workbook: the sheet, the active cell and the opposite corner.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+pub struct MacroCells {
+    pub sheet: u32,
+    pub row: u32,
+    pub col: u32,
+    pub row2: u32,
+    pub col2: u32,
+}
+
+#[derive(uniffi::Record)]
+pub struct MacroBookEnd {
+    pub failure: Option<MacroFailure>,
+    /// The macro asked to save the file.
+    pub save: bool,
+    /// The sheets after the macro; empty: it changed nothing.
+    pub sheets: Vec<Arc<SheetEngine>>,
+    pub at: MacroCells,
+}
+
+#[derive(uniffi::Record)]
+pub struct MacroDocEnd {
+    pub failure: Option<MacroFailure>,
+    pub save: bool,
+    /// The document after the macro. None: it changed nothing.
+    pub doc: Option<DocData>,
+}
+
+/// One run of a macro: the window has it, hears what the macro says, and gives the answers. When it goes away, the macro stops.
+#[derive(uniffi::Object)]
+pub struct MacroRun {
+    remote: Mutex<Remote>,
+    screen: Mutex<Option<Box<dyn m::Screen>>>,
+}
+
+impl MacroRun {
+    fn far<R>(&self, f: impl FnOnce(&Remote) -> R) -> R {
+        f(&self.remote.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn start(&self, work: &mut m::remote::Work, project: &MacroProject, policy: &MacroPolicy, start: &MacroStart, file: &str) -> m::Outcome {
+        let refused = |text: &str| m::Outcome { failure: Some(m::Failure { number: 70, text: text.into(), ..Default::default() }), ..Default::default() };
+        let Some(permit) = policy.with(|p| p.permit(&project.inner)) else { return refused("The macros of this file are off") };
+        let Some(screen) = self.screen.lock().unwrap_or_else(|e| e.into_inner()).take() else { return refused("This run is over") };
+        let args: Vec<&str> = start.args.iter().map(String::as_str).collect();
+        let pressed = start.button.first().map(|n| (n.as_str(), start.button.get(1).map_or("", String::as_str)));
+        work.run(&m::Start { args: &args, pressed, ..m::Start::new(&project.inner, &permit, &start.module, &start.name) }, file, screen)
+    }
+}
+
+#[uniffi::export]
+impl MacroRun {
+    #[uniffi::constructor]
+    pub fn new(window: Box<dyn MacroWindow>) -> Arc<Self> {
+        let (far, screen) = remote(move |t| window.say(talk(t)));
+        Arc::new(Self { remote: Mutex::new(far), screen: Mutex::new(Some(screen)) })
+    }
+
+    pub fn answer(&self, a: MacroAnswer) {
+        let a = match a {
+            MacroAnswer::Ok => m::Answer::Ok,
+            MacroAnswer::Cancel => m::Answer::Cancel,
+            MacroAnswer::Abort => m::Answer::Abort,
+            MacroAnswer::Retry => m::Answer::Retry,
+            MacroAnswer::Ignore => m::Answer::Ignore,
+            MacroAnswer::Yes => m::Answer::Yes,
+            MacroAnswer::No => m::Answer::No,
+        };
+        self.far(|r| r.answer(Reply::Button(a)))
+    }
+
+    /// The text that the person wrote. None: Cancel.
+    pub fn write(&self, text: Option<String>) {
+        self.far(|r| r.answer(Reply::Text(text)))
+    }
+
+    pub fn event(&self, e: MacroDialogEvent) {
+        let to = e.control.map(|c| c as usize);
+        let e = match (e.act, e.given) {
+            (MacroAct::Change, Some(MacroGiven::Text { before, now })) => dl::Event::text(e.dialog, to.unwrap_or_default(), &before, &now),
+            (MacroAct::Change, Some(g)) => dl::Event::change(
+                e.dialog,
+                to.unwrap_or_default(),
+                match g {
+                    MacroGiven::On { on } => dl::Given::On(on),
+                    MacroGiven::Picked { rows } => dl::Given::Picked(rows.into_iter().map(|r| r as usize).collect()),
+                    MacroGiven::Number { now } => dl::Given::Number(now),
+                    MacroGiven::Text { now, .. } => dl::Given::Text(now),
+                },
+            ),
+            (a, _) => dl::Event::new(
+                e.dialog,
+                to,
+                match a {
+                    MacroAct::Click => dl::Act::Click,
+                    MacroAct::Double => dl::Act::Double,
+                    MacroAct::Change => dl::Act::Change,
+                    MacroAct::Enter => dl::Act::Enter,
+                    MacroAct::Leave => dl::Act::Leave,
+                    MacroAct::Up => dl::Act::Up,
+                    MacroAct::Down => dl::Act::Down,
+                    MacroAct::Close => dl::Act::Close,
+                },
+            ),
+        };
+        self.far(|r| r.event(e))
+    }
+
+    /// The person stops the macro. An open question counts as Cancel.
+    pub fn stop(&self) {
+        self.far(Remote::stop)
+    }
+
+    /// Runs a macro on copies of the sheets of a workbook, and comes back when it is done. Not on the thread of the window.
+    pub fn on_book(&self, project: Arc<MacroProject>, policy: Arc<MacroPolicy>, start: MacroStart, file: String, sheets: Vec<Arc<SheetEngine>>, at: MacroCells) -> MacroBookEnd {
+        let mut book = documents_core::Book::new(false);
+        book.sheets = sheets.iter().map(|s| s.with(|s| s.clone())).collect();
+        if let Some(names) = book.sheets.first().map(|s| s.names.to_vec()) {
+            book.set_names(names);
+        }
+        let current = (at.sheet as usize).min(book.sheets.len().saturating_sub(1));
+        let mut ed = SheetEdit::new(Workbook { book, current, fonts: Default::default(), form: None });
+        (ed.active, ed.corner) = ((at.row, at.col), (at.row2, at.col2));
+        let mut work = m::remote::Work::Sheet(Box::new(ed));
+        let out = self.start(&mut work, &project, &policy, &start, &file);
+        let m::remote::Work::Sheet(ed) = work else { unreachable!("a workbook went in") };
+        let changed = ed.can_undo();
+        let at = MacroCells { sheet: ed.wb.current as u32, row: ed.active.0, col: ed.active.1, row2: ed.corner.0, col2: ed.corner.1 };
+        let sheets = if changed { ed.wb.book.sheets.into_iter().map(|s| Arc::new(SheetEngine::of(s))).collect() } else { Vec::new() };
+        MacroBookEnd { failure: out.failure.map(failure), save: out.save, sheets, at }
+    }
+
+    /// Runs a macro on a copy of a document. The caret is at its start.
+    pub fn on_doc(&self, project: Arc<MacroProject>, policy: Arc<MacroPolicy>, start: MacroStart, file: String, doc: DocData) -> MacroDocEnd {
+        let mut work = m::remote::Work::Word(Box::new(WordEdit::new(doc_whole(doc))));
+        let out = self.start(&mut work, &project, &policy, &start, &file);
+        let m::remote::Work::Word(ed) = work else { unreachable!("a document went in") };
+        let doc = ed.can_undo().then(|| doc_out_kept(ed.doc));
+        MacroDocEnd { failure: out.failure.map(failure), save: out.save, doc }
+    }
+}
+
+fn talk(t: Talk) -> MacroTalk {
+    match t {
+        Talk::Message(x) => MacroTalk::Message {
+            text: x.text,
+            title: x.title,
+            buttons: match x.buttons {
+                m::Buttons::Ok => MacroButtons::Ok,
+                m::Buttons::OkCancel => MacroButtons::OkCancel,
+                m::Buttons::AbortRetryIgnore => MacroButtons::AbortRetryIgnore,
+                m::Buttons::YesNoCancel => MacroButtons::YesNoCancel,
+                m::Buttons::YesNo => MacroButtons::YesNo,
+                m::Buttons::RetryCancel => MacroButtons::RetryCancel,
+            },
+            sign: match x.sign {
+                m::Sign::None => MacroSign::None,
+                m::Sign::Stop => MacroSign::Stop,
+                m::Sign::Question => MacroSign::Question,
+                m::Sign::Warning => MacroSign::Warning,
+                m::Sign::Info => MacroSign::Info,
+            },
+            first: x.first,
+        },
+        Talk::Ask { text, title, now } => MacroTalk::Ask { text, title, now },
+        Talk::Status(text) => MacroTalk::Status { text },
+        Talk::Print(text) => MacroTalk::Print { text },
+        Talk::Open(id, d) => MacroTalk::Open { id, dialog: dialog_out(*d) },
+        Talk::Change(id, c) => MacroTalk::Change {
+            id,
+            change: MacroDialogChange {
+                dialog: dialog_out(c.dialog),
+                controls: c.controls.into_iter().map(|(at, c)| MacroControlAt { at: at as u32, control: control_out(c) }).collect(),
+                focus: c.focus.map(|f| f as u32),
+            },
+        },
+        Talk::Close(id) => MacroTalk::Close { id },
+    }
+}
+
+// -------------------------------------------------------------------- dialogs
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroControlKind {
+    Label,
+    Text,
+    Button,
+    Check,
+    Radio,
+    Toggle,
+    List,
+    Combo,
+    Frame,
+    /// A page of a control with tabs: the parent is the control, the text is the title.
+    Page,
+    Tabs,
+    Picture,
+    Spin,
+    Scroll,
+    Progress,
+    Line,
+}
+
+/// A control of a dialog. Places are in 1/100 mm, from the corner of its parent.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroControl {
+    pub name: String,
+    pub kind: MacroControlKind,
+    /// The frame or the page that holds it, by its place in the list.
+    pub parent: Option<u32>,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub text: String,
+    pub value: String,
+    /// Whether a box or a button is on; None: between the two.
+    pub on: Option<bool>,
+    pub three: bool,
+    pub items: Vec<Vec<String>>,
+    pub picked: Vec<u32>,
+    pub columns: u32,
+    pub enabled: bool,
+    pub visible: bool,
+    pub locked: bool,
+    pub lines: bool,
+    pub password: bool,
+    pub many: bool,
+    pub typed: bool,
+    pub limit: u32,
+    pub min: i32,
+    pub max: i32,
+    pub now: i32,
+    pub step: i32,
+    pub big_step: i32,
+    pub upright: bool,
+    pub group: String,
+    pub tip: String,
+    /// Enter presses this button, Escape presses that one.
+    pub default: bool,
+    pub cancel: bool,
+    pub bold: bool,
+    pub italic: bool,
+    /// In points; 0: the usual size.
+    pub size: f32,
+    pub align: u8,
+    /// RGB; none: the usual colour.
+    pub ink: Option<i32>,
+    pub fill: Option<i32>,
+    pub picture: Vec<u8>,
+    /// The step of the dialog that shows it; 0: all.
+    pub page: i32,
+    pub order: i32,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroDialog {
+    pub name: String,
+    pub title: String,
+    pub w: i32,
+    pub h: i32,
+    pub fill: Option<i32>,
+    pub controls: Vec<MacroControl>,
+    /// The step that shows now; 0: all.
+    pub page: i32,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroControlAt {
+    /// The place in the list; one after the last is new.
+    pub at: u32,
+    pub control: MacroControl,
+}
+
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroDialogChange {
+    /// The dialog without its controls.
+    pub dialog: MacroDialog,
+    pub controls: Vec<MacroControlAt>,
+    pub focus: Option<u32>,
+}
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroAct {
+    Click,
+    Double,
+    Change,
+    Enter,
+    Leave,
+    Up,
+    Down,
+    /// The close button of the dialog itself. The dialog closes only when the macro lets it.
+    Close,
+}
+
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
+pub enum MacroGiven {
+    Text { before: String, now: String },
+    On { on: Option<bool> },
+    Picked { rows: Vec<u32> },
+    Number { now: i32 },
+}
+
+/// What the person did in a dialog. `control` none: the dialog itself.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroDialogEvent {
+    pub dialog: u32,
+    pub control: Option<u32>,
+    pub act: MacroAct,
+    pub given: Option<MacroGiven>,
+}
+
+fn dialog_out(d: dl::Dialog) -> MacroDialog {
+    MacroDialog { name: d.name, title: d.title, w: d.w, h: d.h, fill: d.fill.map(|c| c as i32), controls: d.controls.into_iter().map(control_out).collect(), page: d.page }
+}
+
+fn control_out(c: dl::Control) -> MacroControl {
+    let kind = match c.kind {
+        dl::Kind::Label => MacroControlKind::Label,
+        dl::Kind::Text => MacroControlKind::Text,
+        dl::Kind::Button => MacroControlKind::Button,
+        dl::Kind::Check => MacroControlKind::Check,
+        dl::Kind::Radio => MacroControlKind::Radio,
+        dl::Kind::Toggle => MacroControlKind::Toggle,
+        dl::Kind::List => MacroControlKind::List,
+        dl::Kind::Combo => MacroControlKind::Combo,
+        dl::Kind::Frame => MacroControlKind::Frame,
+        dl::Kind::Page => MacroControlKind::Page,
+        dl::Kind::Tabs => MacroControlKind::Tabs,
+        dl::Kind::Picture => MacroControlKind::Picture,
+        dl::Kind::Spin => MacroControlKind::Spin,
+        dl::Kind::Scroll => MacroControlKind::Scroll,
+        dl::Kind::Progress => MacroControlKind::Progress,
+        dl::Kind::Line => MacroControlKind::Line,
+    };
+    MacroControl {
+        // A name that starts with this letter is one of the core's own, for a control that the file gave no name.
+        name: c.name,
+        kind,
+        parent: c.parent.map(|p| p as u32),
+        x: c.x,
+        y: c.y,
+        w: c.w,
+        h: c.h,
+        text: c.text,
+        value: c.value,
+        on: c.on,
+        three: c.three,
+        items: c.items,
+        picked: c.picked.into_iter().map(|p| p as u32).collect(),
+        columns: c.columns as u32,
+        enabled: c.enabled,
+        visible: c.visible,
+        locked: c.locked,
+        lines: c.lines,
+        password: c.password,
+        many: c.many,
+        typed: c.typed,
+        limit: u32::try_from(c.limit).unwrap_or(0),
+        min: c.min,
+        max: c.max,
+        now: c.now,
+        step: c.step,
+        big_step: c.big_step,
+        upright: c.upright,
+        group: c.group,
+        tip: c.tip,
+        default: c.default,
+        cancel: c.cancel,
+        bold: c.bold,
+        italic: c.italic,
+        size: c.size as f32 / 20.0,
+        align: c.align,
+        ink: c.ink.map(|c| c as i32),
+        fill: c.fill.map(|c| c as i32),
+        picture: c.picture,
+        page: c.page,
+        order: c.order,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    struct Window(Mutex<Sender<MacroTalk>>);
+
+    impl MacroWindow for Window {
+        fn say(&self, talk: MacroTalk) {
+            let _ = self.0.lock().unwrap().send(talk);
+        }
+    }
+
+    fn window() -> (Arc<MacroRun>, Receiver<MacroTalk>) {
+        let (to, from) = channel();
+        (MacroRun::new(Box::new(Window(Mutex::new(to)))), from)
+    }
+
+    fn project(text: &str) -> Arc<MacroProject> {
+        let p = m::Project { name: "VBAProject".into(), modules: vec![m::Module { name: "Module1".into(), text: text.into(), ..Default::default() }], ..Default::default() };
+        Arc::new(MacroProject { inner: p })
+    }
+
+    fn start(name: &str) -> MacroStart {
+        MacroStart { module: String::new(), name: name.into(), args: vec![], button: vec![] }
+    }
+
+    const AT: MacroCells = MacroCells { sheet: 0, row: 1, col: 1, row2: 2, col2: 1 };
+
+    fn sheets() -> Vec<Arc<SheetEngine>> {
+        ["Data", "Other"]
+            .map(|n| {
+                let s = SheetEngine::new();
+                s.set_name(n.into());
+                s
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn nothing_runs_without_a_yes() {
+        let p = project("Sub Main()\n  Range(\"A1\").Value = 1\nEnd Sub\n");
+        let y = MacroPolicy::new(String::new());
+        assert_eq!(y.answered(p.clone()), MacroAnswered::Off);
+        let (run, _) = window();
+        let out = run.on_book(p.clone(), y.clone(), start("Main"), "a.xlsm".into(), sheets(), AT);
+        assert!(out.failure.is_some() && out.sheets.is_empty());
+        y.allow(p.clone(), false);
+        assert_eq!((y.answered(p.clone()), y.kept()), (MacroAnswered::Allowed, 0));
+        let (run, _) = window();
+        let out = run.on_book(p.clone(), y.clone(), start("Main"), "a.xlsm".into(), sheets(), AT);
+        assert_eq!(out.failure, None);
+        assert_eq!(out.sheets[0].raw(0, 0), "1");
+        // The yes ends with the file, and one for always is in the text that the app keeps.
+        y.closed(p.clone());
+        assert_eq!(y.answered(p.clone()), MacroAnswered::Off);
+        y.allow(p.clone(), true);
+        assert_eq!(MacroPolicy::new(y.to_text()).answered(p.clone()), MacroAnswered::Allowed);
+        // Another letter in the text: a new question.
+        let q = p.change(String::new(), "Module1".into(), "Sub Main()\n  Range(\"A1\").Value = 2\nEnd Sub\n".into()).unwrap();
+        assert_eq!(y.answered(q.clone()), MacroAnswered::Off);
+        y.changed(p, q.clone());
+        assert_eq!(y.answered(q), MacroAnswered::Allowed, "the person wrote it in Voffice");
+        y.forget_all();
+        assert_eq!(y.to_text(), "");
+    }
+
+    #[test]
+    fn a_macro_works_on_the_selection_and_on_all_sheets() {
+        let p = project("Sub Main()\n  Selection.Value = \"x\"\n  Sheets(\"Other\").Range(\"B2\").Formula = \"=Data!B2&\"\"y\"\"\"\n  Sheets.Add(After:=Sheets(2)).Name = \"New\"\n  Range(\"C5\").Select\nEnd Sub\n");
+        let y = MacroPolicy::new(String::new());
+        y.allow(p.clone(), false);
+        let out = window().0.on_book(p, y, start("main"), "a.xlsm".into(), sheets(), AT);
+        assert_eq!(out.failure, None);
+        let names: Vec<String> = out.sheets.iter().map(|s| s.name()).collect();
+        assert_eq!(names, ["Data", "Other", "New"]);
+        assert_eq!((out.sheets[0].raw(1, 1), out.sheets[0].raw(2, 1), out.sheets[1].raw(1, 1)), ("x".into(), "x".into(), "=Data!B2&\"y\"".into()));
+        assert_eq!((out.at.sheet, out.at.row, out.at.col), (2, 4, 2));
+    }
+
+    #[test]
+    fn a_macro_asks_and_waits() {
+        let p = project("Sub Main()\n  If MsgBox(\"Go on?\", vbYesNo + vbQuestion + vbDefaultButton2, \"Ask\") = vbYes Then Range(\"A1\").Value = InputBox(\"Name\", , \"Ann\")\n  Debug.Print \"done\"\nEnd Sub\n");
+        let y = MacroPolicy::new(String::new());
+        y.allow(p.clone(), false);
+        let (run, talk) = window();
+        let (r, q, z) = (run.clone(), p.clone(), y.clone());
+        let t = std::thread::spawn(move || r.on_book(q, z, start("Main"), "a.xlsm".into(), sheets(), AT));
+        assert_eq!(talk.recv().unwrap(), MacroTalk::Message { text: "Go on?".into(), title: "Ask".into(), buttons: MacroButtons::YesNo, sign: MacroSign::Question, first: 1 });
+        run.answer(MacroAnswer::Yes);
+        assert!(matches!(talk.recv().unwrap(), MacroTalk::Ask { text, now, .. } if text == "Name" && now == "Ann"));
+        run.write(Some("Eve".into()));
+        assert_eq!(talk.recv().unwrap(), MacroTalk::Print { text: "done".into() });
+        assert_eq!(t.join().unwrap().sheets[0].raw(0, 0), "Eve");
+        // A run is for one time, and the person can stop a macro that waits.
+        let out = run.on_book(p.clone(), y.clone(), start("Main"), "a.xlsm".into(), sheets(), AT);
+        assert!(out.failure.is_some());
+        let p = project("Sub Main()\n  Do\n    MsgBox \"Again\"\n  Loop\nEnd Sub\n");
+        y.allow(p.clone(), false);
+        let (run, talk) = window();
+        let r = run.clone();
+        let t = std::thread::spawn(move || r.on_book(p, y, start("Main"), "a.xlsm".into(), sheets(), AT));
+        talk.recv().unwrap();
+        run.stop();
+        assert!(t.join().unwrap().failure.is_some_and(|f| f.number < 0));
+    }
+
+    #[test]
+    fn a_macro_changes_a_document() {
+        let p = project("Sub Main()\n  ActiveDocument.Paragraphs(1).Range.Font.Bold = True\n  ActiveDocument.Content.InsertAfter \" end\"\nEnd Sub\nSub Look()\n  Dim n: n = ActiveDocument.Paragraphs.Count\nEnd Sub\n");
+        let y = MacroPolicy::new(String::new());
+        y.allow(p.clone(), false);
+        let doc = || crate::doc::read_rtf(b"{\\rtf1 One\\par Two}".to_vec()).unwrap();
+        let out = window().0.on_doc(p.clone(), y.clone(), start("Main"), "a.docm".into(), doc());
+        assert_eq!(out.failure, None);
+        let d = out.doc.unwrap();
+        assert!(d.paras[0].runs[0].b && d.paras[0].runs[0].text == "One");
+        assert_eq!(d.paras[1].runs.iter().map(|r| r.text.as_str()).collect::<String>(), "Two end");
+        assert!(window().0.on_doc(p, y, start("Look"), "a.docm".into(), doc()).doc.is_none(), "a macro that only reads changes nothing");
+    }
+
+    #[test]
+    fn the_list_and_the_text() {
+        let p = project("Attribute VB_Name = \"Module1\"\nSub First()\n  Shell \"x\"\nEnd Sub\nPrivate Sub Own()\nEnd Sub\nSub Fault()\n  Dim a(2)\n  a(9) = 1\nEnd Sub\n");
+        assert_eq!(p.list().iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["First", "Fault"]);
+        assert!(p.modules()[0].text.starts_with("Sub First()"));
+        assert_eq!(p.wants(), [MacroWant::Programs]);
+        let y = MacroPolicy::new(String::new());
+        y.allow(p.clone(), false);
+        let f = window().0.on_book(p.clone(), y, start("Fault"), "a.xlsm".into(), sheets(), AT).failure.unwrap();
+        assert_eq!((f.number, f.module.as_str(), p.shown_line(f.module.clone(), f.line)), (9, "Module1", 8));
+        let q = p.add().unwrap();
+        assert_eq!(q.modules().len(), 2);
+        assert_eq!(q.remove(String::new(), q.modules()[1].name.clone()).unwrap().modules().len(), 1);
+        assert!(q.rename(String::new(), "Module1".into(), "1 bad".into()).is_none());
+    }
+}
