@@ -60,7 +60,9 @@ done
 
 args=()
 for a in $ABIS; do args+=(-t "$a"); done
-cargo ndk "${args[@]}" -o "$JNI" build --release -p documents-ffi
+# The libraries hold no folder of this computer (see paths.sh). Only this build gets the flags, not the one for the bindings below.
+CARGO_ENCODED_RUSTFLAGS="$(bash paths.sh flags)" cargo ndk "${args[@]}" -o "$JNI" build --release -p documents-ffi
+for a in $ABIS; do bash paths.sh check "$JNI/$a/libdocuments_ffi.so"; done
 
 # UniFFI reads the interface description from the symbol table of a compiled library. The release libraries above are stripped
 # (and would silently produce no bindings), so the bindings come from an unstripped build for this computer. Same source, same API.

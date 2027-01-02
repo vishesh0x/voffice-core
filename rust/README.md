@@ -37,6 +37,8 @@ The Rust core is always part of the app now (there is no longer a `-PuseRust` sw
 The `:shared:buildRustCore` task in voffice-android runs `rust/build-android.sh` before every build (ABIs follow `-Pabis`, default all four: `arm64-v8a,armeabi-v7a,x86_64,x86`; use `-Pabis=arm64-v8a` for quick builds), writes the
 libraries to `app/src/rust/jniLibs` and generates the Kotlin bindings into `shared/src/rust/kotlin/documents/core` in voffice-android (the task is `:shared:buildRustCore` there); the glue (`RustCore.kt`, `RustScan.kt`, `RustPdf.kt`) is in voffice-android's shared module, and JNA comes from the app (Android AAR). (The bindings are generated from an unstripped build for your computer, because UniFFI reads them from a library's symbol table and the stripped release libraries have none.) A release library is about 1.7 MB per ABI with everything in it.
 
+The release libraries hold no folder of the computer that built them: `paths.sh flags` gives rustc short names for the home, cargo, rustup and source folders, and `paths.sh check` stops `build-android.sh` when a library still shows one. A fault still names its crate and file.
+
 ## Shared test cases
 `rust/testdata/engine_cases.tsv` holds engine cases (cells and expected displayed text). The Rust test `core/tests/shared_cases.rs`
 and the Kotlin test `SharedCasesTest` both run the file, so any behavioural drift between the two engines fails a test.
