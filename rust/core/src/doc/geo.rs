@@ -227,6 +227,38 @@ pub fn scripts(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
     out
 }
 
+/// Whether a letter is Chinese, Japanese or Korean. None: a sign that other texts have too.
+fn is_asian(c: char) -> Option<bool> {
+    match c as u32 {
+        0x1100..=0x11FF | 0x2E80..=0x9FFF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF => Some(true),
+        _ if c.is_alphanumeric() => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether a text has Chinese, Japanese or Korean letters.
+pub(crate) fn has_asian(text: &str) -> bool {
+    !text.is_ascii() && text.chars().any(|c| is_asian(c) == Some(true))
+}
+
+/// The part `at` of a text, cut where Chinese, Japanese and Korean letters (true) and others meet. Signs go with the letters before them.
+pub(crate) fn asian_parts(text: &str, at: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, bool)> {
+    let mut out: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+    let (mut now, mut from) = (None, at.start);
+    for (i, c) in text[at.clone()].char_indices() {
+        let s = is_asian(c);
+        if let (Some(a), Some(b)) = (now, s) {
+            if a != b {
+                out.push((from..at.start + i, a));
+                from = at.start + i;
+            }
+        }
+        now = s.or(now);
+    }
+    out.push((from..at.end, now.unwrap_or(false)));
+    out
+}
+
 /// Whether the first letter of a text is of a script that runs from right to left.
 fn starts_right(text: &str) -> bool {
     text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE))

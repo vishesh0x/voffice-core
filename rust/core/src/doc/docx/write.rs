@@ -275,7 +275,8 @@ pub(super) fn run_xml(r: &Run) -> String {
         pr.push_str(&format!("<w:rStyle w:val=\"{}\"/>", esc(&s.id)));
     }
     if let Some(f) = r.font.as_ref().filter(|_| r.font != s.font) {
-        pr.push_str(&format!("<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"/>", esc(f)));
+        let asian = if crate::doc::geo::has_asian(&r.text) { format!(" w:eastAsia=\"{}\"", esc(f)) } else { String::new() };
+        pr.push_str(&format!("<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\"{asian}/>", esc(f)));
     }
     // Letters of complex scripts take the settings of their own.
     let complex = crate::doc::geo::scripts(&r.text).iter().any(|p| p.1);

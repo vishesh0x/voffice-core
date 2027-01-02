@@ -8,6 +8,8 @@ use std::sync::Arc;
 pub(super) struct DocxLooks {
     pub(super) major: String,
     pub(super) minor: String,
+    /// The fonts of the theme for Chinese, Japanese and Korean letters: of headings and of text.
+    asian: [Option<String>; 2],
     pub(super) para_styles: Vec<(String, Node)>,
     pub(super) char_styles: Vec<(String, Node)>,
     table_styles: Vec<(String, Node)>,
@@ -38,6 +40,20 @@ impl DocxLooks {
         };
         let major = theme_font("a:majorFont", "Calibri Light");
         let minor = theme_font("a:minorFont", "Calibri");
+        // The fonts for Chinese, Japanese and Korean letters: one font, or the one for the language of the document.
+        let lang = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()).and_then(|s| s.child("w:themeFontLang").and_then(|l| l.attr("w:eastAsia")).map(str::to_lowercase)).unwrap_or_default();
+        let script = match lang.split('-').next() {
+            Some("ja") => "Jpan",
+            Some("ko") => "Hang",
+            Some("zh") if ["tw", "hk", "mo", "hant"].iter().any(|c| lang.contains(c)) => "Hant",
+            Some("zh") => "Hans",
+            _ => "",
+        };
+        let asian = ["a:majorFont", "a:minorFont"].map(|tag| {
+            let n = theme.as_ref().and_then(|t| t.all(tag).into_iter().next());
+            let own = n.and_then(|n| n.child("a:ea")).and_then(|e| e.attr("typeface")).filter(|f| !trim(f).is_empty());
+            own.or_else(|| n.and_then(|n| n.kids("a:font").find(|f| f.attr("script") == Some(script))).and_then(|f| f.attr("typeface"))).map(str::to_string)
+        });
         let mut para_styles: Vec<(String, Node)> = Vec::new();
         let mut char_styles: Vec<(String, Node)> = Vec::new();
         let mut table_styles: Vec<(String, Node)> = Vec::new();
@@ -65,7 +81,7 @@ impl DocxLooks {
         // That of web pages, which older files do not want.
         let old = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()).is_some_and(|s| on(s.child("w:compat").and_then(|c| c.child("w:doNotUseHTMLParagraphAutoSpacing"))));
         let auto_space = if old { 5.0 } else { 14.0 };
-        let mut looks = DocxLooks { major, minor, para_styles, char_styles, table_styles, lists: Lists::default(), default_id, base: Look::default(), page: PageSetup::default(), auto_space, all_text: RunFmt::default(), kept: Default::default() };
+        let mut looks = DocxLooks { major, minor, asian, para_styles, char_styles, table_styles, lists: Lists::default(), default_id, base: Look::default(), page: PageSetup::default(), auto_space, all_text: RunFmt::default(), kept: Default::default() };
         let numbering = z.get("word/numbering.xml").and_then(|b| parse_part(b).ok());
         looks.lists = Lists::new(numbering.as_ref(), &looks);
         // Document defaults over Word's built-in defaults (10 pt minor font, no spacing).
@@ -140,6 +156,15 @@ impl DocxLooks {
     fn complex_font(&self, r_fonts: Option<&Node>) -> Option<String> {
         let r = r_fonts?;
         r.attr("w:cs").map(str::to_string).filter(|f| !f.is_empty() && r.attr("w:cstheme").is_none())
+    }
+
+    /// The font for Chinese, Japanese and Korean letters. Some(""): that of the other letters.
+    fn asian_font(&self, r_fonts: Option<&Node>) -> Option<String> {
+        let r = r_fonts?;
+        match r.attr("w:eastAsiaTheme") {
+            Some(t) => Some(self.asian[usize::from(!t.starts_with("major"))].clone().unwrap_or_default()),
+            None => r.attr("w:eastAsia").map(str::to_string),
+        }
     }
 
     /// 0: the automatic colour.
@@ -313,6 +338,7 @@ impl DocxLooks {
         set(&mut fmt.complex.1, on_opt(r.child("w:iCs")));
         set(&mut fmt.complex.2, f32_of(val("w:szCs")).map(|v| (v / 2.0).clamp(0.5, 1638.0)));
         set(&mut fmt.complex.3, self.complex_font(r.child("w:rFonts")));
+        set(&mut fmt.asian, self.asian_font(r.child("w:rFonts")));
         set(&mut fmt.is_complex, on_opt(r.child("w:cs")).or(on_opt(r.child("w:rtl"))));
         set(&mut fmt.font, self.font(r.child("w:rFonts")));
         // Word hides text with w:vanish. (w:webHidden hides it on web pages only.)
@@ -525,6 +551,8 @@ pub(super) struct RunFmt {
     pub(super) hl: Option<i32>,
     /// The same for complex scripts: bold, italic, size and font.
     pub(super) complex: (Option<bool>, Option<bool>, Option<f32>, Option<String>),
+    /// The font of Chinese, Japanese and Korean letters. Some(""): that of the other letters.
+    pub(super) asian: Option<String>,
     /// All of the text counts as one of a complex script, or none of it.
     pub(super) is_complex: Option<bool>,
 }
@@ -549,6 +577,7 @@ impl RunFmt {
             va: a.va.or(b.va),
             hl: a.hl.or(b.hl),
             complex: (a.complex.0.or(b.complex.0), a.complex.1.or(b.complex.1), a.complex.2.or(b.complex.2), a.complex.3.or(b.complex.3)),
+            asian: a.asian.or(b.asian),
             is_complex: a.is_complex.or(b.is_complex),
         }
     }

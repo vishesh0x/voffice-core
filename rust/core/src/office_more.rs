@@ -596,7 +596,8 @@ pub fn font_family(name: Option<&str>) -> i32 {
     let Some(name) = name else { return 0 };
     let n = name.to_lowercase();
     const SERIF: &[&str] = &["times", "cambria", "georgia", "garamond", "book antiqua", "palatino", "serif", "baskerville", "bodoni", "century",
-        "constantia", "minion", "caslon", "didot", "liberation serif", "dejavu serif", "noto serif", "source serif", "libre baskerville", "merriweather", "lora", "pt serif", "droid serif", "tinos"];
+        "constantia", "minion", "caslon", "didot", "liberation serif", "dejavu serif", "noto serif", "source serif", "libre baskerville", "merriweather", "lora", "pt serif", "droid serif", "tinos",
+        "mincho", "明朝", "simsun", "宋体", "mingliu", "細明體", "batang", "바탕", "song", "fangsong", "仿宋", "gungsuh", "궁서"];
     const MONO: &[&str] = &["courier", "consolas", "menlo", "monaco", "mono", "lucida console", "source code", "inconsolata", "fira code", "cousine"];
     if MONO.iter().any(|m| n.contains(m)) {
         2

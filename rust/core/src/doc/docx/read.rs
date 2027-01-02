@@ -1684,10 +1684,16 @@ impl<'a> Reader<'a> {
                     Some(true) => vec![(0..text.len(), true)],
                     _ => crate::doc::geo::scripts(&text),
                 };
-                if parts.iter().any(|p| p.1) {
+                // And so have Chinese, Japanese and Korean letters, but only a font.
+                let asian = (crate::doc::geo::has_asian(&text) && art.is_none() && object.is_none() && field.is_none())
+                    .then(|| look.asian.as_ref().or(style_fmt.asian.as_ref()).or(all_fmt.asian.as_ref()).filter(|f| !f.is_empty() && *f != fmt.font.as_ref().unwrap_or(&style_look.font)).cloned())
+                    .flatten();
+                if parts.iter().any(|p| p.1) || asian.is_some() {
+                    let asian = asian.map(|f| Run { font: Some(f), ..fmt.clone() });
                     let complex = Run { more: fmt.more.clone(), ..look.for_complex().run(&all_fmt.for_complex(), &style_fmt.for_complex(), &style_look.complex(), cell_fmt.map(RunFmt::for_complex).as_ref()) };
-                    for (at, c) in parts {
-                        let own = if c { &complex } else { &fmt };
+                    let parts = parts.into_iter().flat_map(|(at, c)| if c || asian.is_none() { vec![(at, c, false)] } else { crate::doc::geo::asian_parts(&text, at).into_iter().map(|(at, a)| (at, false, a)).collect() });
+                    for (at, c, a) in parts {
+                        let own = if c { &complex } else { asian.as_ref().filter(|_| a).unwrap_or(&fmt) };
                         run_list.push(Run { text: text[at].to_string(), code: code.clone(), marks: self.codes.marks(), link: link.clone().or(goes.clone()), rev: self.rev_out(rev), by: self.rev_by(rev), control: control.clone(), ..own.clone() });
                     }
                     continue;
