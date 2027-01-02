@@ -1432,6 +1432,7 @@ mod tests {
             shadow: Some(SlideShadow { color: 0x80000000u32 as i32, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0, scale_x: 1.1, scale_y: 1.0, from_x: 0.0, from_y: 0.5 }),
             flip_h: true,
             flip_v: false,
+            effects: None,
         };
         let xml = slide_apply_sppr("<p:spPr><a:prstGeom prst=\"rect\"/></p:spPr>".into(), style.clone());
         let back = slide_style_from_sppr(xml);
