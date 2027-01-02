@@ -823,7 +823,7 @@ fn settle_tables(mut doc: d::Doc, accept: bool) -> d::Doc {
 /// Writes an RTF file.
 #[uniffi::export]
 pub fn write_rtf(doc: DocData) -> Vec<u8> {
-    d::rtf::write(&doc_whole(doc).without_objects(true))
+    d::rtf::write(&doc_whole(doc).together(false).without_objects(true))
 }
 
 /// Reads a .docx/.docm/.dotx file. `reject_changes`: drop tracked insertions; `keep_changes`: keep revisions in runs.
@@ -836,25 +836,25 @@ pub fn read_docx(data: Vec<u8>, reject_changes: bool, keep_changes: bool) -> Res
 /// Writes a .docx file.
 #[uniffi::export]
 pub fn write_docx(doc: DocData) -> Vec<u8> {
-    d::docx::write(&doc_whole(doc))
+    d::docx::write(&doc_whole(doc).together(false))
 }
 
 /// Reads an .odt/.fodt file (flat XML or zip package).
 #[uniffi::export]
 pub fn read_odt(data: Vec<u8>, reject_changes: bool) -> Result<DocData, CoreError> {
-    d::odt::read(&data, reject_changes).map(doc_out_kept).map_err(err)
+    d::odt::read_settled(&data, reject_changes).map(|d| doc_out_kept(d.apart())).map_err(err)
 }
 
 /// Reads an .odt/.fodt file with its recorded changes marked in the runs; those in tables are accepted.
 #[uniffi::export]
 pub fn read_odt_changes(data: Vec<u8>) -> Result<DocData, CoreError> {
-    d::odt::read_kept(&data).map(|d| doc_out_kept(settle_tables(d, true))).map_err(err)
+    d::odt::read_whole(&data).map(|d| doc_out_kept(settle_tables(d, true).apart())).map_err(err)
 }
 
 /// Writes an .odt file.
 #[uniffi::export]
 pub fn write_odt(doc: DocData) -> Vec<u8> {
-    d::odt::write(&doc_whole(doc))
+    d::odt::write(&doc_whole(doc).together(true))
 }
 
 // ---------------------------------------------------------------- pagination (`documents_core::doc::paging`)

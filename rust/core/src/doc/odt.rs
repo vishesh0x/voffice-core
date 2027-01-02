@@ -2207,6 +2207,11 @@ pub fn read_whole(data: &[u8]) -> Result<Doc, DocError> {
     read_as(data, false, true, true)
 }
 
+/// As [`read_whole`], with its recorded changes accepted, or taken back with `reject`.
+pub fn read_settled(data: &[u8], reject: bool) -> Result<Doc, DocError> {
+    read_as(data, reject, false, true)
+}
+
 fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, DocError> {
     let z = package(data)?;
     let Some(content) = z.get("content.xml") else {

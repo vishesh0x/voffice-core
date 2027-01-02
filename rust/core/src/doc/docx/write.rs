@@ -608,7 +608,7 @@ pub(super) fn image_ext(im: &Image) -> String {
     }
 }
 
-pub(super) fn image_aspect(im: &Image) -> f32 {
+pub(crate) fn image_aspect(im: &Image) -> f32 {
     if im.w <= 0 || im.h <= 0 {
         return 1.0;
     }

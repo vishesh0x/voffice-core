@@ -469,7 +469,7 @@ impl Source<'_> {
             })
         };
         let (w, h) = art.size.unwrap_or((0.0, 0.0));
-        Some(Arc::new(Object { kind: art.kind, floating: art.floating, w, h, name: art.name(), picture, pieces, xml, links: out.links, lists: out.lists, sight: None }))
+        Some(Arc::new(Object { kind: art.kind, floating: art.floating, w, h, name: art.name(), picture, pieces, xml, links: out.links, lists: out.lists, sight: None, order: 0 }))
     }
 }
 

@@ -269,3 +269,45 @@ fn the_app_draws_a_text_box_as_the_file_has_it() {
     let bare = |p: &Option<DocPiece>| p.clone().map(|p| DocPiece { look: p.look.map(|l| DocDrawing { words: None, ..l }), ..p });
     assert_eq!(bare(&again.paras[k].piece), bare(&d.paras[k].piece));
 }
+
+/// An .odt file with a text box and a shape on the page, and a shape in the line.
+fn open_text(body: &str) -> Vec<u8> {
+    format!("<office:document xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" office:version=\"1.3\" office:mimetype=\"application/vnd.oasis.opendocument.text\"><office:styles><style:default-style style:family=\"graphic\"><style:graphic-properties draw:fill-color=\"#729fcf\" svg:stroke-color=\"#3465a4\"/></style:default-style></office:styles><office:body><office:text>{body}</office:text></office:body></office:document>").into_bytes()
+}
+
+#[test]
+fn an_open_text_shows_its_shapes_and_boxes_and_a_save_keeps_them() {
+    let file = open_text(
+        "<text:p>Be<draw:rect text:anchor-type=\"as-char\" svg:width=\"30pt\" svg:height=\"20pt\"/>fore<draw:ellipse text:anchor-type=\"paragraph\" svg:x=\"9pt\" svg:y=\"5pt\" svg:width=\"40pt\" svg:height=\"20pt\"/>\
+         <draw:frame text:anchor-type=\"paragraph\" svg:x=\"20pt\" svg:y=\"12pt\" svg:width=\"150pt\"><draw:text-box fo:min-height=\"40pt\"><text:p>In the box</text:p></draw:text-box></draw:frame></text:p><text:p>After</text:p>",
+    );
+    let whole = documents_core::doc::odt::read_whole(&file).unwrap();
+    for d in [read_odt(file.clone(), false).unwrap(), read_odt_changes(file).unwrap()] {
+        assert_eq!(d.paras.len(), 3);
+        assert_eq!(d.paras[0].runs.iter().map(|r| r.text.as_str()).collect::<String>(), "Before");
+        let on_it: Vec<(bool, String)> = d.paras[0].drawings.iter().map(|d| (d.in_text, d.shapes[0].geom.clone())).collect();
+        assert_eq!(on_it, [(false, "ellipse".to_string()), (true, "rect".to_string())]);
+        assert!(d.paras[1].piece.as_ref().is_some_and(|p| p.look.is_some()));
+        let read = |d: DocData| documents_core::doc::odt::read_whole(&write_odt(d)).unwrap();
+        assert_eq!(read(d.clone()).paras, documents_core::doc::odt::read_whole(&documents_core::doc::odt::write(&whole)).unwrap().paras);
+        // Another text in the box and in the paragraph.
+        let mut new = d;
+        new.paras[1].text_box.as_mut().unwrap().text = "Other words".into();
+        new.paras[0].runs[0].text.insert_str(0, "Long ");
+        let back = read(new.clone());
+        assert_eq!((back.paras.len(), back.paras[0].text().as_str(), back.paras[0].floats().len()), (2, "Long Be\u{FFFC}fore", 2));
+        assert_eq!(back.paras[0].floats()[1].art.text(), "Other words");
+        assert!(back.paras[0].runs.iter().any(|r| r.art.is_some()));
+        // They go into a Word file too.
+        let word = documents_core::doc::docx::read_whole(&write_docx(new), false, false).unwrap();
+        assert_eq!((word.paras.len(), word.paras[0].floats().len()), (2, 2));
+    }
+}
+
+#[test]
+fn a_button_of_an_open_text_has_its_macro() {
+    let form = "<office:forms><form:form form:name=\"F\"><form:button form:name=\"Go\" form:label=\"Go on\" xml:id=\"c1\" form:id=\"c1\"><office:event-listeners><script:event-listener script:language=\"ooo:script\" script:event-name=\"form:performaction\" xlink:href=\"vnd.sun.star.script:Standard.Module1.Main?language=Basic&amp;location=document\"/></office:event-listeners></form:button></form:form></office:forms>";
+    let d = read_odt(open_text(&format!("{form}<text:p>A<draw:control text:anchor-type=\"as-char\" svg:width=\"80pt\" svg:height=\"20pt\" draw:control=\"c1\"/></text:p>")), false).unwrap();
+    let press = d.paras[0].drawings[0].press.as_ref().unwrap();
+    assert!(press.text.contains("Standard.Module1.Main"), "{press:?}");
+}

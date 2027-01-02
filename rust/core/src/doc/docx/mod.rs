@@ -154,7 +154,7 @@ use place_xml::*;
 use places::*;
 use read::*;
 use write::*;
-pub(crate) use write::{bullet_mark, now_iso};
+pub(crate) use write::{bullet_mark, image_aspect, now_iso};
 
 pub use read::{read, read_whole};
 pub use write::write;

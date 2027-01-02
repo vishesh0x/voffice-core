@@ -47,6 +47,8 @@ pub struct Object {
     pub lists: Vec<Arc<ListShape>>,
     /// How it looks, where nothing else of the paragraph shows it (see [`super::show`]).
     pub sight: Option<Arc<super::show::Sight>>,
+    /// Which object of the page it was at its paragraph, counted from 0 (see [`super::apart`]).
+    pub order: usize,
 }
 
 /// A relationship of the file: its type and what it goes to.
