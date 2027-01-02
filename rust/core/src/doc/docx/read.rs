@@ -2490,18 +2490,19 @@ impl<'a> Reader<'a> {
             place.x -= default_pads[1];
         }
         let known = ["tblStyle", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblInd", "tblBorders", "tblLayout", "tblCellMar", "tblLook", "tblPrChange"];
-        // A saved file has the rules of Word 2013, where the place of a floating table is that of its edge.
-        let known: Vec<&str> = known.into_iter().chain(self.old_tables.then_some("tblpPr")).collect();
+        // Until Word 2010 the text of the first cell of a floating table stood at its place, and not its edge. A saved file has the rules
+        // of Word 2013.
+        let mut moved = tbl_pr.cloned();
+        if let Some(p) = moved.as_mut().and_then(|x| x.children.iter_mut().find(|c| c.name == "w:tblpPr")).filter(|p| self.old_tables && p.attr("w:tblpXSpec").is_none()) {
+            let x = f32_of(p.attr("w:tblpX")).unwrap_or(0.0) - default_pads[1] * 20.0;
+            p.set_attr("w:tblpX", Some(&format!("{}", x.round())));
+        }
+        let tbl_pr = moved.as_ref();
         place.more = rest(tbl_pr, &known).map_or(String::new(), |x| x.to_string());
         if let Some(p) = tbl_pr.and_then(|x| x.child("w:tblpPr")).filter(|_| self.table_depth == 0 && !self.in_header) {
             let tw = |a: &str| f32_of(p.attr(a)).unwrap_or(0.0).clamp(-40_000.0, 40_000.0) / 20.0;
-            let mut x = spot_of(p, ["w:horzAnchor", "w:tblpX", "w:tblpXSpec"], 2);
-            if self.old_tables && x.align == 0 {
-                // Until Word 2010 the text of the first cell stood there, and not the edge of the table.
-                x.by -= default_pads[1];
-            }
             place.float = Some(TableFloat {
-                x,
+                x: spot_of(p, ["w:horzAnchor", "w:tblpX", "w:tblpXSpec"], 2),
                 y: spot_of(p, ["w:vertAnchor", "w:tblpY", "w:tblpYSpec"], 0),
                 room: [tw("w:leftFromText"), tw("w:topFromText"), tw("w:rightFromText"), tw("w:bottomFromText")],
             });
