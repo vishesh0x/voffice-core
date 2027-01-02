@@ -50,6 +50,7 @@ pub mod pdf_a;
 pub mod pdf_annot;
 pub mod pdf_edit;
 pub mod pdf_forms;
+pub mod pdf_letters;
 mod pdf_kept_text;
 mod pdf_redact;
 pub mod pdf_repair;

@@ -4,8 +4,9 @@
 //! Coordinates are on the page as displayed: 0..1, origin top left, after the crop box and /Rotate. Appearance streams are drawn
 //! upright as displayed and turned into page space with their /Matrix, so they also read upright on rotated pages.
 
-use crate::pdf::{deref, f2, flat_page, literal, load, number, overlay_doc, rgba_xobject, save, text_string, Overlay, PageView};
+use crate::pdf::{deref, f2, flat_page, load, number, overlay_doc, rgba_xobject, save, text_string, Overlay, PageView};
 use crate::pdf_edit::{pdf_date, pdf_text};
+use crate::pdf_letters::{clean, Letters};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -111,11 +112,6 @@ const HELVB: [u16; 95] = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389,
 pub(crate) fn text_w(s: &str, bold: bool) -> f32 {
     let t = if bold { &HELVB } else { &HELV };
     s.chars().map(|c| t.get((c as usize).wrapping_sub(32)).copied().unwrap_or(556) as f32).sum::<f32>() / 1000.0
-}
-
-/// What Helvetica (WinAnsi) can show; anything else becomes `?`.
-fn lossy(s: &str) -> String {
-    s.chars().filter(|c| *c != '\r').map(|c| if c == '\n' || (32..127).contains(&(c as u32)) || (160..=255).contains(&(c as u32)) { c } else { '?' }).collect()
 }
 
 fn rgbf(c: u32) -> [f32; 3] {
@@ -239,56 +235,26 @@ fn arrow(tip: (f32, f32), from: (f32, f32), len: f32) -> String {
     format!("{} {} m {} {} l {} {} l S ", f2(a.0), f2(a.1), f2(tip.0), f2(tip.1), f2(b.0), f2(b.1))
 }
 
-fn wrap(text: &str, size: f32, maxw: f32) -> Vec<String> {
-    let fits = |s: &str| text_w(s, false) * size <= maxw;
-    let mut out = Vec::new();
-    for para in text.split('\n') {
-        let mut line = String::new();
-        for word in para.split(' ') {
-            let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if fits(&cand) {
-                line = cand;
-                continue;
-            }
-            if !line.is_empty() {
-                out.push(std::mem::take(&mut line));
-            }
-            line = word.to_string();
-            while !fits(&line) && line.chars().count() > 1 && out.len() < 500 {
-                let cut = (1..line.chars().count()).rev().find(|&n| fits(&line.chars().take(n).collect::<String>())).unwrap_or(1);
-                out.push(line.chars().take(cut).collect());
-                line = line.chars().skip(cut).collect();
-            }
-        }
-        out.push(line);
-        if out.len() >= 500 {
-            break;
-        }
-    }
-    out
-}
-
 /// Drawing ops for text lines in a box (shown points), clipped to it.
-fn text_ops(b: [f32; 4], pad: f32, text: &str, size: f32, align: u8, rgb: u32) -> String {
+#[allow(clippy::too_many_arguments)]
+fn text_ops(doc: &mut Document, lt: &mut Letters, res: &mut Dictionary, b: [f32; 4], pad: f32, text: &str, size: f32, align: u8, rgb: u32) -> String {
     let (x0, y0, x1, y1) = (b[0] + pad, b[1] + pad, b[2] - pad, b[3] - pad);
-    let mut o = format!("q {} {} {} {} re W n BT /Helv {} Tf {}", f2(b[0]), f2(b[1]), f2(b[2] - b[0]), f2(b[3] - b[1]), f2(size), col(rgb, "rg"));
+    let mut o = format!("q {} {} {} {} re W n {}", f2(b[0]), f2(b[1]), f2(b[2] - b[0]), f2(b[3] - b[1]), col(rgb, "rg"));
     let mut y = y1 - size * 0.9;
-    for line in wrap(text, size, (x1 - x0).max(size)) {
+    for line in lt.wrap(text, false, (x1 - x0).max(size) / size) {
         if y < y0 - size {
             break;
         }
-        let w = text_w(&line, false) * size;
+        let w = lt.width(&line, false) * size;
         let x = match align {
             1 => (x0 + x1 - w) / 2.0,
             2 => x1 - w,
             _ => x0,
         };
-        o += &format!("1 0 0 1 {} {} Tm (", f2(x), f2(y));
-        o += &String::from_utf8_lossy(&literal(&line));
-        o += ") Tj ";
+        o += &lt.line(doc, &line, false, "Helv", size, [1.0, 0.0, 0.0, 1.0, x, y]).into_resources(res);
         y -= size * 1.17;
     }
-    o + "ET Q "
+    o + "Q "
 }
 
 fn stamp_text(label: &str) -> String {
@@ -297,7 +263,7 @@ fn stamp_text(label: &str) -> String {
     } else {
         label.to_string()
     };
-    lossy(&t).replace('\n', " ").to_uppercase()
+    clean(&t, false).to_uppercase()
 }
 
 fn gstate(opacity: f32, multiply: bool) -> Dictionary {
@@ -313,7 +279,7 @@ fn font(bold: bool) -> Dictionary {
 }
 
 /// Builds one annotation dictionary (without /P) and its appearance.
-fn build(doc: &mut Document, fr: &Frame, n: &NewAnnot, author: &str, date: &str) -> Result<Dictionary, String> {
+fn build(doc: &mut Document, lt: &mut Letters, fr: &Frame, n: &NewAnnot, author: &str, date: &str) -> Result<Dictionary, String> {
     let op = if n.opacity.is_finite() { n.opacity.clamp(0.0, 1.0) } else { 1.0 };
     let w = if n.width.is_finite() { n.width.clamp(0.0, 200.0) } else { 1.0 };
     let pts: Vec<(f32, f32)> = n.points.chunks_exact(2).filter(|c| c[0].is_finite() && c[1].is_finite()).map(|c| fr.pt(c[0], c[1])).collect();
@@ -436,7 +402,7 @@ fn build(doc: &mut Document, fr: &Frame, n: &NewAnnot, author: &str, date: &str)
             if w > 0.0 {
                 ops += &format!("{} w {}{} {} {} {} re S ", f2(w), col(n.rgb, "RG"), f2(x0 + w / 2.0), f2(y0 + w / 2.0), f2(x1 - x0 - w), f2(y1 - y0 - w));
             }
-            ops += &text_ops(rect, 2.0 + w, &lossy(&n.text), size, n.align.min(2), n.rgb);
+            ops += &text_ops(doc, lt, &mut res, rect, 2.0 + w, &clean(&n.text, true), size, n.align.min(2), n.rgb);
             res.set("Font", dictionary! { "Helv" => font(false) });
             let [r, g, b] = rgbf(n.rgb);
             d.set("Subtype", "FreeText");
@@ -485,11 +451,11 @@ fn build(doc: &mut Document, fr: &Frame, n: &NewAnnot, author: &str, date: &str)
                     ops += &format!("{}{}f ", col(f, "rg"), path);
                 }
                 let text = stamp_text(label);
-                let tw = text_w(&text, true).max(0.1);
+                let tw = lt.width(&text, true).max(0.1);
                 let size = ((h - 2.0 * bw) * 0.62).min((x1 - x0 - 3.0 * bw - h * 0.25) / tw).max(1.0);
-                ops += &format!("{} w {}{}S BT /HeBo {} Tf {}{} {} Td (", f2(bw), col(n.rgb, "RG"), path, f2(size), col(n.rgb, "rg"), f2((x0 + x1 - tw * size) / 2.0), f2((y0 + y1) / 2.0 - size * 0.36));
-                ops += &String::from_utf8_lossy(&literal(&text));
-                ops += ") Tj ET ";
+                ops += &format!("{} w {}{}S {}", f2(bw), col(n.rgb, "RG"), path, col(n.rgb, "rg"));
+                let at = [1.0, 0.0, 0.0, 1.0, (x0 + x1 - tw * size) / 2.0, (y0 + y1) / 2.0 - size * 0.36];
+                ops += &lt.line(doc, &text, true, "HeBo", size, at).into_resources(&mut res);
                 res.set("Font", dictionary! { "HeBo" => font(true) });
             }
             ([x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0], Some(rect))
@@ -542,11 +508,13 @@ pub fn add_annots(bytes: &[u8], page: usize, items: &[NewAnnot], author: &str) -
     let fr = Frame::of(&doc, &flat_page(&doc, pid)?);
     let date = pdf_date();
     let mut annots = annots_of(&doc, pid);
+    let mut lt = Letters::default();
     for n in items {
-        let mut d = build(&mut doc, &fr, n, author, &date)?;
+        let mut d = build(&mut doc, &mut lt, &fr, n, author, &date)?;
         d.set("P", Object::Reference(pid));
         annots.push(Object::Reference(doc.add_object(d)));
     }
+    lt.finish(&mut doc);
     set_annots(&mut doc, pid, annots);
     save(doc)
 }
@@ -1482,6 +1450,7 @@ pub fn import_xfdf_counted(bytes: &[u8], xfdf: &str) -> Result<(Vec<u8>, usize),
     let mut items: Vec<XAnnot> = annots_node.children.iter().filter(|c| KINDS.contains(&xf_local(c).as_str())).take(MAX_ANNOTS).map(xf_parse_annot).collect();
     // Within the file, a later annotation with the same name replaces an earlier one.
     let mut seen = BTreeSet::new();
+    let mut lt = Letters::default();
     items.reverse();
     items.retain(|x| x.name.is_empty() || seen.insert(x.name.clone()));
     items.reverse();
@@ -1580,7 +1549,7 @@ pub fn import_xfdf_counted(bytes: &[u8], xfdf: &str) -> Result<(Vec<u8>, usize),
                         n.label = if !x.icon.is_empty() { x.icon.clone() } else if !x.contents.is_empty() { x.contents.clone() } else { "Draft".into() };
                     }
                 }
-                match build(&mut doc, &fr, &n, &x.title, &now) {
+                match build(&mut doc, &mut lt, &fr, &n, &x.title, &now) {
                     Ok(mut d) => {
                         if x.kind == "line" && (!x.head.is_empty() || !x.tail.is_empty()) {
                             d.set("LE", Object::Array(vec![xf_le_name(&x.head), xf_le_name(&x.tail)]));
@@ -1672,6 +1641,7 @@ pub fn import_xfdf_counted(bytes: &[u8], xfdf: &str) -> Result<(Vec<u8>, usize),
         list.push(Object::Reference(doc.add_object(d)));
         added += 1;
     }
+    lt.finish(&mut doc);
     for (page, list) in page_annots {
         set_annots(&mut doc, page_ids[page], list);
     }

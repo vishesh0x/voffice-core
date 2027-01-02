@@ -4,6 +4,7 @@
 //! Dropped on purpose when pages are copied (as PDFBox's `importPage` does): outlines, named destinations, page labels and the
 //! structure tree, which point at pages that may no longer exist.
 
+use crate::pdf_letters::Letters;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::BTreeMap;
 
@@ -676,19 +677,6 @@ pub fn merge(parts: &[Vec<u8>]) -> Result<Vec<u8>, String> {
 
 // ------------------------------------------------------------------ text overlays
 
-/// Keeps what Helvetica (WinAnsi) can show; anything else becomes `?`.
-fn latin1_lossy(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if (32..127).contains(&(c as u32)) || (160..=255).contains(&(c as u32)) {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect()
-}
-
 pub(crate) fn number(o: &Object) -> Option<f32> {
     match o {
         Object::Integer(v) => Some(*v as f32),
@@ -790,9 +778,11 @@ pub(crate) fn overlay_doc(
 /// A pale diagonal text across every page (45 degrees, 16 % opaque), centred on the page as it is shown: inside its crop box, and
 /// rising from left to right after the viewer turns the page with its /Rotate.
 pub fn watermark(bytes: &[u8], text: &str) -> Result<Vec<u8>, String> {
-    let text = latin1_lossy(text);
-    let chars = text.chars().count() as f32;
-    let n = chars.max(4.0);
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let mut letters = Letters::default();
+    // A bold letter is 0.62 wide, more or less.
+    let wide = if text.is_ascii() { text.len() as f32 * 0.62 } else { letters.width(&text, true) };
+    let n = (wide / 0.62).max(4.0);
     let mut doc = load(bytes)?;
     let views = page_views(&doc);
     let mut gs: Option<ObjectId> = None;
@@ -808,26 +798,20 @@ pub fn watermark(bytes: &[u8], text: &str) -> Result<Vec<u8>, String> {
         // Along the text and up from it, 45 degrees between the reading direction and up.
         let (ax, ay) = (c * (rx + ux), c * (ry + uy));
         let (bx, by) = (c * (ux - rx), c * (uy - ry));
-        let half = chars * 0.62 * size / 2.0;
+        let half = wide * size / 2.0;
         let (cx, cy) = v.at(0.5, 0.5);
         let (ox, oy) = (
             cx - ax * half - bx * size * 0.35,
             cy - ay * half - by * size * 0.35,
         );
-        let m = [ax, ay, bx, by, ox, oy].map(f2).join(" ");
-        let mut o = format!(
-            "q /DocGS gs 0.35 0.35 0.35 rg BT /DocF {} Tf {m} Tm (",
-            f2(size)
-        )
-        .into_bytes();
-        o.extend(literal(&text));
-        o.extend(b") Tj ET Q\n");
+        let ink = letters.line(doc, &text, true, "DocF", size, [ax, ay, bx, by, ox, oy]);
         Some(Overlay {
-            content: o,
+            content: format!("q /DocGS gs 0.35 0.35 0.35 rg {}Q\n", ink.ops).into_bytes(),
             gstates: vec![("DocGS".into(), g)],
-            ..Default::default()
+            xobjects: ink.object.into_iter().collect(),
         })
     })?;
+    letters.finish(&mut doc);
     save(doc)
 }
 
@@ -2120,7 +2104,8 @@ pub fn header_footer(bytes: &[u8], hf: &HeaderFooter) -> Result<Vec<u8>, String>
         .map(|c| f2(c as f32 / 255.0))
         .join(" ");
     let mut bates = hf.bates_start;
-    overlay_doc(&mut doc, Some("Helvetica"), |_, _, i, total| {
+    let mut letters = Letters::default();
+    overlay_doc(&mut doc, Some("Helvetica"), |doc, _, i, total| {
         if !wanted.is_empty() && !wanted.contains(&i) {
             return None;
         }
@@ -2146,7 +2131,8 @@ pub fn header_footer(bytes: &[u8], hf: &HeaderFooter) -> Result<Vec<u8>, String>
         );
         bates += 1;
         let ((rx, ry), (ux, uy)) = v.axes();
-        let mut content = format!("q {rgb} rg BT /DocF {} Tf\n", f2(size)).into_bytes();
+        let mut content = format!("q {rgb} rg\n");
+        let mut xobjects = Vec::new();
         for (slot, template) in hf.places.iter().enumerate() {
             let text: String = template
                 .replace("{page}", &number)
@@ -2155,13 +2141,12 @@ pub fn header_footer(bytes: &[u8], hf: &HeaderFooter) -> Result<Vec<u8>, String>
                 .replace("{bates}", &bates_text)
                 .chars()
                 .filter(|c| !c.is_control())
-                .map(|c| if c as u32 > 255 { '?' } else { c })
                 .take(300)
                 .collect();
             if text.trim().is_empty() {
                 continue;
             }
-            let tw = crate::pdf_annot::text_w(&text, false) * size;
+            let tw = letters.width(&text, false) * size;
             // Position on the page as shown, in points from the top left, of the start of the baseline.
             let x = match slot % 3 {
                 0 => margin,
@@ -2174,18 +2159,18 @@ pub fn header_footer(bytes: &[u8], hf: &HeaderFooter) -> Result<Vec<u8>, String>
                 sh - margin
             };
             let (ox, oy) = v.at(x / sw, y / sh);
-            let m = [rx, ry, ux, uy, ox, oy].map(f2).join(" ");
-            content.extend(format!("{m} Tm ").into_bytes());
-            content.push(b'(');
-            content.extend(literal(&text));
-            content.extend(b") Tj\n");
+            let ink = letters.line(doc, &text, false, "DocF", size, [rx, ry, ux, uy, ox, oy]);
+            content.push_str(&ink.ops);
+            xobjects.extend(ink.object);
         }
-        content.extend(b"ET Q\n");
+        content.push_str("Q\n");
         Some(Overlay {
-            content,
+            content: content.into_bytes(),
+            xobjects,
             ..Default::default()
         })
     })?;
+    letters.finish(&mut doc);
     save(doc)
 }
 

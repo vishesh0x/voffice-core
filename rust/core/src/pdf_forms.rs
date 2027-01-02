@@ -1,7 +1,8 @@
 //! AcroForm fields: reading, filling (with drawn appearances) and flattening.
 
-use crate::pdf::{PageView, deref, f2, literal, load, overlay_doc, save, text_string, Overlay};
-use crate::pdf_text::{CP1252_HIGH, HELVETICA};
+use crate::pdf::{PageView, deref, f2, load, overlay_doc, save, text_string, Overlay};
+use crate::pdf_letters::{clean, Letters};
+use crate::pdf_text::CP1252_HIGH;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -377,20 +378,12 @@ pub struct FillResult {
 }
 
 /// WinAnsi byte for a character Helvetica can draw.
-fn win_ansi(c: char) -> Option<u8> {
+pub(crate) fn win_ansi(c: char) -> Option<u8> {
     let u = c as u32;
     match u {
         32..=126 | 160..=255 => Some(u as u8),
         _ => CP1252_HIGH.iter().position(|&h| h == c).map(|i| 0x80 + i as u8),
     }
-}
-
-fn helv_width(b: u8) -> f32 {
-    if (32..=126).contains(&b) { HELVETICA[(b - 32) as usize] as f32 } else { 556.0 }
-}
-
-fn text_width(s: &[u8], size: f32) -> f32 {
-    s.iter().map(|&b| helv_width(b)).sum::<f32>() * size / 1000.0
 }
 
 fn encode_text(s: &str) -> Object {
@@ -426,9 +419,13 @@ fn color_ops(doc: &Document, arr: &Object, stroke: bool) -> Option<String> {
     Some(format!("{} {op}", v.iter().map(|x| format!("{x:.3}")).collect::<Vec<_>>().join(" ")))
 }
 
-/// Draws the text of a field into a new appearance stream; None when a character cannot be shown with Helvetica.
-fn text_appearance(doc: &mut Document, widget: ObjectId, text: &str, multiline: bool, da: &Option<Vec<u8>>, q: i64, font: ObjectId) -> Option<ObjectId> {
-    let encoded: Vec<u8> = text.chars().filter(|c| *c != '\r').map(|c| if c == '\n' { Some(b'\n') } else { win_ansi(c) }).collect::<Option<Vec<u8>>>()?;
+/// Draws the text of a field into a new appearance stream; None when a letter of it can show neither with Helvetica nor with the fonts of the device.
+#[allow(clippy::too_many_arguments)]
+fn text_appearance(doc: &mut Document, lt: &mut Letters, widget: ObjectId, text: &str, multiline: bool, da: &Option<Vec<u8>>, q: i64, font: ObjectId) -> Option<ObjectId> {
+    let text = clean(text, true);
+    if !text.split('\n').all(|l| l.is_empty() || lt.can(l, false)) {
+        return None;
+    }
     let w = doc.get_dictionary(widget).ok()?.clone();
     let (x0, y0, x1, y1) = rect_of(doc, &w)?;
     let (bw, bh) = (x1 - x0, y1 - y0);
@@ -465,6 +462,11 @@ fn text_appearance(doc: &mut Document, widget: ObjectId, text: &str, multiline: 
     let pad = border.max(0.0) + 2.0;
     if size <= 0.0 {
         size = if multiline { 12.0 } else { ((bh - 2.0 * pad) * 0.85).clamp(4.0, 12.0) };
+        if !multiline {
+            // The line gets as small as its field needs.
+            let wide = lt.width(text.split('\n').next().unwrap_or(""), false).max(0.01);
+            size = size.min((bw - 2.0 * pad) / wide).max(2.0);
+        }
     }
     let mut c: Vec<u8> = Vec::new();
     if let Some(mk) = &mk {
@@ -477,54 +479,29 @@ fn text_appearance(doc: &mut Document, widget: ObjectId, text: &str, multiline: 
     }
     // Lines: explicit breaks, and for multi-line fields word wrapping to the field width.
     let avail = bw - 2.0 * pad;
-    let mut lines: Vec<Vec<u8>> = Vec::new();
-    for raw in encoded.split(|&b| b == b'\n') {
-        if !multiline || text_width(raw, size) <= avail {
-            lines.push(raw.to_vec());
-            continue;
-        }
-        let mut cur: Vec<u8> = Vec::new();
-        for word in raw.split(|&b| b == b' ') {
-            let mut trial = cur.clone();
-            if !trial.is_empty() {
-                trial.push(b' ');
-            }
-            trial.extend(word);
-            if text_width(&trial, size) > avail && !cur.is_empty() {
-                lines.push(std::mem::take(&mut cur));
-                cur = word.to_vec();
-            } else {
-                cur = trial;
-            }
-        }
-        lines.push(cur);
-    }
+    let mut lines = if multiline { lt.wrap(&text, false, avail / size) } else { text.split('\n').map(str::to_string).collect() };
     if !multiline {
         lines.truncate(1);
     }
-    c.extend(format!("/Tx BMC q 1 1 {} {} re W n BT {color} /Helv {} Tf\n", f2(bw - 2.0), f2(bh - 2.0), f2(size)).bytes());
+    c.extend(format!("/Tx BMC q 1 1 {} {} re W n {color}\n", f2(bw - 2.0), f2(bh - 2.0)).bytes());
     let lead = size * 1.15;
     let first_y = if multiline { bh - pad - size * 0.9 } else { (bh - size) / 2.0 + size * 0.22 };
-    let mut prev = (0.0f32, 0.0f32);
+    let mut res = dictionary! { "Font" => dictionary! { "Helv" => font } };
     for (i, line) in lines.iter().enumerate() {
-        let tw = text_width(line, size);
+        let tw = lt.width(line, false) * size;
         let x = match q {
             1 => (bw - tw) / 2.0,
             2 => bw - pad - tw,
             _ => pad,
         };
         let y = first_y - lead * i as f32;
-        c.extend(format!("{} {} Td (", f2(x - prev.0), f2(y - prev.1)).bytes());
-        // `literal` takes Latin-1 text; WinAnsi bytes above 127 are written as octal escapes.
-        c.extend(literal(&line.iter().map(|&b| b as char).collect::<String>()));
-        c.extend(b") Tj\n");
-        prev = (x, y);
+        c.extend(lt.line(doc, line, false, "Helv", size, [1.0, 0.0, 0.0, 1.0, x, y]).into_resources(&mut res).bytes());
     }
-    c.extend(b"ET Q EMC\n");
+    c.extend(b"Q EMC\n");
     let stream = Stream::new(
         dictionary! {
             "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), Object::from(bw), Object::from(bh)],
-            "Resources" => dictionary! { "Font" => dictionary! { "Helv" => font } },
+            "Resources" => res,
         },
         c,
     );
@@ -584,6 +561,7 @@ pub fn fill_with(bytes: &[u8], values: &BTreeMap<String, String>, flatten: bool,
     }
     let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
     let mut skipped: Vec<String> = Vec::new();
+    let mut lt = Letters::default();
     for n in nodes(&doc) {
         let Some(v) = values.get(&n.name) else { continue };
         let Some(kind) = kind_of(&n) else { continue };
@@ -595,7 +573,7 @@ pub fn fill_with(bytes: &[u8], values: &BTreeMap<String, String>, flatten: bool,
                 }
                 let mut all = true;
                 for w in &n.widgets {
-                    let ap = text_appearance(&mut doc, *w, v, multiline, &n.inh.da, n.inh.q, font).or_else(|| pictures.get(&n.name).and_then(|p| picture_appearance(&mut doc, *w, p)));
+                    let ap = text_appearance(&mut doc, &mut lt, *w, v, multiline, &n.inh.da, n.inh.q, font).or_else(|| pictures.get(&n.name).and_then(|p| picture_appearance(&mut doc, *w, p)));
                     match ap {
                         Some(ap) => set_appearance(&mut doc, *w, ap),
                         None => all = false,
@@ -614,7 +592,7 @@ pub fn fill_with(bytes: &[u8], values: &BTreeMap<String, String>, flatten: bool,
                     }
                     let mut all = true;
                     for w in &n.widgets {
-                        let ap = text_appearance(&mut doc, *w, v, false, &n.inh.da, n.inh.q, font).or_else(|| pictures.get(&n.name).and_then(|p| picture_appearance(&mut doc, *w, p)));
+                        let ap = text_appearance(&mut doc, &mut lt, *w, v, false, &n.inh.da, n.inh.q, font).or_else(|| pictures.get(&n.name).and_then(|p| picture_appearance(&mut doc, *w, p)));
                         match ap {
                             Some(ap) => set_appearance(&mut doc, *w, ap),
                             None => all = false,
@@ -658,6 +636,7 @@ pub fn fill_with(bytes: &[u8], values: &BTreeMap<String, String>, flatten: bool,
             skipped.push(n.name.clone());
         }
     }
+    lt.finish(&mut doc);
     // Make the Helvetica resource known to the form, and let viewers redraw what we could not.
     let root = doc.trailer.get(b"Root").map_err(|e| e.to_string())?.as_reference().map_err(|e| e.to_string())?;
     let af_ref = doc.get_dictionary(root).ok().and_then(|c| c.get(b"AcroForm").ok().cloned());
@@ -728,17 +707,19 @@ pub(crate) fn burn_in(doc: &mut Document) -> Result<(), String> {
         return Ok(());
     }
     let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
+    let mut lt = Letters::default();
     for n in nodes(doc) {
         let (Some(FieldKind::Text | FieldKind::Choice), Some(Object::String(v, _))) = (kind_of(&n), &n.inh.v) else { continue };
         let (v, multiline) = (text_string(v), n.inh.ff & (1 << 12) != 0);
         for w in n.widgets.iter().filter(|_| !v.is_empty()) {
             if doc.get_dictionary(*w).is_ok_and(|d| normal_appearance(doc, d).is_none()) {
-                if let Some(ap) = text_appearance(doc, *w, &v, multiline, &n.inh.da, n.inh.q, font) {
+                if let Some(ap) = text_appearance(doc, &mut lt, *w, &v, multiline, &n.inh.da, n.inh.q, font) {
                     set_appearance(doc, *w, ap);
                 }
             }
         }
     }
+    lt.finish(doc);
     let mut todo: Vec<ObjectId> = match acroform(doc).as_ref().and_then(|a| a.get(b"Fields").ok()).map(|o| deref(doc, o)) {
         Some(Object::Array(a)) => a.iter().filter_map(|o| o.as_reference().ok()).collect(),
         _ => Vec::new(),

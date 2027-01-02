@@ -8,8 +8,9 @@
 //! report says whether the signed bytes are unchanged and whether the signature matches the certificate in it; whether that
 //! certificate belongs to who it names is for the person to judge (`self_signed` and the fingerprint help).
 
-use crate::pdf::{as_i64, deref, flat_page, literal, number, rgba_xobject, text_string, PageView};
+use crate::pdf::{as_i64, deref, flat_page, number, rgba_xobject, text_string, PageView};
 use crate::pdf_edit::pdf_text;
+use crate::pdf_letters::{clean, Letters};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
@@ -989,26 +990,9 @@ fn write_dict(d: &Dictionary, out: &mut Vec<u8>) {
     out.extend(b">>");
 }
 
-/// Helvetica advance widths (1/1000 em) for ' '..='~'.
-const HELV: [u16; 95] = [
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278,
-    584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944,
-    667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500,
-    278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
-];
-
-fn helv_width(s: &str) -> f32 {
-    s.chars().map(|c| HELV.get((c as usize).wrapping_sub(32)).copied().unwrap_or(556) as f32 / 1000.0).sum()
-}
-
-/// Keeps what Helvetica (WinAnsi) can show; anything else becomes '?'.
-fn latin(s: &str) -> String {
-    s.chars().map(|c| if (' '..='~').contains(&c) || ('\u{a0}'..='\u{ff}').contains(&c) { c } else { '?' }).collect()
-}
-
 /// The signature box's look, `w` x `h` as shown: the picture on the left, the text lines on the right. Its /Matrix turns it with the
 /// page, so it reads upright on a rotated page.
-fn appearance(doc: &mut Document, view: &PageView, w: f32, h: f32, lines: &[String], picture: Option<&(Vec<u8>, u32, u32)>) -> Result<ObjectId, String> {
+fn appearance(doc: &mut Document, lt: &mut Letters, view: &PageView, w: f32, h: f32, lines: &[String], picture: Option<&(Vec<u8>, u32, u32)>) -> Result<ObjectId, String> {
     let f2 = crate::pdf::f2;
     let pad = (h.min(w) * 0.06).clamp(1.0, 4.0);
     let mut content = Vec::new();
@@ -1022,26 +1006,25 @@ fn appearance(doc: &mut Document, view: &PageView, w: f32, h: f32, lines: &[Stri
         content.extend(format!("q {} 0 0 {} {} {} cm /Img Do Q\n", f2(iw), f2(ih), f2(pad), f2((h - ih) / 2.0)).bytes());
         tx = pad * 3.0 + iw;
     }
-    let lines: Vec<String> = lines.iter().map(|l| latin(l)).collect();
-    let widest = lines.iter().map(|l| helv_width(l)).fold(0.0f32, f32::max).max(1.0);
+    let lines: Vec<String> = lines.iter().map(|l| clean(l, false)).collect();
+    let widest = lines.iter().map(|l| lt.width(l, false)).fold(0.0f32, f32::max).max(1.0);
     let size = ((h - 2.0 * pad) / (lines.len() as f32 * 1.2)).min((w - tx - pad) / widest).clamp(0.5, 14.0);
     let lead = size * 1.2;
     let top = (h + lines.len() as f32 * lead) / 2.0;
-    content.extend(format!("BT /Helv {} Tf 0 g {} TL {} {} Td\n", f2(size), f2(lead), f2(tx), f2(top - size)).bytes());
+    content.extend(b"0 g\n");
+    let mut res = dictionary! { "XObject" => xobjects };
     for (i, l) in lines.iter().enumerate() {
-        content.extend(if i > 0 { &b"T* ("[..] } else { b"(" });
-        content.extend(literal(l));
-        content.extend(b") Tj\n");
+        content.extend(lt.line(doc, l, false, "Helv", size, [1.0, 0.0, 0.0, 1.0, tx, top - size - lead * i as f32]).into_resources(&mut res).bytes());
     }
-    content.extend(b"ET\n");
     let font = dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" };
+    res.set("Font", dictionary! { "Helv" => font });
     let ((rx, ry), (ux, uy)) = view.axes();
     let dict = dictionary! {
         "Type" => "XObject",
         "Subtype" => "Form",
         "BBox" => vec![0.into(), 0.into(), Object::Real(w as f64), Object::Real(h as f64)],
         "Matrix" => [rx, ry, ux, uy, 0.0, 0.0].iter().map(|&v| Object::Integer(v as i64)).collect::<Vec<_>>(),
-        "Resources" => dictionary! { "Font" => dictionary! { "Helv" => font }, "XObject" => xobjects },
+        "Resources" => res,
     };
     let mut s = Stream::new(dict, content);
     s.compress().map_err(err)?;
@@ -1127,6 +1110,7 @@ pub fn sign(bytes: &[u8], id: &Identity, opts: &SignOptions) -> Result<Vec<u8>, 
         return Err("This document is certified and allows no further changes".into());
     }
     let now = now();
+    let mut lt = Letters::default();
     let mut changed = BTreeSet::new();
     let first_new = doc.max_id + 1;
     let sig_id = doc.new_object_id();
@@ -1152,7 +1136,7 @@ pub fn sign(bytes: &[u8], id: &Identity, opts: &SignOptions) -> Result<Vec<u8>, 
             let (pw, ph) = ((x1 - x0).abs(), (y1 - y0).abs());
             let (w, h) = if view.rot % 180 == 90 { (ph, pw) } else { (pw, ph) };
             if w >= 1.0 && h >= 1.0 {
-                let ap = appearance(&mut doc, &view, w, h, &lines, opts.picture.as_ref())?;
+                let ap = appearance(&mut doc, &mut lt, &view, w, h, &lines, opts.picture.as_ref())?;
                 doc.get_dictionary_mut(widget).map_err(err)?.set("AP", dictionary! { "N" => Object::Reference(ap) });
                 changed.insert(widget);
             }
@@ -1181,7 +1165,7 @@ pub fn sign(bytes: &[u8], id: &Identity, opts: &SignOptions) -> Result<Vec<u8>, 
             let (a, c) = (view.at(u0, v0), view.at(u1, v1));
             let rect = [a.0.min(c.0), a.1.min(c.1), a.0.max(c.0), a.1.max(c.1)];
             widget.set("Rect", rect.iter().map(|&v| Object::Real((v as f64 * 100.0).round() / 100.0)).collect::<Vec<_>>());
-            let ap = appearance(&mut doc, &view, w, h, &lines, opts.picture.as_ref())?;
+            let ap = appearance(&mut doc, &mut lt, &view, w, h, &lines, opts.picture.as_ref())?;
             widget.set("AP", dictionary! { "N" => Object::Reference(ap) });
         }
         let wid = doc.add_object(widget);
@@ -1189,6 +1173,7 @@ pub fn sign(bytes: &[u8], id: &Identity, opts: &SignOptions) -> Result<Vec<u8>, 
         update_form(&mut doc, root, Some(wid), &mut changed)?;
     }
 
+    lt.finish(&mut doc);
     // The update: changed and new objects, the signature dictionary, then the cross-reference section and trailer.
     let mut out = bytes.to_vec();
     if !out.ends_with(b"\n") && !out.ends_with(b"\r") {

@@ -43,6 +43,7 @@ mod sheet_over;
 mod sheet_tools;
 pub use sheet_tools::*;
 mod slides;
+mod pdf_letters;
 mod slides_deck;
 mod slides_shapes;
 pub use slides_shapes::*;
