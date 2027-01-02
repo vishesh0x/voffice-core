@@ -32,7 +32,7 @@ fn run_of(r: &DocRun) -> Run {
         field: None,
         object: None,
         code: None,
-        marks: None,
+        marks: r.asian.as_ref().map(|x| std::sync::Arc::new(vec![crate::doc_asian::mark(x)])),
         control: None,
         ..Run::default()
     }
@@ -58,6 +58,7 @@ fn doc_run(r: &Run) -> DocRun {
         caps: r.caps,
         hidden: r.hidden,
         off: r.off,
+        asian: crate::doc_asian::of_mark(r),
     }
 }
 fn runs_of(rs: &[DocRun]) -> Vec<Run> {

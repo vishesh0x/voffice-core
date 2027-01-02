@@ -263,6 +263,10 @@ fn dressed(old: &[Run], new: Vec<Run>, objects: bool) -> Vec<Run> {
                             q.more = old[k].more.clone();
                             q.off = old[k].off;
                         }
+                        // Small letters over it: the app says which ones, and the file how they look.
+                        if let Some(t) = q.code.as_ref().and_then(|c| c.ruby_text()) {
+                            q.code = old.iter().filter_map(|o| o.code.as_ref()).find(|c| c.ruby_text() == Some(t)).cloned().or(q.code);
+                        }
                     }
                 }
                 out.push(q);

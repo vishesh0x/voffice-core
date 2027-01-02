@@ -918,6 +918,8 @@ struct F {
     small_caps: bool,
     ds: bool,
     caps: bool,
+    /// Two lines in one, and the signs around them.
+    combine: Option<(String, String)>,
     /// Hidden text (`text:display="none"`), when the style says it.
     hidden: Option<bool>,
     /// `Run::off`.
@@ -986,7 +988,7 @@ impl F {
             caps: self.caps,
             hidden: self.hidden == Some(true),
             off: self.off,
-            more: None,
+            more: self.combine.as_ref().map(|(a, b)| std::sync::Arc::new(super::More { xml: super::asian::two_lines_xml(a, b), ..Default::default() })),
         }
     }
 
@@ -1004,6 +1006,7 @@ impl F {
             hl: if o.hl != 0 { o.hl } else { self.hl },
             va: if o.va != 0 { o.va } else { self.va },
             link: o.link.clone().or_else(|| self.link.clone()),
+            combine: o.combine.clone().or_else(|| self.combine.clone()),
             u_style: if o.u { o.u_style } else { self.u_style },
             spacing: if o.spacing != 0.0 { o.spacing } else { self.spacing },
             small_caps: self.small_caps || o.small_caps,
@@ -1100,6 +1103,8 @@ struct Reader<'a> {
     fmt: HashMap<String, F>,
     align_of: HashMap<String, i32>,
     col_width: HashMap<String, f32>,
+    /// Styles of small letters over the text: their place.
+    small_letters: HashMap<String, (super::asian::Align, bool)>,
     /// The widths of columns that are given as a length.
     col_points: HashMap<String, f32>,
     cell_lines: HashMap<String, bool>,
@@ -1365,7 +1370,8 @@ impl<'a> Reader<'a> {
                     self.inline(b, f, out);
                 }
                 let small = c.child("text:ruby-text").map(|t| t.text.clone()).filter(|t| !t.is_empty());
-                if let Some(code) = small.map(|t| std::sync::Arc::new(super::Code::ruby(&t))) {
+                let (align, below) = c.attr("text:style-name").and_then(|n| self.small_letters.get(n)).copied().unwrap_or((super::asian::Align::Left, false));
+                if let Some(code) = small.map(|t| std::sync::Arc::new(super::Code { align, below, ..super::Code::ruby(&t) })) {
                     out[from..].iter_mut().for_each(|r| r.code = r.code.take().or_else(|| Some(code.clone())));
                 }
             }
@@ -1521,6 +1527,7 @@ impl<'a> Reader<'a> {
             fmt: HashMap::new(),
             align_of: HashMap::new(),
             col_width: HashMap::new(),
+            small_letters: HashMap::new(),
             col_points: HashMap::new(),
             cell_lines: HashMap::new(),
             graphic_props: HashMap::new(),
@@ -1652,6 +1659,7 @@ impl<'a> Reader<'a> {
                     hl: hex_color(tp.attr("fo:background-color")),
                     va: position(tp.attr("style:text-position")),
                     link: None,
+                    combine: (tp.attr("style:text-combine") == Some("lines")).then(|| (tp.attr("style:text-combine-start-char").unwrap_or("").into(), tp.attr("style:text-combine-end-char").unwrap_or("").into())),
                     hidden: tp.attr("text:display").map(|v| v == "none"),
                     off: if matches!(w, Some("normal" | "400")) { Run::NOT_BOLD } else { 0 } | if tp.attr("fo:font-style") == Some("normal") { Run::NOT_ITALIC } else { 0 } | if tp.attr("style:use-window-font-color") == Some("true") { Run::NOT_COLOR } else { 0 },
                     u_style: if tp.attr("style:text-underline-type") == Some("double") {
@@ -1672,6 +1680,9 @@ impl<'a> Reader<'a> {
                     complex: self.looks.complex_of(tp),
                 },
             );
+        }
+        if let Some(r) = st.child("style:ruby-properties") {
+            self.small_letters.insert(name.clone(), (super::asian::align_of(r.attr("style:ruby-align").unwrap_or("left")), r.attr("style:ruby-position") == Some("below")));
         }
         if let Some(cp) = st.child("style:table-column-properties") {
             let w = cp
@@ -2626,6 +2637,8 @@ struct Writer {
     /// The regions of recorded changes, and the insertion that is open.
     regions: Vec<String>,
     inserting: Option<(String, RevBy)>,
+    ruby_styles: Vec<(String, String)>,
+    ruby_index: HashMap<String, usize>,
     now: String,
 }
 
@@ -2747,7 +2760,11 @@ impl Writer {
     }
 
     fn t_name(&mut self, r: &Run) -> Option<String> {
-        if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps || r.double_strike || r.caps || r.hidden || r.off != 0) {
+        let two = match super::asian::of(r) {
+            Some(super::asian::Asian::TwoLines { open, close }) => Some((open, close)),
+            _ => None,
+        };
+        if !(r.b || r.i || r.u || r.strike || r.size > 0.0 || r.color != 0 || r.font.is_some() || r.hl != 0 || r.va != 0 || r.spacing != 0.0 || r.small_caps || r.double_strike || r.caps || r.hidden || r.off != 0 || two.is_some()) {
             return None;
         }
         // Only letters of complex scripts need the settings for them.
@@ -2769,6 +2786,10 @@ impl Writer {
         );
         // Double strikethrough and capitals, after the other properties.
         let mut more = String::new();
+        if let Some((open, close)) = two {
+            let sign = |k: &str, t: String| if t.is_empty() { t } else { format!(" style:text-combine-{k}-char=\"{}\"", esc(&t)) };
+            more.push_str(&format!(" style:text-combine=\"lines\"{}{}", sign("start", open), sign("end", close)));
+        }
         if r.double_strike {
             more.push_str(" style:text-line-through-style=\"solid\" style:text-line-through-type=\"double\"");
         }
@@ -2914,8 +2935,16 @@ impl Writer {
                 if let Some(t) = ruby.and_then(|c| c.ruby_text()) {
                     sb.push_str(&format!("</text:ruby-base><text:ruby-text>{}</text:ruby-text></text:ruby>", esc(t)));
                 }
-                if own.is_some() {
-                    sb.push_str("<text:ruby><text:ruby-base>");
+                if let Some(c) = own {
+                    let align = match c.align {
+                        super::asian::Align::Spread => "distribute-space",
+                        super::asian::Align::Center => "center",
+                        super::asian::Align::Left => "left",
+                        super::asian::Align::Right => "right",
+                    };
+                    let prefix = format!("{}Ru", self.prefix);
+                    let name = intern(&mut self.ruby_styles, &mut self.ruby_index, format!("style:ruby-align=\"{align}\" style:ruby-position=\"{}\"", if c.below { "below" } else { "above" }), &prefix);
+                    sb.push_str(&format!("<text:ruby text:style-name=\"{name}\"><text:ruby-base>"));
                 }
                 ruby = own;
             }
@@ -3025,6 +3054,9 @@ impl Writer {
         }
         for (props, name) in &w.r_styles {
             auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"table-row\">{props}</style:style>"));
+        }
+        for (props, name) in &w.ruby_styles {
+            auto.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"ruby\"><style:ruby-properties {props}/></style:style>"));
         }
         auto.push_str(&w.drawn_styles);
         // Each table spans the text width; its columns keep the widths they had in the file.

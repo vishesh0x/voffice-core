@@ -34,6 +34,9 @@ pub struct DocRun {
     /// What the style of the paragraph gives and this text does not take: 1 bold, 2 italic, 4 the colour.
     #[uniffi(default = 0)]
     pub off: u8,
+    /// Small letters over the text, two lines in one, and other looks of Japanese and Chinese text.
+    #[uniffi(default = None)]
+    pub asian: Option<crate::doc_asian::DocAsian>,
 }
 
 /// A picture as the file holds it; `ext` is "png", "jpeg", "gif", "bmp" or "webp".
@@ -429,13 +432,14 @@ fn run_out(r: d::Run) -> DocRun {
     DocRun {
         text: r.text, b: r.b, i: r.i, u: r.u, size: r.size, color: r.color, font: r.font, strike: r.strike, hl: r.hl, va: r.va,
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
-        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, off: r.off,
+        double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, off: r.off, asian: None,
     }
 }
 
 /// The runs that an app without objects in its text can show.
 fn runs_out(l: Vec<d::Run>) -> Vec<DocRun> {
-    l.into_iter().filter(|r| !r.is_object()).map(run_out).collect()
+    let looks = crate::doc_asian::of(&l);
+    l.into_iter().zip(looks).filter(|(r, _)| !r.is_object()).map(|(r, asian)| DocRun { asian, ..run_out(r) }).collect()
 }
 
 fn run_in(r: DocRun) -> d::Run {
@@ -444,6 +448,23 @@ fn run_in(r: DocRun) -> d::Run {
         link: r.link, rev: r.rev, u_style: r.u_style, spacing: r.spacing, small_caps: r.small_caps,
         double_strike: r.double_strike, caps: r.caps, hidden: r.hidden, off: r.off, ..Default::default()
     }
+}
+
+/// The runs of a paragraph, with the looks of Japanese and Chinese text that the app has for them.
+fn runs_in(l: Vec<DocRun>) -> Vec<d::Run> {
+    let mut last: Option<(crate::doc_asian::DocAsian, d::Run)> = None;
+    l.into_iter()
+        .map(|mut r| {
+            let Some(x) = r.asian.take() else { return run_in(r) };
+            let like = match last.take().filter(|l| l.0 == x) {
+                Some(l) => l.1,
+                None => crate::doc_asian::like(&x),
+            };
+            let out = d::Run { code: like.code.clone(), more: like.more.clone(), ..run_in(r) };
+            last = Some((x, like));
+            out
+        })
+        .collect()
 }
 
 fn image_out(i: d::Image) -> DocImage {
@@ -484,7 +505,7 @@ fn own_indent(q: &d::Para, indent: f32, level: i32) -> f32 {
 }
 
 fn cell_para_in(p: DocCellPara) -> d::Para {
-    let mut q = d::Para::new(d::PStyle::from_index(p.style), p.runs.into_iter().map(run_in).collect());
+    let mut q = d::Para::new(d::PStyle::from_index(p.style), runs_in(p.runs));
     q.style_id = p.style_id;
     q.align = p.align;
     q.image = p.image.map(image_in);
@@ -576,7 +597,7 @@ fn para_out(p: d::Para) -> DocPara {
 }
 
 fn para_in(p: DocPara) -> d::Para {
-    let mut q = d::Para::new(d::PStyle::from_index(p.style), p.runs.into_iter().map(run_in).collect());
+    let mut q = d::Para::new(d::PStyle::from_index(p.style), runs_in(p.runs));
     q.style_id = p.style_id;
     q.align = p.align;
     q.image = p.image.map(image_in);

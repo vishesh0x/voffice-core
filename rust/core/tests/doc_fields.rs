@@ -199,5 +199,5 @@ fn small_letters_over_asian_text_stay_with_their_text() {
     assert_eq!(o.paras[0].runs[1].code.as_ref().and_then(|c| c.ruby_text()), Some("にほん"));
     let x = body(&o);
     assert!(x.contains("<w:ruby>") && x.contains("日本</w:t></w:r></w:rubyBase></w:ruby></w:r>"), "{x}");
-    assert_eq!(texts(&docx::read(&docx::write(&o), false, true).unwrap().paras), ["a日本(にほん)b"]);
+    assert_eq!(texts(&docx::read(&docx::write(&o), false, true).unwrap().paras), ["a日本b"]);
 }

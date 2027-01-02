@@ -6,6 +6,7 @@
 pub mod apart;
 pub mod around;
 pub mod art;
+pub mod asian;
 pub mod changes;
 pub mod comments;
 pub mod docx;
@@ -155,6 +156,9 @@ pub struct Code {
     pub made: Option<String>,
     /// The field that this one stands in.
     pub parent: Option<std::sync::Arc<Code>>,
+    /// The place of small letters over the text, or under it.
+    pub align: asian::Align,
+    pub below: bool,
 }
 
 impl Code {

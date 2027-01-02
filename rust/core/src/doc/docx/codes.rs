@@ -291,6 +291,24 @@ impl Codes {
         self.fields.pop();
     }
 
+    /// Small letters over the text that comes next (`w:ruby`), up to `simple_end`. False: the text is part of a field that does
+    /// not show it.
+    pub(super) fn ruby(&mut self, run: &Node, text: &str) -> bool {
+        let Some(n) = run.child("w:ruby") else { return false };
+        if !self.shows() {
+            return false;
+        }
+        let mut xml = String::from("<w:r>");
+        run.child("w:rPr").into_iter().for_each(|p| p.to_mixed_xml(&mut xml));
+        xml.push_str("<w:ruby>");
+        n.child("w:rubyPr").into_iter().chain(n.child("w:rt")).for_each(|p| p.to_mixed_xml(&mut xml));
+        xml.push_str("<w:rubyBase>");
+        let align = n.child("w:rubyPr").and_then(|p| p.child("w:rubyAlign")).and_then(|a| a.attr("w:val")).unwrap_or("distributeSpace");
+        let code = Code { xml, align: crate::doc::asian::align_of(align), parent: self.code(), ..Code::ruby(text) };
+        self.fields.push(Field { begin: Node::default(), xml: String::new(), instr: String::new(), result: true, number: false, code: Some(Arc::new(code)), link: None });
+        true
+    }
+
     fn start_result(&mut self) {
         let parent = self.fields[..self.fields.len() - 1].iter().rev().find_map(|f| f.code.clone());
         let Some(f) = self.fields.last_mut() else { return };
@@ -302,7 +320,7 @@ impl Codes {
                 return;
             }
         }
-        f.code = Some(Arc::new(Code { instr: f.instr.trim().to_string(), xml: f.xml.clone(), made: None, parent }));
+        f.code = Some(Arc::new(Code { instr: f.instr.trim().to_string(), xml: f.xml.clone(), parent, ..Default::default() }));
     }
 
     pub(super) fn step(&mut self, rpr: Option<&Node>, c: &Node) -> Step {
@@ -354,7 +372,7 @@ impl Codes {
                         if text.is_empty() {
                             return Step::Hidden(format!("{}{END}", f.xml));
                         }
-                        let code = Code { instr: f.instr.trim().to_string(), xml: f.xml, made: Some(text.clone()), parent: self.code() };
+                        let code = Code { instr: f.instr.trim().to_string(), xml: f.xml, made: Some(text.clone()), parent: self.code(), ..Default::default() };
                         Step::Text(text, Some(Arc::new(code)))
                     }
                     Some(k) => {
@@ -465,11 +483,7 @@ pub(super) fn around(ps: &[Para], bookmarks: &[Bookmark], comments: &[(&str, u32
         }
         let (before, after) = match code.ruby_text() {
             Some(t) => (
-                format!(
-                    "<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val=\"distributeSpace\"/><w:hps w:val=\"10\"/><w:hpsRaise w:val=\"18\"/><w:hpsBaseText w:val=\"21\"/><w:lid w:val=\"ja-JP\"/></w:rubyPr>\
-                     <w:rt><w:r><w:rPr><w:sz w:val=\"10\"/></w:rPr><w:t>{}</w:t></w:r></w:rt><w:rubyBase>",
-                    esc(t)
-                ),
+                crate::doc::asian::ruby_xml(code, t, runs[a].1.size),
                 RUBY_END,
             ),
             None => (format!("{}{SEPARATE}", code.xml), END),

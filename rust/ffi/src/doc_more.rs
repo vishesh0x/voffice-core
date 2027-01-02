@@ -63,6 +63,7 @@ pub fn text_file_to_doc(bytes: Vec<u8>, markdown: bool) -> crate::DocData {
 /// The document as the bytes of a .md (`markdown`) or .txt file in text form `form` (see `text_form`; 0 for a new file).
 /// Tracked changes are accepted.
 #[uniffi::export]
-pub fn doc_to_text_file(doc: crate::DocData, markdown: bool, form: i32) -> Vec<u8> {
+pub fn doc_to_text_file(mut doc: crate::DocData, markdown: bool, form: i32) -> Vec<u8> {
+    doc.paras.iter_mut().for_each(|p| crate::doc_asian::in_brackets(&mut p.runs));
     documents_core::text_doc::doc_to_text_file(&crate::doc::doc_in(doc).without_hidden(), markdown, form)
 }

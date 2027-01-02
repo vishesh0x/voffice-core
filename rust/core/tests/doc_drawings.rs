@@ -210,7 +210,8 @@ fn check_boxes_and_readings_stay_fields() {
     let check = |on: &str| format!("<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:name w:val=\"C\"/><w:checkBox><w:default w:val=\"{on}\"/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>");
     let ruby = "<w:r><w:ruby><w:rubyPr/><w:rt><w:r><w:t>over</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby></w:r>";
     for d in thrice(&p(&(check("0") + &t(" no ") + &check("1") + ruby))) {
-        assert_eq!(d.paras[0].text(), "☐ no ☒base(over)");
+        assert_eq!(d.paras[0].text(), "☐ no ☒base");
+        assert_eq!(d.paras[0].runs.last().unwrap().code.as_ref().unwrap().ruby_text(), Some("over"));
         let x = String::from_utf8(all(&docx::write(&d)).into_iter().find(|e| e.0 == "word/document.xml").unwrap().1).unwrap();
         assert!(x.matches("w:checkBox>").count() == 4 && x.contains("w:rubyBase"), "{x}");
     }

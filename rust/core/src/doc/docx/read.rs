@@ -1160,6 +1160,9 @@ pub(super) enum Item<'a> {
     Text(String, Option<String>, i32, Option<Arc<Control>>),
     /// The start or the end of a bookmark, the start and the end of a simple field.
     Mark(&'a Node),
+    /// Text with small letters over it (`w:ruby`) comes next; its end.
+    Ruby(&'a Node, String),
+    RubyEnd,
     Field(&'a Node),
     FieldEnd,
 }
@@ -1363,7 +1366,14 @@ impl<'a> Reader<'a> {
         }
         for c in &n.children {
             match c.name.as_str() {
-                "w:r" => out.push(Item::Run(c, link.clone(), rev, self.inline.borrow().clone())),
+                "w:r" => match over_text(c) {
+                    Some((base, text)) => {
+                        out.push(Item::Ruby(c, text));
+                        self.linked(base, link, rev, out, depth + 1);
+                        out.push(Item::RubyEnd);
+                    }
+                    None => out.push(Item::Run(c, link.clone(), rev, self.inline.borrow().clone())),
+                },
                 "w:hyperlink" => {
                     let l = c
                         .attr("r:id")
@@ -1468,8 +1478,25 @@ impl<'a> Reader<'a> {
         }
         let all_fmt = cell_fmt.map_or_else(|| all_fmt.clone(), |c| c.over(&all_fmt));
         let style_hidden = style_fmt.hidden.or(all_fmt.hidden).unwrap_or(false);
+        // Text with small letters over it that is a part of a field without a text.
+        let mut unseen = false;
         for item in items {
+            if unseen {
+                unseen = !matches!(item, Item::RubyEnd);
+                continue;
+            }
             let (node, link, rev, control) = match item {
+                Item::Ruby(n, text) => {
+                    unseen = !self.codes.ruby(n, &text);
+                    if unseen {
+                        n.children.iter().filter(|c| c.name != "w:rPr").for_each(|c| self.codes.hidden_child(n.child("w:rPr"), c));
+                    }
+                    continue;
+                }
+                Item::RubyEnd => {
+                    self.codes.simple_end();
+                    continue;
+                }
                 Item::Math(t, n, link, rev, control) => {
                     if self.rev_visible(rev) && self.codes.shows() {
                         let math = equation_xml(n).map(|xml| std::sync::Arc::new(Equation { text: t.clone(), xml }));
@@ -2637,6 +2664,15 @@ pub(super) fn sym_glyph(n: &Node) -> Option<char> {
         0xF0B7 | 0xB7 => Some('•'),
         _ => char::from_u32(v & 0xFF).filter(|c| !c.is_control()),
     }
+}
+
+/// A run that is only text with small letters over it: that text, and the letters. The settings of both can stand in another file.
+fn over_text(r: &Node) -> Option<(&Node, String)> {
+    let n = r.child("w:ruby")?;
+    let text = |tag: &str| n.child(tag).map(|c| c.all("w:t").iter().map(|t| t.text.as_str()).collect::<String>()).unwrap_or_default();
+    let (base, over) = (text("w:rubyBase"), text("w:rt"));
+    let plain = r.children.iter().all(|c| matches!(c.name.as_str(), "w:rPr" | "w:ruby"));
+    (plain && !base.trim().is_empty() && !over.trim().is_empty() && equation_xml(r).is_some()).then_some((n.child("w:rubyBase")?, over))
 }
 
 /// Text with its reading over it (furigana): the text, then the reading in brackets, and the whole as XML for a save.

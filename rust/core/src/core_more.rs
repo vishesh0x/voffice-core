@@ -261,7 +261,7 @@ fn common_affixes(old: &str, new: &str) -> (i32, i32) {
     (p as i32, s as i32)
 }
 
-fn edit_base(runs: &[Run], pending: &Option<Run>, p: i32, replacing: bool) -> Run {
+fn edit_base_of(runs: &[Run], pending: &Option<Run>, p: i32, replacing: bool) -> Run {
     if let Some(pending) = pending {
         return pending.clone();
     }
@@ -272,6 +272,15 @@ fn edit_base(runs: &[Run], pending: &Option<Run>, p: i32, replacing: bool) -> Ru
     } else {
         runs.first().cloned().unwrap_or_else(|| Run::plain(""))
     }
+}
+
+/// `edit_base_of`, without the small letters of Japanese text and the like when the new text stands beside them and not among them.
+fn edit_base(runs: &[Run], pending: &Option<Run>, pos: i32, replacing: bool) -> Run {
+    let mut base = edit_base_of(runs, pending, pos, replacing);
+    if !replacing && base.marks.is_some() && runs_slice(runs, pos, pos + 1).first().is_none_or(|n| n.marks != base.marks) {
+        base.marks = None;
+    }
+    base
 }
 
 /// `Runs.edit`: applies a text change while keeping formatting (diff by common prefix/suffix).

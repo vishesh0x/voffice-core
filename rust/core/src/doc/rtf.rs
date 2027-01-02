@@ -153,7 +153,7 @@ pub(crate) fn eq_text(t: &str) -> String {
                     let text = match name.as_str() {
                         "f" => parts.join("/"),
                         "r" => format!("√{}", parts.pop().unwrap_or_default()),
-                        "o" | "ad" | "ac" | "al" | "ar" if parts.len() > 1 && parts[0].starts_with('\u{1}') => parts[1..].concat(),
+                        "o" | "ad" | "ac" | "al" | "ar" if parts.len() > 1 && parts[0].starts_with('\u{1}') && !parts[1].starts_with('\u{1}') => parts[1..].concat(),
                         "l" | "a" => parts.join(", "),
                         _ => parts.concat(),
                     };
