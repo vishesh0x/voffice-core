@@ -221,6 +221,9 @@ pub struct DocDrawing {
     pub links: Vec<DocBoxLink>,
     #[uniffi(default = [])]
     pub texts: Vec<u32>,
+    /// The macro that a press on it starts, after a yes for the file.
+    #[uniffi(default = None)]
+    pub press: Option<crate::macros::MacroPress>,
 }
 
 /// Where an object lies on the sheet, in points: from the left edge of the sheet, and from its top edge or the top of the paragraph.
@@ -261,7 +264,12 @@ fn drawing_out(mut s: d::show::Scene, looks: &d::Looks) -> DocDrawing {
         std::sync::Arc::new(DocKept { doc })
     });
     let links = s.links.iter().map(|(i, l)| DocBoxLink { shape: *i as u32, name: l.name.clone(), next: l.next.clone() }).collect();
-    DocDrawing { links, at: s.at.map(|n| n as u32), words, texts, shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
+    let press = s.press.as_ref().map(|p| {
+        let name = if let documents_core::macros::press::Press::Control(n) = p { n.as_str() } else { "" };
+        let on_it: Vec<&str> = s.shapes.iter().flat_map(|s| s.lines.iter().map(|l| l.text.trim())).filter(|t| !t.is_empty()).collect();
+        crate::macros::press_out(p, "", name, on_it.join("\n"))
+    });
+    DocDrawing { press, links, at: s.at.map(|n| n as u32), words, texts, shapes: s.shapes.into_iter().map(crate::slides_deck::shape_out).collect(), w: s.w, h: s.h, align: s.align, alt: s.alt, in_text: s.in_text, x: s.x, around: s.around.map(|a| DocAround { x: a.x.into(), y: a.y.into(), room: a.room.to_vec(), side: a.side.code() }), place: s.place.map(|p| DocPlace { x: p.x, y: p.y, of_sheet: p.of_sheet, behind: p.behind }) }
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]

@@ -203,6 +203,9 @@ fn a_button_of_an_open_document_text_shows_and_stays() {
         assert_eq!(text, ["Go & see"]);
         assert_eq!(press, [Press::Script("vnd.sun.star.script:Standard.Module1.Main?language=Basic&location=document".into())]);
 assert_eq!(d.paras[0].text(), "Press \u{FFFC} or not.");
+        // What an app draws knows the macro too.
+        let seen: Vec<_> = d.paras.iter().flat_map(|p| documents_core::doc::show::scenes(p, &d.looks)).map(|s| s.press).collect();
+        assert_eq!(seen, [Some(press[0].clone()), None]);
         let f = &d.paras[1].floats()[0];
         assert_eq!((f.art.text().as_str(), f.w.round(), Press::of_float(f)), ("Agree", 85.0, None));
         d
@@ -246,6 +249,8 @@ fn buttons_and_macro_fields_of_word_know_their_macro() {
         let (text, press) = in_text(&d);
         assert_eq!(text, ["Go on"]);
         assert_eq!(press, [Press::Control("GoButton".into()), Press::Named("Print_All".into())]);
+        let seen: Vec<_> = d.paras.iter().flat_map(|p| documents_core::doc::show::scenes(p, &d.looks)).collect();
+        assert_eq!(seen.iter().map(|s| s.press.clone()).collect::<Vec<_>>(), [Some(press[0].clone())]);
         assert_eq!(press.iter().map(|m| m.find(&p, "").unwrap().start.name).collect::<Vec<_>>(), ["GoButton_Click", "Print_All"]);
         d
     };

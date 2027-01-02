@@ -1,6 +1,7 @@
 //! The charts, shapes and groups of a paragraph as an app draws them that has no objects in its text: each one is a small
 //! slide with a size of its own.
 
+use crate::macros::press::Press;
 use super::around::{start, Extent, Side};
 use super::art::{Art, Float, Inline, Part, Spot, TextLink, Wrap};
 use super::object::Shown;
@@ -32,6 +33,8 @@ pub struct Scene {
     pub words: Vec<(usize, Vec<Para>)>,
     /// The boxes whose text can go on in others, with the number of the shape.
     pub links: Vec<(usize, Arc<TextLink>)>,
+    /// The macro that a press on it starts, after a yes for the file.
+    pub press: Option<Press>,
 }
 
 /// The place of an object that the text goes around.
@@ -65,7 +68,7 @@ pub enum Sight {
 
 /// The objects of a paragraph that an app with text, pictures and text boxes alone does not show.
 pub fn scenes(p: &Para, looks: &Looks) -> Vec<Scene> {
-    let on_page = p.floats().iter().map(|f| on_page(f, looks));
+    let on_page = p.floats().iter().map(|f| on_page(f, looks).map(|s| Scene { press: Press::of_float(f), ..s }));
     let held = p.objects.iter().filter(|h| h.shown == Shown::Not).filter_map(|h| h.object.sight.as_deref()).map(|s| seen(s, p, looks));
     let mut before = 0;
     let in_text = p.runs.iter().filter_map(|r| {
@@ -77,7 +80,7 @@ pub fn scenes(p: &Para, looks: &Looks) -> Vec<Scene> {
         if !r.is_object() {
             before += r.text.encode_utf16().count();
         }
-        scene.map(|s| Some(Scene { at: s.in_text.then_some(before), ..s }))
+        scene.map(|s| Some(Scene { at: s.in_text.then_some(before), press: Press::of_run(r), ..s }))
     });
     on_page.chain(held).chain(in_text).flatten().collect()
 }
@@ -95,7 +98,8 @@ pub struct WholeScene {
 /// The look that the file gives the picture or the text box of this paragraph, as long as the app did not change it.
 pub fn whole(p: &Para, looks: &Looks) -> Option<WholeScene> {
     let o = p.intact()?;
-    Some(WholeScene { key: Arc::as_ptr(o) as usize, pieces: o.pieces.max(1), scene: seen(o.sight.as_deref()?, p, looks)? })
+    let scene = Scene { press: Press::of_object(o), ..seen(o.sight.as_deref()?, p, looks)? };
+    Some(WholeScene { key: Arc::as_ptr(o) as usize, pieces: o.pieces.max(1), scene })
 }
 
 fn seen(s: &Sight, p: &Para, looks: &Looks) -> Option<Scene> {

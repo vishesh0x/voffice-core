@@ -69,7 +69,7 @@ impl Press {
     }
 
     /// An ActiveX control of Word.
-    fn of_object(o: &Object) -> Option<Press> {
+    pub(crate) fn of_object(o: &Object) -> Option<Press> {
         let (_, t) = o.xml.split_once("<w:control ")?;
         let (_, name) = t.split('>').next()?.split_once("w:name=\"")?;
         Some(Press::Control(name.split('"').next()?.to_string()))
