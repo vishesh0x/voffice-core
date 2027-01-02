@@ -1031,6 +1031,8 @@ fn quote_of(p: &Node, name: &str) -> String {
                         "office:annotation" if c.attr("office:name") == Some(name) => *on = true,
                         "office:annotation-end" if c.attr("office:name") == Some(name) => *on = false,
                         "office:annotation" | "text:note" => {}
+                        "text:s" if *on => sb.push_str(&" ".repeat(spaces(c))),
+                        "text:tab" | "text:line-break" if *on => sb.push(' '),
                         _ => walk(c, name, on, sb),
                     }
                 }
@@ -2429,6 +2431,10 @@ fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, 
             doc.comments[k].parent = names.iter().position(|(n, _)| n.as_deref() == Some(parent.as_str()));
         }
     }
+    // A comment before the first paragraph, as in a frame on the page, goes with that paragraph.
+    if !doc.paras.is_empty() {
+        doc.comments.iter_mut().for_each(|c| c.para = c.para.or(Some(0)));
+    }
     threads::fit(&mut doc.comments);
     doc.bookmarks = reader.bookmarks;
     doc.sections = section_props;
@@ -3268,7 +3274,8 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             let mut ann_ends = String::new();
             for (k, _) in m.comments.iter().enumerate().filter(|(k, c)| !ranged.contains(k) && c.para.is_some_and(|k| (pi..=ge).contains(&k))) {
                 anns.push_str(&note_xml(&m, k, threaded[k]));
-                if threaded[k] {
+                // One of a file without words of its own stays at a point.
+                if threaded[k] && m.comments[k].key.is_empty() {
                     ann_ends.push_str(&note_end(k));
                 }
             }

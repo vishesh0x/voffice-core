@@ -1631,7 +1631,10 @@ pub fn write(m: &Doc) -> Vec<u8> {
         };
         // Bookmark and comment markers of this paragraph (a comment covers its whole paragraph).
         let my_bookmarks: Vec<(usize, &Bookmark)> = m.bookmarks.iter().enumerate().filter(|(_, b)| b.para == Some(pi) && !now.around.1.contains(&b.name)).collect();
-        let mine: Vec<u32> = comments.iter().filter(|(c, _)| c.para == Some(pi) && !now.around.1.contains(&crate::doc::comments::mark_of(&c.key))).map(|c| c.1).collect();
+        let here = |c: &Comment| c.para == Some(pi) && !now.around.1.contains(&crate::doc::comments::mark_of(&c.key));
+        let mine: Vec<u32> = comments.iter().filter(|(c, _)| here(c) && c.key.is_empty()).map(|c| c.1).collect();
+        // One of a file without words of its own, or whose words are gone, stays at a point.
+        let points: Vec<u32> = comments.iter().filter(|(c, _)| here(c) && !c.key.is_empty()).map(|c| c.1).collect();
         let part = pi > 0 && goes_on(&m.paras[pi - 1], p);
         // A paragraph has no mark for a column break before it: the break is its first run.
         let mut marker_pre = if p.page_break && p.col_break && !part { break_run(p).to_string() } else { String::new() };
@@ -1644,6 +1647,9 @@ pub fn write(m: &Doc) -> Vec<u8> {
         let mut marker_post = String::new();
         for k in &mine {
             marker_post.push_str(&format!("<w:commentRangeEnd w:id=\"{k}\"/><w:r><w:commentReference w:id=\"{k}\"/></w:r>"));
+        }
+        for k in &points {
+            marker_post.push_str(&format!("<w:r><w:commentReference w:id=\"{k}\"/></w:r>"));
         }
         for (bi, _) in &my_bookmarks {
             marker_post.push_str(&format!("<w:bookmarkEnd w:id=\"{}\"/>", 700 + bi));

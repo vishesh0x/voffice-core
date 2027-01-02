@@ -146,7 +146,9 @@ pub(crate) fn held(doc: &Doc) -> (Cow<'_, Doc>, HashSet<usize>) {
                         out.push(r);
                         continue;
                     }
-                    let own = |text: String| Run { text, code: r.code.clone().filter(|c| c.ruby_text().is_some()), hl: r.hl, rev: r.rev, by: r.by.clone(), ..Run::default() };
+                    // Deleted text is in another place of the file, and a comment in it would be lost.
+                    let (rev, by) = if r.rev == 2 { (0, None) } else { (r.rev, r.by.clone()) };
+                    let own = |text: String| Run { text, code: r.code.clone().filter(|c| c.ruby_text().is_some()), hl: r.hl, rev, by: by.clone(), ..Run::default() };
                     let edge = |on: bool| {
                         let mut l: Vec<usize> = at.iter().filter(|(_, e)| if on { e.0 == n } else { e.1 == n }).map(|(k, _)| *k).collect();
                         l.sort_unstable();
@@ -163,7 +165,15 @@ pub(crate) fn held(doc: &Doc) -> (Cow<'_, Doc>, HashSet<usize>) {
                 }
                 p.runs = out;
             }
-            p.table.iter_mut().flat_map(|t| t.rich.iter_mut()).for_each(|(_, ps)| go(ps, by, done));
+            let Some(t) = &mut p.table else { continue };
+            for ((r, c), ps) in &mut t.rich {
+                // The text of a cell says whether its paragraphs still count.
+                let text = t.rows.get_mut(*r as usize).and_then(|l| l.get_mut(*c as usize)).filter(|t| **t == super::rich_text(ps));
+                go(ps, by, done);
+                if let Some(t) = text {
+                    *t = super::rich_text(ps);
+                }
+            }
         }
         done.extend(at.into_keys());
     }

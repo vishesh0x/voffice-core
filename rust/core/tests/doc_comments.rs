@@ -136,8 +136,9 @@ fn comments_in_tables_stay() {
 #[test]
 fn comments_of_odt_files_stay_on_their_words() {
     let note = "<office:annotation office:name=\"n1\" loext:resolved=\"false\"><dc:creator>Ann</dc:creator><dc:date>2026-01-01T10:00:00</dc:date><meta:creator-initials>QA</meta:creator-initials><text:p><text:span text:style-name=\"T1\">Bold</text:span> words</text:p></office:annotation>";
-    let body = format!("<text:p>The {note}quick brown<office:annotation-end office:name=\"n1\"/> fox</text:p><text:p>Two</text:p>");
-    let ns = ["office", "text", "style", "meta"].map(|n| format!("xmlns:{n}=\"urn:oasis:names:tc:opendocument:xmlns:{n}:1.0\"")).join(" ");
+    let at_words = format!("<text:p>The {note}quick brown<office:annotation-end office:name=\"n1\"/> fox</text:p>");
+    for body in [format!("{at_words}<text:p>Two</text:p>"), format!("<table:table><table:table-column/><table:table-row><table:table-cell office:value-type=\"string\">{at_words}</table:table-cell></table:table-row></table:table><text:p>Two</text:p>")] {
+    let ns = ["office", "text", "style", "meta", "table"].map(|n| format!("xmlns:{n}=\"urn:oasis:names:tc:opendocument:xmlns:{n}:1.0\"")).join(" ");
     let f = zip(&[
         ("mimetype", "application/vnd.oasis.opendocument.text"),
         ("content.xml", &format!("<office:document-content {ns} xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\"><office:automatic-styles><style:style style:name=\"T1\" style:family=\"text\"><style:text-properties fo:font-weight=\"bold\"/></style:style></office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>")),
@@ -146,10 +147,17 @@ fn comments_of_odt_files_stay_on_their_words() {
     assert_eq!(quote(&f), "quick brown");
     for (i, at_start) in [(0, false), (0, true), (1, false)] {
         let mut d = odt::read(&f, false).unwrap();
-        let r = &mut d.paras[i].runs;
+        let p = &mut d.paras[i];
+        if let Some(t) = &mut p.table {
+            t.rich[0].1[0].runs[0].text.insert_str(0, "Now ");
+            t.rows[0][0].insert_str(0, "Now ");
+        } else {
+        let r = &mut p.runs;
         if at_start { r[0].text.insert_str(0, "Now ") } else { r.last_mut().unwrap().text.push_str(" now") }
+        }
         let out = save_loss::report("a.odt", &f, odt::write(&d)).bytes;
         assert_eq!(quote(&out), "quick brown", "{i} {at_start}");
+    }
     }
 }
 
@@ -164,4 +172,16 @@ fn a_new_comment_can_be_about_some_words() {
     let mut d = docx::read(&f, false, true).unwrap();
     add(&mut d);
     assert_eq!(odt::read(&odt::write(&d), false).unwrap().comments.last().unwrap().quote, "two");
+}
+
+#[test]
+fn a_comment_at_a_point_gets_no_words() {
+    let f = word(&format!("<w:p>{}<w:r><w:commentReference w:id=\"3\"/></w:r></w:p><w:p>{}<w:commentRangeStart w:id=\"5\"/><w:commentRangeEnd w:id=\"5\"/><w:r><w:commentReference w:id=\"5\"/><w:commentReference w:id=\"7\"/></w:r></w:p>", t("One"), t("Two")));
+    let a = saved(&f, |d| d.paras.iter_mut().for_each(|p| p.runs[0].text.push_str(" now")));
+    assert_eq!(all(&a), [pair("Bold words", ""), pair("Five", ""), pair("Seven", "")]);
+    assert_eq!(docx::read(&a, false, true).unwrap().comments.iter().map(|c| c.para).collect::<Vec<_>>(), [Some(0), Some(1), Some(1)]);
+    // The words of a comment are deleted: the comment is still there.
+    let f = word(&format!("<w:p>{}{}{}{}</w:p><w:p>{}</w:p>", t("One "), from(3), t("two"), to(3), t("Next")));
+    let a = saved(&f, |d| d.paras[0].runs.truncate(1));
+    assert_eq!((all(&a)[0].clone(), docx::read(&a, false, true).unwrap().comments[0].para), (pair("Bold words", ""), Some(0)));
 }
