@@ -18,11 +18,7 @@ impl Workbook {
     /// Lets the formulas use the functions of the macros in the file (`macros::cells::Functions`). None takes them away: the
     /// cells show the values that the file has for them.
     pub fn use_functions(&mut self, f: Option<crate::macros::cells::Functions>) {
-        let f = f.map(std::sync::Arc::new);
-        for s in &mut self.book.sheets {
-            s.functions = f.clone();
-        }
-        self.book.changed();
+        self.book.use_functions(f.map(std::sync::Arc::new));
     }
 
     pub fn from_sheets(mut sheets: Vec<Sheet>) -> Workbook {

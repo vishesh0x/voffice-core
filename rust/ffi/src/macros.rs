@@ -4,7 +4,7 @@
 //! programs. Here are only the types that go over to the apps.
 
 use crate::doc::{doc_out_kept, doc_whole, DocData};
-use crate::SheetEngine;
+use crate::{BookEngine, SheetEngine};
 use documents_core::edit::sheet::SheetEdit;
 use documents_core::edit::word::WordEdit;
 use documents_core::file::workbook::Workbook;
@@ -353,6 +353,27 @@ impl MacroPolicy {
     /// How many files may always run their macros.
     pub fn kept(&self) -> u32 {
         self.with(|p| p.kept() as u32)
+    }
+}
+
+/// The functions of the macros of a file, for the formulas of its cells: `=Discount(B2, 5)` where a module has "Function Discount".
+#[derive(uniffi::Object)]
+pub struct MacroFunctions {
+    pub(crate) inner: Arc<m::cells::Functions>,
+}
+
+/// The functions that formulas can use. None: the file has none, or there is no yes of the person for it.
+#[uniffi::export]
+pub fn macro_functions(project: Arc<MacroProject>, policy: Arc<MacroPolicy>, file: String) -> Option<Arc<MacroFunctions>> {
+    let permit = policy.with(|p| p.permit(&project.inner))?;
+    m::cells::Functions::new(&project.inner, &permit, &file).map(|f| Arc::new(MacroFunctions { inner: Arc::new(f) }))
+}
+
+#[uniffi::export]
+impl BookEngine {
+    /// Lets the formulas use the functions of the macros, also those of the sheets that come later. None takes them away.
+    pub fn use_functions(&self, functions: Option<Arc<MacroFunctions>>) {
+        self.with(|b| b.use_functions(functions.map(|f| f.inner.clone())))
     }
 }
 
@@ -1043,6 +1064,33 @@ mod tests {
             assert_eq!(save_macros("a.csv".into(), vec![], saved, p), MacroSaved { bytes: None, refusal: None });
         }
         assert_eq!((macro_format("docx".into()).as_deref(), macro_format("png".into())), (Some("docm"), None));
+    }
+
+    #[test]
+    fn formulas_use_the_functions_after_a_yes() {
+        let p = project("Function Twice(x)\n  Twice = x * 2\nEnd Function\n");
+        let y = MacroPolicy::new(String::new());
+        assert!(macro_functions(p.clone(), y.clone(), "a.xlsm".into()).is_none());
+        y.allow(p.clone(), false);
+        let f = macro_functions(p, y.clone(), "a.xlsm".into()).unwrap();
+        let s = SheetEngine::new();
+        s.load(vec![crate::CellEntry { row: 0, col: 0, raw: "21".into() }, crate::CellEntry { row: 0, col: 1, raw: "=Twice(A1)".into() }]);
+        let b = crate::BookEngine::new(false);
+        b.reset(vec!["A".into()]);
+        b.put_sheet(0, s.clone());
+        for (f, want) in [(Some(f), "42"), (None, "#NAME?")] {
+            b.use_functions(f);
+            assert_eq!(b.shown(0, 0, 1), want);
+            // A sheet that comes again has them too.
+            b.put_sheet(0, s.clone());
+            assert_eq!(b.shown(0, 0, 1), want);
+            b.reset(vec!["A".into()]);
+            b.put_sheet(0, s.clone());
+            assert_eq!(b.shown(0, 0, 1), want);
+        }
+        let none = project("Sub Main()\nEnd Sub\n");
+        y.allow(none.clone(), false);
+        assert!(macro_functions(none, y, "a.xlsm".into()).is_none());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! A workbook: the sheets of one file, evaluated together so that formulas can read other sheets ("Sales!B2"). This is the engine
 //! the app's sheet editor calculates with: the app keeps its own editable copy of the cells and sends each change here.
 
+use crate::macros::cells::Functions;
 use crate::sheet::{Sheet, Validation};
 use crate::value::Value;
 
@@ -12,11 +13,29 @@ pub struct Book {
     pub standalone: bool,
     /// Workbook names (see `set_names`), given to every sheet.
     names: std::sync::Arc<Vec<(String, String)>>,
+    /// The functions of the macros (see `use_functions`), given to every sheet.
+    functions: Option<std::sync::Arc<Functions>>,
 }
 
 impl Book {
     pub fn new(standalone: bool) -> Self {
-        Book { sheets: Vec::new(), standalone, names: Default::default() }
+        Book { sheets: Vec::new(), standalone, names: Default::default(), functions: None }
+    }
+
+    /// Gives a sheet what all sheets of the book have.
+    fn share(&self, s: &mut Sheet) {
+        s.names = self.names.clone();
+        s.functions = self.functions.clone();
+    }
+
+    /// Lets the formulas use the functions of the macros in the file, also those of the sheets that come later. None takes them
+    /// away: the cells show the values that the file has for them.
+    pub fn use_functions(&mut self, f: Option<std::sync::Arc<Functions>>) {
+        for s in &mut self.sheets {
+            s.functions = f.clone();
+        }
+        self.functions = f;
+        self.changed();
     }
 
     fn ctx(&self) -> Option<&[Sheet]> {
@@ -37,7 +56,7 @@ impl Book {
 
     /// Replaces the sheets with empty ones called `names`.
     pub fn reset(&mut self, names: &[String]) {
-        self.sheets = names.iter().map(|n| { let mut s = Sheet::named(n); s.names = self.names.clone(); s }).collect();
+        self.sheets = names.iter().map(|n| { let mut s = Sheet::named(n); self.share(&mut s); s }).collect();
     }
 
     /// Renames the sheets in order (extra names are ignored).
@@ -51,10 +70,10 @@ impl Book {
     /// Puts `sheet` in slot `i` (slots up to `i` are created when missing).
     pub fn put(&mut self, i: usize, mut sheet: Sheet) {
         while self.sheets.len() <= i {
-            { let mut s = Sheet::new(); s.names = self.names.clone(); self.sheets.push(s); }
+            { let mut s = Sheet::new(); self.share(&mut s); self.sheets.push(s); }
         }
         sheet.forget();
-        sheet.names = self.names.clone();
+        self.share(&mut sheet);
         self.sheets[i] = sheet;
         self.changed();
     }
