@@ -107,7 +107,10 @@ fn features_doc_cannot_hold_map_to_the_nearest() {
     // Doc holds a double strikethrough of its own now.
     assert!(d.paras[0].runs[0].u && d.paras[0].runs[0].double_strike && !d.paras[0].runs[0].strike);
     assert_eq!(d.paras[0].runs[0].u_style, 3, "wavy underline keeps its kind");
-    assert!(d.paras[1].page_break, "a later section starts on a new page");
+    // Doc holds the page of each section: the paragraph that ends one has it, and the last one is that of the document.
+    assert!(d.paras[0].section_break && !d.paras[1].section_break);
+    assert_eq!(d.paras[0].section_page.as_ref().map(|p| (p.w, p.h)), Some((m.page.width, m.page.height)));
+    assert_eq!((d.looks.page.w, d.looks.page.h), (842.0, 595.0));
     assert_eq!(d.paras[1].style, d::PStyle::Code);
     assert_eq!(d.comments.len(), 2, "replies are kept");
     assert_eq!((d.comments[1].parent, d.comments[1].done), (Some(0), true));
