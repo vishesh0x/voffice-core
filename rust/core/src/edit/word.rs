@@ -1521,7 +1521,7 @@ impl WordEdit {
 
     /// The dates of today in a file that opens now. It is no change of the document: there is nothing to undo or to save.
     pub fn update_dates(&mut self, facts: &fields::Facts) -> usize {
-        if self.can_undo() || !fields::any(&self.doc.paras) {
+        if self.can_undo() || !fields::any_date(&self.doc.paras) {
             return 0;
         }
         let (new, n) = fields::update(&self.doc, facts, &fields::Which::Dates);

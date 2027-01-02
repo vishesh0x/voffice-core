@@ -41,6 +41,11 @@ pub fn any(ps: &[Para]) -> bool {
     })
 }
 
+/// Whether a date or a time in it is new each time the file opens.
+pub fn any_date(ps: &[Para]) -> bool {
+    ps.iter().any(|p| p.runs.iter().any(|r| r.code.as_ref().is_some_and(|c| matches!(c.name().as_str(), "DATE" | "TIME"))) || p.table.as_ref().is_some_and(|t| t.rich.iter().any(|(_, ps)| any_date(ps))))
+}
+
 /// Which fields are to change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Which {
