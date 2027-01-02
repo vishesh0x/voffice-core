@@ -199,6 +199,8 @@ pub struct DocSpacing {
     pub tab: f32,
     /// A page break leaves out the space over the first paragraph of its page.
     pub skip_top: bool,
+    /// The first paragraph of the document, of a section and after a page break has no space over it.
+    pub bare_top: bool,
 }
 
 /// Where a tab ends and what fills it.
@@ -322,7 +324,7 @@ impl DocKept {
 
     pub fn spacing(&self) -> DocSpacing {
         let l = &self.doc.looks;
-        DocSpacing { add: l.add_space, tab: if l.tab > 0.0 { l.tab } else { 36.0 }, skip_top: l.skip_top }
+        DocSpacing { add: l.add_space, tab: if l.tab > 0.0 { l.tab } else { 36.0 }, skip_top: l.skip_top, bare_top: l.bare_top }
     }
 }
 
@@ -341,7 +343,6 @@ impl DocKept {
             .collect()
     }
 
-    /// The places of the paragraphs of a cell, without its objects.
     /// The height of the lines of the page that paragraph `i` of the file stands on (0: they have none).
     fn grid_at(&self, i: usize) -> f32 {
         let all = self.grids.get_or_init(|| {
@@ -352,6 +353,7 @@ impl DocKept {
         all.iter().find(|(end, _)| i <= *end).map_or(0.0, |g| g.1)
     }
 
+    /// The places of the paragraphs of a cell, without its objects.
     pub(crate) fn cell_of(&self, row: u32, col: u32, ps: &[d::Para]) -> DocCellPlace {
         DocCellPlace {
             row,
