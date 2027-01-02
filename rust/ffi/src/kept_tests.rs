@@ -311,3 +311,18 @@ fn a_button_of_an_open_text_has_its_macro() {
     let press = d.paras[0].drawings[0].press.as_ref().unwrap();
     assert!(press.text.contains("Standard.Module1.Main"), "{press:?}");
 }
+
+#[test]
+fn large_first_letters_in_a_cell_stay_when_the_cell_changes() {
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let cell = "<w:p><w:pPr><w:framePr w:dropCap=\"drop\" w:lines=\"2\" w:wrap=\"around\"/></w:pPr><w:r><w:t>O</w:t></w:r></w:p><w:p><w:r><w:t>nce</w:t></w:r></w:p>";
+    let body = format!("<w:document xmlns:w=\"{w}\"><w:body><w:tbl><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl><w:p/></w:body></w:document>");
+    let mut d = read_docx(zip(&[("word/document.xml", &body)]), false, true).unwrap();
+    let t = d.paras[0].table.as_mut().unwrap();
+    t.rows[0][0] = "Once more".into();
+    let p = &mut t.rich[0].paras[0];
+    assert!(p.drop_cap && p.runs.iter().map(|r| r.text.as_str()).collect::<String>() == "Once");
+    p.runs.last_mut().unwrap().text.push_str(" more");
+    let out = part(&write_docx(d), "word/document.xml");
+    assert!(out.contains("w:dropCap=\"drop\"") && out.contains("w:lines=\"2\"") && out.contains("nce more"), "{out}");
+}

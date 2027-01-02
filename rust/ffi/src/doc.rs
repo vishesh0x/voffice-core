@@ -74,6 +74,9 @@ pub struct DocCellPara {
     /// As `DocPara::stand_in`: it only shows where the app cannot show the picture before it.
     #[uniffi(default = false)]
     pub stand_in: bool,
+    /// As `DocPara::drop_cap`.
+    #[uniffi(default = false)]
+    pub drop_cap: bool,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -466,6 +469,7 @@ fn cell_para_out(p: d::Para) -> DocCellPara {
         page_break: p.page_break,
         level: p.level,
         stand_in: p.stand_in,
+        drop_cap: p.drop_cap,
     }
 }
 
@@ -492,6 +496,7 @@ fn cell_para_in(p: DocCellPara) -> d::Para {
     q.page_break = p.page_break;
     q.level = p.level;
     q.stand_in = p.stand_in;
+    q.drop_cap = p.drop_cap;
     q
 }
 
