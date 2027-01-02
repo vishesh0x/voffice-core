@@ -1244,6 +1244,9 @@ impl Item {
                         if n == "unlink" {
                             st.letters(h, &|r, _| r.code = None);
                         }
+                        if n == "update" {
+                            self.new_fields(st.span(h));
+                        }
                         Ok(Value::Long(0))
                     }
                     _ => fail(format!("Macros in Voffice cannot use \"Fields.{n}\" yet")),
@@ -1475,6 +1478,28 @@ impl Item {
         }
     }
 
+    /// "Update fields" for the fields in a part of the text. A macro does not know the pages, so the numbers of pages stay.
+    fn new_fields(&self, g: Span) {
+        use crate::doc::fields::{address, update, Facts, Which};
+        let (st, now) = (&self.st, super::value::now());
+        let text = super::value::date_text;
+        let facts = Facts { now, file: st.name.clone(), short_date: text(now.floor()), short_time: text(now.fract()), ..Default::default() };
+        // The result of one can be a part of the calculation of another.
+        for _ in 0..8 {
+            let l = st.stretches(st.inside(g), address);
+            let all = Which::These(l.iter().map(|x| x.1).collect());
+            let new = update(&st.ed.borrow().doc, &facts, &all).1;
+            if new.is_empty() {
+                break;
+            }
+            for (at, id) in l.into_iter().rev().filter(|x| new.contains(&x.1)) {
+                let before = st.total();
+                st.ed.borrow_mut().update_some_fields(&facts, &Which::These([id].into()));
+                st.afresh(at, before);
+            }
+        }
+    }
+
     fn field(&self, h: &Rc<Held>, n: &str) -> Res<Value> {
         let g = self.st.span(h);
         let Some(code) = self.st.stretches(g, |r| r.code.as_ref().map(|c| c.instr.clone())).into_iter().next().map(|x| x.1) else { return missing() };
@@ -1485,7 +1510,10 @@ impl Item {
                 let name = code.split_whitespace().next().unwrap_or("").to_lowercase();
                 Value::Long(WD.binary_search_by(|x| x.0.cmp(&format!("wdfield{name}"))).map_or(-1, |i| WD[i].1))
             }
-            "update" => Value::Bool(false),
+            "update" => {
+                self.new_fields(g);
+                Value::Bool(true)
+            }
             "unlink" => {
                 self.st.letters(h, &|r, _| r.code = None);
                 Value::Empty

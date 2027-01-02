@@ -43,6 +43,26 @@ fn texts(ed: &WordEdit) -> Vec<String> {
 }
 
 #[test]
+fn a_macro_updates_fields() {
+    let f = |instr: &str, old: &str| Run { code: Some(std::sync::Arc::new(documents_core::doc::Code { instr: instr.into(), ..Default::default() })), ..Run::plain(old) };
+    let mut e = edit(&["a", "b", "c"]);
+    for (i, r) in [f("SEQ Figure", "7"), f("FILENAME", "a much longer old name.docx"), f("SEQ Figure \\* ROMAN", "7")].into_iter().enumerate() {
+        e.doc.paras[i].runs.push(r);
+        e.doc.paras[i].runs.push(Run::plain("!"));
+    }
+    let out = run(
+        &mut e,
+        r#"Dim last As Range
+        Set last = ActiveDocument.Paragraphs(3).Range
+        ActiveDocument.Fields(3).Update
+        Debug.Print ActiveDocument.Fields(1).Result; ActiveDocument.Fields(3).Result
+        ActiveDocument.Fields.Update
+        Debug.Print last.Text; ActiveDocument.Fields.Count"#,
+    );
+    assert_eq!((out.as_str(), texts(&e)), ("7II|cII!\r 3", vec!["a1!".into(), "bletter.docx!".to_string(), "cII!".into()]));
+}
+
+#[test]
 fn a_macro_writes_a_letter() {
     let mut e = edit(&[""]);
     let out = run(

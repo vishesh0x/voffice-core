@@ -4,7 +4,7 @@
 //! (notes, comments, headers, page setup), so that one list of steps can undo all of them.
 
 use super::text;
-use crate::doc::{endnotes, geo, notes, object, runs, Bookmark, Comment, Doc, Image, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
+use crate::doc::{endnotes, fields, geo, notes, object, runs, Bookmark, Comment, Doc, Image, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
 use std::time::{Duration, Instant};
 use super::place::{cell_paras, Addr, Pos};
 
@@ -1502,6 +1502,31 @@ impl WordEdit {
         let hi = new.iter().zip(&self.doc.paras).rposition(|(a, b)| a != b).unwrap_or(lo) + 1;
         let sel = (self.anchor, self.head);
         self.replace(lo, hi - lo, new[lo..hi].to_vec(), sel, Kind::Other);
+    }
+
+    /// "Update fields": the dates, pages, references, numbers of figures and calculations are new. Gives how many changed.
+    pub fn update_fields(&mut self, facts: &fields::Facts) -> usize {
+        self.update_some_fields(facts, &fields::Which::All)
+    }
+
+    pub fn update_some_fields(&mut self, facts: &fields::Facts, which: &fields::Which) -> usize {
+        let (new, n) = fields::update(&self.doc, facts, which);
+        let changed = |(a, b): (&Para, &Para)| a != b;
+        let Some(lo) = new.iter().zip(&self.doc.paras).position(changed) else { return 0 };
+        let hi = new.iter().zip(&self.doc.paras).rposition(changed).unwrap_or(lo) + 1;
+        let sel = (self.anchor, self.head);
+        self.replace(lo, hi - lo, new[lo..hi].to_vec(), sel, Kind::Other);
+        n.len()
+    }
+
+    /// The dates of today in a file that opens now. It is no change of the document: there is nothing to undo or to save.
+    pub fn update_dates(&mut self, facts: &fields::Facts) -> usize {
+        if self.can_undo() || !fields::any(&self.doc.paras) {
+            return 0;
+        }
+        let (new, n) = fields::update(&self.doc, facts, &fields::Which::Dates);
+        self.doc.paras = new;
+        n.len()
     }
 
     /// A footnote or endnote at the caret.

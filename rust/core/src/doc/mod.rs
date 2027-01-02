@@ -10,6 +10,7 @@ pub mod changes;
 pub mod comments;
 pub mod docx;
 pub mod endnotes;
+pub mod fields;
 pub mod font_facts;
 pub mod geo;
 pub mod hf;

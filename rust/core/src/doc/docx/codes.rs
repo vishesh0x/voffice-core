@@ -5,7 +5,7 @@ use crate::doc::Code;
 use std::sync::Arc;
 
 /// The parts of an instruction: words, and text in quotes.
-pub(super) fn words(t: &str) -> Vec<String> {
+pub(crate) fn words(t: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut c = t.chars().peekable();
     while let Some(ch) = c.next() {
