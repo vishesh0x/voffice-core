@@ -67,6 +67,31 @@ pub(super) fn shade_of(n: Option<&Node>) -> Option<i32> {
     Some(0xFF00_0000u32 as i32 | mix(16) | mix(8) | mix(0))
 }
 
+/// A w:pPr with the indents in points where it has them only in letters, and the spaces where it has them only in lines: a letter is
+/// as wide as the size of the text, and a line is 12 points.
+pub(super) fn measured(p: &Node, size: f32) -> std::borrow::Cow<'_, Node> {
+    const ALL: [(&str, [&str; 2], &str); 6] = [
+        ("w:ind", ["w:left", "w:start"], "w:leftChars"),
+        ("w:ind", ["w:right", "w:end"], "w:rightChars"),
+        ("w:ind", ["w:firstLine", "w:hanging"], "w:firstLineChars"),
+        ("w:ind", ["w:hanging", "w:firstLine"], "w:hangingChars"),
+        ("w:spacing", ["w:before", "w:before"], "w:beforeLines"),
+        ("w:spacing", ["w:after", "w:after"], "w:afterLines"),
+    ];
+    let mut out = std::borrow::Cow::Borrowed(p);
+    for (tag, names, count) in ALL {
+        let Some(k) = p.children.iter().position(|c| c.name == tag) else { continue };
+        let n = &p.children[k];
+        let value = f32_of(n.attr(count)).or_else(|| f32_of(n.attr(&count.replace("left", "start").replace("right", "end")))).filter(|v| *v != 0.0);
+        if let (Some(v), None, None) = (value, n.attr(names[0]), n.attr(names[1])) {
+            let unit = if tag == "w:ind" { size * 20.0 } else { 240.0 };
+            let v = (v / 100.0 * unit).round().clamp(-30_000.0, 30_000.0).to_string();
+            out.to_mut().children[k].set_attr(names[0], Some(&v));
+        }
+    }
+    out
+}
+
 /// Adds what a w:pPr says to `g`. The values of the indents are kept too: a style has no other place for them.
 pub(super) fn add_geo(g: &mut Geo, p: &Node) {
     let ind = p.child("w:ind");
@@ -109,7 +134,13 @@ pub(super) fn add_geo(g: &mut Geo, p: &Node) {
             .collect();
         g.add_stops(&stops);
     }
+    if let Some(v) = on_opt(p.child("w:contextualSpacing")) {
+        g.tight = Some(v);
+    }
     if let Some(sp) = p.child("w:spacing") {
+        for (k, name) in ["w:beforeAutospacing", "w:afterAutospacing"].into_iter().enumerate() {
+            g.auto[k] = sp.attr(name).map(|v| !matches!(v, "0" | "false" | "off")).or(g.auto[k]);
+        }
         if let Some(v) = f32_of(sp.attr("w:line")).filter(|v| *v > 0.0) {
             g.line = match sp.attr("w:lineRule") {
                 Some("exact") => Some(LineRule::Exact((v / 20.0).min(1584.0))),

@@ -58,8 +58,9 @@ pub fn one_style(p: &Para, look: &Look, o: &Para, looks: &Looks) -> bool {
 pub fn spaces(ps: &[Para], i: usize, look: &Look, looks: &Looks) -> (f64, f64) {
     let p = &ps[i];
     let same = |o: Option<&Para>| o.is_some_and(|o| one_style(p, look, o, looks));
-    let before = if look.contextual && i > 0 && same(ps.get(i - 1)) { 0.0 } else { p.before.unwrap_or(look.before) };
-    let after = if look.contextual && same(ps.get(i + 1)) { 0.0 } else { p.after.unwrap_or(look.after) };
+    let tight = p.geo.as_ref().and_then(|g| g.tight).unwrap_or(look.contextual);
+    let before = if tight && i > 0 && same(ps.get(i - 1)) { 0.0 } else { p.before.unwrap_or(look.before) };
+    let after = if tight && same(ps.get(i + 1)) { 0.0 } else { p.after.unwrap_or(look.after) };
     let last = |o: &Para| o.after.unwrap_or_else(|| looks.of(o).after);
     let before = match i.checked_sub(1).map(|k| &ps[k]) {
         Some(o) if before > 0.0 && !looks.add_space && !o.is_block() && !o.section_break && !p.page_break => (before - last(o).max(0.0)).max(0.0),

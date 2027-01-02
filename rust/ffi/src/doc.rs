@@ -80,6 +80,9 @@ pub struct DocCellPara {
     /// As `DocPara::drop_cap`.
     #[uniffi(default = false)]
     pub drop_cap: bool,
+    /// As `DocPara::tight`.
+    #[uniffi(default = None)]
+    pub tight: Option<bool>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -173,6 +176,9 @@ pub struct DocPara {
     /// With `page_break`: it starts at the top of the next column (a new page only where no column is left).
     #[uniffi(default = false)]
     pub col_break: bool,
+    /// Whether it leaves out the space between two paragraphs of its style (None: as its style). It only comes from a file.
+    #[uniffi(default = None)]
+    pub tight: Option<bool>,
 }
 
 /// An object of the file whose pictures and texts are paragraphs of the app.
@@ -476,7 +482,9 @@ fn image_in(i: DocImage) -> d::Image {
 }
 
 fn cell_para_out(p: d::Para) -> DocCellPara {
+    let tight = p.geo.as_ref().and_then(|g| g.tight);
     DocCellPara {
+        tight,
         style: p.style.index(),
         style_id: p.style_id,
         runs: runs_out(p.runs),
@@ -564,7 +572,9 @@ fn table_in(t: DocTable) -> d::Table {
 }
 
 fn para_out(p: d::Para) -> DocPara {
+    let tight = p.geo.as_ref().and_then(|g| g.tight);
     DocPara {
+        tight,
         style: p.style.index(),
         style_id: p.style_id,
         runs: runs_out(p.runs),

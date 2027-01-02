@@ -153,6 +153,36 @@ pub(super) struct Mark {
     pub(super) open: bool,
 }
 
+/// The automatic space of web pages is none over the first paragraph, under the last one of a cell, and between the items of a list.
+fn settle_auto(ps: &mut [Para], looks: &Looks) {
+    fn go(ps: &mut [Para], looks: &Looks, cell: bool) {
+        let autos: Vec<[bool; 2]> = ps
+            .iter()
+            .map(|p| {
+                let of = |g: &Option<Arc<Geo>>| g.as_ref().map_or([None; 2], |g| g.auto);
+                let (own, style) = (of(&p.geo), of(&looks.of(p).geo));
+                [0, 1].map(|k| own[k].or(style[k]) == Some(true))
+            })
+            .collect();
+        let list = |p: &Para| lists::is_list(p).then(|| p.geo.as_ref().and_then(|g| g.list.as_ref()).map(Arc::as_ptr));
+        let lists: Vec<_> = ps.iter().map(list).collect();
+        let n = ps.len();
+        for (i, p) in ps.iter_mut().enumerate() {
+            let same = |k: usize| lists[i].is_some() && lists.get(k) == Some(&lists[i]);
+            if autos[i][0] && (i == 0 || same(i - 1)) {
+                p.before = Some(0.0);
+            }
+            if autos[i][1] && (cell && i + 1 == n || same(i + 1)) {
+                p.after = Some(0.0);
+            }
+            if let Some(t) = &mut p.table {
+                t.rich.iter_mut().for_each(|(_, ps)| go(ps, looks, true));
+            }
+        }
+    }
+    go(ps, looks, false);
+}
+
 fn rels_of(part: &str) -> String {
     part.rsplit_once('/').map_or_else(|| format!("_rels/{part}.rels"), |(d, n)| format!("{d}/_rels/{n}.rels"))
 }
@@ -496,6 +526,9 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
         doc.looks.skip_top = !old_tables(&z);
         doc.looks.add_space = on(s.child("w:compat").and_then(|c| c.child("w:doNotUseHTMLParagraphAutoSpacing")));
         doc.looks.tab = s.child("w:defaultTabStop").and_then(|t| f32_of(t.attr("w:val"))).filter(|v| *v > 0.0).map_or(0.0, |v| (v / 20.0).clamp(1.0, 1000.0));
+    }
+    if !doc.looks.add_space {
+        settle_auto(&mut doc.paras, &doc.looks);
     }
     doc.footnotes = notes;
     doc.endnotes = endnotes;
@@ -1790,6 +1823,8 @@ impl<'a> Reader<'a> {
                 .map(jc)
                 .or_else(|| self.style_align(style_raw, &look))
                 .unwrap_or(0);
+            let full = ppr.map(|p| measured(p, look.size_pt));
+            let ppr = full.as_deref();
             if let Some(sp) = ppr.and_then(|x| x.child("w:spacing")) {
                 if let Some(v) = f32_of(sp.attr("w:before")) {
                     para.before = Some(v / 20.0);
@@ -1821,6 +1856,12 @@ impl<'a> Reader<'a> {
                     geo.frame = self.looks.look(style_raw).geo.and_then(|g| g.frame);
                 }
                 add_geo(&mut geo, ppr);
+                let of_style = look.geo.as_ref().map_or([None; 2], |g| g.auto);
+                for (k, v) in [&mut para.before, &mut para.after].into_iter().enumerate() {
+                    if geo.auto[k].or(of_style[k]) == Some(true) && (geo.auto[k].is_some() || v.is_some()) {
+                        *v = Some(self.looks.auto_space);
+                    }
+                }
                 if para.runs.is_empty() {
                     // Only the end mark gives the height of a line without text.
                     geo.end_size = ppr.child("w:rPr").and_then(|r| r.child("w:sz")).and_then(|n| f32_of(n.attr("w:val"))).map_or(0.0, |v| (v / 2.0).clamp(0.5, 400.0));

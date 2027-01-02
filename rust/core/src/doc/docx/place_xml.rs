@@ -344,13 +344,15 @@ pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, 
     let (before, after) = (p.before.or(plain.then_some(0.0)), p.after.or(plain.then_some(0.0)));
     let own_line = plain.then(|| if p.style == PStyle::Body && p.style_id.is_none() { 1.0 } else { look.line.min(1.15) });
     let line = line_attrs(g.line, p.line.or(own_line));
+    // Space of its own in a style that leaves the space to Word.
+    let of_word = look.geo.as_ref().map_or([false; 2], |g| g.auto.map(|a| a == Some(true)));
     if before.is_some() || after.is_some() || !line.is_empty() {
         sb.push_str("<w:spacing");
         if let Some(v) = before {
-            sb.push_str(&format!(" w:before=\"{}\"", tw(v)));
+            sb.push_str(&format!(" w:before=\"{}\"{}", tw(v), if of_word[0] { " w:beforeAutospacing=\"0\"" } else { "" }));
         }
         if let Some(v) = after {
-            sb.push_str(&format!(" w:after=\"{}\"", tw(v)));
+            sb.push_str(&format!(" w:after=\"{}\"{}", tw(v), if of_word[1] { " w:afterAutospacing=\"0\"" } else { "" }));
         }
         sb.push_str(&line);
         sb.push_str("/>");

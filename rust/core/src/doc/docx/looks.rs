@@ -15,6 +15,8 @@ pub(super) struct DocxLooks {
     pub(super) default_id: Option<String>,
     pub(super) base: Look,
     pub(super) page: PageSetup,
+    /// The space that Word gives a paragraph itself, in points.
+    pub(super) auto_space: f32,
     /// What the document says for all text.
     all_text: RunFmt,
     kept: std::cell::RefCell<HashMap<String, Option<Arc<CharStyle>>>>,
@@ -60,7 +62,10 @@ impl DocxLooks {
             .find(|(_, n)| matches!(n.attr("w:default"), Some("1") | Some("true")))
             .map(|(id, _)| id.clone())
             .or_else(|| para_styles.iter().find(|(id, _)| id == "Normal").map(|(id, _)| id.clone()));
-        let mut looks = DocxLooks { major, minor, para_styles, char_styles, table_styles, lists: Lists::default(), default_id, base: Look::default(), page: PageSetup::default(), all_text: RunFmt::default(), kept: Default::default() };
+        // That of web pages, which older files do not want.
+        let old = z.get("word/settings.xml").and_then(|b| parse_part(b).ok()).is_some_and(|s| on(s.child("w:compat").and_then(|c| c.child("w:doNotUseHTMLParagraphAutoSpacing"))));
+        let auto_space = if old { 5.0 } else { 14.0 };
+        let mut looks = DocxLooks { major, minor, para_styles, char_styles, table_styles, lists: Lists::default(), default_id, base: Look::default(), page: PageSetup::default(), auto_space, all_text: RunFmt::default(), kept: Default::default() };
         let numbering = z.get("word/numbering.xml").and_then(|b| parse_part(b).ok());
         looks.lists = Lists::new(numbering.as_ref(), &looks);
         // Document defaults over Word's built-in defaults (10 pt minor font, no spacing).
@@ -187,6 +192,7 @@ impl DocxLooks {
 
     pub(super) fn apply_para(&self, mut l: Look, p: Option<&Node>) -> Look {
         let Some(p) = p else { return l };
+        let p = &*measured(p, l.size_pt);
         if let Some(sp) = p.child("w:spacing") {
             if let Some(v) = f32_of(sp.attr("w:before")) {
                 l.before = v / 20.0;
@@ -203,6 +209,13 @@ impl DocxLooks {
         }
         let mut geo = l.geo.as_deref().cloned().unwrap_or_default();
         add_geo(&mut geo, p);
+        // A style says that in `contextual`.
+        geo.tight = None;
+        for (auto, v) in geo.auto.iter().zip([&mut l.before, &mut l.after]) {
+            if *auto == Some(true) {
+                *v = self.auto_space;
+            }
+        }
         l.geo = geo.packed();
         if let Some(v) = p.child("w:jc").and_then(|n| n.attr("w:val")) {
             l.align = jc(v);

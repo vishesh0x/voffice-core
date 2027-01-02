@@ -129,6 +129,10 @@ pub struct Geo {
     pub complex: Option<Complex>,
     /// How the large first letters of the paragraph stand, where `Para::drop_cap` says that it has them.
     pub drop: Option<DropCap>,
+    /// The space over and the space under the paragraph are those that Word finds itself, as in a web page.
+    pub auto: [Option<bool>; 2],
+    /// Whether it leaves out the space between two paragraphs of its style; a style says that in `Look::contextual`.
+    pub tight: Option<bool>,
 }
 
 /// The large first letters of a paragraph, with its first lines beside them.
@@ -339,6 +343,8 @@ pub struct Place {
     pub level: Option<ListLevel>,
     /// The lines start at the right. None: nothing says so.
     pub rtl: Option<bool>,
+    /// No space between this paragraph and one of the same style.
+    pub tight: bool,
 }
 
 /// The level that numbers a paragraph: that of its list, or of a numbered heading.
@@ -387,6 +393,7 @@ pub fn place(p: &Para, look: &Look) -> Place {
         shade: own.shade.or(style.shade).unwrap_or(0),
         level,
         rtl: own.rtl.or(style.rtl),
+        tight: own.tight.unwrap_or(look.contextual),
     }
 }
 

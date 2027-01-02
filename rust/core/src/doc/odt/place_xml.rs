@@ -97,7 +97,7 @@ pub(super) fn para_props(l: &Look, at: &Place, align: i32, (before, after): (f32
         Some(LineRule::AtLeast(v)) => sb.push_str(&format!(" style:line-height-at-least=\"{}\"", n_pt(v))),
         None => sb.push_str(&format!(" fo:line-height=\"{}%\"", kt::round(at.spacing * 100.0))),
     }
-    sb.push_str(&format!(" fo:text-align=\"{}\" style:contextual-spacing=\"{}\"", ["start", "center", "end", "justify"][super::place::logical(align.clamp(0, 3), at.rtl == Some(true)) as usize], l.contextual));
+    sb.push_str(&format!(" fo:text-align=\"{}\" style:contextual-spacing=\"{}\"", ["start", "center", "end", "justify"][super::place::logical(align.clamp(0, 3), at.rtl == Some(true)) as usize], at.tight));
     if let Some(v) = at.rtl {
         sb.push_str(if v { " style:writing-mode=\"rl-tb\"" } else { " style:writing-mode=\"lr-tb\"" });
     }
