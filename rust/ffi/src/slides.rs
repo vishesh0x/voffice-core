@@ -149,6 +149,40 @@ pub struct SlideShadow {
     pub from_y: f32,
 }
 
+/// Looks of a shape beside its shadow. They only come from a file: a change of the look leaves them as they are.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct SlideEffects {
+    /// Light around it (ARGB), and how far it goes in points (0: none).
+    pub glow: i32,
+    pub glow_pt: f32,
+    /// How far from its edge it starts to go clear, in points (0: it does not).
+    pub soft_pt: f32,
+    /// A shadow that lies in the shape, along its edge.
+    pub inner: Option<SlideShadow>,
+    pub mirror: Option<SlideMirror>,
+}
+
+/// The picture of a shape on a shining floor under it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct SlideMirror {
+    /// From the lower edge of the shape to it, in points.
+    pub dist_pt: f32,
+    pub blur_pt: f32,
+    /// How strong it is (0 to 1) from the share `from` of the height of the shape, and at the share `to`. After that nothing shows.
+    pub strong: f32,
+    pub weak: f32,
+    pub from: f32,
+    pub to: f32,
+}
+
+pub(crate) fn effects_out(e: Option<Box<st::Effects>>) -> Option<SlideEffects> {
+    e.map(|e| {
+        let (glow, glow_pt) = e.glow.unwrap_or_default();
+        let mirror = e.mirror.map(|m| SlideMirror { dist_pt: m.dist_pt, blur_pt: m.blur_pt, strong: m.strong[0], weak: m.strong[1], from: m.at[0], to: m.at[1] });
+        SlideEffects { glow: glow as i32, glow_pt, soft_pt: e.soft, inner: e.inner.map(shadow_out), mirror }
+    })
+}
+
 /// A shape's look; null fields are left as they are.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct SlideShapeStyle {
@@ -157,6 +191,8 @@ pub struct SlideShapeStyle {
     pub shadow: Option<SlideShadow>,
     pub flip_h: bool,
     pub flip_v: bool,
+    #[uniffi(default = None)]
+    pub effects: Option<SlideEffects>,
 }
 
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -243,6 +279,7 @@ pub(crate) fn style_in(s: &SlideShapeStyle) -> st::ShapeStyle {
         shadow: s.shadow.as_ref().map(shadow_in),
         flip_h: s.flip_h,
         flip_v: s.flip_v,
+        effects: None,
     }
 }
 pub(crate) fn style_out(s: st::ShapeStyle) -> SlideShapeStyle {
@@ -252,6 +289,7 @@ pub(crate) fn style_out(s: st::ShapeStyle) -> SlideShapeStyle {
         shadow: s.shadow.map(shadow_out),
         flip_h: s.flip_h,
         flip_v: s.flip_v,
+        effects: effects_out(s.effects),
     }
 }
 

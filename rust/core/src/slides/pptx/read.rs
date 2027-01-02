@@ -839,7 +839,7 @@ pub(super) fn look_of(sp_pr: Option<&Node>, th: &ThemeInfo, line: Option<i32>) -
     let rich = sp_pr.child("a:gradFill").is_some()
         || !sp_pr.all("a:alpha").is_empty()
         || ln.is_some()
-        || sp_pr.child("a:effectLst").and_then(|e| e.child("a:outerShdw")).is_some();
+        || sp_pr.child("a:effectLst").and_then(|e| e.children.iter().find(|c| matches!(c.name.as_str(), "a:outerShdw" | "a:glow" | "a:softEdge" | "a:innerShdw" | "a:reflection"))).is_some();
     if !rich {
         return None;
     }

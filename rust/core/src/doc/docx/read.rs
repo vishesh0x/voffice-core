@@ -1867,6 +1867,8 @@ impl<'a> Reader<'a> {
                 for (k, v) in [&mut para.before, &mut para.after].into_iter().enumerate() {
                     if geo.auto[k].or(of_style[k]) == Some(true) && (geo.auto[k].is_some() || v.is_some()) {
                         *v = Some(self.looks.auto_space);
+                    } else if geo.auto[k] == Some(false) && of_style[k] == Some(true) && v.is_none() {
+                        *v = look.geo.as_ref().map(|g| g.plain[k]);
                     }
                 }
                 if para.runs.is_empty() {

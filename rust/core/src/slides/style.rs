@@ -88,6 +88,29 @@ const SIDES: [(&str, [f32; 2]); 9] = [
     ("tl", [0.0, 0.0]), ("t", [0.5, 0.0]), ("tr", [1.0, 0.0]), ("l", [0.0, 0.5]), ("ctr", [0.5, 0.5]), ("r", [1.0, 0.5]), ("bl", [0.0, 1.0]), ("b", [0.5, 1.0]), ("br", [1.0, 1.0]),
 ];
 
+/// Looks of a shape beside its shadow. They come from a file, and a change of the look of a shape leaves them as they are.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Effects {
+    /// Light around it: the colour with its alpha, and how far it goes, in points.
+    pub glow: Option<(u32, f32)>,
+    /// How far from its edge it starts to go clear, in points (0: it does not).
+    pub soft: f32,
+    /// A shadow that lies in the shape, along its edge.
+    pub inner: Option<Shadow>,
+    pub mirror: Option<Mirror>,
+}
+
+/// The picture of a shape on a shining floor under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mirror {
+    /// From the lower edge of the shape to it, in points.
+    pub dist_pt: f32,
+    pub blur_pt: f32,
+    /// How strong it is (0 to 1), from the share `at[0]` of the height of the shape, and how strong at the share `at[1]`.
+    pub strong: [f32; 2],
+    pub at: [f32; 2],
+}
+
 /// The look of one shape. `None` fields are left as they are (theme or existing XML).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShapeStyle {
@@ -101,6 +124,7 @@ pub struct ShapeStyle {
     pub flip_h: bool,
     /// Mirrored top to bottom.
     pub flip_v: bool,
+    pub effects: Option<Box<Effects>>,
 }
 
 const END_TYPES: [&str; 6] = ["none", "triangle", "stealth", "diamond", "oval", "arrow"];
@@ -543,7 +567,21 @@ pub fn style_from_sppr_with(xml: &[u8], scheme: &ColorScheme) -> ShapeStyle {
         }),
         flip_h: flag("flipH"),
         flip_v: flag("flipV"),
+        effects: kid(&sp, "effectLst").and_then(|e| effects_of(e, scheme)),
     }
+}
+
+/// What an `a:effectLst` has beside the outer shadow.
+fn effects_of(list: &Node, scheme: &ColorScheme) -> Option<Box<Effects>> {
+    let pt = |n: &Node, a: &str| (int(n, a).unwrap_or(0) as f32 / 12700.0).clamp(0.0, 2000.0);
+    let share = |n: &Node, a: &str, usual: f32| int(n, a).map_or(usual, |v| (v as f32 / 100_000.0).clamp(0.0, 1.0));
+    let e = Effects {
+        glow: kid(list, "glow").map(|g| (color_of(g, scheme).unwrap_or(0xFF00_0000), pt(g, "rad"))).filter(|g| g.1 > 0.0),
+        soft: kid(list, "softEdge").map_or(0.0, |s| pt(s, "rad")),
+        inner: kid(list, "innerShdw").map(|o| Shadow { color: color_of(o, scheme).unwrap_or(0xFF00_0000), blur_pt: pt(o, "blurRad"), dist_pt: pt(o, "dist"), dir_deg: int(o, "dir").unwrap_or(0) as f32 / 60000.0, ..Default::default() }),
+        mirror: kid(list, "reflection").map(|r| Mirror { dist_pt: pt(r, "dist"), blur_pt: pt(r, "blurRad"), strong: [share(r, "stA", 1.0), share(r, "endA", 0.0)], at: [share(r, "stPos", 0.0), share(r, "endPos", 1.0)] }),
+    };
+    (e != Effects::default()).then(|| Box::new(e))
 }
 
 // ---- ODF ------------------------------------------------------------------------------------------------------
@@ -924,7 +962,14 @@ pub fn style_from_odf(props: &[(String, String)]) -> ShapeStyle {
         }
     });
     let mirror = get("style:mirror").unwrap_or("");
-    ShapeStyle { fill, line, shadow, flip_h: mirror.contains("horizontal"), flip_v: mirror.contains("vertical") }
+    let far = |k: &str| get(k).and_then(odf_len_pt).filter(|v| *v > 0.0).map(|v| v.min(2000.0));
+    let glow = far("loext:glow-radius").map(|r| {
+        let clear = get("loext:glow-transparency").and_then(alpha_from_pct).unwrap_or(0);
+        (get("loext:glow-color").and_then(parse_hex).unwrap_or(0xFF00_0000) & 0xFF_FFFF | (255 - clear.min(255)) << 24, r)
+    });
+    let e = Effects { glow, soft: far("loext:softedge-radius").unwrap_or(0.0), ..Default::default() };
+    let effects = (e != Effects::default()).then(|| Box::new(e));
+    ShapeStyle { fill, line, shadow, flip_h: mirror.contains("horizontal"), flip_v: mirror.contains("vertical"), effects }
 }
 
 /// Parses an ODF angle ("450" in tenths of a degree, "45deg", "0.785rad", "50grad") into degrees.
@@ -1077,6 +1122,26 @@ mod tests {
     const SP: &str = r#"<p:spPr><a:xfrm rot="60000"><a:off x="1" y="2"/><a:ext cx="3" cy="4"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:extLst><a:ext uri="u"/></a:extLst></p:spPr>"#;
 
     #[test]
+    fn a_shape_has_light_soft_edges_a_shadow_in_it_and_a_mirror() {
+        let fx = |x: &str| style_from_sppr(format!("<p:spPr><a:effectLst>{x}</a:effectLst></p:spPr>").as_bytes()).effects.map(|e| *e);
+        let c = "<a:srgbClr val=\"FF0000\"><a:alpha val=\"40000\"/></a:srgbClr>";
+        assert_eq!(fx(&format!("<a:glow rad=\"127000\">{c}</a:glow>")).unwrap().glow, Some((0x66FF_0000, 10.0)));
+        assert_eq!(fx("<a:softEdge rad=\"63500\"/>").unwrap().soft, 5.0);
+        let i = fx(&format!("<a:innerShdw blurRad=\"25400\" dist=\"50800\" dir=\"5400000\">{c}</a:innerShdw>")).unwrap().inner.unwrap();
+        assert_eq!((i.color, i.blur_pt, i.dist_pt, i.dir_deg), (0x66FF_0000, 2.0, 4.0, 90.0));
+        let m = fx("<a:reflection blurRad=\"6350\" stA=\"52000\" endA=\"300\" endPos=\"35000\" dist=\"12700\" dir=\"5400000\" sy=\"-100000\" algn=\"bl\" rotWithShape=\"0\"/>").unwrap().mirror;
+        assert_eq!(m, Some(Mirror { dist_pt: 1.0, blur_pt: 0.5, strong: [0.52, 0.003], at: [0.0, 0.35] }));
+        assert_eq!(fx("<a:outerShdw dist=\"1\"/>"), None);
+        // A new look leaves them in the file.
+        let out = apply_sppr("<p:spPr><a:effectLst><a:glow rad=\"127000\"/><a:softEdge rad=\"1\"/></a:effectLst></p:spPr>", &ShapeStyle { fill: Some(Fill::None), ..Default::default() });
+        assert!(out.contains("<a:glow rad=\"127000\"/><a:softEdge rad=\"1\"/>"), "{out}");
+        let odf = |p: &[(&str, &str)]| style_from_odf(&p.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>()).effects.map(|e| *e);
+        let e = odf(&[("loext:glow-radius", "10pt"), ("loext:glow-color", "#ff0000"), ("loext:glow-transparency", "60%"), ("loext:softedge-radius", "5pt")]).unwrap();
+        assert_eq!((e.glow, e.soft), (Some((0x66FF_0000, 10.0)), 5.0));
+        assert_eq!(odf(&[("loext:glow-radius", "0cm")]), None);
+    }
+
+    #[test]
     fn apply_sppr_keeps_geometry_and_orders_children() {
         let st = ShapeStyle {
             fill: Some(Fill::Solid(0xFF00FF00)),
@@ -1084,6 +1149,7 @@ mod tests {
             shadow: Some(Shadow { color: 0x80000000, blur_pt: 2.0, dist_pt: 1.0, dir_deg: 90.0, ..Default::default() }),
             flip_h: true,
             flip_v: false,
+            effects: None,
         };
         let out = apply_sppr(SP, &st);
         assert!(out.contains(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#));
@@ -1122,6 +1188,7 @@ mod tests {
             shadow: Some(Shadow { color: 0x4D000000, blur_pt: 3.0, dist_pt: 2.0, dir_deg: 45.0, ..Default::default() }),
             flip_h: true,
             flip_v: true,
+            effects: None,
         };
         let (props, grad) = odf_graphic_props(&st, "g1");
         assert!(grad.is_none());

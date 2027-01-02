@@ -270,6 +270,7 @@ fn objects_shapes_and_groups() {
         shadow: Some(Shadow { color: 0x8080_8080, blur_pt: 4.0, dist_pt: 3.0, dir_deg: 45.0, ..Default::default() }),
         flip_h: false,
         flip_v: false,
+        effects: None,
     };
     back.set_shape_style(1, rect, &look);
     let mut back = reopen(&mut back);

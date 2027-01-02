@@ -106,3 +106,9 @@ fn a_floating_table_of_an_older_word_stands_by_its_text() {
     assert_eq!([x(&read(t, "")), x(&read(t, &mode(14))), x(&read(t, &mode(15)))], [93.0, 93.0, 100.0]);
     assert_eq!(x(&docx::read_whole(&docx::write(&read(t, &mode(14))), false, true).unwrap()), 93.0);
 }
+
+#[test]
+fn a_paragraph_without_automatic_space_has_that_of_the_file() {
+    let d = read(&(p("") + &p(&(style("Web") + "<w:spacing w:beforeAutospacing=\"0\" w:afterAutospacing=\"0\"/>")) + &p(&(style("Web") + "<w:spacing w:after=\"0\" w:afterAutospacing=\"0\"/>"))), "");
+    assert_eq!(d.paras[1..].iter().map(|p| (p.before, p.after)).collect::<Vec<_>>(), [(Some(5.0), Some(5.0)), (None, Some(0.0))]);
+}

@@ -44,6 +44,7 @@ fn style_of(s: st::ShapeStyle) -> SlideShapeStyle {
         shadow: s.shadow.map(crate::slides::shadow_out),
         flip_h: s.flip_h,
         flip_v: s.flip_v,
+        effects: crate::slides::effects_out(s.effects),
     }
 }
 

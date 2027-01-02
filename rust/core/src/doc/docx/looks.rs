@@ -218,6 +218,15 @@ impl DocxLooks {
     pub(super) fn apply_para(&self, mut l: Look, p: Option<&Node>) -> Look {
         let Some(p) = p else { return l };
         let p = &*measured(p, l.size_pt);
+        // The space of a style below that Word finds itself hides the one that the file names.
+        if let Some(g) = l.geo.as_ref().filter(|g| g.auto.contains(&Some(true))) {
+            if g.auto[0] == Some(true) {
+                l.before = g.plain[0];
+            }
+            if g.auto[1] == Some(true) {
+                l.after = g.plain[1];
+            }
+        }
         if let Some(sp) = p.child("w:spacing") {
             if let Some(v) = f32_of(sp.attr("w:before")) {
                 l.before = v / 20.0;
@@ -236,10 +245,8 @@ impl DocxLooks {
         add_geo(&mut geo, p);
         // A style says that in `contextual`.
         geo.tight = None;
-        for (auto, v) in geo.auto.iter().zip([&mut l.before, &mut l.after]) {
-            if *auto == Some(true) {
-                *v = self.auto_space;
-            }
+        for (k, v) in [&mut l.before, &mut l.after].into_iter().enumerate() {
+            geo.plain[k] = if geo.auto[k] == Some(true) { std::mem::replace(v, self.auto_space) } else { 0.0 };
         }
         l.geo = geo.packed();
         if let Some(v) = p.child("w:jc").and_then(|n| n.attr("w:val")) {

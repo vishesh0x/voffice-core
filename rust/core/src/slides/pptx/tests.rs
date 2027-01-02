@@ -529,6 +529,7 @@ fn backgrounds_theme_and_slide_size() {
         shadow: None,
         flip_h: true,
         flip_v: false,
+        effects: None,
     };
     d.set_shape_style(1, id, &style);
     let read_back = d.shape_style(1, id).expect("shape style");

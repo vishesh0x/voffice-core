@@ -131,6 +131,8 @@ pub struct Geo {
     pub drop: Option<DropCap>,
     /// The space over and the space under the paragraph are those that Word finds itself, as in a web page.
     pub auto: [Option<bool>; 2],
+    /// In a style with such a space: what the file says for paragraphs that do not want it.
+    pub plain: [f32; 2],
     /// Whether it leaves out the space between two paragraphs of its style; a style says that in `Look::contextual`.
     pub tight: Option<bool>,
     /// Its lines stand on the grid of the page, where that has one.
