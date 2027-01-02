@@ -1,7 +1,7 @@
 //! Writes what [`crate::doc::geo`] holds as OpenDocument: margins, tab stops, lines, list styles, cells and complete headers.
 use super::shapes::beside;
 use super::*;
-use crate::doc::geo::{self, HfBody, Inline, LineRule, ListLevel, ListShape, Place, Spot, StopKind};
+use crate::doc::geo::{self, DropCap, HfBody, Inline, LineRule, ListLevel, ListShape, Place, Spot, StopKind};
 use crate::doc::{numerals, Edge};
 use std::sync::Arc;
 
@@ -90,7 +90,7 @@ pub(super) fn break_xml(p: &Para) -> &'static str {
     }
 }
 
-pub(super) fn para_props(l: &Look, at: &Place, align: i32, (before, after): (f32, f32), margins: Margins, used: Used, before_it: &str, drop_cap: bool) -> String {
+pub(super) fn para_props(l: &Look, at: &Place, align: i32, (before, after): (f32, f32), margins: Margins, used: Used, before_it: &str, drop: Option<DropCap>) -> String {
     let mut sb = format!("<style:paragraph-properties fo:margin-top=\"{}\" fo:margin-bottom=\"{}\"", n_pt(before), n_pt(after));
     match at.line {
         Some(LineRule::Exact(v)) => sb.push_str(&format!(" fo:line-height=\"{}\"", n_pt(v))),
@@ -143,8 +143,10 @@ pub(super) fn para_props(l: &Look, at: &Place, align: i32, (before, after): (f32
     } else if used.stops {
         inner.push_str("<style:tab-stops/>");
     }
-    if drop_cap {
-        inner.push_str("<style:drop-cap style:length=\"1\" style:lines=\"3\" style:distance=\"0.08in\"/>");
+    if let Some(d) = drop {
+        let gap = if d.gap > 0.0 { n_pt(d.gap) } else { "0.08in".into() };
+        let length = if d.letters == 0 { "word".into() } else { d.letters.to_string() };
+        inner.push_str(&format!("<style:drop-cap style:length=\"{length}\" style:lines=\"{}\" style:distance=\"{gap}\"/>", d.lines));
     }
     if inner.is_empty() {
         sb.push_str("/>");

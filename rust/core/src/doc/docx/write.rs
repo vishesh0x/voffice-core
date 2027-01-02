@@ -568,7 +568,65 @@ fn run_into(m: &Doc, r: &Run, now: &controls::Now, pics: &Pics, instead: Option<
 }
 
 /// A formatted paragraph inside a table cell: its style, place and runs, or its picture.
+/// For Word the large first letters are a paragraph in a frame of its own: that one, and the rest of the paragraph (None: there is none).
+/// None: the paragraph has no such letters, or they are apart already.
+fn letters_apart(m: &Doc, p: &Para) -> Option<(Para, Option<Para>)> {
+    use crate::doc::geo::LineRule;
+    let d = p.drop().filter(|_| !p.is_block())?;
+    let mut left = p.drop_len();
+    if left == 0 || d.size < 0.0 {
+        return None;
+    }
+    let (mut a, mut b): (Vec<Run>, Vec<Run>) = (Vec::new(), Vec::new());
+    for r in &p.runs {
+        if left == 0 || r.is_object() {
+            b.push(r.clone());
+            continue;
+        }
+        let at = r.text.char_indices().nth(left).map_or(r.text.len(), |c| c.0);
+        left -= r.text[..at].chars().count();
+        a.push(Run { text: r.text[..at].into(), ..r.clone() });
+        if at < r.text.len() {
+            b.push(Run { text: r.text[at..].into(), ..r.clone() });
+        }
+    }
+    // The letters are as high as from the top of the first line to the foot of the last one; their line is as high as all lines.
+    let look = m.looks.of(p);
+    let size = a.iter().map(|r| r.size).fold(0.0, f32::max);
+    let size = if size > 0.0 { size } else { look.size_pt };
+    let pitch = match p.geo.as_ref().and_then(|g| g.line) {
+        Some(LineRule::Exact(v)) => v,
+        Some(LineRule::AtLeast(v)) => v.max(size * 1.22),
+        None => size * 1.22 * p.line.unwrap_or(look.line).max(0.5),
+    };
+    let n = f32::from(d.lines.max(1));
+    let high = (n - 1.0) * pitch + 0.68 * size;
+    let large = if d.size > 0.0 { d.size } else { (high / 0.68 * 2.0).round() / 2.0 };
+    let lower = -(((n - 1.0 + 0.77 - 0.8 * n) * pitch * 2.0).round() as i32);
+    for r in &mut a {
+        let mut more = r.more.as_deref().cloned().unwrap_or_default();
+        if lower != 0 && !more.xml.contains("<w:position") {
+            more.xml.push_str(&format!("<w:position w:val=\"{lower}\"/>"));
+        }
+        (r.size, r.more) = (large, Some(std::sync::Arc::new(more)));
+    }
+    let mut g = p.geo.as_deref().cloned().unwrap_or_default();
+    // A size below 0 says that these are the letters alone.
+    g.drop = Some(crate::doc::geo::DropCap { size: -1.0, ..d });
+    (g.line, g.floats, g.rules, g.numbered) = (Some(LineRule::Exact(n * pitch)), Vec::new(), Default::default(), 0);
+    let letters = Para { runs: a, geo: g.packed(), before: None, after: Some(0.0), line: None, align: 0, first_line: 0.0, keep_next: Some(true), section_break: false, section_page: None, end_rev: 0, end_by: None, mark: None, objects: Vec::new(), more: None, ..p.clone() };
+    let mut g = p.geo.as_deref().cloned().unwrap_or_default();
+    g.drop = None;
+    let rest = Para { runs: b, geo: g.packed(), drop_cap: false, page_break: false, col_break: false, joined: false, ..p.clone() };
+    let empty = rest.runs.is_empty() && !rest.section_break && rest.floats().is_empty() && rest.objects.is_empty();
+    Some((letters, (!empty).then_some(rest)))
+}
+
 pub(super) fn cell_para_xml(m: &Doc, nums: &Numbering, p: &Para, plain: Plain, page: &PageSetup, pics: &Pics, now: &controls::Now) -> String {
+    if let Some((letters, rest)) = letters_apart(m, p) {
+        let first = cell_para_xml(m, nums, &letters, plain, page, pics, now);
+        return first + &rest.map(|r| cell_para_xml(m, nums, &r, plain, page, pics, now)).unwrap_or_default();
+    }
     let ppr = ppr_xml(m, p, nums.get(p), plain, "", now);
     let hidden = now.keeper.hidden(p);
     match now.keeper.next(p) {
@@ -1643,6 +1701,17 @@ pub fn write(m: &Doc) -> Vec<u8> {
         } else {
             String::new()
         };
+        let mut whole = None;
+        if let Some((letters, rest)) = letters_apart(m, p) {
+            sb.push_str(&format!("<w:p><w:pPr>{}</w:pPr>", ppr_xml(m, &letters, None, false, "", &now)));
+            runs_into(m, &letters.runs, &now, &cell_pics, &mut sb);
+            sb.push_str("</w:p>");
+            match rest {
+                Some(r) => whole = Some(r),
+                None => continue,
+            }
+        }
+        let (p, part) = whole.as_ref().map_or((p, part), |r| (r, false));
         if part && sb.ends_with("</w:p>") {
             sb.truncate(sb.len() - "</w:p>".len());
             sb.push_str(break_run(p));

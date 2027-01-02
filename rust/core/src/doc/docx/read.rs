@@ -403,6 +403,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
         section_src: Vec::new(),
         section_widths: body.all("w:sectPr").iter().map(|s| page_of_section(Some(s)).text_width() * EMU_PER_PT).collect(),
         break_next: false,
+        drop_at: None,
         col_next: false,
         table_depth: 0,
         cell_fmt: None,
@@ -422,7 +423,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
     };
     for child in &body.children {
         reader.walk(child, 0);
-        marks.push(Mark { end: reader.out.len(), open: reader.break_next });
+        marks.push(Mark { end: reader.out.len(), open: reader.break_next || reader.letters_wait() });
     }
     // The bookmarks after the last paragraph.
     let places = reader.codes.take_places();
@@ -775,6 +776,7 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         section_src: Vec::new(),
         section_widths: vec![text_emu],
         break_next: false,
+        drop_at: None,
         col_next: false,
         table_depth: 0,
         cell_fmt: None,
@@ -1039,6 +1041,8 @@ pub(super) struct Reader<'a> {
     /// The width of the text in each section, in EMU: pictures are a share of it.
     pub(super) section_widths: Vec<f32>,
     pub(super) break_next: bool,
+    /// The paragraph that has only the large first letters of the next one.
+    pub(super) drop_at: Option<usize>,
     /// The break of `break_next` is one to the next column.
     col_next: bool,
     pub(super) table_depth: usize,
@@ -1627,6 +1631,7 @@ impl<'a> Reader<'a> {
         let col_break = starts_column || !own_break && !stays && self.break_next && self.col_next;
         let page_break = self.break_next && !stays || own_break || starts_column;
         let mut first_index: Option<usize> = None;
+        let mut letters_here = false;
         let mut last_index: Option<usize> = None;
         let text_emitted = !run_list.is_empty() || (images.is_empty() && boxes.is_empty());
         if text_emitted {
@@ -1737,8 +1742,16 @@ impl<'a> Reader<'a> {
                 (para.page_break, para.col_break) = (true, col_break);
                 self.break_next = stays;
             }
-            if ppr.and_then(|x| x.child("w:framePr")).and_then(|n| n.attr("w:dropCap")).is_some_and(|v| v != "none") {
-                para.drop_cap = true;
+            if let Some(f) = ppr.and_then(|x| x.child("w:framePr")).filter(|f| f.attr("w:dropCap").is_some_and(|v| v != "none")) {
+                let n = para.text().chars().count();
+                para.set_drop(crate::doc::geo::DropCap {
+                    lines: i32_of(f.attr("w:lines")).unwrap_or(1).clamp(1, 10) as u8,
+                    letters: n.clamp(1, 255) as u8,
+                    gap: f32_of(f.attr("w:hSpace")).map_or(0.0, |v| (v / 20.0).clamp(0.0, 400.0)),
+                    margin: f.attr("w:dropCap") == Some("margin"),
+                    size: para.runs.iter().map(|r| r.size).fold(0.0, f32::max),
+                });
+                letters_here = (1..=40).contains(&n) && para.end_rev == 0;
             }
             para.keep_next = on_opt(ppr.and_then(|x| x.child("w:keepNext")));
             para.keep_lines = on_opt(ppr.and_then(|x| x.child("w:keepLines")));
@@ -1861,7 +1874,11 @@ impl<'a> Reader<'a> {
                 self.out[i].section_page = sect_pr.map(|s| std::sync::Arc::new(page_of_section(Some(s))));
             }
         }
-        if let Some(i) = first_index {
+        if let Some(mut i) = first_index {
+            if self.drop_at.take().is_some_and(|k| k + 1 == i && self.join_letters(k)) {
+                i -= 1;
+            }
+            self.drop_at = letters_here.then_some(i);
             self.para_of.insert(p as *const Node as usize, i);
         }
         for name in std::mem::take(&mut self.names) {
@@ -1870,6 +1887,39 @@ impl<'a> Reader<'a> {
         if break_after {
             (self.break_next, self.col_next) = (true, column_after);
         }
+    }
+
+    /// The large first letters of a paragraph are read, and the paragraph is not.
+    fn letters_wait(&self) -> bool {
+        self.drop_at.is_some_and(|k| k + 1 == self.out.len())
+    }
+
+    /// Puts the large first letters, which paragraph `k` has alone, into the paragraph after it.
+    fn join_letters(&mut self, k: usize) -> bool {
+        let [a, b] = match self.out.get(k..k + 2) {
+            Some([a, b]) => [a, b],
+            _ => return false,
+        };
+        if !a.drop_cap || b.drop_cap || b.is_block() || b.text().trim().is_empty() {
+            return false;
+        }
+        let like = b.runs.iter().find(|r| !r.is_object()).cloned().unwrap_or_default();
+        let a = self.out.remove(k);
+        let b = &mut self.out[k];
+        let mut letters: Vec<Run> = a.runs.iter().map(|r| if r.is_object() { r.clone() } else { Run { size: like.size, more: like.more.clone(), ..r.clone() } }).collect();
+        letters.append(&mut b.runs);
+        b.runs = runs::norm(letters);
+        if let Some(d) = a.drop() {
+            b.set_drop(d);
+        }
+        if a.page_break {
+            (b.page_break, b.col_break, b.joined) = (true, a.col_break, a.joined);
+        }
+        b.objects.extend(a.objects);
+        let mut floats = a.geo.as_ref().map(|g| g.floats.clone()).unwrap_or_default();
+        floats.extend(b.floats().iter().cloned());
+        b.set_floats(floats);
+        true
     }
 
     /// The pictures and the text boxes of a paragraph, and the shapes that the app does not show, each with what the file has of
@@ -1987,6 +2037,7 @@ impl<'a> Reader<'a> {
         // A page break before the table is that of the table, and not of the first paragraph in it.
         let page_break = std::mem::take(&mut self.break_next);
         let col_break = page_break && self.col_next;
+        self.drop_at = None;
         self.table_depth += 1;
         let trs = rows_of(t);
         let tbl_pr = t.child("w:tblPr");

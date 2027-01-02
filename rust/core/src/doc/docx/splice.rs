@@ -193,7 +193,8 @@ impl<'a> Side<'a> {
             out.entry(m.end).or_insert(i + 1);
         }
         // An empty paragraph with a page break is no paragraph here, and the break goes into the next one.
-        self.marks.iter().filter(|m| m.open).for_each(|m| {
+        // (The large first letters of a paragraph are a part before it with the same end, and that end is closed.)
+        self.marks.iter().enumerate().filter(|(i, m)| m.open && self.marks.get(i + 1).is_none_or(|n| n.open || n.end != m.end)).for_each(|(_, m)| {
             out.remove(&m.end);
         });
         out

@@ -127,6 +127,53 @@ pub struct Geo {
     pub rtl: Option<bool>,
     /// The letters of complex scripts in a style.
     pub complex: Option<Complex>,
+    /// How the large first letters of the paragraph stand, where `Para::drop_cap` says that it has them.
+    pub drop: Option<DropCap>,
+}
+
+/// The large first letters of a paragraph, with its first lines beside them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropCap {
+    /// As high as so many lines.
+    pub lines: u8,
+    /// How many letters; 0: the first word.
+    pub letters: u8,
+    /// The room between them and the text.
+    pub gap: f32,
+    /// They stand in the margin, and the lines keep their width.
+    pub margin: bool,
+    /// The size of the letters that a Word file says; 0: from the lines.
+    pub size: f32,
+}
+
+impl Default for DropCap {
+    fn default() -> Self {
+        DropCap { lines: 3, letters: 1, gap: 0.0, margin: false, size: 0.0 }
+    }
+}
+
+impl Para {
+    /// The large first letters. None: it has none.
+    pub fn drop(&self) -> Option<DropCap> {
+        self.drop_cap.then(|| self.geo.as_ref().and_then(|g| g.drop).unwrap_or_default())
+    }
+
+    pub fn set_drop(&mut self, d: DropCap) {
+        self.drop_cap = true;
+        let mut g = self.geo.as_deref().cloned().unwrap_or_default();
+        g.drop = (d != DropCap::default()).then_some(d);
+        self.geo = g.packed();
+    }
+
+    /// How many characters of the text are its large first letters.
+    pub fn drop_len(&self) -> usize {
+        let Some(d) = self.drop() else { return 0 };
+        let text = self.text();
+        match d.letters {
+            0 => text.chars().take_while(|c| !c.is_whitespace()).count(),
+            n => text.chars().count().min(n as usize),
+        }
+    }
 }
 
 /// The look of letters of complex scripts (Arabic, Hebrew, Devanagari, Thai), which files give beside that of the others.

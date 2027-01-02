@@ -321,8 +321,10 @@ pub(super) fn ppr_xml(m: &Doc, p: &Para, num: Option<(u32, i32)>, plain: Plain, 
     if p.page_break && !p.col_break {
         sb.push_str("<w:pageBreakBefore/>");
     }
-    if p.drop_cap {
-        sb.push_str("<w:framePr w:dropCap=\"drop\" w:lines=\"3\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"text\"/>");
+    if let Some(d) = p.drop() {
+        let gap = if d.gap > 0.0 { format!(" w:hSpace=\"{}\"", tw(d.gap)) } else { String::new() };
+        let (kind, from) = if d.margin { ("margin", "page") } else { ("drop", "text") };
+        sb.push_str(&format!("<w:framePr w:dropCap=\"{kind}\" w:lines=\"{}\"{gap} w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"{from}\"/>", d.lines));
     } else if !p.more.as_deref().is_some_and(|m| m.contains("<w:framePr")) {
         sb.push_str(&text_frame_xml(g));
     }

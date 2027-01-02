@@ -1886,9 +1886,6 @@ impl<'a> Reader<'a> {
             if let Some(col) = reader.looks.breaks(Some(sn), "fo:break-before").filter(|_| !reader.paras.is_empty()) {
                 (p.page_break, p.col_break) = (true, col);
             }
-            if reader.lineage(sn).iter().any(|n| reader.para_props.get(n).map_or(false, |pp| pp.child("style:drop-cap").is_some())) {
-                p.drop_cap = true;
-            }
             (p.indent, p.first_line) = reader.looks.indents(if sn.is_empty() { None } else { Some(sn) });
             if look.list.is_some() {
                 p.level = look.level.clamp(0, lists::MAX);
@@ -1930,6 +1927,9 @@ impl<'a> Reader<'a> {
                 }
                 None if last.node.name == "text:h" => self.number_heading(&mut p, &last.node, sn),
                 None => {}
+            }
+            if let Some(d) = self.drop_of(sn).filter(|_| !text_blank) {
+                p.set_drop(d);
             }
             created.push(p);
         }
@@ -2175,6 +2175,19 @@ fn setting(z: &HashMap<String, Vec<u8>>, name: &str) -> Option<bool> {
     let at = xml.find(&format!("config:name=\"{name}\""))?;
     let value = xml[at..].split_once('>')?.1.split('<').next()?.trim();
     Some(value == "true")
+}
+
+impl Reader<'_> {
+    /// The large first letters that a paragraph style asks for.
+    fn drop_of(&self, style: &str) -> Option<crate::doc::geo::DropCap> {
+        let n = self.lineage(style).iter().find_map(|n| self.para_props.get(n)?.child("style:drop-cap"))?;
+        let lines = n.attr("style:lines").and_then(|v| v.parse::<i32>().ok()).unwrap_or(1).clamp(1, 20) as u8;
+        let letters = match n.attr("style:length") {
+            Some("word") => 0,
+            v => v.and_then(|v| v.parse::<i32>().ok()).unwrap_or(1).clamp(1, 100) as u8,
+        };
+        (lines > 1).then(|| crate::doc::geo::DropCap { lines, letters, gap: pt(n.attr("style:distance")).unwrap_or(0.0).clamp(0.0, 400.0), ..Default::default() })
+    }
 }
 
 /// The paragraphs of a cell. The model has no text boxes inside a cell, so their text stands as paragraphs there.
@@ -2644,7 +2657,7 @@ impl Writer {
         };
         let size = p.geo.as_ref().map_or(0.0, |g| g.end_size);
         let size = if size > 0.0 && p.runs.is_empty() { size } else { l.size_pt };
-        let props = with_numbers(with_keeps(para_props(&l, &at, p.align, space, margins, self.used, place_xml::break_xml(p), p.drop_cap), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
+        let props = with_numbers(with_keeps(para_props(&l, &at, p.align, space, margins, self.used, place_xml::break_xml(p), p.drop()), para_keeps(p, &l, self.keeps_used)), p.no_line_numbers || l.no_line_numbers)
             + &with_kern(self.text_props(Some(Script::of(&l)), Some(&l.font.clone()), size, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), &l).replace("/>", if p.is_hidden() { " text:display=\"none\"/>" } else { "/>" });
         let parent = p
             .style_id
@@ -3481,7 +3494,7 @@ fn named_style(w: &mut Writer, named: &mut String, name: &str, disp: &str, l: &L
 /// The properties of a named style.
 fn look_props(w: &mut Writer, l: &Look) -> String {
     let at = super::geo::place(&Para::default(), l);
-    with_numbers(with_keeps(para_props(l, &at, l.align.max(0), (l.before, l.after), Margins::Own, w.used, "", false), look_keeps(l, w.keeps_used)), l.no_line_numbers)
+    with_numbers(with_keeps(para_props(l, &at, l.align.max(0), (l.before, l.after), Margins::Own, w.used, "", None), look_keeps(l, w.keeps_used)), l.no_line_numbers)
         + &with_kern(w.text_props(Some(Script::of(l)), Some(&l.font.clone()), l.size_pt, l.color, Some(l.bold), Some(l.italic), false, false, 0, 0, 0, 0.0, false), l)
 }
 
