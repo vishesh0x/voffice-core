@@ -3,6 +3,8 @@
 //! A desktop app (SwiftUI on macOS, GTK on Linux) can use it as its own model. Every field has a neutral default, so readers and
 //! writers fill only what they know.
 
+use std::sync::Arc;
+
 /// Paragraph style. `Custom` carries a style id from a file or one the user made ([`Document::styles`]).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum ParaStyle {
@@ -65,6 +67,8 @@ pub struct Run {
     pub link: Option<String>,
     /// Tracked change: 0 none, 1 inserted, 2 deleted.
     pub rev: u8,
+    /// Who made the change, and when.
+    pub by: Option<Arc<crate::doc::RevBy>>,
 }
 
 impl Run {
@@ -123,6 +127,10 @@ pub struct Paragraph {
     pub bookmarks: Vec<String>,
     /// The file's own style id for this paragraph (kept so a save writes it back), if any.
     pub style_id: Option<String>,
+    /// What else a file says of its place: tab stops, lines and a colour around it, its list.
+    pub geo: Option<Arc<crate::doc::geo::Geo>>,
+    /// The number of a numbered item, as `doc::Para::start` has it.
+    pub start: i32,
 }
 
 impl Paragraph {
@@ -315,14 +323,19 @@ pub struct StyleDef {
     pub bold: bool,
     pub italic: bool,
     pub color: u32,
+    /// Below 0: not known.
     pub before: f32,
     pub after: f32,
+    /// Line spacing as a multiple (0: not known).
+    pub line: f32,
     pub align: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     pub blocks: Vec<Block>,
+    /// The looks that the file gives the styles of the app; `based_on` names the style.
+    pub looks: Vec<StyleDef>,
     pub page: PageSetup,
     pub header: HeaderFooter,
     pub footer: HeaderFooter,

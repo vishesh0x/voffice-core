@@ -2,6 +2,7 @@
 pub mod model;
 pub mod bridge;
 pub mod html;
+mod mso;
 pub mod epub;
 pub mod epub_read;
 pub mod grammar;

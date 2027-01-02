@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::docs::html::{Reader, css_background, css_colour, css_decls, css_len, tokenize};
+use crate::docs::html::{Reader, Words, css_background, css_colour, css_decls, css_len, css_text, tokenize};
+use crate::mht::{Part, is_mail, last, mail_parts};
 use crate::sheet::{Border, CellFmt, Sheet};
 use crate::sheet_extra::Link;
 
@@ -39,114 +40,10 @@ pub(crate) fn is_sheet(bytes: &[u8]) -> bool {
     is_mail(bytes) || ((crate::office_logic::is_html_head(bytes) || starts_with_table(bytes)) && has_table(&crate::office_logic::decode_html(bytes)))
 }
 
-// ------------------------------------------------------------------ MHTML
-
-fn is_mail(bytes: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_lowercase();
-    head.trim_start().starts_with("mime-version:") && head.contains("multipart/related") && head.contains("boundary")
-}
-
-struct Part {
-    place: String,
-    kind: String,
-    data: Vec<u8>,
-}
-
-/// The value of a head line, with the lines that go on after it.
-fn head_value(head: &str, name: &str) -> Option<String> {
-    let mut lines = head.lines();
-    while let Some(l) = lines.next() {
-        if l.len() > name.len() && l.is_char_boundary(name.len()) && l[..name.len()].eq_ignore_ascii_case(name) && l.as_bytes()[name.len()] == b':' {
-            let mut v = l[name.len() + 1..].trim().to_string();
-            for more in lines.take_while(|l| l.starts_with([' ', '\t'])) {
-                v.push(' ');
-                v += more.trim();
-            }
-            return Some(v);
-        }
-    }
-    None
-}
-
-fn quoted_printable(b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'=' {
-            let rest = &b[i + 1..];
-            if rest.starts_with(b"\r\n") {
-                i += 3;
-                continue;
-            }
-            if rest.starts_with(b"\n") {
-                i += 2;
-                continue;
-            }
-            if let Some(v) = rest.get(..2).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    out
-}
-
-/// The parts of a file that is written as a mail.
-fn mail_parts(bytes: &[u8]) -> Option<Vec<Part>> {
-    if !is_mail(bytes) {
-        return None;
-    }
-    let find = |from: usize, what: &[u8]| bytes.get(from..)?.windows(what.len().max(1)).position(|w| w == what).map(|p| p + from);
-    let head_end = |from: usize| match (find(from, b"\r\n\r\n"), find(from, b"\n\n")) {
-        (Some(a), Some(b)) if b < a => Some((b, b + 2)),
-        (Some(a), _) => Some((a, a + 4)),
-        (None, b) => b.map(|b| (b, b + 2)),
-    };
-    let (end, _) = head_end(0)?;
-    let head = String::from_utf8_lossy(&bytes[..end]);
-    let kind = head_value(&head, "Content-Type")?;
-    let at = kind.to_lowercase().find("boundary=")? + 9;
-    let mark = kind.get(at..)?.trim();
-    let mark = match mark.strip_prefix('"') {
-        Some(m) => m.split('"').next()?,
-        None => mark.split([';', ' ']).next()?,
-    };
-    let mark = format!("--{mark}");
-    let mut parts = Vec::new();
-    let mut pos = find(end, mark.as_bytes())?;
-    while parts.len() < 5000 {
-        let start = pos + mark.len();
-        if bytes.get(start..start + 2) == Some(b"--") {
-            break;
-        }
-        let next = find(start, mark.as_bytes()).unwrap_or(bytes.len());
-        if let Some((h, data)) = head_end(start).filter(|h| h.1 <= next) {
-            let head = String::from_utf8_lossy(&bytes[start..h]);
-            let raw = &bytes[data..next];
-            let how = head_value(&head, "Content-Transfer-Encoding").unwrap_or_default().to_lowercase();
-            let data = match how.as_str() {
-                "quoted-printable" => quoted_printable(raw),
-                "base64" => crate::docs::html::base64_decode(&String::from_utf8_lossy(raw).split_whitespace().collect::<String>()).unwrap_or_default(),
-                _ => raw.to_vec(),
-            };
-            parts.push(Part { place: head_value(&head, "Content-Location").unwrap_or_default(), kind: head_value(&head, "Content-Type").unwrap_or_default().to_lowercase(), data });
-        }
-        if next >= bytes.len() {
-            break;
-        }
-        pos = next;
-    }
-    Some(parts)
-}
-
 fn parts_to_sheets(parts: &[Part]) -> Option<Vec<Sheet>> {
     let mut pages = parts.iter().filter(|p| p.kind.starts_with("text/html") || p.kind.is_empty());
     let first = pages.next()?;
     let src = crate::office_logic::decode_html(&first.data);
-    let last = |p: &str| p.replace('\\', "/").rsplit('/').next().unwrap_or_default().to_lowercase();
     // The first page names the sheets, and the parts that they are in.
     let names = names(&src);
     // The looks of all sheets can stand in a part of their own.
@@ -178,18 +75,6 @@ fn names(src: &str) -> Vec<(String, String)> {
         out.push((text.0.trim().to_string(), place.to_string()));
     }
     out
-}
-
-/// Only the text of a piece of HTML.
-#[derive(Default)]
-struct Words(String);
-
-impl Reader for Words {
-    fn start(&mut self, _: &str, _: Attrs, _: bool) {}
-    fn end(&mut self, _: &str) {}
-    fn text(&mut self, t: &str) {
-        self.0 += t;
-    }
 }
 
 // ------------------------------------------------------------------ one page
@@ -432,31 +317,6 @@ fn line(v: &str) -> Border {
         b.style = if wide > 1.8 { 3 } else { 2 };
     }
     if b.style == 0 { Border::default() } else { b }
-}
-
-/// A value of a style with quotes and with letters behind back slashes: "\#\,\#\#0\.00", \@, 0022.
-fn css_text(v: &str) -> String {
-    let v = v.trim();
-    let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(v);
-    let ch: Vec<char> = v.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < ch.len() {
-        if ch[i] != '\\' {
-            out.push(ch[i]);
-            i += 1;
-            continue;
-        }
-        let hex: String = ch[i + 1..].iter().take(4).take_while(|c| c.is_ascii_hexdigit()).collect();
-        if hex.len() == 4 {
-            out.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
-            i += 5;
-        } else {
-            out.extend(ch.get(i + 1));
-            i += 2;
-        }
-    }
-    out
 }
 
 impl Reader for Page {

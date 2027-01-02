@@ -30,6 +30,7 @@ pub mod legacy;
 pub mod logic;
 pub mod macros;
 pub mod metafile;
+mod mht;
 pub mod office_logic;
 pub mod office_more;
 pub mod office_crypto;

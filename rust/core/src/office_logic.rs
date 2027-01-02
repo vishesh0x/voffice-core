@@ -161,7 +161,7 @@ pub fn format_variant(ext: &str) -> Option<&'static str> {
         "markdown" => "md",
         "text" => "txt",
         "tsv" => "csv",
-        "htm" | "xhtml" => "html",
+        "htm" | "xhtml" | "mht" | "mhtml" => "html",
         _ => return None,
     })
 }
@@ -407,11 +407,11 @@ fn cp1252_byte(c: char) -> Option<u8> {
     (0x80u8..=0x9F).find(|&b| cp1252(b) == c && c != '\u{FFFD}')
 }
 
-/// True when the first bytes are an HTML document (BOM and leading whitespace allowed).
+/// True when the first bytes are an HTML document (BOM and leading whitespace allowed), or one with all its parts in the form of a mail.
 pub fn is_html_head(b: &[u8]) -> bool {
     let s = decode_text(&b[..b.len().min(1024)]);
     let s = s.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_lowercase();
-    s.starts_with("<!doctype html") || s.starts_with("<html") || s.starts_with("<head") || s.starts_with("<body")
+    s.starts_with("<!doctype html") || s.starts_with("<html") || s.starts_with("<head") || s.starts_with("<body") || crate::mht::is_mail(b)
 }
 
 /// NUL bytes or many control characters in the first 4 KB (UTF-16 text with a BOM is text). Empty is not binary.

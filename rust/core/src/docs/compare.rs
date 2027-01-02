@@ -159,8 +159,8 @@ fn resolve_para(p: &Paragraph, drop: u8) -> Option<Paragraph> {
 
 /// True when the runs look the same, text and tracked-change mark aside.
 fn fmt_eq_ignoring_rev(a: &Run, b: &Run) -> bool {
-    let x = Run { text: String::new(), font: a.font.clone(), link: a.link.clone(), rev: 0, ..*a };
-    let y = Run { text: String::new(), font: b.font.clone(), link: b.link.clone(), rev: 0, ..*b };
+    let x = Run { text: String::new(), font: a.font.clone(), link: a.link.clone(), rev: 0, by: None, ..*a };
+    let y = Run { text: String::new(), font: b.font.clone(), link: b.link.clone(), rev: 0, by: None, ..*b };
     x == y
 }
 
@@ -506,7 +506,7 @@ fn emit_range(p: &Paragraph, starts: &[usize], s: usize, e: usize, rev: u8, out:
             let piece = &run.text[cs - rs..ce - rs];
             match out.last_mut() {
                 Some(last) if last.rev == rev && fmt_eq_ignoring_rev(last, run) => last.text.push_str(piece),
-                _ => out.push(Run { text: piece.to_string(), font: run.font.clone(), link: run.link.clone(), rev, ..*run }),
+                _ => out.push(Run { text: piece.to_string(), font: run.font.clone(), link: run.link.clone(), rev, by: run.by.clone(), ..*run }),
             }
         }
         idx += 1;

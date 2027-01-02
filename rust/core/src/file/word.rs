@@ -3,7 +3,7 @@
 use super::Problem;
 use crate::doc::{docx, odt, rtf, Doc};
 use crate::docs::{bridge, epub, epub_read, html};
-use crate::{detect, legacy, office_logic, office_more, text_doc};
+use crate::{detect, legacy, mht, office_logic, office_more, text_doc};
 
 /// True for a flat OpenDocument file (one XML file, not a zip package).
 pub(crate) fn is_flat(bytes: &[u8]) -> bool {
@@ -27,7 +27,10 @@ pub fn read(bytes: &[u8], format: &str) -> Result<Doc, Problem> {
         1 => odt::read_whole(&odf_package(bytes)?).map_err(e),
         2 => rtf::read(bytes).map_err(e),
         3 => legacy::read_doc(bytes).map_err(Problem::core),
-        4 => Ok(bridge::to_doc(&html::from_html(&office_logic::decode_html(bytes)), None)),
+        4 => Ok(bridge::to_doc(&match mht::mail_parts(bytes) {
+            Some(parts) => html::from_mail(parts),
+            None => html::from_html(&office_logic::decode_html(bytes)),
+        }, None)),
         5 => Ok(text_doc::text_file_to_doc(bytes, true)),
         7 => Ok(bridge::to_doc(&epub_read::read_epub(bytes).map_err(Problem::core)?, None)),
         _ => Ok(text_doc::text_file_to_doc(bytes, false)),

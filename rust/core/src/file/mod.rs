@@ -52,7 +52,7 @@ impl Family {
 
 /// Every extension that the Open dialog and the desktop file list.
 pub const READABLE: &[&str] = &[
-    "docx", "docm", "dotx", "dotm", "doc", "dot", "wps", "odt", "ott", "fodt", "sxw", "stw", "rtf", "md", "markdown", "txt", "html", "htm", "xhtml", "epub",
+    "docx", "docm", "dotx", "dotm", "doc", "dot", "wps", "odt", "ott", "fodt", "sxw", "stw", "rtf", "md", "markdown", "txt", "html", "htm", "xhtml", "mht", "mhtml", "epub",
     "xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "sxc", "stc", "csv", "tsv", "slk", "dif",
     "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pps", "pot", "odp", "otp", "fodp", "sxi", "sti",
     "pdf", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",

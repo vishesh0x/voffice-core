@@ -5,9 +5,13 @@
 //! [`from_html`] is a tolerant reader for real-world tag soup: unclosed tags, upper-case names, entities, comments, scripts.
 //! It never panics, caps element nesting and runs in about linear time.
 
+use super::mso::{self, Word};
 use super::model::*;
+use crate::doc::geo::Geo;
+use crate::mht::{self, Part};
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 // ------------------------------------------------------------------------------------------------------------------------
 // Shared helpers (also used by the EPUB writer)
@@ -932,8 +936,30 @@ const MAX_TABLE_CELLS: usize = 1_000_000;
 
 /// Reads HTML (tag soup welcome) into a document. Never panics.
 pub fn from_html(src: &str) -> Document {
+    read(src, Vec::new())
+}
+
+/// Reads a web page that is one file with its pictures and headers.
+pub(crate) fn from_mail(mut parts: Vec<Part>) -> Document {
+    let Some(k) = parts.iter().position(|p| p.kind.starts_with("text/html") || p.kind.starts_with("application/xhtml")) else { return Document::default() };
+    let page = parts.remove(k);
+    read(&page_text(&page), parts)
+}
+
+/// The text of a part. The head of the part names its letters where the page itself does not.
+fn page_text(p: &Part) -> String {
+    let named = String::from_utf8_lossy(&p.data[..p.data.len().min(4096)]).to_ascii_lowercase().contains("charset=");
+    let label = p.kind.split("charset=").nth(1).map(|c| c.trim_matches(['"', ' ', '\'']).split([';', '"']).next().unwrap_or_default().to_string());
+    match label.filter(|_| !named) {
+        Some(l) => crate::office_logic::decode_html(&[format!("<!--charset={l} -->").as_bytes(), &p.data].concat()),
+        None => crate::office_logic::decode_html(&p.data),
+    }
+}
+
+fn read(src: &str, files: Vec<Part>) -> Document {
     let src = if src.contains('\r') { Cow::Owned(src.replace("\r\n", "\n").replace('\r', "\n")) } else { Cow::Borrowed(src) };
-    let mut b = Builder::default();
+    let word = mso::is_word(&src).then(Box::<Word>::default);
+    let mut b = Builder { word, files, ..Default::default() };
     tokenize(&src, &mut b);
     b.finish()
 }
@@ -952,6 +978,12 @@ pub(crate) trait Reader {
     fn title(&mut self, _: &str) {}
     /// The text of a <style>.
     fn css(&mut self, _: &str) {}
+    /// The text of a remark.
+    fn remark(&mut self, _: &str) {}
+    /// `<![if cond]>`: only Word knows such marks, and browsers show what stands in them. True: this reader leaves it out.
+    fn leaves_out(&self, _cond: &str) -> bool {
+        false
+    }
 }
 
 impl Reader for Builder {
@@ -966,6 +998,22 @@ impl Reader for Builder {
     }
     fn title(&mut self, t: &str) {
         Builder::title(self, t);
+    }
+    fn css(&mut self, t: &str) {
+        if let Some(w) = &mut self.word {
+            w.add_css(t);
+        }
+    }
+    fn remark(&mut self, t: &str) {
+        // Word writes the properties of the document in a remark.
+        if self.word.is_some() && self.doc.author.is_empty() {
+            if let Some(a) = t.split("<o:Author>").nth(1).and_then(|a| a.split("</o:Author>").next()) {
+                self.doc.author = decode_entities(a).trim().to_string();
+            }
+        }
+    }
+    fn leaves_out(&self, cond: &str) -> bool {
+        self.word.is_some() && matches!(cond, "!supportMisalignedColumns" | "!supportMisalignedRows" | "!supportFootnotes" | "!supportEndnotes")
     }
 }
 
@@ -989,7 +1037,9 @@ pub(crate) fn tokenize(src: &str, b: &mut impl Reader) {
             } else if rest.starts_with("<!--->") {
                 i += 6;
             } else {
-                i = src[i + 4..].find("-->").map_or(n, |k| i + 4 + k + 3);
+                let end = src[i + 4..].find("-->").map_or(n, |k| i + 4 + k);
+                b.remark(&src[i + 4..end]);
+                i = (end + 3).min(n);
             }
             continue;
         }
@@ -1000,7 +1050,9 @@ pub(crate) fn tokenize(src: &str, b: &mut impl Reader) {
             continue;
         }
         if rest.starts_with("<!") || rest.starts_with("<?") {
-            i = src[i..].find('>').map_or(n, |k| i + k + 1);
+            let end = src[i..].find('>').map_or(n, |k| i + k + 1);
+            let out = rest.strip_prefix("<![if ").and_then(|c| c.split(']').next()).is_some_and(|c| b.leaves_out(c.trim()));
+            i = if out { src[end..].find("<![endif]").map_or(n, |k| end + k) } else { end };
             continue;
         }
         if rest.starts_with("</") {
@@ -1344,6 +1396,31 @@ pub(crate) fn css_decls(style: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A value of a style with quotes and with letters behind back slashes: "\#\,\#\#0\.00", \@, 0022.
+pub(crate) fn css_text(v: &str) -> String {
+    let v = v.trim();
+    let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(v);
+    let ch: Vec<char> = v.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < ch.len() {
+        if ch[i] != '\\' {
+            out.push(ch[i]);
+            i += 1;
+            continue;
+        }
+        let hex: String = ch[i + 1..].iter().take(4).take_while(|c| c.is_ascii_hexdigit()).collect();
+        if hex.len() == 4 {
+            out.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+            i += 5;
+        } else {
+            out.extend(ch.get(i + 1));
+            i += 2;
+        }
+    }
+    out
+}
+
 /// A CSS length in points (`pt`, `px`, `em`, `in`, `cm`, `mm`, `pc`; a bare number is taken as px).
 pub(crate) fn css_len(v: &str) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
@@ -1450,7 +1527,7 @@ pub(crate) fn css_background(v: &str) -> Option<u32> {
 }
 
 /// Border shorthand (`1pt solid #000`) as a border line.
-fn css_border(v: &str) -> BorderLine {
+pub(crate) fn css_border(v: &str) -> BorderLine {
     let mut l = BorderLine { width: 0.75, color: 0xFF00_0000, style: 0 };
     let mut none = false;
     for tok in v.split_whitespace() {
@@ -1503,12 +1580,30 @@ struct BlockProps {
     page_break: bool,
     borders: Borders,
     shading: u32,
+    /// What a page of Word says more.
+    word: Option<Box<WordProps>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct WordProps {
+    /// Left and first-line indent, where the page gives them.
+    left: Option<f32>,
+    first: Option<f32>,
+    geo: Geo,
+    list: Option<mso::ListRef>,
+    /// A paragraph of a list by its class only.
+    list_class: bool,
+    padding: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum NoteKind {
     Foot,
     End,
+    /// The notes of Word with their number in the page, footnotes and endnotes.
+    WordFoot(usize),
+    WordEnd(usize),
+    Comment(usize),
 }
 
 #[derive(Debug)]
@@ -1522,6 +1617,12 @@ struct Elem {
     block: bool,
     props: Option<Box<BlockProps>>,
     notes: Option<NoteKind>,
+    /// The mark of a list item that Word writes as text.
+    mark: bool,
+    /// Spaces that Word keeps: the hard ones are plain.
+    spaces: bool,
+    /// The text of a comment stands on this text: its number and where the text begins.
+    quote: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -1532,6 +1633,10 @@ struct ParaB {
     explicit: bool,
     /// Just after a line break: leading spaces are dropped.
     line_start: bool,
+    /// The comments on it, by their number in the page.
+    comments: Vec<usize>,
+    word: Option<WordProps>,
+    mark: String,
 }
 
 #[derive(Debug, Default)]
@@ -1559,10 +1664,19 @@ struct TableB {
     cell: Option<CellB>,
     in_thead: bool,
     widths: Vec<f32>,
+    /// The width that each cell asks for, by row, with the columns that it covers.
+    asked: Vec<Vec<(f32, u32)>>,
     borders: Borders,
+    padding: f32,
 }
 
 impl TableB {
+    /// The widths of the columns from a row that has each of them in a cell of its own.
+    fn asked_widths(asked: &[Vec<(f32, u32)>], cols: usize) -> Option<Vec<f32>> {
+        let row = asked.iter().find(|r| r.len() == cols && r.iter().all(|c| c.0 > 0.0 && c.1 == 1))?;
+        Some(row.iter().map(|c| c.0).collect())
+    }
+
     fn end_cell(&mut self) {
         if let Some(c) = self.cell.take() {
             let in_thead = self.in_thead;
@@ -1657,8 +1771,10 @@ impl TableB {
                 TableRow { cells, header: headers[r], height: heights[r] }
             })
             .collect();
-        let mut t = Table { widths: Vec::new(), borders: self.borders, ..Default::default() };
-        if self.widths.len() == width && self.widths.iter().all(|w| *w > 0.0) {
+        let mut t = Table { widths: Vec::new(), borders: self.borders, padding: self.padding, ..Default::default() };
+        if self.widths.is_empty() {
+            t.widths = Self::asked_widths(&self.asked, width).unwrap_or_default();
+        } else if self.widths.len() == width && self.widths.iter().all(|w| *w > 0.0) {
             t.widths = self.widths;
         }
         // The same border on every cell reads as the table's inner lines.
@@ -1692,6 +1808,19 @@ struct Builder {
     pre_start: bool,
     bookmarks: Vec<String>,
     tables: Vec<TableB>,
+    /// The styles and lists of a page of Word.
+    word: Option<Box<Word>>,
+    /// The other parts of a page that is one file.
+    files: Vec<Part>,
+    /// The next paragraph starts a page.
+    page_break: bool,
+    /// A section of Word was there.
+    section: bool,
+    /// The numbers that Word gave the footnotes and endnotes, in their order, and the note that is being read.
+    note_ids: [Vec<usize>; 2],
+    comments: Vec<(usize, Comment)>,
+    /// Comments in the cells of the table that is being read.
+    cell_comments: Vec<usize>,
 }
 
 const BLOCKS: &[&str] = &[
@@ -1782,6 +1911,10 @@ impl Builder {
 
     /// Table bookkeeping once an element has been popped.
     fn closed(&mut self, e: &Elem) {
+        if let Some((n, from)) = e.quote {
+            let text: String = self.cur.iter().flat_map(|p| p.para.runs.iter()).flat_map(|r| r.text.chars()).skip(from).take(500).collect();
+            self.comment(n).quote = text.trim().to_string();
+        }
         match e.name.as_str() {
             "td" | "th" => {
                 if let Some(t) = self.tables.last_mut() {
@@ -1871,7 +2004,16 @@ impl Builder {
                 return;
             }
             match name {
-                "br" => self.br(),
+                "br" => {
+                    let d = css_decls(attr("style").unwrap_or(""));
+                    let breaks = d.iter().any(|(k, v)| matches!(k.as_str(), "page-break-before" | "break-before") && matches!(v.as_str(), "always" | "page" | "left" | "right"));
+                    if breaks || self.word.is_some() && mso::get(&d, "mso-break-type") == Some("section-break") {
+                        self.flush();
+                        self.page_break |= breaks;
+                    } else {
+                        self.br();
+                    }
+                }
                 "hr" => self.flush(),
                 "img" | "image" => self.img(&attrs),
                 "col" => {
@@ -1903,9 +2045,21 @@ impl Builder {
         let classes: Vec<String> = attr("class").map(|c| c.split_whitespace().map(|s| s.to_ascii_lowercase()).collect()).unwrap_or_default();
         let has_class = |c: &str| classes.iter().any(|x| x == c);
         let style = attr("style").unwrap_or("");
-        let decls = css_decls(style);
+        let mut decls = css_decls(style);
         let block = BLOCKS.contains(&name);
-        let hidden = HIDDEN.contains(&name) || has_class("backref");
+        let mut hidden = HIDDEN.contains(&name) || has_class("backref");
+        let of_word = self.word.is_some();
+        // Word says "hidden" of the text, which then is hidden text; a browser does not show such a part at all.
+        hidden |= !of_word && mso::get(&decls, "display").is_some_and(|d| d.eq_ignore_ascii_case("none"));
+        let mut from_word = FromWord::default();
+        if let Some(w) = &self.word {
+            let mut all = w.of(name, &classes);
+            from_word = FromWord::of(name, attr("id").unwrap_or(""), attr("href").unwrap_or(""), &classes, &decls);
+            hidden |= from_word.hides || name == "tr" && attr("height") == Some("0");
+            all.append(&mut decls);
+            decls = all;
+        }
+        self.word_starts(&from_word, name, &decls);
         let mut preserve = self.preserve() || matches!(name, "pre" | "listing" | "xmp" | "plaintext" | "textarea");
         for (k, v) in &decls {
             if k == "white-space" {
@@ -1913,6 +2067,7 @@ impl Builder {
                 preserve = v.starts_with("pre") || v == "break-spaces";
             }
         }
+        preserve |= from_word.spaces;
 
         // Character format.
         let mut fmt = parent_fmt.clone();
@@ -1920,6 +2075,14 @@ impl Builder {
         match name {
             "b" | "strong" => fmt.bold = true,
             "i" | "em" | "cite" | "dfn" | "var" | "address" => fmt.italic = true,
+            "ins" | "del" if of_word => {
+                fmt.rev = if name == "ins" { 1 } else { 2 };
+                let who = attr("cite").unwrap_or("");
+                let who = who.strip_prefix("mailto:").unwrap_or(who);
+                let (author, date) = (String::from_utf8_lossy(&percent_decode(who)).into_owned(), attr("datetime").unwrap_or("").to_string());
+                fmt.by = (!author.is_empty() || !date.is_empty()).then(|| Arc::new(crate::doc::RevBy { author, date }));
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if of_word => fmt.bold = true,
             "u" | "ins" => fmt.underline = Underline::Single,
             "s" | "strike" | "del" => fmt.strike = true,
             "sup" => fmt.vert = 1,
@@ -1959,14 +2122,17 @@ impl Builder {
             if name == "center" {
                 p.align = Some(1);
             }
-            if has_class("title") {
+            if of_word && has_class("msotitle") || has_class("title") {
                 p.style = Some(ParaStyle::Title);
-            } else if has_class("subtitle") {
+            } else if of_word && has_class("msosubtitle") || has_class("subtitle") {
                 p.style = Some(ParaStyle::Subtitle);
             } else if let Some(c) = classes.iter().find_map(|c| c.strip_prefix("style-")) {
                 // Class names were lower-cased above; read the original spelling back from the attribute.
                 let orig = attr("class").unwrap_or("").split_whitespace().find(|x| x.to_ascii_lowercase() == format!("style-{c}")).unwrap_or("");
                 p.style = Some(ParaStyle::Custom(orig.get(6..).unwrap_or(c).to_string()));
+            }
+            if of_word && (has_class("msoquote") || has_class("msointensequote")) {
+                p.style = Some(ParaStyle::Quote);
             }
             p.equation = has_class("equation");
             if name == "dd" {
@@ -2006,6 +2172,7 @@ impl Builder {
                             p.line
                         };
                     }
+                    "border-style" if v.eq_ignore_ascii_case("none") => p.borders = Borders::default(),
                     "page-break-before" | "break-before" => p.page_break = matches!(v.trim(), "always" | "page" | "left" | "right"),
                     "background-color" | "background" => p.shading = css_background(v).unwrap_or(p.shading),
                     "border" => p.borders = Borders::all(css_border(v)),
@@ -2016,9 +2183,14 @@ impl Builder {
                     _ => {}
                 }
             }
+            if of_word && !cell {
+                p.word = Some(word_props(&mut p, &decls, from_word.list.take(), classes.iter().any(|c| c.starts_with("msolist")), name == "li"));
+            }
             props = Some(Box::new(p));
         }
-        let notes = if has_class("footnotes") {
+        let notes = if from_word.note.is_some() {
+            from_word.note
+        } else if has_class("footnotes") {
             Some(NoteKind::Foot)
         } else if has_class("endnotes") {
             Some(NoteKind::End)
@@ -2033,7 +2205,8 @@ impl Builder {
             self.hidden += 1;
         }
         let in_hidden = self.hidden > 0;
-        self.open.push(Elem { name: name.to_string(), fmt, hidden, preserve, block, props, notes });
+        let quote = from_word.quote.map(|n| (n, self.cur.as_ref().map_or(0, |p| p.para.runs.iter().map(|r| r.text.chars().count()).sum::<usize>() + usize::from(self.pending.is_some()))));
+        self.open.push(Elem { name: name.to_string(), fmt, hidden, preserve, block, props, notes, mark: from_word.mark, spaces: from_word.spaces, quote });
 
         if !in_hidden {
             self.started(name, &attrs, &decls, &classes);
@@ -2060,6 +2233,10 @@ impl Builder {
                         _ => {}
                     }
                 }
+                if self.word.is_some() {
+                    mso::true_widths(decls, &mut t.borders);
+                    t.padding = mso::get(decls, "mso-padding-alt").and_then(mso::padding).map_or(0.0, |p| p[1]);
+                }
                 if t.borders.is_empty() && attr("border").and_then(|b| b.trim().parse::<f32>().ok()).is_some_and(|b| b > 0.0) {
                     t.borders = Borders::all(BorderLine { width: 0.75, color: 0xFF00_0000, style: 0 });
                 }
@@ -2078,6 +2255,9 @@ impl Builder {
             "tr" => {
                 if let Some(t) = self.tables.last_mut() {
                     t.end_row();
+                    if t.asked.len() < 1000 {
+                        t.asked.push(Vec::new());
+                    }
                     let height = decls.iter().find(|(k, _)| k == "height").and_then(|(_, v)| css_len(v)).unwrap_or(0.0);
                     t.row = Some(RowB { cells: vec![], header: t.in_thead, height });
                 }
@@ -2096,6 +2276,10 @@ impl Builder {
                     if let Some(bg) = attr("bgcolor").and_then(css_colour) {
                         c.shading = bg;
                     }
+                    if let Some(r) = t.asked.last_mut().filter(|r| r.len() < 1000) {
+                        let w = mso::get(decls, "width").or(attr("width")).and_then(css_len).unwrap_or(0.0);
+                        r.push((w, c.cs));
+                    }
                     for (k, v) in decls {
                         match k.as_str() {
                             "background-color" | "background" => c.shading = css_background(v).unwrap_or(c.shading),
@@ -2108,11 +2292,17 @@ impl Builder {
                             _ => {}
                         }
                     }
+                    if self.word.is_some() {
+                        mso::true_widths(decls, &mut c.borders);
+                    }
                     t.cell = Some(c);
                 }
             }
             "a" => {
                 let href = attr("href").unwrap_or("").trim();
+                if self.word.is_some() && self.word_note_mark(href) {
+                    return;
+                }
                 if let Some(n) = href.strip_prefix("#fn").and_then(|d| d.parse::<usize>().ok()).filter(|n| (1..=100_000).contains(n)) {
                     // A note mark: written back as superscript digits; the visible number inside is skipped.
                     let mut f = self.fmt();
@@ -2126,8 +2316,10 @@ impl Builder {
                     return;
                 }
                 if attr("href").is_none() {
+                    // Comments and notes of Word have names of their own.
+                    let own = |id: &str| self.word.is_some() && ["_msocom_", "_msoanchor_", "_ftn", "_edn"].iter().any(|p| id.starts_with(p));
                     if let Some(id) = attr("id").or_else(|| attr("name")).map(str::trim).filter(|s| !s.is_empty()) {
-                        if id.len() <= 200 {
+                        if id.len() <= 200 && !own(id) {
                             self.bookmark(id.to_string());
                         }
                     }
@@ -2187,6 +2379,8 @@ impl Builder {
             let mut align = None;
             let mut equation = false;
             let mut props: Option<&BlockProps> = None;
+            // Lines around some paragraphs stand in a part around them.
+            let mut frame: Option<&BlockProps> = None;
             for e in &self.open {
                 match e.name.as_str() {
                     "ul" | "menu" | "dir" => {
@@ -2217,6 +2411,9 @@ impl Builder {
                         align = p.align;
                     }
                     equation |= p.equation;
+                    if e.name == "div" && p.word.is_some() && !p.borders.is_empty() {
+                        frame = Some(p);
+                    }
                     props = Some(p);
                 }
             }
@@ -2232,8 +2429,18 @@ impl Builder {
                 para.borders = p.borders;
                 para.shading = p.shading;
             }
+            let word = props.and_then(|p| p.word.as_deref()).cloned().map(|mut w| {
+                let (b, space) = match frame {
+                    Some(f) if para.borders.is_empty() => (f.borders, f.word.as_ref().map_or([0.0; 4], |w| w.padding)),
+                    _ => (para.borders, w.padding),
+                };
+                w.geo.rules = mso::rules(&b, space);
+                w.geo.shade = (para.shading != 0).then_some(para.shading as i32);
+                w
+            });
             para.bookmarks = std::mem::take(&mut self.bookmarks);
-            self.cur = Some(ParaB { para, equation, explicit: false, line_start: false });
+            para.page_break_before |= std::mem::take(&mut self.page_break);
+            self.cur = Some(ParaB { para, equation, word, ..Default::default() });
         }
         self.cur.get_or_insert_with(ParaB::default)
     }
@@ -2252,10 +2459,29 @@ impl Builder {
     }
 
     fn text(&mut self, s: &str) {
-        if self.hidden > 0 || s.is_empty() {
+        if s.is_empty() {
             return;
         }
-        let fmt = self.fmt();
+        let mut fmt = self.fmt();
+        // Letters of a font with signs show as these signs.
+        let signs;
+        let mut s = s;
+        if let Some(f) = fmt.font.as_deref().filter(|f| crate::symbols::is_symbol_font(f)) {
+            signs = crate::symbols::text(f, s);
+            s = &signs;
+            fmt.font = self.open.iter().rev().find_map(|e| e.fmt.font.clone().filter(|f| !crate::symbols::is_symbol_font(f)));
+        }
+        if self.hidden > 0 {
+            if self.open.iter().any(|e| e.mark) && self.cur.as_ref().is_none_or(|p| p.mark.len() < 200) {
+                self.ensure_para().mark.push_str(s);
+            }
+            return;
+        }
+        let plain;
+        if self.open.last().is_some_and(|e| e.spaces) {
+            plain = s.replace('\u{A0}', " ");
+            s = &plain;
+        }
         if self.preserve() {
             let mut s = s;
             if std::mem::take(&mut self.pre_start) {
@@ -2312,12 +2538,16 @@ impl Builder {
     fn img(&mut self, attrs: &[(String, String)]) {
         let attr = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         let Some(src) = attr("src").map(str::trim) else { return };
-        let Some(rest) = src.get(..5).filter(|p| p.eq_ignore_ascii_case("data:")).map(|_| &src[5..]) else { return };
-        let Some((meta, data)) = rest.split_once(',') else { return };
-        let meta_l = meta.to_ascii_lowercase();
-        let bytes = if meta_l.ends_with(";base64") { base64_decode(data) } else { Some(percent_decode(data)) };
+        let (bytes, mime) = if let Some(rest) = src.get(..5).filter(|p| p.eq_ignore_ascii_case("data:")).map(|_| &src[5..]) {
+            let Some((meta, data)) = rest.split_once(',') else { return };
+            let meta_l = meta.to_ascii_lowercase();
+            let bytes = if meta_l.ends_with(";base64") { base64_decode(data) } else { Some(percent_decode(data)) };
+            (bytes, meta_l.split(';').next().unwrap_or("").trim().to_string())
+        } else {
+            let Some(p) = self.file(src) else { return };
+            (Some(p.data.clone()), p.kind.split(';').next().unwrap_or("").trim().to_string())
+        };
         let Some(bytes) = bytes.filter(|b| !b.is_empty()) else { return };
-        let mime = meta_l.split(';').next().unwrap_or("").trim().to_string();
         let ext = match mime.as_str() {
             "image/png" => "png",
             "image/jpeg" | "image/jpg" | "image/pjpeg" => "jpeg",
@@ -2359,6 +2589,19 @@ impl Builder {
         }
     }
 
+    /// The part of the same file that an address points to.
+    fn file(&self, address: &str) -> Option<&Part> {
+        if self.files.is_empty() {
+            return None;
+        }
+        let a = String::from_utf8_lossy(&percent_decode(address)).into_owned();
+        if let Some(id) = a.get(..4).filter(|c| c.eq_ignore_ascii_case("cid:")).map(|_| &a[4..]) {
+            return self.files.iter().find(|p| p.id.eq_ignore_ascii_case(id));
+        }
+        let same = |p: &&Part| p.place.eq_ignore_ascii_case(&a);
+        self.files.iter().find(same).or_else(|| self.files.iter().find(|p| !p.place.is_empty() && String::from_utf8_lossy(&percent_decode(&mht::last(&p.place))) == mht::last(&a)))
+    }
+
     /// Ends the current paragraph and sends it where it belongs (document, table cell or notes).
     fn flush(&mut self) {
         self.pending = None;
@@ -2370,11 +2613,18 @@ impl Builder {
             }
         }
         pb.para.runs.retain(|r| !r.text.is_empty());
+        if self.word.is_some() {
+            self.finish_word(&mut pb);
+        }
         if pb.para.runs.is_empty() && !pb.explicit {
             if !pb.para.bookmarks.is_empty() {
                 self.bookmarks.append(&mut pb.para.bookmarks);
             }
+            self.page_break |= pb.para.page_break_before;
             return;
+        }
+        if !pb.comments.is_empty() {
+            self.place_comments(std::mem::take(&mut pb.comments));
         }
         if pb.equation {
             let text = pb.para.text();
@@ -2407,6 +2657,16 @@ impl Builder {
             match kind {
                 NoteKind::Foot => self.doc.footnotes.push(t),
                 NoteKind::End => self.doc.endnotes.push(t),
+                NoteKind::WordFoot(n) | NoteKind::WordEnd(n) => {
+                    let end = matches!(kind, NoteKind::WordEnd(_));
+                    let k = self.note_index(n, end);
+                    let notes = if end { &mut self.doc.endnotes } else { &mut self.doc.footnotes };
+                    if notes.len() <= k {
+                        notes.resize(k + 1, String::new());
+                    }
+                    add_line(&mut notes[k], t.trim_matches([' ', '\u{A0}']));
+                }
+                NoteKind::Comment(n) => add_line(&mut self.comment(n).text, t.trim_matches([' ', '\u{A0}'])),
             }
             return;
         }
@@ -2429,6 +2689,10 @@ impl Builder {
                 }
             }
         } else {
+            let here = self.doc.blocks.len() as u32;
+            for n in std::mem::take(&mut self.cell_comments) {
+                self.comment(n).anchor = here;
+            }
             self.doc.blocks.push(Block::Table(table));
         }
     }
@@ -2441,7 +2705,357 @@ impl Builder {
                 self.push_table(table);
             }
         }
+        for n in 0..2 {
+            let notes = if n == 0 { &mut self.doc.footnotes } else { &mut self.doc.endnotes };
+            if notes.len() < self.note_ids[n].len() {
+                notes.resize(self.note_ids[n].len(), String::new());
+            }
+        }
+        self.doc.comments.extend(self.comments.into_iter().map(|c| c.1).filter(|c| !c.text.is_empty()));
+        if self.word.is_some() {
+            mso::lift(&mut self.doc);
+        }
         self.doc
+    }
+}
+
+fn add_line(to: &mut String, line: &str) {
+    if !to.is_empty() {
+        to.push('\n');
+    }
+    to.push_str(line);
+}
+
+/// What a tag of Word is beside what its name says.
+#[derive(Debug, Default)]
+struct FromWord {
+    hides: bool,
+    mark: bool,
+    spaces: bool,
+    tabs: usize,
+    list: Option<mso::ListRef>,
+    note: Option<NoteKind>,
+    /// The comment that stands here, or whose text it is.
+    at_comment: Option<usize>,
+    quote: Option<usize>,
+    author: Option<(String, String)>,
+}
+
+/// "ftn3" with the lead "ftn" is 3.
+fn numbered(v: &str, lead: &str) -> Option<usize> {
+    v.strip_prefix(lead)?.parse().ok().filter(|n| (1..=100_000).contains(n))
+}
+
+impl FromWord {
+    fn of(name: &str, id: &str, href: &str, classes: &[String], d: &[(String, String)]) -> FromWord {
+        let mut f = FromWord::default();
+        let class = |c: &str| classes.iter().any(|x| x == c);
+        for (k, v) in d {
+            match k.as_str() {
+                "mso-list" if v.eq_ignore_ascii_case("ignore") => (f.mark, f.hides) = (true, true),
+                "mso-list" => f.list = mso::list_ref(v),
+                "mso-tab-count" if name == "span" => f.tabs = v.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(1).min(50),
+                "mso-spacerun" => f.spaces = v == "yes",
+                "mso-special-character" => f.hides |= v == "comment",
+                "mso-comment-reference" => f.quote = v.rsplit('_').next().and_then(|n| n.trim().parse().ok()),
+                "mso-comment-author" => f.author.get_or_insert_default().0 = css_text(v),
+                "mso-comment-date" => f.author.get_or_insert_default().1 = v.trim().to_string(),
+                _ => {}
+            }
+        }
+        f.hides |= f.tabs > 0 || class("msocomoff");
+        if name == "div" {
+            f.note = numbered(id, "ftn").map(NoteKind::WordFoot).or(numbered(id, "edn").map(NoteKind::WordEnd)).or(numbered(id, "_com_").map(NoteKind::Comment));
+        }
+        if class("msocomanchor") {
+            f.hides = true;
+            f.at_comment = numbered(href, "#_msocom_");
+        }
+        f.at_comment = f.at_comment.or(f.quote);
+        f
+    }
+}
+
+/// What the styles of Word say of the place of a paragraph.
+fn word_props(p: &mut BlockProps, d: &[(String, String)], list: Option<mso::ListRef>, list_class: bool, item: bool) -> Box<WordProps> {
+    let mut w = WordProps { list, list_class, ..Default::default() };
+    let round = |v: f32| (v * 100.0).round() / 100.0;
+    for (k, v) in d {
+        match k.as_str() {
+            // The place of a list tag comes from the list.
+            "margin" | "margin-left" if !item => w.left = Some(round(p.indent)),
+            "text-indent" if !item => w.first = Some(round(p.first_line)),
+            "margin-right" => w.geo.right = Some(round(p.right_indent)),
+            "tab-stops" => w.geo.stops = mso::stops(v),
+            "line-height" => w.geo.line = mso::line(v, mso::get(d, "mso-line-height-rule") == Some("exactly")),
+            "mso-add-space" => w.geo.tight = Some(v == "auto"),
+            "padding" => w.padding = mso::padding(v).unwrap_or_default(),
+            _ => {}
+        }
+    }
+    if item {
+        (p.indent, p.first_line) = (0.0, 0.0);
+    }
+    if mso::get(d, "line-height").is_some_and(|v| v.trim() == "normal") {
+        p.line = Some(1.0);
+    }
+    // The space that Word finds itself, as a browser has it for a paragraph.
+    for (k, v, name) in [(0, &mut p.before, "mso-margin-top-alt"), (1, &mut p.after, "mso-margin-bottom-alt")] {
+        if mso::get(d, name) == Some("auto") {
+            *v = Some(14.0);
+            w.geo.auto[k] = Some(true);
+        }
+        *v = v.map(round);
+    }
+    (p.indent, p.right_indent, p.first_line) = (round(p.indent), round(p.right_indent), round(p.first_line));
+    mso::true_widths(d, &mut p.borders);
+    Box::new(w)
+}
+
+impl Builder {
+    /// What a tag of Word does before its text is read.
+    fn word_starts(&mut self, f: &FromWord, name: &str, decls: &[(String, String)]) {
+        if self.hidden > 0 || self.word.is_none() {
+            return;
+        }
+        if f.tabs > 0 {
+            let fmt = self.fmt();
+            if let Some(p) = self.pending.take() {
+                self.append(" ", &p);
+            }
+            self.append(&"\t".repeat(f.tabs), &fmt);
+        }
+        if let Some(n) = f.at_comment {
+            self.comment(n);
+            let p = self.ensure_para();
+            if !p.comments.contains(&n) {
+                p.comments.push(n);
+            }
+        }
+        if let Some((author, date)) = &f.author {
+            if let Some(NoteKind::Comment(n)) = self.note_kind() {
+                let c = self.comment(n);
+                c.author = author.clone();
+                if !date.is_empty() {
+                    c.date = comment_date(date);
+                }
+            }
+        }
+        if let Some(n) = f.quote {
+            if let Some(d) = mso::get(decls, "mso-comment-date") {
+                self.comment(n).date = comment_date(d);
+            }
+        }
+        if name != "div" {
+            return;
+        }
+        let Some((page, heads)) = mso::get(decls, "page").and_then(|n| self.word.as_ref()?.page(n)) else { return };
+        if !self.section {
+            self.section = true;
+            self.flush();
+            self.doc.page = page;
+            self.heads(heads);
+        } else if std::mem::take(&mut self.page_break) {
+            self.flush();
+            self.doc.blocks.push(Block::Section(page));
+        }
+    }
+
+    /// The headers and footers of the first section, which are in another part of the file.
+    fn heads(&mut self, heads: Vec<(&'static str, String, String)>) {
+        for (kind, file, id) in heads {
+            let Some(text) = self.file(&file).map(page_text).and_then(|t| head_text(&t, &id)) else { continue };
+            match kind {
+                "mso-header" => self.doc.header.default = text,
+                "mso-footer" => self.doc.footer.default = text,
+                "mso-first-header" => self.doc.header.first = Some(text),
+                _ => self.doc.footer.first = Some(text),
+            }
+        }
+    }
+
+    fn comment(&mut self, n: usize) -> &mut Comment {
+        let k = self.comments.iter().position(|c| c.0 == n).unwrap_or_else(|| {
+            self.comments.push((n, Comment { anchor: u32::MAX, ..Default::default() }));
+            self.comments.len() - 1
+        });
+        &mut self.comments[k].1
+    }
+
+    fn place_comments(&mut self, of: Vec<usize>) {
+        if self.tables.iter().any(|t| t.cell.is_some()) {
+            self.cell_comments.extend(of);
+            return;
+        }
+        let here = self.doc.blocks.len() as u32;
+        for n in of {
+            self.comment(n).anchor = here;
+        }
+    }
+
+    /// The place of a note of Word among the notes of its kind.
+    fn note_index(&mut self, n: usize, end: bool) -> usize {
+        let ids = &mut self.note_ids[usize::from(end)];
+        ids.iter().position(|i| *i == n).unwrap_or_else(|| {
+            ids.push(n);
+            ids.len() - 1
+        })
+    }
+
+    /// The mark of a note of Word in the text, and the mark before the note itself. True: the link is one.
+    fn word_note_mark(&mut self, href: &str) -> bool {
+        let back = numbered(href, "#_ftnref").or(numbered(href, "#_ednref")).is_some();
+        let mark = match (numbered(href, "#_ftn"), numbered(href, "#_edn")) {
+            (Some(n), _) => note_mark(self.note_index(n, false) + 1),
+            (_, Some(n)) => crate::doc::endnotes::sup(self.note_index(n, true) + 1),
+            _ if back => String::new(),
+            _ => return false,
+        };
+        if !back {
+            let mut f = self.fmt();
+            (f.vert, f.link) = (0, None);
+            let before = self.cur.as_ref().and_then(|p| p.para.runs.last()).and_then(|r| r.text.chars().last());
+            self.append(&crate::doc::notes::beside(before, mark), &f);
+        }
+        if let Some(e) = self.open.last_mut() {
+            e.hidden = true;
+        }
+        self.hidden += 1;
+        true
+    }
+
+    /// Makes a list item of a paragraph with the mark of one, and gives a paragraph its place.
+    fn finish_word(&mut self, pb: &mut ParaB) {
+        // Word puts a hard space into an empty paragraph.
+        if !pb.para.runs.is_empty() && pb.para.runs.iter().all(|r| r.text.trim_matches('\u{A0}').is_empty()) {
+            pb.para.runs.clear();
+            pb.explicit = true;
+        }
+        let Some(w) = pb.word.take() else { return };
+        let place = (w.left.unwrap_or(0.0), w.first.unwrap_or(0.0));
+        let heading = matches!(pb.para.style, ParaStyle::Heading(_) | ParaStyle::Title | ParaStyle::Subtitle);
+        let mut geo = w.geo;
+        let mut item = None;
+        let Some(word) = self.word.as_mut() else { return };
+        if let Some(r) = w.list.as_ref().filter(|_| !pb.para.runs.is_empty() || pb.explicit || !pb.mark.is_empty()) {
+            item = word.item(r, &pb.mark, heading, place).map(|i| (i, r.level));
+        } else if w.list_class && !matches!(pb.para.style, ParaStyle::Bullet | ParaStyle::Number) {
+            let text = pb.para.text();
+            if let Some((mark, len)) = mso::leading_mark(&text) {
+                // The list is as deep as its indent says.
+                let level = ((place.0 / 36.0).round() as i32 - 1).clamp(0, 8) as usize;
+                item = word.item_by_mark("", level, mark, heading, place).map(|i| (i, level));
+                if item.is_some() {
+                    cut_start(&mut pb.para.runs, len);
+                }
+            }
+        }
+        if let Some((i, level)) = item {
+            if heading {
+                geo.numbered = level as u8 + 1;
+            } else {
+                pb.para.style = if i.bullet { ParaStyle::Bullet } else { ParaStyle::Number };
+                pb.para.level = level as u8;
+            }
+            pb.para.start = i.number;
+            geo.list = Some(i.shape);
+            pb.explicit = true;
+        }
+        if w.left.is_some() && (place.0 != 0.0 || geo.list.is_some()) {
+            geo.left = w.left;
+        }
+        if w.first.is_some() && (place.1 != 0.0 || geo.list.is_some()) {
+            geo.first = w.first;
+        }
+        pb.para.geo = geo.packed();
+    }
+}
+
+/// Takes the first `n` bytes of the text away.
+fn cut_start(runs: &mut Vec<Run>, mut n: usize) {
+    for r in runs.iter_mut() {
+        let k = n.min(r.text.len());
+        r.text.drain(..k);
+        n -= k;
+    }
+    runs.retain(|r| !r.text.is_empty());
+}
+
+/// "20270102T1030" as the other readers give a date.
+fn comment_date(v: &str) -> String {
+    let d: Vec<char> = v.chars().filter(char::is_ascii_digit).collect();
+    if d.len() < 12 {
+        return String::new();
+    }
+    let s = |r: std::ops::Range<usize>| d[r].iter().collect::<String>();
+    format!("{}-{}-{}T{}:{}:00", s(0..4), s(4..6), s(6..8), s(8..10), s(10..12))
+}
+
+/// The text of a header or footer with the name `id`, with its page numbers as fields and its parts at the left, in the middle and at the right.
+fn head_text(src: &str, id: &str) -> Option<String> {
+    let at = [format!("id={id}"), format!("id=\"{id}\""), format!("id='{id}'")]
+        .iter()
+        .find_map(|n| src.match_indices(n.as_str()).find(|(i, m)| !src[i + m.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())).map(|x| x.0))?;
+    let from = src[..at].rfind('<')?;
+    let low = src[from..].to_ascii_lowercase();
+    let (mut i, mut deep) = (0, 0);
+    let end = loop {
+        let (open, close) = (low[i..].find("<div"), low[i..].find("</div"));
+        match (open, close) {
+            (Some(o), Some(c)) if o < c => (i, deep) = (i + o + 4, deep + 1),
+            (_, Some(c)) => {
+                (i, deep) = (i + c + 5, deep - 1);
+                if deep <= 0 {
+                    break i - 5;
+                }
+            }
+            _ => break low.len(),
+        }
+    };
+    // The fields are in remarks: the code in one, then the text that it gave, then a remark that ends it.
+    let mut page = String::new();
+    let mut rest = &src[from..from + end];
+    while let Some(i) = rest.find("<!--[if supportFields]>") {
+        page += &rest[..i];
+        let stop = rest[i..].find("<![endif]-->").map_or(rest.len(), |k| i + k + 12);
+        let mut words = Words::default();
+        tokenize(&rest[i + 23..stop.max(i + 23)].replace("<![endif]-->", ""), &mut words);
+        rest = &rest[stop..];
+        let field = match words.0.split_whitespace().next().unwrap_or_default() {
+            "PAGE" => crate::doc::notes::PAGE,
+            "NUMPAGES" | "SECTIONPAGES" => crate::doc::notes::PAGES,
+            _ => continue,
+        };
+        page += field;
+        let Some(k) = rest.find("<!--[if supportFields]>") else { continue };
+        rest = &rest[k..];
+    }
+    page += rest;
+    let d = from_html(&format!("<p class=MsoNormal></p>{page}</div>"));
+    let lines: Vec<String> = d
+        .blocks
+        .iter()
+        .filter_map(|b| if let Block::Para(p) = b { Some((p.text(), p.align)) } else { None })
+        .filter(|(t, _)| !t.trim().is_empty())
+        .map(|(t, align)| match align {
+            _ if t.contains('\t') => t,
+            1 => t,
+            2 => format!("\t{t}"),
+            _ => format!("{t}\t"),
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Only the text of a piece of HTML.
+#[derive(Default)]
+pub(crate) struct Words(pub String);
+
+impl Reader for Words {
+    fn start(&mut self, _: &str, _: Vec<(String, String)>, _: bool) {}
+    fn end(&mut self, _: &str) {}
+    fn text(&mut self, t: &str) {
+        self.0 += t;
     }
 }
 
@@ -2512,6 +3126,35 @@ fn apply_css(fmt: &mut Run, decls: &[(String, String)], name: &str, block: bool)
                 if let Some(s) = size.filter(|s| *s > 0.0 && *s < 2000.0) {
                     fmt.size = (s * 100.0).round() / 100.0;
                 }
+            }
+            "font" => {
+                // "7.0pt Times New Roman", "italic bold 12pt/14pt Arial, sans-serif"
+                let at = v.split_whitespace().position(|w| css_len(w.split('/').next().unwrap_or_default()).is_some_and(|n| n > 0.0));
+                if let Some(at) = at {
+                    let words: Vec<&str> = v.split_whitespace().collect();
+                    fmt.bold = words[..at].iter().any(|w| matches!(w.to_ascii_lowercase().as_str(), "bold" | "bolder" | "600" | "700" | "800" | "900"));
+                    fmt.italic = words[..at].iter().any(|w| matches!(w.to_ascii_lowercase().as_str(), "italic" | "oblique"));
+                    if let Some(z) = css_len(words[at].split('/').next().unwrap_or_default()).filter(|z| *z < 2000.0) {
+                        fmt.size = (z * 100.0).round() / 100.0;
+                    }
+                    let name = words[at + 1..].join(" ");
+                    let name = name.split(',').next().unwrap_or_default().trim_matches([' ', '\'', '"']);
+                    if !name.is_empty() {
+                        fmt.font = Some(name.to_string());
+                    }
+                }
+            }
+            "mso-hide" => fmt.hidden = lv.trim() == "all",
+            "text-underline" if fmt.underline != Underline::None => {
+                fmt.underline = match lv.trim() {
+                    "double" => Underline::Double,
+                    "words" => Underline::Words,
+                    s if s.contains("wav") => Underline::Wavy,
+                    s if s.starts_with("dotted") => Underline::Dotted,
+                    s if s.contains("dash") => Underline::Dashed,
+                    s if s.contains("thick") => Underline::Thick,
+                    _ => Underline::Single,
+                };
             }
             "font-family" => {
                 let first = v.split(',').next().unwrap_or("").trim().trim_matches(|c| c == '\'' || c == '"').trim();

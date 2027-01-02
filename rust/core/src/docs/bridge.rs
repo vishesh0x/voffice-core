@@ -106,7 +106,7 @@ fn run_out(r: &Run) -> d::Run {
         va: r.vert as i32,
         link: r.link.clone(),
         rev: r.rev as i32,
-        by: None,
+        by: r.by.clone().filter(|_| r.rev != 0),
         math: None,
         field: None,
         art: None,
@@ -158,6 +158,8 @@ fn para_out(p: &Paragraph) -> d::Para {
     q.indent = p.indent;
     q.first_line = p.first_line;
     q.page_break = p.page_break_before;
+    q.geo = p.geo.clone();
+    q.start = p.start;
     q
 }
 
@@ -225,6 +227,10 @@ fn table_out(t: &Table) -> d::Table {
             }
         }
     }
+    if t.padding > 0.0 {
+        out.cell_pad = t.padding;
+    }
+    out.repeat_header = t.rows.len() > 1 && t.rows[0].header;
     out.fit_spans();
     out
 }
@@ -323,9 +329,30 @@ pub fn from_doc(doc: &d::Doc) -> Document {
 /// setting and the author of changes (pass the document it came from, or `None` for the defaults).
 pub fn to_doc(doc: &Document, base: Option<&d::Doc>) -> d::Doc {
     let mut looks = base.map(|b| b.looks.clone()).unwrap_or_else(d::Looks::default_looks);
-    looks.page = page_out(&doc.page);
+    for s in &doc.looks {
+        let at = style_out(&s.based_on);
+        let mut l = looks.style(at).cloned().unwrap_or_default();
+        if let Some(f) = s.font.as_ref().filter(|f| !f.is_empty()) {
+            l.font = f.clone();
+        }
+        if s.size > 0.0 {
+            l.size_pt = s.size;
+        }
+        (l.color, l.bold, l.italic) = (s.color as i32, s.bold, s.italic);
+        if s.before >= 0.0 {
+            l.before = s.before;
+        }
+        if s.after >= 0.0 {
+            l.after = s.after;
+        }
+        if s.line > 0.0 {
+            l.line = s.line;
+        }
+        looks.by_style.retain(|(k, _)| *k != at);
+        looks.by_style.push((at, l));
+    }
+    let mut page = doc.page;
     let mut paras: Vec<d::Para> = Vec::with_capacity(doc.blocks.len());
-    let mut break_next = false;
     for b in &doc.blocks {
         match b {
             Block::Para(p) => paras.push(para_out(p)),
@@ -342,22 +369,19 @@ pub fn to_doc(doc: &Document, base: Option<&d::Doc>) -> d::Doc {
             // A text box keeps its text as paragraphs; an equation its source as code.
             Block::Shape(s) => paras.extend(s.paras.iter().map(para_out)),
             Block::Equation(src) => paras.push(d::Para::text_para(d::PStyle::Code, src)),
-            // `Doc` has one page setup: the first section sets it, and a later section starts on a new page.
-            Block::Section(page) => {
-                if paras.is_empty() {
-                    looks.page = page_out(page);
-                } else {
-                    break_next = true;
+            // The paragraph that ends a section has the page of it; the last section has that of the document.
+            Block::Section(next) => {
+                if let Some(p) = paras.last_mut() {
+                    p.section_break = true;
+                    p.section_page = Some(std::sync::Arc::new(page_out(&page)));
                 }
-                continue;
+                page = *next;
             }
         }
-        if break_next {
-            if let Some(p) = paras.last_mut() {
-                p.page_break = true;
-            }
-            break_next = false;
-        }
+    }
+    looks.page = page_out(&page);
+    if paras.iter().any(|p| p.start != 0) {
+        d::lists::drop_needless_starts(&mut paras);
     }
     let mut out = d::Doc::new(paras, looks);
     out.header = doc.header.default.clone();
