@@ -44,7 +44,7 @@ fn at(kind: u8, index: usize, s: &Sheet, p: &Place) -> SheetOver {
 impl SheetEngine {
     /// Whether the file has charts or objects over the cells that only the core knows.
     pub fn has_kept_over(&self) -> bool {
-        self.with(|s| !s.kept_charts.is_empty() || !s.objects.is_empty())
+        self.with(|s| !s.kept_charts.is_empty() || !s.objects.is_empty() || s.pictures.iter().any(|p| p.file.as_ref().is_some_and(|f| f.press().is_some())))
     }
 }
 

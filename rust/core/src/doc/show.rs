@@ -80,7 +80,11 @@ pub fn scenes(p: &Para, looks: &Looks) -> Vec<Scene> {
         if !r.is_object() {
             before += r.text.encode_utf16().count();
         }
-        scene.map(|s| Some(Scene { at: s.in_text.then_some(before), press: Press::of_run(r), ..s }))
+        scene.map(|s| {
+            // A picture has no words of its own: the file can say what it shows.
+            let alt = if s.alt.is_empty() { r.object.as_ref().map(|o| o.name.clone()).unwrap_or_default() } else { s.alt };
+            Some(Scene { at: s.in_text.then_some(before), press: Press::of_run(r), alt, ..s })
+        })
     });
     on_page.chain(held).chain(in_text).flatten().collect()
 }
