@@ -265,8 +265,11 @@ fn the_app_draws_a_text_box_as_the_file_has_it() {
     let mut back = d.clone();
     back.paras[k].piece = None;
     let again = read_docx(write_docx(back), false, false).unwrap();
+    // The box belonged to the paragraph with the text; a save gives it a paragraph of its own.
+    let own = |p: &Option<DocPiece>| p.as_ref().map(|p| p.of_last);
+    assert_eq!((own(&d.paras[k].piece), own(&again.paras[k].piece)), (Some(true), Some(false)));
     // The text of each has a place of its own in memory.
-    let bare = |p: &Option<DocPiece>| p.clone().map(|p| DocPiece { look: p.look.map(|l| DocDrawing { words: None, ..l }), ..p });
+    let bare = |p: &Option<DocPiece>| p.clone().map(|p| DocPiece { look: p.look.map(|l| DocDrawing { words: None, ..l }), of_last: false, ..p });
     assert_eq!(bare(&again.paras[k].piece), bare(&d.paras[k].piece));
 }
 
