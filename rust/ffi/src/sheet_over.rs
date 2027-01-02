@@ -1,6 +1,7 @@
 //! What is over the cells of a sheet (charts, shapes and pictures), in the order of the file.
 
 use crate::chart_art::ChartArt;
+use crate::macros::{press_out, MacroPress};
 use crate::slides_deck::{shape_out, DeckShape};
 use crate::{BookEngine, ChartInfo, SheetEngine};
 use documents_core::sheet::{Place, Sheet};
@@ -30,11 +31,13 @@ pub struct SheetOver {
     pub words: String,
     /// It does not show on paper.
     pub screen_only: bool,
+    /// The macro that a press on it starts, after a yes for the file.
+    pub press: Option<MacroPress>,
 }
 
 fn at(kind: u8, index: usize, s: &Sheet, p: &Place) -> SheetOver {
     let ([row, col, row2, col2], [y, x, y2, x2]) = place_cells(s, p);
-    SheetOver { kind, index: index as u32, row, col, x, y, row2, col2, x2, y2, chart: None, shapes: vec![], words: String::new(), screen_only: false }
+    SheetOver { kind, index: index as u32, row, col, x, y, row2, col2, x2, y2, chart: None, shapes: vec![], words: String::new(), screen_only: false, press: None }
 }
 
 #[uniffi::export]
@@ -59,7 +62,10 @@ impl BookEngine {
                 over_cells(s, pictures as usize)
                     .into_iter()
                     .map(|o| match o {
-                        Over::Picture(k) => at(0, k, s, &Place::default()),
+                        Over::Picture(k) => {
+                            let press = s.pictures.get(k).and_then(|p| p.file.as_ref()?.press());
+                            SheetOver { press: press.map(|p| press_out(p, &s.code_name, "", String::new())), ..at(0, k, s, &Place::default()) }
+                        }
                         Over::Chart(k) => {
                             let own = s.charts.get(k).map_or_else(|| Some(s.kept_charts[k - s.charts.len()].place), |c| c.place);
                             // A chart without a place is on the right of the cells.
@@ -77,7 +83,9 @@ impl BookEngine {
                         }
                         Over::Object(k) => {
                             let o = &s.objects[k];
-                            SheetOver { shapes: o.shapes.iter().cloned().map(shape_out).collect(), words: o.name.clone(), screen_only: o.screen_only, ..at(2, k, s, &o.place) }
+                            let words = || o.shapes.iter().flat_map(|s| s.lines.iter().map(|l| l.text.trim())).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+                            let press = o.press.as_ref().map(|p| press_out(p, &s.code_name, &o.own_name, words()));
+                            SheetOver { press, shapes: o.shapes.iter().cloned().map(shape_out).collect(), words: o.name.clone(), screen_only: o.screen_only, ..at(2, k, s, &o.place) }
                         }
                     })
                     .collect()
@@ -150,6 +158,8 @@ mod tests {
             (o.place.row, o.place.col, o.place.dx, o.place.cx, o.place.cy) = (4, 2, wide / 4, wide * 3 / 2, 25 * 9525);
             o.over = (1, 0);
             o.screen_only = true;
+            (o.own_name, o.press) = ("Button 1".into(), Some(documents_core::macros::press::Press::Named("Main".into())));
+            s.code_name = "Sheet1".into();
             s.objects.push(o);
             s.charts.push(ChartSpec { r2: 3, c2: 1, place: Some(documents_core::sheet::Place { row: 9, col: 1, dx: 0, dy: 0, cx: 2 * wide, cy: 20 * 9525 }), ..Default::default() });
         });
@@ -162,6 +172,9 @@ mod tests {
         let near = |a: f32, b: f32| (a - b).abs() < 0.001;
         assert_eq!((o.row, o.col, o.row2, o.col2, o.screen_only), (4, 2, 5, 3, true));
         assert!(near(o.x, 0.25) && near(o.y, 0.0) && near(o.x2, 0.75) && near(o.y2, 0.25), "{} {} {} {}", o.x, o.y, o.x2, o.y2);
+        let p = o.press.as_ref().unwrap();
+        assert_eq!((p.kind, p.text.as_str(), p.module.as_str(), p.name.as_str()), (crate::macros::MacroPressKind::Named, "Main", "Sheet1", "Button 1"));
+        assert!(out[0].press.is_none() && out[3].press.is_none());
         assert_eq!(o.words, "Press", "without shapes of its own a control shows its words in a box");
         let c = &out[3];
         assert_eq!((c.row, c.col, c.row2), (9, 1, 10), "the place of the file");

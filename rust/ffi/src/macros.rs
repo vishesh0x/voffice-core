@@ -10,6 +10,7 @@ use documents_core::edit::word::WordEdit;
 use documents_core::file::workbook::Workbook;
 use documents_core::macros as m;
 use m::dialog as dl;
+use m::press::{Missing, Press};
 use m::policy::{Answered, Policy, Want};
 use m::remote::{remote, Remote, Reply, Talk};
 use std::sync::{Arc, Mutex};
@@ -76,6 +77,93 @@ pub fn read_macros(data: Vec<u8>) -> Option<Arc<MacroProject>> {
     m::read(&data).filter(|p| !p.modules.is_empty() || !p.others.is_empty()).map(|p| Arc::new(MacroProject { inner: p }))
 }
 
+/// A button, a shape or a field that starts a macro: what the file says about it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroPress {
+    pub kind: MacroPressKind,
+    /// The name of the macro, of the control, or the address of the script, as the file has it.
+    pub text: String,
+    /// The code name of the sheet; empty in a text document.
+    pub module: String,
+    /// The name and the words of the button, for the macro.
+    pub name: String,
+    pub words: String,
+}
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+pub enum MacroPressKind {
+    Named,
+    Control,
+    Script,
+}
+
+/// The macro of a button.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
+pub enum MacroFound {
+    Start { start: MacroStart },
+    /// It is in another file, or it is in another language.
+    Elsewhere,
+    /// The file has no macro with this name.
+    Unknown { name: String },
+    /// No macro belongs to the button.
+    Nothing,
+}
+
+pub(crate) fn press_out(p: &Press, module: &str, name: &str, words: String) -> MacroPress {
+    let (kind, text) = match p {
+        Press::Named(t) => (MacroPressKind::Named, t),
+        Press::Control(t) => (MacroPressKind::Control, t),
+        Press::Script(t) => (MacroPressKind::Script, t),
+    };
+    MacroPress { kind, text: text.clone(), module: module.into(), name: name.into(), words }
+}
+
+/// Why changed macros cannot go into a file.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
+pub enum MacroRefusal {
+    /// A password locks them.
+    Locked,
+    /// The file has no way to write this letter.
+    Letter { letter: String },
+    Damaged,
+}
+
+/// A saved file with its macros. Without bytes, nothing had to change or `refusal` says why not.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct MacroSaved {
+    pub bytes: Option<Vec<u8>>,
+    pub refusal: Option<MacroRefusal>,
+}
+
+/// Puts macros into a file that was saved as `name`. `original`: the file that was opened; it can be empty.
+#[uniffi::export]
+pub fn save_macros(name: String, original: Vec<u8>, saved: Vec<u8>, project: Arc<MacroProject>) -> MacroSaved {
+    use m::store::Refusal;
+    match m::store::finish(&saved, &name, &original, Some(&project.inner)) {
+        Ok(bytes) => MacroSaved { bytes, refusal: None },
+        Err(r) => MacroSaved {
+            bytes: None,
+            refusal: Some(match r {
+                Refusal::Locked => MacroRefusal::Locked,
+                Refusal::Letter(c) => MacroRefusal::Letter { letter: c.into() },
+                Refusal::Damaged => MacroRefusal::Damaged,
+            }),
+        },
+    }
+}
+
+/// The ending of a file of the same kind as `ext` that can hold macros ("docx" gives "docm"). None: there is none.
+#[uniffi::export]
+pub fn macro_format(ext: String) -> Option<String> {
+    m::store::format_for(&ext).map(Into::into)
+}
+
+/// Whether a file of this name can hold these macros.
+#[uniffi::export]
+pub fn can_hold_macros(name: String, project: Arc<MacroProject>) -> bool {
+    m::store::language(&name) == Some(project.inner.language)
+}
+
 /// Macros for a new document of this kind ("docx", "xlsm"...), without a module. None: such a file cannot hold macros.
 #[uniffi::export]
 pub fn no_macros(ext: String) -> Option<Arc<MacroProject>> {
@@ -107,6 +195,26 @@ impl MacroProject {
     /// Scripts in other languages, by their names in the file. They never run.
     pub fn others(&self) -> Vec<String> {
         self.inner.others.clone()
+    }
+
+    /// The macro that a button starts.
+    pub fn find(&self, press: MacroPress) -> MacroFound {
+        let p = match press.kind {
+            MacroPressKind::Named => Press::Named(press.text),
+            MacroPressKind::Control => Press::Control(press.text),
+            MacroPressKind::Script => Press::Script(press.text),
+        };
+        match p.find(&self.inner, &press.module) {
+            Ok(f) => MacroFound::Start { start: MacroStart { module: f.start.module, name: f.start.name, args: f.args, button: vec![press.name, press.words] } },
+            Err(Missing::Elsewhere) => MacroFound::Elsewhere,
+            Err(Missing::Name(name)) => MacroFound::Unknown { name },
+            Err(Missing::Nothing) => MacroFound::Nothing,
+        }
+    }
+
+    /// Whether a module can have this name.
+    pub fn good_name(&self, library: String, name: String) -> bool {
+        self.inner.good_name(&library, &name)
     }
 
     /// A password keeps the text closed.
@@ -908,6 +1016,33 @@ mod tests {
         assert!(matches!(talk.recv().unwrap(), MacroTalk::Close { .. }));
         let out = t.join().unwrap();
         assert_eq!((out.failure, out.sheets[0].raw(0, 0)), (None, "Eve".into()));
+    }
+
+    #[test]
+    fn a_button_finds_its_macro() {
+        let p = project("Sub Main(a)\nEnd Sub\n");
+        let press = |kind, text: &str| MacroPress { kind, text: text.into(), module: "Sheet1".into(), name: "Button 1".into(), words: "Go".into() };
+        let at = |k, t: &str| p.find(press(k, t));
+        assert_eq!(at(MacroPressKind::Named, "'Main \"x\"'"), MacroFound::Start { start: MacroStart { module: "Module1".into(), name: "Main".into(), args: vec!["x".into()], button: vec!["Button 1".into(), "Go".into()] } });
+        assert_eq!(at(MacroPressKind::Named, "[0]!Gone"), MacroFound::Unknown { name: "Gone".into() });
+        assert_eq!(at(MacroPressKind::Named, "[1]!Main"), MacroFound::Elsewhere);
+        assert_eq!(at(MacroPressKind::Control, "CommandButton1"), MacroFound::Nothing);
+    }
+
+    #[test]
+    fn changed_macros_go_into_the_saved_file() {
+        for (name, new) in [("a.ods", "ods"), ("a.xlsm", "xlsx")] {
+            let saved = if name == "a.ods" { crate::write_ods(sheets()) } else { crate::write_xlsx(sheets()) }.unwrap();
+            let p = no_macros(new.into()).unwrap().add().unwrap();
+            let p = p.change(p.modules()[0].library.clone(), p.modules()[0].name.clone(), "Sub Main\nEnd Sub\n".into()).unwrap();
+            assert!(can_hold_macros(name.into(), p.clone()) && !can_hold_macros("a.xlsx".into(), p.clone()));
+            let out = save_macros(name.into(), vec![], saved.clone(), p.clone());
+            assert_eq!(out.refusal, None);
+            let again = read_macros(out.bytes.unwrap()).unwrap();
+            assert_eq!(again.list().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Main"], "{name}");
+            assert_eq!(save_macros("a.csv".into(), vec![], saved, p), MacroSaved { bytes: None, refusal: None });
+        }
+        assert_eq!((macro_format("docx".into()).as_deref(), macro_format("png".into())), (Some("docm"), None));
     }
 
     #[test]

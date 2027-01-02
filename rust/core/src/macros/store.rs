@@ -62,7 +62,7 @@ pub fn empty(ext: &str) -> Option<Project> {
 
 /// The saved file with the macros. `first`: the file that was opened, when it can have macros that the save did not bring
 /// over (.doc and .xls). None: nothing has to change.
-pub(crate) fn finish(saved: &[u8], name: &str, first: &[u8], changed: Option<&Project>) -> Result<Option<Vec<u8>>, Refusal> {
+pub fn finish(saved: &[u8], name: &str, first: &[u8], changed: Option<&Project>) -> Result<Option<Vec<u8>>, Refusal> {
     let (Some(kind), Some(language)) = (PkgKind::from_name(name), language(name)) else { return Ok(None) };
     let changed = changed.filter(|p| p.language == language);
     let old = (language == Language::Vba && first.starts_with(&[0xD0, 0xCF])).then(|| Cfb::new(first.to_vec()).ok()).flatten();
