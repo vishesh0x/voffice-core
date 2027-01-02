@@ -1485,7 +1485,7 @@ impl WordEdit {
         let mark = |t: &str| t.chars().any(|c| notes::is_sup(c) || endnotes::is_mark_char(c));
         let change = |ps: &mut [Para]| {
             for r in ps.iter_mut().flat_map(|p| p.runs.iter_mut()).filter(|r| mark(&r.text)) {
-                r.text = fix(&r.text);
+                r.text = notes::tidy(&fix(&r.text));
             }
         };
         let mut new = self.doc.paras.clone();
@@ -1531,6 +1531,17 @@ impl WordEdit {
             f.link = None;
             f.va = 0;
             f.text = if end { endnotes::sup(k) } else { notes::sup(k) };
+            // Beside the mark of another note the two stay apart.
+            let near = e.story(&at.at).get(Self::index(&at.at)).map(|p| p.text()).unwrap_or_default();
+            let (before, after) = near.split_at_checked(at.off).unwrap_or_default();
+            let mark = notes::beside(before.chars().last(), std::mem::take(&mut f.text));
+            f.text = match after.chars().next() {
+                Some(c) => {
+                    let next = notes::beside(mark.chars().last(), c.to_string());
+                    format!("{mark}{}", &next[..next.len() - c.len_utf8()])
+                }
+                None => mark,
+            };
             e.insert_paras(vec![Para::new(PStyle::Body, vec![f])], Kind::Other);
             e.track = track;
         });

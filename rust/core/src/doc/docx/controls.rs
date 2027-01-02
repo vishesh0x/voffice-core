@@ -372,7 +372,11 @@ pub(super) struct Now {
     pub(super) keeper: super::objects::Keeper,
     /// The fields and bookmarks at the runs, by their address, and the names of these bookmarks.
     pub(super) around: (HashMap<usize, super::codes::Around>, std::collections::HashSet<String>),
+    /// What the file says of each footnote and of each endnote.
+    pub(super) notes: (Notes, Notes),
 }
+
+type Notes = Vec<Option<Arc<crate::doc::notes_kept::NoteBody>>>;
 
 impl Now {
     /// For a header or footer, which has no controls and links of its own.
@@ -398,7 +402,7 @@ impl Now {
         let mut l = Vec::new();
         links(&doc.paras, &mut l);
         let ids: Vec<(&str, u32)> = crate::doc::comments::numbers(doc).into_iter().map(|(i, n)| (doc.comments[i].key.as_str(), n)).filter(|c| !c.0.is_empty()).collect();
-        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l, keeper: Default::default(), around: super::codes::around(&doc.paras, &doc.bookmarks, &ids) }
+        Now { texts: now, date: super::now_iso(), changes: Default::default(), links: l, keeper: Default::default(), around: super::codes::around(&doc.paras, &doc.bookmarks, &ids), notes: crate::doc::notes_kept::of(doc) }
     }
 
     /// Whether the controls use names of Word 2010 and later, which the main part must declare then.

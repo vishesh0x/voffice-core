@@ -104,6 +104,15 @@ pub fn split_all(text: &str, foot: usize, end: usize) -> Vec<(String, NoteRef)> 
     out
 }
 
+/// `split_all` for a file: nothing stands there between two marks.
+pub fn split_for_file(text: &str, foot: usize, end: usize) -> Vec<(String, NoteRef)> {
+    let mut all = split_all(text, foot, end);
+    let lone: Vec<bool> = (0..all.len()).map(|i| all[i].1 == NoteRef::Text && all[i].0.chars().eq([notes::JOIN]) && i > 0 && i + 1 < all.len()).collect();
+    let mut i = 0;
+    all.retain(|_| { i += 1; !lone[i - 1] });
+    all
+}
+
 /// The text with the mark of endnote `k` (of `count`) taken out and the marks of later endnotes moved down by one.
 pub fn remove_mark(text: &str, count: usize, k: usize) -> String {
     split(text, count)

@@ -3,7 +3,7 @@
 
 use super::list_table::format_number;
 use crate::doc::geo::{self, LineRule, ListLevel, ListShape, Rule, StopKind, PIC};
-use crate::doc::{endnotes, kt, lists, notes, Comment, Doc, Edge, Image, Look, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
+use crate::doc::{endnotes, endnotes::NoteRef, kt, lists, notes, Comment, Doc, Edge, Image, Look, PStyle, PageSetup, Para, RevBy, Run, Table, TextBox};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -581,19 +581,13 @@ impl Writer<'_> {
     /// The text with each note where its mark is: the mark (`\chftn`) and the text of the note.
     fn marked(&mut self, t: &str) -> String {
         let mut o = String::new();
-        for (piece, n) in endnotes::split(t, self.m.endnotes.len()) {
-            if n > 0 {
-                o.push_str(&if std::mem::replace(&mut self.end[n - 1], true) { esc(&piece) } else { note_group(&self.m.endnotes[n - 1], true) });
-                continue;
-            }
-            for (piece, n) in notes::split(&piece, self.m.footnotes.len()) {
-                if n > 0 && !self.foot[n - 1] {
-                    self.foot[n - 1] = true;
-                    o.push_str(&note_group(&self.m.footnotes[n - 1], false));
-                } else {
-                    o.push_str(&tokens(&piece));
-                }
-            }
+        for (piece, note) in endnotes::split_for_file(t, self.m.footnotes.len(), self.m.endnotes.len()) {
+            o.push_str(&match note {
+                NoteRef::End(n) if !std::mem::replace(&mut self.end[n - 1], true) => note_group(&self.m.endnotes[n - 1], true),
+                NoteRef::End(_) => esc(&piece),
+                NoteRef::Foot(n) if !std::mem::replace(&mut self.foot[n - 1], true) => note_group(&self.m.footnotes[n - 1], false),
+                _ => tokens(&piece),
+            });
         }
         o
     }

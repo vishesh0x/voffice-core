@@ -1048,7 +1048,8 @@ impl Reader {
                 // The mark goes where the note stands, with the look of the text around it.
                 let (list, mark) = if s.kind == Kind::Foot { (&mut self.footnotes, notes::sup as fn(usize) -> String) } else { (&mut self.endnotes, endnotes::sup as fn(usize) -> String) };
                 list.push(text);
-                let mark = mark(list.len());
+                let before = self.stories.last().and_then(|s| s.sb.chars().last().or_else(|| s.runs.last()?.text.chars().last()));
+                let mark = notes::beside(before, mark(list.len()));
                 if let Some(back) = self.stack.last().filter(|b| b.dest == Dest::Text).cloned() {
                     let now = std::mem::replace(&mut self.st, St { ch: Ch { va: 0, ..back.ch }, ..back });
                     self.put(&mark);

@@ -2,6 +2,7 @@
 use super::*;
 use crate::doc::geo::{self, Geo, HfBody, Inline, TableFloat, TablePlace};
 use crate::doc::object::{self, Held, Object};
+use crate::doc::notes_kept::NoteBody;
 use crate::doc::{Code, CommentBody, More, SectionHeads};
 use std::sync::Arc;
 
@@ -152,6 +153,31 @@ pub(super) struct Mark {
     pub(super) open: bool,
 }
 
+fn rels_of(part: &str) -> String {
+    part.rsplit_once('/').map_or_else(|| format!("_rels/{part}.rels"), |(d, n)| format!("{d}/_rels/{n}.rels"))
+}
+
+/// What a note holds for the next save, with the links that it uses. Empty: it uses other parts of the file, or names that the new
+/// part does not know.
+fn note_xml(n: &Node, links: &HashMap<String, String>) -> (String, Vec<(String, String)>) {
+    fn fits(n: &Node, links: &HashMap<String, String>, used: &mut Vec<(String, String)>) -> bool {
+        let known = |k: &str| matches!(k.split_once(':').map_or("", |k| k.0), "w" | "w14" | "xml");
+        known(&n.name)
+            && n.attrs.iter().all(|(k, v)| {
+                known(k) || k == "r:id" && n.name == "w:hyperlink" && links.get(v).map(|to| if !used.iter().any(|u| u.0 == *v) { used.push((v.clone(), to.clone())) }).is_some()
+            })
+            && n.children.iter().all(|c| fits(c, links, used))
+    }
+    let (mut out, mut used) = (String::new(), Vec::new());
+    for c in &n.children {
+        if !fits(c, links, &mut used) {
+            return Default::default();
+        }
+        c.to_xml(&mut out);
+    }
+    (out, used)
+}
+
 /// The paragraphs of a comment for the next save. Empty: they use other parts of the file, or names that the new part does not know.
 fn body_xml(c: &Node) -> String {
     fn fits(n: &Node) -> bool {
@@ -226,7 +252,12 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
         .unwrap_or_default();
     let looks = DocxLooks::new(&z, &document);
     // Notes: footnotes and endnotes, each kind numbered in the order they are referenced.
-    let note_texts = |part: &str, tag: &str| -> HashMap<String, String> {
+    let note_texts = |part: &str, tag: &str| -> HashMap<String, NoteBody> {
+        let links: HashMap<String, String> = z
+            .get(&rels_of(part))
+            .and_then(|b| parse_part(b).ok())
+            .map(|r| r.kids("Relationship").filter(|n| n.attr("TargetMode") == Some("External")).filter_map(|n| Some((n.attr("Id")?.to_string(), n.attr("Target")?.to_string()))).collect())
+            .unwrap_or_default();
         z.get(part)
             .and_then(|b| parse_part(b).ok())
             .map(|root| {
@@ -240,7 +271,8 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
                             .map(|p| p.all("w:t").iter().map(|t| t.text.as_str()).collect::<String>())
                             .collect::<Vec<_>>()
                             .join("\n");
-                        (n.attr("w:id").unwrap_or("").to_string(), trim(&text).to_string())
+                        let (xml, links) = note_xml(n, &links);
+                        (n.attr("w:id").unwrap_or("").to_string(), NoteBody { end: tag == "w:endnote", text: trim(&text).to_string(), xml, links, ..Default::default() })
                     })
                     .collect()
             })
@@ -417,6 +449,8 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
         mode,
         changes: Default::default(),
         notes: Vec::new(),
+        note_bodies: Vec::new(),
+        own_mark: false,
         out: Vec::new(),
         para_of: HashMap::new(),
         bookmark_src: Vec::new(),
@@ -451,7 +485,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
     if let Some(p) = reader.out.last_mut().filter(|p| p.table.is_none()) {
         p.objects.extend(places.into_iter().map(place));
     }
-    let Reader { notes, mut out, para_of, bookmark_src, section_src, bullet_uses, endnotes, .. } = reader;
+    let Reader { notes, mut out, para_of, bookmark_src, section_src, bullet_uses, endnotes, note_bodies, .. } = reader;
     // Each numbered item holds Word's number for now: keep it only where counting on would give another number.
     lists::drop_needless_starts(&mut out);
     controls::seal(&mut out);
@@ -465,6 +499,7 @@ pub(super) fn read_with(data: &[u8], reject: bool, keep: bool, objects: bool, ma
     }
     doc.footnotes = notes;
     doc.endnotes = endnotes;
+    doc.note_bodies = note_bodies;
     doc.tracked_changes = tracked;
     if let Some(a) = author {
         doc.rev_author = a;
@@ -792,6 +827,8 @@ pub(super) fn hf_paras(z: &HashMap<String, Vec<u8>>, rels: &HashMap<String, Stri
         mode: Mode::Accept,
         changes: Default::default(),
         notes: Vec::new(),
+        note_bodies: Vec::new(),
+        own_mark: false,
         out: Vec::new(),
         para_of: HashMap::new(),
         bookmark_src: Vec::new(),
@@ -1047,14 +1084,18 @@ pub(super) struct Reader<'a> {
     pub(super) codes: Codes,
     pub(super) rels: &'a HashMap<String, String>,
     pub(super) looks: &'a DocxLooks,
-    pub(super) foot_src: &'a HashMap<String, String>,
-    pub(super) end_src: &'a HashMap<String, String>,
+    pub(super) foot_src: &'a HashMap<String, NoteBody>,
+    pub(super) end_src: &'a HashMap<String, NoteBody>,
     pub(super) abstract_fmt: &'a HashMap<String, HashMap<String, String>>,
     pub(super) num_to_abstract: &'a HashMap<String, String>,
     pub(super) mode: Mode,
     /// The authors and dates of the tracked changes, see [`Reader::change`].
     pub(super) changes: std::cell::RefCell<Vec<std::sync::Arc<RevBy>>>,
     pub(super) notes: Vec<String>,
+    /// What the file says of the notes besides their text, in the order of the text.
+    pub(super) note_bodies: Vec<Arc<NoteBody>>,
+    /// The mark of the last note comes next, as text.
+    pub(super) own_mark: bool,
     pub(super) out: Vec<Para>,
     pub(super) para_of: HashMap<usize, usize>,
     pub(super) bookmark_src: Vec<(String, usize)>,
@@ -1238,6 +1279,18 @@ impl<'a> Reader<'a> {
     /// Text up to here, in the field that is open now.
     fn piece(&self, sb: &mut String) -> Piece {
         Piece { text: std::mem::take(sb), art: None, object: None, field: None, code: self.codes.code(), link: self.codes.link() }
+    }
+
+    /// The mark that a person gave the last note. Its text in the note itself starts with it too.
+    fn mark_note(&mut self, mark: &str) {
+        let Some(b) = self.note_bodies.last_mut().map(Arc::make_mut) else { return };
+        b.mark = mark.to_string();
+        if let Some(t) = b.text.strip_prefix(mark.trim()).filter(|_| !mark.trim().is_empty()) {
+            b.text = t.trim_start().to_string();
+            if let Some(n) = if b.end { self.endnotes.last_mut() } else { self.notes.last_mut() } {
+                n.clone_from(&b.text);
+            }
+        }
     }
 
     /// The start or the end of a bookmark between paragraphs.
@@ -1473,6 +1526,7 @@ impl<'a> Reader<'a> {
                     "w:instrText" => self.codes.instruction(rpr, c),
                     "w:rPr" => {}
                     _ if !self.codes.shows() => self.codes.hidden_child(rpr, c),
+                    "w:t" | "w:delText" if std::mem::take(&mut self.own_mark) => self.mark_note(&c.text),
                     "w:t" | "w:delText" => sb.push_str(&c.text),
                     "w:tab" => sb.push('\t'),
                     "w:br" => {
@@ -1494,12 +1548,20 @@ impl<'a> Reader<'a> {
                     }
                     "w:cr" => sb.push('\n'),
                     "w:footnoteReference" => {
-                        self.notes.push(c.attr("w:id").and_then(|id| self.foot_src.get(id)).cloned().unwrap_or_default());
-                        sb.push_str(&notes::sup(self.notes.len()));
+                        let body = c.attr("w:id").and_then(|id| self.foot_src.get(id)).cloned().unwrap_or_default();
+                        self.notes.push(body.text.clone());
+                        self.note_bodies.push(Arc::new(body));
+                        self.own_mark = c.attr("w:customMarkFollows").is_some_and(|v| !matches!(v, "0" | "false" | "off"));
+                        let before = sb.chars().last().or_else(|| pieces.last().map_or_else(|| run_list.last()?.text.chars().last(), |p| p.text.chars().last()));
+                        sb.push_str(&notes::beside(before, notes::sup(self.notes.len())));
                     }
                     "w:endnoteReference" => {
-                        self.endnotes.push(c.attr("w:id").and_then(|id| self.end_src.get(id)).cloned().unwrap_or_default());
-                        sb.push_str(&endnotes::sup(self.endnotes.len()));
+                        let body = c.attr("w:id").and_then(|id| self.end_src.get(id)).cloned().unwrap_or(NoteBody { end: true, ..Default::default() });
+                        self.endnotes.push(body.text.clone());
+                        self.note_bodies.push(Arc::new(body));
+                        self.own_mark = c.attr("w:customMarkFollows").is_some_and(|v| !matches!(v, "0" | "false" | "off"));
+                        let before = sb.chars().last().or_else(|| pieces.last().map_or_else(|| run_list.last()?.text.chars().last(), |p| p.text.chars().last()));
+                        sb.push_str(&notes::beside(before, endnotes::sup(self.endnotes.len())));
                     }
                     // A hyphen that keeps its words together is a character of its own; a soft hyphen shows only at a line end.
                     "w:noBreakHyphen" => sb.push('\u{2011}'),

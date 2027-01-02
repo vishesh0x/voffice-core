@@ -40,6 +40,7 @@ pub fn put_back(old: &Doc, mut new: Doc, from: &[u32], left_out: &[u32], seen: &
     new.paras = paras;
     new.looks = looks(&old.looks, new.looks, seen);
     new.hf_bodies = old.hf_bodies.clone();
+    new.note_bodies = old.note_bodies.clone();
     new.theme = old.theme.clone();
     new.field_decls = old.field_decls.clone();
     if new.sections.len() == old.sections.len() {

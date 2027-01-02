@@ -15,6 +15,7 @@ pub mod geo;
 pub mod hf;
 pub mod keep;
 pub mod kt;
+pub mod notes_kept;
 pub mod odt;
 pub mod threads;
 pub mod codepage;
@@ -931,6 +932,26 @@ pub mod notes {
         SUP.contains(&c)
     }
 
+    /// Stands, without a width, between the marks of two notes at one place: "¹²" is the mark of note 12. It is in no file.
+    pub const JOIN: char = '\u{2060}';
+
+    /// `mark` after the character `before`: apart from the mark of another note of its kind.
+    pub fn beside(before: Option<char>, mark: String) -> String {
+        let same = |f: fn(char) -> bool| before.is_some_and(f) && mark.starts_with(f);
+        if same(is_sup) || same(super::endnotes::is_mark_char) { format!("{JOIN}{mark}") } else { mark }
+    }
+
+    /// The text without the characters that stood between two marks and now do not.
+    pub fn tidy(text: &str) -> String {
+        if !text.contains(JOIN) {
+            return text.to_string();
+        }
+        let kind = |c: Option<&char>| c.map_or(0, |c| if is_sup(*c) { 1 } else { 2 * u8::from(super::endnotes::is_mark_char(*c)) });
+        let mut b: Vec<char> = text.chars().collect();
+        b.dedup_by(|a, b| *a == JOIN && *b == JOIN);
+        (0..b.len()).filter(|&i| b[i] != JOIN || kind(b.get(i + 1)) == kind(i.checked_sub(1).and_then(|i| b.get(i)))).map(|i| b[i]).collect()
+    }
+
     pub fn sup(n: usize) -> String {
         n.to_string().chars().map(|d| SUP[d as usize - '0' as usize]).collect()
     }
@@ -1301,6 +1322,8 @@ pub struct Doc {
     pub tracked_changes: i32,
     pub rev_author: String,
     pub footnotes: Vec<String>,
+    /// What the file says of its notes besides their text, in their order.
+    pub note_bodies: Vec<std::sync::Arc<notes_kept::NoteBody>>,
     pub bookmarks: Vec<Bookmark>,
     pub sections: Vec<SectionProps>,
     /// The picture and line of the header (the header text alone cannot hold them).
@@ -1431,6 +1454,7 @@ impl Doc {
             tracked_changes: 0,
             rev_author: "Author".into(),
             footnotes: Vec::new(),
+            note_bodies: Vec::new(),
             bookmarks: Vec::new(),
             sections: Vec::new(),
             header_art: HfArt::default(),

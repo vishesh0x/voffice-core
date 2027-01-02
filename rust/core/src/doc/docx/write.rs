@@ -336,7 +336,7 @@ pub(super) fn run_xml(r: &Run) -> String {
 /// A run whose footnote marks (¹, ²...) of notes 1..`notes` become footnote references, and its endnote marks (ⁱ, ⁱⁱ...) of
 /// endnotes 1..`end_count` endnote references.
 pub(super) fn marked_runs_xml(r: &Run, notes_count: usize, end_count: usize) -> String {
-    endnotes::split_all(&r.text, notes_count, end_count)
+    endnotes::split_for_file(&r.text, notes_count, end_count)
         .iter()
         .map(|(t, n)| match n {
             NoteRef::Foot(n) => format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{n}\"/></w:r>"),
@@ -350,6 +350,50 @@ pub(super) fn marked_runs_xml(r: &Run, notes_count: usize, end_count: usize) -> 
 /// The reference to endnote `n` in the text.
 fn end_ref_xml(n: usize) -> String {
     format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:endnoteReference w:id=\"{n}\"/></w:r>")
+}
+
+/// The reference to note `n` (from 1) with the mark that a person gave it.
+fn own_mark(xml: String, kept: &[Option<std::sync::Arc<crate::doc::notes_kept::NoteBody>>], n: usize) -> String {
+    match kept.get(n.wrapping_sub(1)).and_then(|b| b.as_deref()).filter(|b| !b.mark.is_empty()) {
+        Some(b) => xml.replace("Reference w:id", "Reference w:customMarkFollows=\"1\" w:id").replace("</w:r>", &format!("<w:t>{}</w:t></w:r>", esc(&b.mark))),
+        None => xml,
+    }
+}
+
+/// The notes of one kind (`footnote` or `endnote`): each as the file had it while its text is the same, and the links that they use.
+fn notes_xml(kind: &str, texts: &[String], kept: &[Option<std::sync::Arc<crate::doc::notes_kept::NoteBody>>]) -> (String, Vec<(String, String)>) {
+    let mut links: Vec<(String, String)> = Vec::new();
+    let mut f = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:{kind}s xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"{}>\
+         <w:{kind} w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}>\
+         <w:{kind} w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>",
+        if kept.iter().flatten().all(|b| b.xml.is_empty()) {
+            ""
+        } else {
+            " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" \
+             xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"w14\""
+        }
+    );
+    for (k, t) in texts.iter().enumerate() {
+        f.push_str(&format!("<w:{kind} w:id=\"{}\">", k + 1));
+        if let Some(b) = kept.get(k).and_then(|b| b.as_deref()).filter(|b| !b.xml.is_empty()) {
+            let mut x = b.xml.clone();
+            for (i, (id, to)) in b.links.iter().enumerate() {
+                let new = format!("rIdN{}_{i}", k + 1);
+                x = x.replace(&format!("r:id=\"{}\"", esc(id)), &format!("r:id=\"{new}\""));
+                links.push((new, to.clone()));
+            }
+            f.push_str(&x);
+        } else {
+            f.push_str(&format!(
+                "<w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:{kind}Ref/></w:r><w:r><w:t xml:space=\"preserve\"> {}</w:t></w:r></w:p>",
+                esc(t)
+            ));
+        }
+        f.push_str(&format!("</w:{kind}>"));
+    }
+    f.push_str(&format!("</w:{kind}s>"));
+    (f, links)
 }
 
 /// A run whose «Field» placeholders are written as MERGEFIELD fields (showing «Field», as Word does).
@@ -525,13 +569,13 @@ fn run_into(m: &Doc, r: &Run, now: &controls::Now, pics: &Pics, instead: Option<
             *link = open_link;
             return;
         }
-        for (t, note) in endnotes::split_all(&r.text, m.footnotes.len(), m.endnotes.len()) {
+        for (t, note) in endnotes::split_for_file(&r.text, m.footnotes.len(), m.endnotes.len()) {
             if let NoteRef::End(e) = note {
                 if open_link.is_some() {
                     sb.push_str("</w:hyperlink>");
                     open_link = None;
                 }
-                sb.push_str(&change_xml(m, r.rev, r.by.as_deref(), end_ref_xml(e), now));
+                sb.push_str(&change_xml(m, r.rev, r.by.as_deref(), own_mark(end_ref_xml(e), &now.notes.1, e), now));
                 continue;
             }
             let n = if let NoteRef::Foot(f) = note { f } else { 0 };
@@ -560,7 +604,7 @@ fn run_into(m: &Doc, r: &Run, now: &controls::Now, pics: &Pics, instead: Option<
                 }
             } else {
                 let mark = format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{n}\"/></w:r>");
-                sb.push_str(&change_xml(m, r.rev, r.by.as_deref(), mark, now));
+                sb.push_str(&change_xml(m, r.rev, r.by.as_deref(), own_mark(mark, &now.notes.0, n), now));
             }
         }
     }
@@ -1899,37 +1943,19 @@ pub fn write(m: &Doc) -> Vec<u8> {
             entries.push((format!("word/{file}"), im.bytes.clone()));
         }
     }
-    if !m.footnotes.is_empty() {
-        let mut f = String::from(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
-             <w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>\
-             <w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>",
-        );
-        for (k, t) in m.footnotes.iter().enumerate() {
-            f.push_str(&format!(
-                "<w:footnote w:id=\"{}\"><w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> {}</w:t></w:r></w:p></w:footnote>",
-                k + 1,
-                esc(t)
-            ));
+    for (kind, texts, kept) in [("footnote", &m.footnotes, &now.notes.0), ("endnote", &m.endnotes, &now.notes.1)] {
+        if texts.is_empty() {
+            continue;
         }
-        f.push_str("</w:footnotes>");
-        put!("word/footnotes.xml", f);
-    }
-    if !m.endnotes.is_empty() {
-        let mut e = String::from(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:endnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
-             <w:endnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>\
-             <w:endnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:endnote>",
-        );
-        for (k, t) in m.endnotes.iter().enumerate() {
-            e.push_str(&format!(
-                "<w:endnote w:id=\"{}\"><w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:endnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> {}</w:t></w:r></w:p></w:endnote>",
-                k + 1,
-                esc(t)
-            ));
+        let (xml, links) = notes_xml(kind, texts, kept);
+        put!(format!("word/{kind}s.xml"), xml);
+        if !links.is_empty() {
+            let of = |(id, to): &(String, String)| format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>", esc(to));
+            put!(
+                format!("word/_rels/{kind}s.xml.rels"),
+                format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>", links.iter().map(of).collect::<String>())
+            );
         }
-        e.push_str("</w:endnotes>");
-        put!("word/endnotes.xml", e);
     }
     // CT_Settings order: displayBackgroundShape, embedTrueTypeFonts, defaultTabStop, evenAndOddHeaders, compat.
     put!(

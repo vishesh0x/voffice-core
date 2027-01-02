@@ -19,6 +19,7 @@
 //! with an unreadable header leaves the same empty paragraph the Kotlin reader leaves when the codec fails,
 //! marked as a stand-in.
 
+use super::notes_kept::NoteBody;
 use super::{DocFont, endnotes, endnotes::NoteRef, kt, lists, notes, runs, threads, Bookmark, Comment, RevBy, Doc, DocError, Image, Look, Looks, PStyle, PageSetup, Para, Run, SectionProps, Table, TextBox};
 use crate::xml::{esc, odf_line, odf_text, Item, Node};
 use std::collections::{HashMap, HashSet};
@@ -1154,6 +1155,7 @@ struct Reader<'a> {
     /// For the paragraph that is read now: the runs where a change starts (true) or ends, and where the end of a deleted
     /// paragraph stood.
     flips: Vec<(usize, String, bool)>,
+    note_bodies: Vec<std::sync::Arc<NoteBody>>,
     /// The comments that start (true) or end before a run of the paragraph that is read, those that are open, and those that end.
     notes_at: Vec<(usize, String, bool)>,
     notes_open: Vec<String>,
@@ -1258,12 +1260,31 @@ impl<'a> Reader<'a> {
             .child("text:note-body")
             .map(|b| kt::trim(&b.all("text:p").iter().map(|p| ptext(p)).collect::<Vec<_>>().join("\n")).to_string())
             .unwrap_or_default();
-        if c.attr("text:note-class") == Some("endnote") {
+        let end = c.attr("text:note-class") == Some("endnote");
+        // Its formats, as far as the app can have them. What is in it is no part of the paragraph around it.
+        let marks = (std::mem::take(&mut self.flips), self.notes_at.len(), self.pending.len(), self.pending_bookmarks.len(), std::mem::take(&mut self.cuts));
+        let mut paras = Vec::new();
+        for p in c.child("text:note-body").into_iter().flat_map(|b| b.all("text:p")) {
+            let mut l = Vec::new();
+            self.inline(p, &F::default(), &mut l);
+            l.retain(|r| r.rev != 2);
+            l.iter_mut().for_each(|r| r.object = None);
+            paras.push(Para { style_id: p.attr("text:style-name").map(str::to_string), ..Para::new(PStyle::Body, runs::norm(l)) });
+        }
+        (self.flips, self.cuts) = (marks.0, marks.4);
+        self.notes_at.truncate(marks.1);
+        self.pending.truncate(marks.2);
+        self.pending_bookmarks.truncate(marks.3);
+        let mark = c.child("text:note-citation").and_then(|n| n.attr("text:label")).unwrap_or_default().to_string();
+        self.note_bodies.push(std::sync::Arc::new(NoteBody { end, text: body.clone(), paras, mark, ..Default::default() }));
+        if end {
             self.endnotes.push(body);
-            out.push(f.run(endnotes::sup(self.endnotes.len())));
+            let before = out.last().and_then(|r| r.text.chars().last());
+            out.push(f.run(notes::beside(before, endnotes::sup(self.endnotes.len()))));
         } else {
             self.notes.push(body);
-            out.push(f.run(notes::sup(self.notes.len())));
+            let before = out.last().and_then(|r| r.text.chars().last());
+            out.push(f.run(notes::beside(before, notes::sup(self.notes.len()))));
         }
     }
 
@@ -1540,6 +1561,7 @@ impl<'a> Reader<'a> {
             changes: HashMap::new(),
             within: Vec::new(),
             flips: Vec::new(),
+            note_bodies: Vec::new(),
             notes_at: Vec::new(),
             notes_open: Vec::new(),
             notes_end: HashSet::new(),
@@ -2422,6 +2444,7 @@ fn read_as(data: &[u8], reject: bool, keep: bool, objects: bool) -> Result<Doc, 
     lists::drop_needless_starts(&mut paras);
     let mut doc = Doc::new(paras, looks);
     doc.footnotes = reader.notes;
+    doc.note_bodies = reader.note_bodies;
     doc.endnotes = reader.endnotes;
     doc.comments = reader.comments;
     // Replies name the annotation they answer.
@@ -2598,6 +2621,7 @@ struct Writer {
     /// one of those off then writes it off, so it does not take it from its parent.
     keeps_used: [bool; 3],
     /// Numbered paragraphs have a named style of their own (else they share that of the bulleted ones).
+    notes_kept: (Vec<Option<std::sync::Arc<NoteBody>>>, Vec<Option<std::sync::Arc<NoteBody>>>),
     numbers_apart: bool,
     /// The regions of recorded changes, and the insertion that is open.
     regions: Vec<String>,
@@ -2872,6 +2896,13 @@ impl Writer {
         }
     }
 
+    fn note_xml(&mut self, doc: &Doc, text: &str, style: &str, kept: Option<&NoteBody>) -> String {
+        match kept.filter(|b| !b.paras.is_empty()) {
+            Some(b) => b.paras.iter().map(|p| format!("<text:p text:style-name=\"{style}\">{}</text:p>", self.runs_xml(doc, &p.runs))).collect(),
+            None => text.split('\n').map(|l| format!("<text:p text:style-name=\"{style}\">{}</text:p>", odf_line(l))).collect(),
+        }
+    }
+
     fn runs_xml(&mut self, doc: &Doc, runs: &[Run]) -> String {
         let mut sb = String::new();
         let mut after_space = true;
@@ -2892,23 +2923,21 @@ impl Writer {
                 sb.push_str(&self.inline_xml(doc, i));
                 continue;
             }
-            for (piece, note) in endnotes::split_all(&r.text, doc.footnotes.len(), doc.endnotes.len()) {
+            for (piece, note) in endnotes::split_for_file(&r.text, doc.footnotes.len(), doc.endnotes.len()) {
                 if let NoteRef::End(e) = note {
                     // an endnote mark: the endnote itself, numbered i, ii, iii as Writer numbers endnotes
-                    sb.push_str(&format!("<text:note text:id=\"edn{e}\" text:note-class=\"endnote\"><text:note-citation>{}</text:note-citation><text:note-body>", lists::roman(e as i32)));
-                    for line in doc.endnotes[e - 1].split('\n') {
-                        sb.push_str(&format!("<text:p text:style-name=\"Endnote\">{}</text:p>", odf_line(line)));
-                    }
+                    let kept = self.notes_kept.1.get(e - 1).cloned().flatten();
+                    sb.push_str(&format!("<text:note text:id=\"edn{e}\" text:note-class=\"endnote\">{}<text:note-body>", citation(&lists::roman(e as i32), kept.as_deref())));
+                    sb.push_str(&self.note_xml(doc, &doc.endnotes[e - 1], "Endnote", kept.as_deref()));
                     sb.push_str("</text:note-body></text:note>");
                     continue;
                 }
                 let note = if let NoteRef::Foot(n) = note { n } else { 0 };
                 if note > 0 {
                     // a footnote mark: the note itself, with its text
-                    sb.push_str(&format!("<text:note text:id=\"ftn{note}\" text:note-class=\"footnote\"><text:note-citation>{note}</text:note-citation><text:note-body>"));
-                    for line in doc.footnotes[note - 1].split('\n') {
-                        sb.push_str(&format!("<text:p text:style-name=\"Footnote\">{}</text:p>", odf_line(line)));
-                    }
+                    let kept = self.notes_kept.0.get(note - 1).cloned().flatten();
+                    sb.push_str(&format!("<text:note text:id=\"ftn{note}\" text:note-class=\"footnote\">{}<text:note-body>", citation(&note.to_string(), kept.as_deref())));
+                    sb.push_str(&self.note_xml(doc, &doc.footnotes[note - 1], "Footnote", kept.as_deref()));
                     sb.push_str("</text:note-body></text:note>");
                     continue;
                 }
@@ -3151,7 +3180,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     let threaded = threads::in_thread(&m.comments);
     let lk = &m.looks;
     let pages = m.section_pages();
-    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), numbers_apart: numbers_apart(&m), now: crate::doc::docx::now_iso(), ..Writer::default() };
+    let mut w = Writer { depth: -1, page: pages[0].clone(), used: Used::of(lk), numbers_apart: numbers_apart(&m), notes_kept: super::notes_kept::of(&m), now: crate::doc::docx::now_iso(), ..Writer::default() };
     for l in lk.by_style.iter().map(|(_, l)| l).chain(lk.by_id.iter().map(|(_, l)| l)) {
         w.keeps_used = [w.keeps_used[0] || l.keep_next, w.keeps_used[1] || l.keep_lines, w.keeps_used[2] || l.widow];
     }
@@ -3577,6 +3606,14 @@ fn joined(ps: &[Para], at: usize) -> (usize, Para) {
     }
     p.section_break = ps[end].section_break;
     (end, p)
+}
+
+/// The mark of a note: its number, or the one that a person gave it.
+fn citation(number: &str, kept: Option<&NoteBody>) -> String {
+    match kept.filter(|b| !b.mark.is_empty()) {
+        Some(b) => format!("<text:note-citation text:label=\"{0}\">{0}</text:note-citation>", esc(&b.mark)),
+        None => format!("<text:note-citation>{number}</text:note-citation>"),
+    }
 }
 
 /// A comment. In a thread (a reply, one that has replies, or a resolved one), or when it is about some words, it has a name, so that
